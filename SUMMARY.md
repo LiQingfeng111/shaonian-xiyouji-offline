@@ -3,7 +3,7 @@
 > 更新时间：2026-12-27 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
 ## 一句话状态
-**主体框架已搭好**：WAS 全量解密、全量配置与真实头像链路、3369 个原版 CSB 解析完成；**登录 / 创角 / 主城 / 神将养成主入口 + 神将图鉴 / 主线副本 HUD / 三界图鉴主框架已接入原版 CSB 布局**；14 类 9382 条图鉴真实图标覆盖 99.90%；战斗按原版 `Location.luac` 透视站位 + 原版血条/跳过贴图实现；神将阁接入 `TeamKnightListLayer` + `CommonListCellNode`；端到端 53/53 通过。下一步修 `04-heroes` 养成详情与 `01~03` 逐像素对照。
+**主体框架已搭好**：WAS 全量解密、全量配置与真实头像链路、3369 个原版 CSB 解析完成；**登录 / 创角 / 主城 / 神将养成主入口 + 神将图鉴 / 主线副本 HUD / 三界图鉴主框架已接入原版 CSB 布局**；14 类 9382 条图鉴真实图标覆盖 99.90%；战斗按原版 `Location.luac` 透视站位 + 原版血条/跳过贴图实现；神将阁接入 `TeamKnightListLayer` + `CommonListCellNode`，养成详情接入 `TeamCultivateLayer` + 14 页签；端到端 53/53 通过。下一步做 `01~03` 逐像素对照。
 
 ## 已经查明、不要再重复做的事
 1. **APK 身份**：`com.ywh.sxbt4.x7sy`，v8.8.01（version_code 32795），Cocos2d-x Lua + LuaJIT 2.1.0-beta3，启动 `com.mle.splash.SplashActivity` / `org.cocos2dx.lua.AppActivity`。
@@ -28,8 +28,8 @@
 
 ## 下一步该做什么（按固定顺序）
 **不要东改一下西改一下。** 按 `TODO/` 目录顺序，一次只做一个页面：
-1. 打开 `TODO/04-heroes/README.md` → 把神将养成详情换成原版 `TeamCultivateScene` CSB。
-2. 再逐个对照 `01-login` / `02-create-role` / `03-main-city` 的原版 CSB 细节。
+1. 打开 `TODO/01-login/README.md` → 与模拟器/原版 CSB 逐像素对照。
+2. 再逐个对照 `02-create-role` / `03-main-city` 的原版 CSB 细节。
 3. 每完成一页：更新对应 `screenshots/current-*.png`、勾选清单、在 `CHANGELOG.md` 追加一条记录、重跑 `tools/e2e_csb.html` 确保 53/53 不退步，然后提交推送。
 
 ## 当前已知限制

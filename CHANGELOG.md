@@ -1,5 +1,9 @@
 # 更新记录
 
+## 2026-12-27 · 04 神将养成详情接入原版 TeamCultivateLayer
+- `CS.openHeroDetail` 挂载原版 `team/TeamCultivateLayer.csb` 与 `common/CommonBigTabButtons.csb`，按原版 14 个养成页签文案（升级/突破/天命/觉醒/飞升/元魂/吞噬/悟道/修行/炼魂/经脉/涅槃/化境/炼神）箭头翻页；背景用原版 `bg_weapon_loft.jpg`。
+- 保留升级、上下阵与详情关闭逻辑，新增 `?scene=heroes&hero=<uid>` 调试直达；归档 `TODO/04-heroes/screenshots/current-web-heroes-cultivate.png`，E2E 保持 53/53 通过。
+
 ## 2026-12-27 · 04 神将阁接入原版 TeamKnightListLayer + CommonListCellNode
 - `CS.openHeroBag` 挂载原版 `team/TeamKnightListLayer.csb`、`common/CommonBigTabButtons.csb`（神将 / 神将碎片），260 位神将按 `common/CommonListCellNode.csb` 逐行渲染，真实头像 + 品质框 + 等级/战力，点击可进详情升级/上下阵。
 - 隐藏 `CommonIconItemNode` 的道具角标，修正 `R.buildNode` 根节点行内 `position:absolute` 导致的列表堆叠与页签偏移。

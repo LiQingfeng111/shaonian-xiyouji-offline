@@ -7,8 +7,8 @@
 - [x] 204 位图鉴神将按 `is_show_tujian=1`、`group/color` 与 `knights_color_title2..13` 原版精确分组
 - [x] 头像链路：`knight_rank_info.res_id → character_performance.icon_id → icon/knight/<icon_id>.png` + `icon/knight/<icon_id>.json` 偏移 + `img_frame_0<color>[bg].png`
 - [x] 神将阁换成原版 `team/TeamKnightListLayer.csb` + `common/CommonListCellNode.csb` + `common/CommonBigTabButtons.csb`，260 位全量神将列表、搜索、点击详情（升级/上下阵）可用
+- [x] 神将养成详情换成原版 `team/TeamCultivateLayer.csb` + `common/CommonBigTabButtons.csb`（14 养成页签箭头翻页、原版背景 `bg_weapon_loft.jpg`、升级/上下阵可用）
 - [x] `tools/e2e_csb.html` 扩展至 53/53 通过
-- [ ] 神将养成详情换成原版 `TeamCultivateScene` CSB
 - [ ] 法宝养成 / 神将护佑 / 画卷入口的原版 CSB 对接
 
 ## 截图
@@ -19,6 +19,7 @@
 - `screenshots/current-web-heroes-handbook-scroll.png`：当前网页神将图鉴滚动区（橙色/蓝色神将）
 - `screenshots/original-csb-TeamKnightListLayer.png`：已纠偏——这是神将背包/出售界面
 - `screenshots/current-web-heroes-bag.png`：当前网页神将阁（原版 `TeamKnightListLayer` + `CommonListCellNode`）
+- `screenshots/current-web-heroes-cultivate.png`：当前网页神将养成详情（原版 `TeamCultivateLayer` + 14 页签）
 
 ## 原版依据
 - `app/common/ModuleEntranceHelper.luac`：`FUNC_KNIGHT_LIST → app.scenes.knights.KnightsMainScene`
@@ -38,6 +39,6 @@
 5. `csb-render.js` 新增 `offsetByPath`（用于 `Panel_con` 的滚动位置）与 `clickPaths`（用于 `Panel_bag` 等 Panel 建筑点击）。
 
 ## 已知差距
-- 神将养成详情仍是兼容弹窗，下一步改为 `TeamCultivateScene` CSB。
+- 14 个养成页签中仅「升级」有单机交互，其余为联网玩法提示；`TeamCultivateLayer` 的子养成面板待逐项还原。
 - 法宝/护佑/画卷为联网玩法入口，仅给出原版提示。
 - `NodeAction` / `TimeLine` 动画与 `showFrameEffect` 光效未实现。

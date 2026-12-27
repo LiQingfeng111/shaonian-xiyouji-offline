@@ -969,5 +969,128 @@
     return String(p);
   }
 
-  window.CSBScenes = { login, create, city, heroes, openHandbook, chapters, handbook, openHeroBag };
+  // ---------- 04 补完 · 神将养成详情（原版 team/TeamCultivateLayer） ----------
+  const CULTIVATE_TABS = ['升 级', '突 破', '天 命', '觉 醒', '飞 升', '元 魂', '吞 噬',
+    '悟 道', '修 行', '炼 魂', '经 脉', '涅 槃', '化 境', '炼 神'];
+  async function openHeroDetail(root, ctx, h) {
+    if (!h) return;
+    const scene = root || document.querySelector('.csb-scene');
+    if (!scene) return;
+    const existed = scene.querySelector('#hero-dialog');
+    const closeIt = () => { const el = scene.querySelector('#hero-dialog'); if (el) el.remove(); scene.classList.remove('csb-has-cultivate'); };
+    if (existed) closeIt();
+    scene.classList.add('csb-has-cultivate');
+    const d = document.createElement('div');
+    d.className = 'dialog csb-cultivate-overlay';
+    d.id = 'hero-dialog';
+    d.style.padding = '0';
+    d.style.background = 'transparent';
+    d.style.border = '0';
+    d.style.boxShadow = 'none';
+    scene.appendChild(d);
+    const layer = document.createElement('div');
+    layer.className = 'csb-popup-layer';
+    d.appendChild(layer);
+
+    const main = await R.mount(layer, 'team/TeamCultivateLayer', {
+      embed: true,
+      onClick: (n) => { if (n.name === 'Button_back') closeIt(); }
+    });
+    const backBtn = main.querySelector('[data-csb-name="Button_back"]');
+    if (backBtn) {
+      backBtn.classList.add('csb-clickable'); backBtn.style.cursor = 'pointer';
+      backBtn.addEventListener('click', (e) => { e.stopPropagation(); closeIt(); });
+    }
+    const con = main.querySelector('[data-csb-name="Panel_con"]');
+    if (!con) return;
+    const q = Math.min(13, Math.max(1, Number(h.color) || 1));
+    const qp = (q < 10 ? '0' + q : q);
+    const qname = ['', '凡', '绿', '蓝', '紫', '橙', '红', '金', '紫金', '赤金', '幻金', '皓金', '天金', '焰金'][q] || '玄';
+    const inTeam = ((ctx.state && ctx.state.team) || []).includes(h.uid);
+    const cost = 300 + h.level * 120;
+    const power = ctx.heroById ? heroPowerFromCtx(ctx, h) : 0;
+    con.innerHTML =
+      '<div class="csb-cultivate-body" style="background-image:url(\'' + R.asset('newui/background/bg_weapon_loft.jpg') + '\')">' +
+      '<div class="csb-cultivate-portrait" style="background-image:url(\'' + R.asset('newui/common/frame/img_frame_0' + qp + 'bg.png') + '\')">' +
+      '<img src="' + h.icon + '" onerror="this.src=\'assets/icon/knight/1001.png\'">' +
+      '<div class="frame-over" style="background-image:url(\'' + R.asset('newui/common/frame/img_frame_0' + qp + '.png') + '\')"></div></div>' +
+      '<div class="csb-cultivate-title" style="background-image:url(\'' + R.asset('newui/common/img_com_board_tips01.png') + '\')">' +
+      esc(h.name) + ' <em>' + qname + '品</em></div>' +
+      '<div class="csb-cultivate-stats">' +
+      '<div>等级 <b>Lv.' + h.level + '</b>　资质 <b>' + (h.potential || 100) + '</b>　战力 <b>' + power + '</b></div>' +
+      '<div>技能 <b>' + esc(h.skill || '无双') + '</b></div>' +
+      '<div>定位 ' + esc((h.job && !/^\d+$/.test(String(h.job))) ? h.job : (h.feature || '三界神将')) + '</div>' +
+      '<div class="desc">' + esc(h.desc || h.feature || '') + '</div></div>' +
+      '<div class="csb-cultivate-actions">' +
+      '<button class="btn" data-act="level-up" data-uid="' + h.uid + '">升级 (' + cost + ' 银两)</button>' +
+      '<button class="btn ' + (inTeam ? 'ghost' : 'secondary') + '" data-act="toggle-team" data-uid="' + h.uid + '">' +
+      (inTeam ? '下阵' : '上阵') + '</button>' +
+      '<button class="btn ghost" data-act="close-dialog">关闭</button></div></div>';
+    const closeBtn = con.querySelector('[data-act="close-dialog"]');
+    if (closeBtn) closeBtn.addEventListener('click', closeIt);
+
+    // 原版 CommonBigTabButtons：14 个养成页签，箭头翻页
+    const embeddedTabs = main.querySelector('[data-csb-name="ProjectNode_tab_buttons"]');
+    if (embeddedTabs) embeddedTabs.style.display = 'none';
+    const ownTabs = document.createElement('div');
+    ownTabs.className = 'csb-herobag-tabs';
+    layer.appendChild(ownTabs);
+    await R.mount(ownTabs, 'common/CommonBigTabButtons', { embed: false });
+    const tabsCon = ownTabs.querySelector('[data-csb-name="Node_tabs_con"]') || ownTabs;
+    const tpl = ownTabs.querySelector('[data-csb-name="Button_template"]');
+    let tabOffset = 0;
+    if (tpl) {
+      tpl.style.display = 'none';
+      ['Button_left_tab', 'Button_right_tab'].forEach(nm => {
+        const a = main.querySelector('[data-csb-name="' + nm + '"]');
+        if (a) a.style.display = 'none';
+      });
+      const arrows = document.createElement('div');
+      arrows.className = 'csb-cultivate-arrows';
+      arrows.innerHTML = '<button data-dir="-1">◀</button><button data-dir="1">▶</button>';
+      ownTabs.appendChild(arrows);
+      arrows.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-dir]');
+        if (!b) return;
+        tabOffset = (tabOffset + Number(b.dataset.dir) + CULTIVATE_TABS.length) % CULTIVATE_TABS.length;
+        drawTabs();
+      });
+      function drawTabs() {
+        tabsCon.querySelectorAll('.csb-tab-clone').forEach(x => x.remove());
+        CULTIVATE_TABS.forEach((label, i) => {
+          const k = (i - tabOffset + CULTIVATE_TABS.length) % CULTIVATE_TABS.length;
+          if (k > 2) return;
+          const b = tpl.cloneNode(true);
+          b.style.display = '';
+          b.dataset.csbName = 'Button_tab' + (k + 1);
+          b.style.position = 'absolute'; b.style.left = (80 + k * 160) + 'px';
+          b.style.bottom = '8px'; b.style.top = '';
+          const w = b.querySelector('[data-csb-name="Text_Button_text"]');
+          if (w) {
+            w.style.left = '0'; w.style.bottom = '24px'; w.style.width = '160px'; w.style.height = '36px';
+            const t = w.querySelector('.csb-text');
+            if (t) { t.textContent = label; t.style.fontSize = '26px'; t.style.whiteSpace = 'nowrap'; t.style.justifyContent = 'center'; }
+          }
+          ['Image_red_dot', 'Image_lock', 'Image_corner'].forEach(nm => {
+            const x = b.querySelector('[data-csb-name="' + nm + '"]');
+            if (x) x.style.display = 'none';
+          });
+          if (k !== 0) b.style.opacity = '.7';
+          b.classList.add('csb-clickable', 'csb-tab-clone'); b.style.cursor = 'pointer';
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (label !== '升 级' && ctx.onLockedButton) ctx.onLockedButton(label.replace(/\s+/g, ''));
+          });
+          tabsCon.appendChild(b);
+        });
+      }
+      drawTabs();
+    }
+    d._heroUid = h.uid;
+  }
+  function heroPowerFromCtx(ctx, h) {
+    return Math.round(120 + h.level * 48 + (h.potential || 100) * 1.6 + (h.color || 3) * 90);
+  }
+
+  window.CSBScenes = { login, create, city, heroes, openHandbook, chapters, handbook, openHeroBag, openHeroDetail };
 })();

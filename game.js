@@ -220,6 +220,12 @@
         const sc = root.querySelector('.csb-scene');
         if (sc) CS.openHeroBag(sc, ctx);
       }
+      const qHero = Number(new URLSearchParams(location.search).get('hero'));
+      if (qHero && scene === 'heroes' && CS.openHeroDetail) {
+        const h = heroById(qHero);
+        const sc = root.querySelector('.csb-scene');
+        if (h && sc) CS.openHeroDetail(sc, ctx, h);
+      }
     }).catch((e) => {
       if (seq !== csbSeq) return;
       console.error(e);
@@ -361,6 +367,14 @@
 
   function heroDialog(uid) {
     const h = heroById(uid); if (!h) return;
+    const sc = document.querySelector('.csb-scene');
+    if (sc && window.CSBScenes && window.CSBScenes.openHeroDetail) {
+      window.CSBScenes.openHeroDetail(sc, {
+        state, heroById, power: teamPower(), onHeroDetail: heroDialog,
+        onLockedButton: (n) => toast('原版「' + n + '」为联网养成玩法')
+      }, h);
+      return;
+    }
     const inTeam = state.team.includes(h.uid);
     const cost = 300 + h.level * 120;
     const d = document.createElement('div');

@@ -8,12 +8,14 @@
 - [x] 补齐「底下缺少的一层」：主城 `Panel_more` 更多功能展开层（`MainCityLayer:_openMore` / `MOREMENU` 13 项）；子场景 `NavigationBotMenu.csb` 六格底部导航层（`Scene:regeditWidgets("mainmenu")`）
 - [x] 独立模块 `modules/pages/main-city.js`
 - [ ] 补顶部动态菜单（`MainCityConfig.TOPMENU` 由 Lua 动态创建，不在 CSB 内）
-- [ ] 补主角头像圆形遮罩 `img_com_boardteam09` 与 `icon_character_id` 定位
+- [x] 补主角头像圆形遮罩 `img_com_boardteam09` 与 `icon_character_id` 定位（按 `TopRoleInfo:_updateHeroImage` 在 `Node/Node_role` 下用 ClippingNode 遮罩 + `icon/knight/<id>.json` 的 `(x, y+1)` 偏移 + `maincity_bar_new01/02` 圆形进度条）
 - [ ] 与模拟器主城画面逐项对照
+- [x] E2E 扩展至 86/86（圆形遮罩与进度条断言）
 
 ## 截图
 - `screenshots/original-csb-MainCityLayer.png`：原版 CSB 渲染图
-- `screenshots/current-web-city.png`：当前网页实现
+- `screenshots/current-web-city-role.png`：当前网页主城（原版圆形遮罩主角头像 + 圆形进度条）
+- `screenshots/current-web-city.png`：旧版头像实现（历史留存）
 
 ## 原版依据
 - `csb_json/mainCity/{MainCityLayer,TopRoleInfo,BottomButtonLast}.json`

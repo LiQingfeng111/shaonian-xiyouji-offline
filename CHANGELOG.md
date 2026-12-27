@@ -1,5 +1,9 @@
 # 更新记录
 
+## 2026-12-27 · 03 主城主角头像按原版 ClippingNode 遮罩还原
+- `modules/pages/main-city.js` / `style.css`：移除自造圆形边框，按 `TopRoleInfo:_updateHeroImage` 在 `Node/Node_role` 下用 `img_com_boardteam09` 圆形遮罩（132×132 * 0.92）、`icon/knight/<icon_id>.json` 的 `(x, y+1)` 偏移和 `maincity_bar_new01/02` 圆形进度条（scaleX=-1）还原主角头像。
+- 归档 `TODO/03-main-city/screenshots/current-web-city-role.png`，E2E 扩展至 **86/86**。
+
 ## 2026-12-27 · 01 登录页接入 3 位原版角色真实全身立绘
 - 按 `LoginConfig.knightImages["1"]` 的 `990001/990002/990003 → ui_character_spine 138001/139001/140001 → character_performance.fullpic` 链路，接入基础包真实立绘 `138101 / 139101 / 140101`，与模拟器实机登录 bg 中的银白男/红金男/白绿女一一对应；按原版 ZORDER（SPINE < LOGO）置于 Logo 下方，相对站位按模拟器截图对齐。
 - 第 4 位 `990004` 基础包无全身立绘（`.skel` 加密），不拿头像或其他角色冒充。

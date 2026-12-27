@@ -70,7 +70,7 @@
       if (b && ctx.onAction) ctx.onAction(b.dataset.csbAct);
     });
 
-    await Promise.all([
+    const [, topEl] = await Promise.all([
       subLayer(s.layers, 'mainCity/MainCityLayer', {
         embed: false,
         hideByPath: ['Layer/Image_bg_all', 'Layer/Panel_more', 'Layer/Panel_exclusiveevent']
@@ -108,14 +108,29 @@
       })
     ]);
 
-    // 主角头像（KnightScroll 位置近似，待后续接入 Spine）
+    // 原版 TopRoleInfo:_updateHeroImage：Node_role 下 ClippingNode + img_com_boardteam09 圆形遮罩
+    // 头像偏移取 G_Path.getKnightIconConfig(icon_character_id) => icon/knight/<id>.json 的 (x, y+1)
+    // 外圈为 maincity_bar_new01/02 圆形进度条（scaleX=-1）
     const first = (st.team || [])[0];
     const hero = (ctx.heroById && first) ? ctx.heroById(first) : null;
-    if (hero && hero.icon) {
-      const av = document.createElement('div');
-      av.className = 'csb-hero-avatar';
-      av.innerHTML = '<img src="' + hero.icon + '" onerror="this.style.display=\'none\'">';
-      s.appendChild(av);
+    const roleNode = topEl && topEl.querySelector('[data-csb-path="Node/Node_role"]');
+    if (roleNode && hero && hero.icon) {
+      let ox = 0, oy = 1;
+      const m = hero.icon.match(/icon\/knight\/(\d+)\.png/);
+      if (m) {
+        try {
+          const j = await (await fetch('assets/icon/knight/' + m[1] + '.json')).json();
+          ox = Number(j.x) || 0;
+          oy = (Number(j.y) || 0) + 1;
+        } catch (_) { /* 原包无偏移配置时用默认 (0,1) */ }
+      }
+      const mask = 'url(\'assets/newui/common/img_com_boardteam09.png\')';
+      roleNode.innerHTML =
+        '<div class="csb-hero-avatar csb-role-clip" style="-webkit-mask-image:' + mask + ';mask-image:' + mask + '">' +
+        '<img class="csb-role-face" src="' + hero.icon + '" style="left:' + ox + 'px;bottom:' + oy + 'px" ' +
+        'onerror="this.style.display=\'none\'"></div>' +
+        '<img class="csb-role-bar-bg" src="assets/newui/mainCity/maincity_bar_new01.png" alt="">' +
+        '<img class="csb-role-bar" src="assets/newui/mainCity/maincity_bar_new02.png" alt="">';
     }
 
     // 原版 Panel_more 展开层（MainCityLayer.luac:_openMore / MainCityConfig.MOREMENU）

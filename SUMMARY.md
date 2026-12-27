@@ -51,13 +51,13 @@ modules/entrance-audit.html   入口对应表可视化核对
 3. [x] `TODO/07-battle/README.md` P1→P3/P5：真实怪物队伍、全身立绘、阴影、呼吸动画与技能特效已落地（P4 BOSS 出场演出待原版 UI 节点核对）。
 4. [x] `TODO/04-heroes/README.md` P1/P2：养成详情 250×250 全身立绘 + 阴影 + `effect_knight_bless_bg`（P3 14 页签升阶光效待接）。
 5. [x] `TODO/01-login/README.md`：3 位原版角色真实全身立绘（与模拟器实机图对照），`LoginAdviceLayer` 支持；第 4 位 990004 无立绘、`.skel` 加密未解析。
-6. [ ] `TODO/03-main-city/README.md`：主城主角轮播与按钮光效。
+6. [x] `TODO/03-main-city/README.md`：主角头像 `img_com_boardteam09` 圆形遮罩 + `icon_character_id` 偏移 + `maincity_bar_new01/02` 进度条（顶部动态菜单 `TOPMENU` 仍待办）。
 7. [ ] `TODO/09-entrance-mapping/README.md`：14 个玩法模块从配置预览升级为完整离线玩法。
-8. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 **84/84**），再提交推送。
+8. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 **86/86**），再提交推送。
 
 ## 当前已知限制
 - 服务端玩法逻辑不可得；14 个联网玩法入口已各自对应原版场景与原版 CSB，但离线内容为真实配置预览而非完整联网玩法。
-- **当前最大差距**：03 主城主角轮播与按钮光效未按原版接入；04 的 14 个养成页签升阶光效待逐项接入；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；BOSS 出场 `moving_*` 演出待原版 UI 注入节点核对。
+- **当前最大差距**：04 的 14 个养成页签升阶光效待逐项接入；03 主城顶部动态菜单 `TOPMENU` 待还原；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；BOSS 出场 `moving_*` 演出待原版 UI 注入节点核对。
 - 基础包 `images/knight/` 174 张全身立绘只覆盖 51 位后期神将（图鉴严格命中 81 条），早期神将（男主角/孙悟空/嫦娥等）与全部 18487 个战斗怪物的立绘/Spine 属在线热更，不可得；这些条目保留原版真实头像 + 品质框 + 阴影，绝不用错误角色立绘冒充。默认上阵选基础包确有真实立绘的 5 位真实神将。
 - 3/5822 条图鉴原包确无图标（去重后 1 条「怪物法宝」占位 + 2 条热更道具「斗战胜符」「争霸宝匣」）。
 - 模拟器已确认登录背景与 Logo；停服渠道 SDK 阻塞后续界面，见 `TODO/08-emulator-parity/README.md`。

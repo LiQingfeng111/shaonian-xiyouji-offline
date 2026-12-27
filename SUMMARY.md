@@ -3,7 +3,7 @@
 > 更新时间：2026-12-27 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
 ## 一句话状态
-**已完成入口返工、模块化拆分与原版呈现方式取证**：`modules/` 下每个页面/玩法独立成模块，由 `modules/assembler.js` 统一拼装；`modules/entrances.js` 是唯一权威入口表；补齐主城 `Panel_more` 与子场景 `NavigationBotMenu`；登录页按 `LoginScene.luac` 还原；14 类图鉴查重去重（9382 → 5822）。**重点新发现**：角色呈现是「头像 + 全身立绘 + Spine 骨骼动画 + 30FPS JSON 特效」多层体系，此前网页版只用了头像；完整取证见 `docs/PRESENTATION-FORENSICS.md`，4 张原版呈现对照截图已归档至各页 `TODO/XX/screenshots/original-presentation-*.png`，后续按各页 Todo 的 P1→P5 逐项实现，不再用头像占位糊弄。E2E 69/69 通过。
+**已完成入口返工、模块化拆分、原版呈现方式取证，并开始按 Todo 逐项落地立绘**：`modules/` 下每个页面/玩法独立成模块，由 `modules/assembler.js` 统一拼装；`modules/entrances.js` 是唯一权威入口表；补齐主城 `Panel_more` 与子场景 `NavigationBotMenu`；登录页按 `LoginScene.luac` 还原；14 类图鉴查重去重（9382 → 5822）。**06 图鉴已从头像格子改为真实 250×250 全身立绘主体**（严格 `images/knight/<ui_character>.png` 链路，81 条，绝不用头像冒充），截图 `current-web-handbook-fullpic.png` 已对照归档。角色呈现完整取证见 `docs/PRESENTATION-FORENSICS.md`，4 张原版呈现对照截图已归档至各页 `TODO/XX/screenshots/original-presentation-*.png`，后续按各页 Todo 的 P1→P5 逐项实现。E2E **75/75** 通过。
 
 ## 已经查明、不要再重复做的事
 1. **APK 身份**：`com.ywh.sxbt4.x7sy`，v8.8.01（version_code 32795），Cocos2d-x Lua + LuaJIT 2.1.0-beta3，启动 `com.mle.splash.SplashActivity` / `org.cocos2dx.lua.AppActivity`。
@@ -46,17 +46,17 @@ modules/entrance-audit.html   入口对应表可视化核对
 
 ## 下一步该做什么（按固定顺序，先证据后实现）
 **不要东改一下西改一下。** 先把原版对照截图与 Todo 看一遍，再按顺序一次只做一项：
-1. `TODO/00-framework/README.md` P1：全量导出 `character_performance` 三层字段 + 关联全身立绘。
-2. `TODO/00-framework/README.md` P2/P3：实现 `effect-player.js`（30 FPS 关键帧）与 `moving-player.js`。
-3. `TODO/06-handbook/README.md` P1→P5：图鉴格子由头像改为「全身立绘 + 品质框 + 头像角标」，详情弹窗加立绘与光效。
-4. `TODO/07-battle/README.md` P1→P5：战斗单位由头像改为「全身立绘 + 阴影 + 呼吸动画 + 技能特效」。
-5. `TODO/04-heroes/README.md`、`TODO/01-login/README.md`、`TODO/03-main-city/README.md`：养成详情立绘、登录 4 个真实角色形象、主城主角轮播与按钮光效。
-6. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 69/69），再提交推送。
+1. [x] `TODO/00-framework/README.md` P1：全量导出 `character_performance` 三层字段 + 关联全身立绘（`perf` 已统一字符串键 1222 条）。
+2. [ ] `TODO/00-framework/README.md` P2/P3：实现 `effect-player.js`（30 FPS 关键帧）与 `moving-player.js`。
+3. [x] `TODO/06-handbook/README.md` P1/P2/P3/P5：图鉴列表与详情改为真实全身立绘 + 品质框（P4 光效待 `effect-player.js`）。
+4. [ ] `TODO/07-battle/README.md` P1→P5：战斗单位由头像改为「全身立绘 + 阴影 + 呼吸动画 + 技能特效」。
+5. [ ] `TODO/04-heroes/README.md`、`TODO/01-login/README.md`、`TODO/03-main-city/README.md`：养成详情立绘、登录 4 个真实角色形象、主城主角轮播与按钮光效。
+6. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 **75/75**），再提交推送。
 
 ## 当前已知限制
 - 服务端玩法逻辑不可得；14 个联网玩法入口已各自对应原版场景与原版 CSB，但离线内容为真实配置预览而非完整联网玩法。
-- **当前最大差距**：战斗与图鉴仍只有头像，全身立绘/Spine/特效尚未接入（见 `docs/PRESENTATION-FORENSICS.md` 与各页 Todo P1→P5）；登录 4 个 `.skel` 在包内但加密，当前未渲染（未用错误头像冒充）。
-- 战斗角色用原版头像 + 品质框替代在线热更 Spine 动画。
+- **当前最大差距**：战斗仍只有头像（待按 `TODO/07-battle` P1→P5 改为全身立绘 + 阴影 + 动画特效），全身立绘/Spine/特效尚未全面接入（见 `docs/PRESENTATION-FORENSICS.md` 与各页 Todo）；登录 4 个 `.skel` 在包内但加密，当前未渲染（未用错误头像冒充）。
+- 全身立绘为严格链路覆盖 81 条（神将 51/260、星君 29/30、时装 1/48），其余基础包无立绘的条目保留真实头像 + 品质框，不用错误角色立绘冒充；战斗角色在线热更 `.skel` 不可得，待用真实全身立绘 + 阴影 + 动画特效替换。
 - 3/5822 条图鉴原包确无图标（去重后 1 条「怪物法宝」占位 + 2 条热更道具「斗战胜符」「争霸宝匣」）。
 - 模拟器已确认登录背景与 Logo；停服渠道 SDK 阻塞后续界面，见 `TODO/08-emulator-parity/README.md`。
 

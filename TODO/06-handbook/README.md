@@ -7,11 +7,12 @@
 - [x] **查重去重完成**：原版配置表按星级/等级展开同一实体（如 `secret_treasure_info` 同 `base_id=1`「开天辟地斧」有 10 行），已按 `base_id`（秘宝）/ `(名称,图标)` 去重，9382 行 → **5822 独立实体**，秘宝 480 → **24**（每 `base_id` 一条），保留最高品质/最高星级描述
 - [x] 去重后真实图标覆盖率 **5819/5822 = 99.95%**，断链 0
 - [x] 14 类页签、搜索、排序（配置序/品质↓/名称）、每页 15 条翻页、详情弹窗（原版 `common/CommonFullPop` + 品质框）
-- [x] E2E 验收 69/69 通过（含全类 `(名称,图标)` 唯一性断言）
+- [x] E2E 验收 **75/75** 通过（含全类 `(名称,图标)` 唯一性、严格 `images/knight/` 全身立绘、无自创头像角标断言）
 
 ## 截图
 - `screenshots/original-presentation-handbook.png`：**原版呈现对照**（包内真实全身立绘 + 品质框 + 立绘光效 + 字段链路）
-- `screenshots/current-web-handbook.png`：三界图鉴主页面（神将图鉴，原版 CSB 主框架）
+- `screenshots/current-web-handbook-fullpic.png`：**全身立绘改造后**（星君图鉴 29/30 为真实 250×250 全身立绘，与原版对照图同链路）
+- `screenshots/current-web-handbook.png`：三界图鉴主页面（神将图鉴，原版 CSB 主框架，改造前旧版留存）
 - `screenshots/current-web-handbook-treasure.png`：秘宝图鉴分类（去重后 24/24 真实图标，无重复条目）
 - `screenshots/current-web-itembook.png`：旧版道具图鉴页（历史留存）
 
@@ -37,11 +38,11 @@
 | 道具 5233 | `icon/item/<res_id>`（5229/5233） | 红色鞋子图纸 +5/+6 取同系列 `icon/instrument/94.png`（5231/5233） |
 
 ## 按原版呈现方式逐项修复（一次只做一项）
-- [ ] **P1 数据链路**：`gen_full_data.py` 为图鉴条目补 `ui_character` / `pic`（全身立绘）/ `icon`（头像）/ `spine`，按 `character_performance` 全量关联 `images/knight/<ui_character>.png`（包内 174 张，覆盖 142 个 ui_character，神将 21、时装 35、星君 29、神器 42、秘宝 24、符文 54、神翼 28）
-- [ ] **P2 列表格子**：从「只有头像」改为「全身立绘为主体 + 品质框 + 头像角标」，无立绘者用真实图标 + 品质框，不再只有裸头像
-- [ ] **P3 详情弹窗**：`common/CommonFullPop` 内放 250×250 全身立绘 + 原版立绘偏移 `images/knight/<id>.json` + 头像/名称/描述/品质框
-- [ ] **P4 立绘光效**：接入 `effect_hkcj_bg` / `effect_knight_bless_bg`（`effect-player.js` 30FPS 关键帧）
-- [ ] **P5 逐类验收**：更新 `current-web-handbook.png`，与 `original-presentation-handbook.png` 对照，E2E 增加「全身立绘节点存在」断言
+- [x] **P1 数据链路**：`gen_full_data.py` 统一 `character_performance` 为字符串键（1222 条，不再 int/str 双键膨胀），输出 `fullpic / ui_spine / fight_spine / dynamic_effect / bg_draw / shift` 等全量原版字段；新增 `fullpic_strict()` 只认 `images/knight/<ui_character>.png`，绝不跨目录把头像冒充立绘。严格命中 **81 条**：神将 51/260、星君 29/30、时装 1/48。
+- [x] **P2 列表格子**：从「只有头像」改为「250×250 全身立绘为主体 + 品质框」，按原版对照图不添加自创头像角标；无立绘者降级真实图标 + 品质框，并在统计条显示 `全身立绘 X · 真实图标 Y/Z`。
+- [x] **P3 详情弹窗**：`common/CommonFullPop` 内放 210×210 全身立绘 + 名称/品质/描述/关闭，不再显示头像格子。
+- [ ] **P4 立绘光效**：接入 `effect_hkcj_bg` / `effect_knight_bless_bg`（待 `effect-player.js` 30FPS 关键帧播放器完成后接入，不用整张图集冒充动态光效）
+- [x] **P5 逐类验收**：归档 `current-web-handbook-fullpic.png` 与 `original-presentation-handbook.png` 对照；E2E 扩展至 75/75（严格路径、全身立绘节点、无角标、星君列表与详情）
 
 ## 已知差距 / 不要重复踩的坑
 - 仅 3 条去重后原包确无图标（法宝「怪物法宝」1 条占位 + 道具 2 条热更 `斗战胜符`/`争霸宝匣`），页面显式显示「原包无图」，不使用错误兜底图。

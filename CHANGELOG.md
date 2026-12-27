@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-27 · 06 图鉴全身立绘落地（只认 images/knight/，不再头像占位）
+- `rea_work/gen_full_data.py`：统一 `character_performance` 字符串键（1222 条，修复 int/str 双键导致的 2444 膨胀），输出 `fullpic / ui_spine / ui_effect / ui_bg_spine / fight_spine / dynamic_effect / bg_draw / shift` 等原版字段；新增 `fullpic_strict()` 严格只认 `images/knight/<ui_character>.png`，杜绝跨目录兜底把头像当立绘。
+- 图鉴严格全身立绘覆盖 **81 条**（神将 51/260、星君 29/30、时装 1/48），真实图标 5819/5822 = 99.95%，14 类 5822 条查重不变。
+- `csb-scene.js` / `style.css`：图鉴列表与详情弹窗改为 250×250 全身立绘主体 + 品质框，按原版对照图不添加自创头像角标；统计条显示 `全身立绘 X · 真实图标 Y/Z`。
+- 归档 `TODO/06-handbook/screenshots/current-web-handbook-fullpic.png`，与 `original-presentation-handbook.png` 对照；E2E 由 69/69 扩展至 **75/75**。
+
 ## 2026-12-27 · 原版呈现方式完整取证 + 对照截图归档 + 逐页 Todo
 - 用户反馈「战斗和图鉴只有头像，立绘/动画都吃了」，暂停改页面，先做原版呈现方式取证并留证据。
 - 新增 `docs/PRESENTATION-FORENSICS.md`：查清角色呈现三层体系（头像 `icon/knight/` + **全身立绘 `images/knight/<ui_character>.png` 250×250** + Spine 骨骼动画 `spine/<ui_character_spine|fight_character_spine>`，scale 0.47 + `setToSetupPose()`），以及 30FPS JSON 关键帧特效 `effect/*.json`（8265 文件）、`moving/*.json`（197 个）、`face/`、`battle/shadow/shadow.png`。

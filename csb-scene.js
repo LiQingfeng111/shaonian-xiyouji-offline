@@ -739,17 +739,23 @@
         b.classList.toggle('on', b.dataset.key === c.key);
       });
       const iconCount = c.entries.filter(e => e.i).length;
+      const fullCount = c.entries.filter(e => e.p).length;
       if (stats) {
         const t = stats.querySelector('.csb-text');
-        if (t) t.textContent = '共 ' + c.entries.length + ' 条 · 真实图标 ' + iconCount + '/' + c.entries.length +
+        if (t) t.textContent = '共 ' + c.entries.length + ' 条 · 全身立绘 ' + fullCount + ' · 真实图标 ' + iconCount + '/' + c.entries.length +
           ' · ' + SORTS[sortMode] + ' · ' + (page + 1) + '/' + (maxPage() + 1) + ' 页';
       }
       const slice = arr.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
       grid.innerHTML = slice.map((e, i) => {
         const idx = page * PAGE_SIZE + i;
-        return '<div class="csb-book-main-cell" data-idx="' + idx + '">' +
-          '<div class="frame" style="background-image:url(\'' + frameUrl(e.c) + '\')">' +
-          (e.i ? '<img src="' + e.i + '" alt="">' : '<span class="noimg">原包无图</span>') +
+        // 原版图鉴列表卡片主体是 250x250 全身立绘，无头像角标；
+        // 仅在原包确无全身立绘时降级显示 icon/knight/<icon_id>.png，绝不用头像冒充立绘。
+        const body = e.p
+          ? '<img class="fullpic" src="' + e.p + '" alt="">'
+          : (e.i ? '<img src="' + e.i + '" alt="">' : '<span class="noimg">原包无图</span>');
+        return '<div class="csb-book-main-cell' + (e.p ? ' has-fullpic' : '') + '" data-idx="' + idx + '">' +
+          '<div class="frame' + (e.p ? ' has-fullpic' : '') + '" style="background-image:url(\'' + frameUrl(e.c) + '\')">' +
+          body +
           '<div class="frame-over" style="background-image:url(\'' + frameOver(e.c) + '\')"></div>' +
           '</div><div class="nm">' + esc(e.n) + '</div></div>';
       }).join('') || '<div class="csb-book-main-empty">没有匹配的图鉴条目</div>';
@@ -781,9 +787,12 @@
       }
       const body = document.createElement('div');
       body.className = 'csb-book-detail-body';
+      const detailBody = e.p
+        ? '<img class="fullpic" src="' + e.p + '" alt="">'
+        : (e.i ? '<img src="' + e.i + '" alt="">' : '<span class="noimg">原包无图</span>');
       body.innerHTML =
-        '<div class="frame" style="background-image:url(\'' + frameUrl(e.c) + '\')">' +
-        (e.i ? '<img src="' + e.i + '" alt="">' : '<span class="noimg">原包无图</span>') +
+        '<div class="frame' + (e.p ? ' has-fullpic' : '') + '" style="background-image:url(\'' + frameUrl(e.c) + '\')">' +
+        detailBody +
         '<div class="frame-over" style="background-image:url(\'' + frameOver(e.c) + '\')"></div></div>' +
         '<div class="nm">' + esc(e.n) + ' <em>' + (QUALITY_NAME[Number(e.c)] || '玄') + '品</em></div>' +
         '<div class="desc">' + esc(e.d || ('原版「' + c.name + '」配置表条目 · 本条无文字说明')) + '</div>' +

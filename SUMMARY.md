@@ -3,7 +3,7 @@
 > 更新时间：2026-12-27 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
 ## 一句话状态
-**已完成入口返工、模块化拆分、原版呈现方式取证，并落地图鉴与战斗的真实全身立绘及特效运行时**：`modules/` 下每个页面/玩法独立成模块，由 `modules/assembler.js` 统一拼装；`modules/entrances.js` 是唯一权威入口表；补齐主城 `Panel_more` 与子场景 `NavigationBotMenu`；登录页按 `LoginScene.luac` 还原；14 类图鉴查重去重（9382 → 5822）。**06 图鉴**与**07 战斗**均已从头像格子改为真实 250×250 全身立绘主体（严格 `images/knight/<ui_character>.png` 链路，绝不用头像冒充）；战斗敌人接入原版 `monster_team_info → monster_info` 真实队伍（3209 关、18487 敌人），单位配 `battle/shadow/shadow.png` 阴影与呼吸动画，攻击播放原版 30FPS `EffectNode` 特效。新增 `effect-engine.js` / `effect-player.js` / `moving-player.js` 与 28 个递归依赖特效目录。角色呈现完整取证见 `docs/PRESENTATION-FORENSICS.md`，4 张原版对照截图与当前实现截图均已归档至各页 `TODO/XX/screenshots/`。E2E **81/81** 通过。
+**已完成入口返工、模块化拆分、原版呈现方式取证，并落地图鉴与战斗的真实全身立绘及特效运行时**：`modules/` 下每个页面/玩法独立成模块，由 `modules/assembler.js` 统一拼装；`modules/entrances.js` 是唯一权威入口表；补齐主城 `Panel_more` 与子场景 `NavigationBotMenu`；登录页按 `LoginScene.luac` 还原；14 类图鉴查重去重（9382 → 5822）。**06 图鉴、07 战斗、04 养成详情**均已从头像格子改为真实 250×250 全身立绘主体（严格 `images/knight/<ui_character>.png` 链路，绝不用头像冒充）；战斗敌人接入原版 `monster_team_info → monster_info` 真实队伍（3209 关、18487 敌人），单位配 `battle/shadow/shadow.png` 阴影与呼吸动画，攻击播放原版 30FPS `EffectNode` 特效；养成详情接入 `effect_knight_bless_bg` 赐福光效。新增 `effect-engine.js` / `effect-player.js` / `moving-player.js` 与 28 个递归依赖特效目录。角色呈现完整取证见 `docs/PRESENTATION-FORENSICS.md`，4 张原版对照截图与当前实现截图均已归档至各页 `TODO/XX/screenshots/`。E2E **83/83** 通过。
 
 ## 已经查明、不要再重复做的事
 1. **APK 身份**：`com.ywh.sxbt4.x7sy`，v8.8.01（version_code 32795），Cocos2d-x Lua + LuaJIT 2.1.0-beta3，启动 `com.mle.splash.SplashActivity` / `org.cocos2dx.lua.AppActivity`。
@@ -49,13 +49,14 @@ modules/entrance-audit.html   入口对应表可视化核对
 1. [x] `TODO/00-framework/README.md` P1→P4：全量导出 `character_performance` 三层字段 + 关联全身立绘；实现 `effect-engine.js` / `effect-player.js` / `moving-player.js`；递归依赖特效入仓。
 2. [x] `TODO/06-handbook/README.md` P1→P3/P5：图鉴列表、详情、背景光效 `effect_hkcj_bg` 已落地。
 3. [x] `TODO/07-battle/README.md` P1→P3/P5：真实怪物队伍、全身立绘、阴影、呼吸动画与技能特效已落地（P4 BOSS 出场演出待原版 UI 节点核对）。
-4. [ ] `TODO/04-heroes/README.md`、`TODO/01-login/README.md`、`TODO/03-main-city/README.md`：养成详情立绘与光效、登录 4 个真实角色形象、主城主角轮播与按钮光效。
-5. [ ] `TODO/09-entrance-mapping/README.md`：14 个玩法模块从配置预览升级为完整离线玩法。
-6. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 **81/81**），再提交推送。
+4. [x] `TODO/04-heroes/README.md` P1/P2：养成详情 250×250 全身立绘 + 阴影 + `effect_knight_bless_bg`（P3 14 页签升阶光效待接）。
+5. [ ] `TODO/01-login/README.md`、`TODO/03-main-city/README.md`：登录 4 个真实角色形象、主城主角轮播与按钮光效。
+6. [ ] `TODO/09-entrance-mapping/README.md`：14 个玩法模块从配置预览升级为完整离线玩法。
+7. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 **83/83**），再提交推送。
 
 ## 当前已知限制
 - 服务端玩法逻辑不可得；14 个联网玩法入口已各自对应原版场景与原版 CSB，但离线内容为真实配置预览而非完整联网玩法。
-- **当前最大差距**：04 养成详情、01 登录 4 个角色形象、03 主城主角轮播仍待按各页 Todo 接入全身立绘/Spine/光效；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；BOSS 出场 `moving_*` 演出待原版 UI 注入节点核对。
+- **当前最大差距**：01 登录 4 个角色形象、03 主城主角轮播仍待按各页 Todo 接入全身立绘/Spine/光效；04 的 14 个养成页签升阶光效待逐项接入；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；BOSS 出场 `moving_*` 演出待原版 UI 注入节点核对。
 - 基础包 `images/knight/` 174 张全身立绘只覆盖 51 位后期神将（图鉴严格命中 81 条），早期神将（男主角/孙悟空/嫦娥等）与全部 18487 个战斗怪物的立绘/Spine 属在线热更，不可得；这些条目保留原版真实头像 + 品质框 + 阴影，绝不用错误角色立绘冒充。默认上阵选基础包确有真实立绘的 5 位真实神将。
 - 3/5822 条图鉴原包确无图标（去重后 1 条「怪物法宝」占位 + 2 条热更道具「斗战胜符」「争霸宝匣」）。
 - 模拟器已确认登录背景与 Logo；停服渠道 SDK 阻塞后续界面，见 `TODO/08-emulator-parity/README.md`。

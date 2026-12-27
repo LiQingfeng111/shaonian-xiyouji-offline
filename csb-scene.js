@@ -1026,11 +1026,18 @@
     const inTeam = ((ctx.state && ctx.state.team) || []).includes(h.uid);
     const cost = 300 + h.level * 120;
     const power = ctx.heroById ? heroPowerFromCtx(ctx, h) : 0;
+    const perf = (window.GAME_DATA && GAME_DATA.perf && GAME_DATA.perf[String(h.res_id)]) || {};
+    const fullpic = perf.fullpic || '';
+    const shadow = fullpic
+      ? '<div class="csb-cultivate-shadow" style="background-image:url(\'' + R.asset('battle/shadow/shadow.png') + '\')"></div>' : '';
     con.innerHTML =
       '<div class="csb-cultivate-body" style="background-image:url(\'' + R.asset('newui/background/bg_weapon_loft.jpg') + '\')">' +
-      '<div class="csb-cultivate-portrait" style="background-image:url(\'' + R.asset('newui/common/frame/img_frame_0' + qp + 'bg.png') + '\')">' +
-      '<img src="' + h.icon + '" onerror="this.src=\'assets/icon/knight/1001.png\'">' +
+      '<div class="csb-cultivate-portrait' + (fullpic ? ' has-fullpic' : '') + '" style="background-image:url(\'' + R.asset('newui/common/frame/img_frame_0' + qp + 'bg.png') + '\')">' +
+      (fullpic
+        ? '<img class="fullpic" src="' + fullpic + '" alt="">'
+        : '<img src="' + h.icon + '" onerror="this.src=\'assets/icon/knight/1001.png\'">') +
       '<div class="frame-over" style="background-image:url(\'' + R.asset('newui/common/frame/img_frame_0' + qp + '.png') + '\')"></div></div>' +
+      shadow +
       '<div class="csb-cultivate-title" style="background-image:url(\'' + R.asset('newui/common/img_com_board_tips01.png') + '\')">' +
       esc(h.name) + ' <em>' + qname + '品</em></div>' +
       '<div class="csb-cultivate-stats">' +
@@ -1043,6 +1050,13 @@
       '<button class="btn ' + (inTeam ? 'ghost' : 'secondary') + '" data-act="toggle-team" data-uid="' + h.uid + '">' +
       (inTeam ? '下阵' : '上阵') + '</button>' +
       '<button class="btn ghost" data-act="close-dialog">关闭</button></div></div>';
+    // 原版 KnightBlessMainLayer.luac:30 赐福背景光效（仅对确有全身立绘的神将播放）
+    if (fullpic && window.EffectPlayer) {
+      const fx = EffectPlayer.create('effect_knight_bless_bg', { zIndex: 0 });
+      fx.el.style.left = '150px';
+      fx.el.style.bottom = '520px';
+      con.appendChild(fx.el);
+    }
     const closeBtn = con.querySelector('[data-act="close-dialog"]');
     if (closeBtn) closeBtn.addEventListener('click', closeIt);
 

@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-12-27 · 04 神将养成详情接入全身立绘与赐福光效
+- `csb-scene.js` / `style.css`：`openHeroDetail` 左侧由 150×150 头像框改为 250×250 真实全身立绘 + 品质框 + `battle/shadow/shadow.png` 阴影，严格走 `character_performance[res_id].fullpic`；无立绘者保留真实头像。
+- 按原版 `KnightBlessMainLayer.luac:30` 挂载循环光效 `effect_knight_bless_bg`（与原版对照图同角色「玄霄·羲和」`129101.png` 对照）。
+- 归档 `TODO/04-heroes/screenshots/current-web-heroes-cultivate-fullpic.png`，E2E 扩展至 **83/83**。
+
 ## 2026-12-27 · 原版特效运行时 + 07 战斗改为全身立绘与真实怪物队伍
 - 新增 `effect-engine.js` / `effect-player.js` / `moving-player.js`：严格按 `EffectNode.luac` 与 `EffectMovingNode.luac` 的 `1/30s`、`fN / start / nextFrame / frames` 线性插值、`events(forever/finish)`、嵌套 `"effect"` 子特效实现；Cocos plist 按 `frame/offset/rotated/sourceSize` 精确裁切；DOM 卸载自动停帧。递归收集 28 个依赖特效目录（0.59MB）入仓。
 - 06 图鉴主界面按 `KnightCardMainLayer.luac:94` 接入 `effect_hkcj_bg`。

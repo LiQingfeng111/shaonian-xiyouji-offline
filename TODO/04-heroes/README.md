@@ -19,7 +19,8 @@
 - `screenshots/current-web-heroes-handbook-scroll.png`：当前网页神将图鉴滚动区（橙色/蓝色神将）
 - `screenshots/original-csb-TeamKnightListLayer.png`：已纠偏——这是神将背包/出售界面
 - `screenshots/current-web-heroes-bag.png`：当前网页神将阁（原版 `TeamKnightListLayer` + `CommonListCellNode`）
-- `screenshots/current-web-heroes-cultivate.png`：当前网页神将养成详情（原版 `TeamCultivateLayer` + 14 页签）
+- `screenshots/current-web-heroes-cultivate-fullpic.png`：**养成详情全身立绘 + 赐福光效**（玄霄·羲和 `129101.png`，与 `original-presentation-knight.png` 同角色对照）
+- `screenshots/current-web-heroes-cultivate.png`：旧版头像占位养成详情（历史留存）
 
 ## 原版依据
 - `app/common/ModuleEntranceHelper.luac`：`FUNC_KNIGHT_LIST → app.scenes.knights.KnightsMainScene`
@@ -46,6 +47,7 @@
 ## 原版呈现方式取证与待修（2026-12-27 续）
 - 对照截图：`screenshots/original-presentation-knight.png`（左侧：原版 `bg_weapon_loft` + `TeamCultivateLayer` + 250×250 全身立绘 `images/knight/129101.png`；右侧：三层呈现链路与特效证据）
 - 完整链路见 `docs/PRESENTATION-FORENSICS.md`：`TypeConverter.luac:359,865` 同时返回 `_temp.icon`（头像）与 `_temp.pic`（全身立绘 `images/knight/<ui_character>.png`）；`KnightImg.luac` 再叠加 Spine（scale 0.47、fore/back 分层、法宝、神翼、阴影）与 `effect/` 升阶特效。
-- [ ] P1 养成详情左侧改为全身立绘 + 品质框（当前只有头像）
-- [ ] P2 接 `character_performance` 的 `ui_character / ui_character_spine / shift / bg_draw` 与 `images/knight/<id>.json` 偏移
-- [ ] P3 接 14 个养成页签对应的 `effect/` 升阶光效（`effect_1star` / `effect_0star` 等）
+- [x] P1 养成详情左侧改为 250×250 全身立绘 + 品质框 + `battle/shadow/shadow.png` 脚下阴影，无立绘者保留真实头像 + 品质框
+- [x] P2 接 `character_performance[res_id].fullpic`（严格 `images/knight/<ui_character>.png` 链路）与赐福背景光效 `effect_knight_bless_bg`（原版 `KnightBlessMainLayer.luac:30`）；`ui_character_spine` 加密 `.skel` 与 `images/knight/<id>.json` 偏移待后续逐项核对
+- [ ] P3 接 14 个养成页签对应的 `effect/` 升阶光效（`effect_1star` / `effect_0star` 等，运行时已具备，待逐页签接入）
+- [x] E2E 扩展至 83/83（养成详情全身立绘与 `effect_knight_bless_bg` 断言）

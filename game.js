@@ -230,6 +230,8 @@
   // ---------- 场景渲染 ----------
   function render(scene) {
     state.scene = scene;
+    const stageEl = $('#stage');
+    if (stageEl) stageEl.classList.toggle('in-battle', scene === 'battle');
     const root = $('#scene');
     if (scene !== 'battle') playBgm('assets/audio/bgm_city.mp3');
     if (scene === 'login' || scene === 'create' || scene === 'city' || scene === 'heroes' || scene === 'chapters' || scene === 'handbook') return renderCSB(scene, root);
@@ -515,38 +517,63 @@
     bind(d);
   }
 
-  // ---------- 回合制战斗 ----------
+  // ---------- 07 回合制战斗（按原版 Location.luac 透视站位 + 原版血条贴图） ----------
+  // 640x960 下按 app/scenes/battle/Location.luac 计算：前 3 位后排、后 3 位前排
+  const BATTLE_SLOTS = {
+    ally: [
+      { x: 142.9, y: 105.6, s: .879 }, { x: 320.0, y: 105.6, s: .879 }, { x: 497.1, y: 105.6, s: .879 },
+      { x: 157.6, y: 296.3, s: .806 }, { x: 320.0, y: 296.3, s: .806 }, { x: 482.4, y: 296.3, s: .806 }
+    ],
+    enemy: [
+      { x: 192.0, y: 742.8, s: .636 }, { x: 320.0, y: 742.8, s: .636 }, { x: 448.0, y: 742.8, s: .636 },
+      { x: 181.0, y: 600.4, s: .690 }, { x: 320.0, y: 600.4, s: .690 }, { x: 459.0, y: 600.4, s: .690 }
+    ]
+  };
+  const BATTLE_BGS = [
+    'assets/newui/background/bg_boss01.jpg',
+    'assets/newui/background/bg_fightthreerealms.jpg',
+    'assets/newui/background/bg_mission03.jpg'
+  ];
   let battle = null;
   function makeFighter(h, side, pos) {
     const hp = Math.round(450 + heroPower(h) * 2.1);
-    return { uid: h.uid, name: h.name, icon: h.icon, side, pos,
+    return { uid: h.uid, name: h.name, icon: h.icon, color: h.color || 1, side, pos,
       hp, maxHp: hp, rage: 20, skill: h.skill, atk: Math.round(heroPower(h) * .42), dead: false };
   }
   function viewBattle() {
     const st = battle.stage;
-    return `<div class="bg" style="background-image:url('assets/battle.jpg')"></div>
-      <div class="layer">
-        <div style="position:absolute;top:10px;left:0;right:0;text-align:center;font-size:18px;color:#ffd76a;text-shadow:0 2px 5px #000">
+    const ci = Math.max(0, D.chapters.findIndex(c => c.id === st.chapter_id));
+    const bg = BATTLE_BGS[ci % BATTLE_BGS.length];
+    return `<div class="bg" style="background-image:url('${bg}')"></div>
+      <div class="layer csb-battle-layer">
+        <div class="csb-battle-title" style="background-image:url('assets/newui/common/img_com_title08.png')">
           ${esc((currentChapter() || {}).name || '')} · ${esc(st.name)}
         </div>
         <div id="units"></div>
         <div class="panel battle-log" id="battle-log"></div>
-        <div style="position:absolute;bottom:12px;left:0;right:0;text-align:center">
-          <button class="btn ghost" style="height:40px;padding:0 20px;font-size:15px" data-act="flee-battle">撤离副本</button>
-        </div>
+        <button class="csb-battle-skip" data-act="flee-battle">
+          <img src="assets/newui/text/battle/battle_tiaoguo_02.png" alt="撤离副本">
+        </button>
       </div>`;
   }
   function renderUnits() {
     const el = $('#units'); if (!el) return;
     el.innerHTML = battle.all.map(u => {
-      const col = u.pos % 3, row = Math.floor(u.pos / 3);
-      const left = 26 + col * 196 + (row % 2) * 22;
-      const top = u.side === 'enemy' ? (120 + row * 124) : (520 + row * 124);
-      return `<div class="battle-unit ${u.side === 'enemy' ? 'enemy' : ''} ${u.dead ? 'dead' : ''} ${battle.actor === u ? 'act' : ''}"
-        id="u-${u.side}-${u.pos}" style="left:${left}px;top:${top}px">
-        <div class="portrait"><img class="hero-icon" src="${u.icon}" onerror="this.src='assets/icon/knight/1001.png'"></div>
+      const slot = (BATTLE_SLOTS[u.side === 'enemy' ? 'enemy' : 'ally'][u.pos % 6]) || BATTLE_SLOTS.ally[0];
+      const enemy = u.side === 'enemy';
+      const q = Math.min(13, Math.max(1, Number(u.color) || 1));
+      const qp = (q < 10 ? '0' + q : q);
+      const hpPct = Math.max(0, u.hp / u.maxHp * 100);
+      return `<div class="battle-unit ${enemy ? 'enemy' : ''} ${u.dead ? 'dead' : ''} ${battle.actor === u ? 'act' : ''}"
+        id="u-${u.side}-${u.pos}" style="left:${slot.x}px;bottom:${slot.y}px;transform:translateX(-50%) scale(${slot.s})">
+        <div class="portrait" style="background-image:url('assets/newui/common/frame/img_frame_0${qp}bg.png')">
+          <img class="hero-icon" src="${u.icon}" onerror="this.src='assets/icon/knight/1001.png'">
+          <div class="frame-over" style="background-image:url('assets/newui/common/frame/img_frame_0${qp}.png')"></div>
+        </div>
         <div class="uname">${esc(u.name)}</div>
-        <div class="bar"><i style="width:${Math.max(0, u.hp / u.maxHp * 100)}%"></i></div>
+        <div class="bar" style="background-image:url('assets/newui/common/${enemy ? 'img_bar_monster01.png' : 'img_bar_battle01.png'}')">
+          <i style="width:${hpPct}%;background-image:url('assets/newui/common/${enemy ? 'battle_bar_red.png' : 'battle_bar_green_01.png'}')"></i>
+        </div>
         <div class="bar rage"><i style="width:${Math.min(100, u.rage)}%"></i></div>
       </div>`;
     }).join('');
@@ -771,9 +798,18 @@
   }
 
   const qScene = new URLSearchParams(location.search).get('scene');
-  const VALID_SCENES = ['login', 'create', 'city', 'heroes', 'chapters', 'handbook'];
+  const VALID_SCENES = ['login', 'create', 'city', 'heroes', 'chapters', 'handbook', 'battle'];
   if (qScene && VALID_SCENES.includes(qScene) && !state.created && qScene !== 'login') {
     state = newState('少年侠客', createGender);
   }
-  render(qScene && VALID_SCENES.includes(qScene) ? qScene : (state.created ? 'city' : 'login'));
+  if (qScene === 'battle') {
+    const qStage = Number(new URLSearchParams(location.search).get('stage'));
+    const st = D.stages.find(s => s[0] === qStage) || D.stages[0];
+    state.energy = Math.max(state.energy, st[4] || 5);
+    startBattle({ id: st[0], name: st[1], chapter_id: st[2], type: st[3], cost: st[4] || 5,
+      icon: (D.perf[String(st[6])] || {}).icon ? 'assets/icon/knight/' + D.perf[String(st[6])].icon + '.png' : 'assets/icon/knight/1001.png',
+      color: st[8] });
+  } else {
+    render(qScene && VALID_SCENES.includes(qScene) ? qScene : (state.created ? 'city' : 'login'));
+  }
 })();

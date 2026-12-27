@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-27 · 07 战斗按原版透视站位与贴图实现
+- 按 `app/scenes/battle/Location.luac` 公式计算 640×960 下全部 6 个站位坐标与缩放；战斗单位使用原版 `img_frame_0<color>[bg].png` 品质框与真实头像。
+- 接入原版 `img_com_title08.png` 章节标题、`img_bar_battle01/img_bar_monster01` + `battle_bar_green_01/battle_bar_red` 血条、`battle_tiaoguo_02.png` 跳过按钮；背景按章节轮换原版 `bg_boss01.jpg` / `bg_fightthreerealms.jpg` / `bg_mission03.jpg`。
+- 确认 `battle/background/`、`newui/ui_battle/`、`spine/*.skel` 属在线热更资源，APK/WAS 不可得，记录于 `TODO/07-battle/README.md`。
+- 归档 `TODO/07-battle/screenshots/current-web-battle.png`，E2E 验收扩展至 49/49 通过。
+
 ## 2026-12-27 · 06 三界图鉴接入原版主框架并修正全量图标链路
 - `handbook` 场景接入原版 `knightCard/KnightCardHandBookMainLayer.csb` 与 `bg_recruiting_show.jpg`，14 类页签 + 搜索/排序 + 每页 15 条原版左右箭头翻页 + `common/CommonFullPop` 详情弹窗。
 - 修正 `rea_work/gen_full_data.py` 全量图标链路：秘宝 `icon/secret_treasure/<icon>.png`（480/480）、神兽/时装走 `character_performance.icon_id`、幻金装备走 `parameter_info["equipment_coldgold_<id>"]`、魂卡/道具同源派生 3 条。

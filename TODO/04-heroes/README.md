@@ -42,3 +42,10 @@
 - 14 个养成页签中仅「升级」有单机交互，其余为联网玩法提示；`TeamCultivateLayer` 的子养成面板待逐项还原。
 - 法宝/护佑/画卷为联网玩法入口，仅给出原版提示。
 - `NodeAction` / `TimeLine` 动画与 `showFrameEffect` 光效未实现。
+
+## 原版呈现方式取证与待修（2026-12-27 续）
+- 对照截图：`screenshots/original-presentation-knight.png`（左侧：原版 `bg_weapon_loft` + `TeamCultivateLayer` + 250×250 全身立绘 `images/knight/129101.png`；右侧：三层呈现链路与特效证据）
+- 完整链路见 `docs/PRESENTATION-FORENSICS.md`：`TypeConverter.luac:359,865` 同时返回 `_temp.icon`（头像）与 `_temp.pic`（全身立绘 `images/knight/<ui_character>.png`）；`KnightImg.luac` 再叠加 Spine（scale 0.47、fore/back 分层、法宝、神翼、阴影）与 `effect/` 升阶特效。
+- [ ] P1 养成详情左侧改为全身立绘 + 品质框（当前只有头像）
+- [ ] P2 接 `character_performance` 的 `ui_character / ui_character_spine / shift / bg_draw` 与 `images/knight/<id>.json` 偏移
+- [ ] P3 接 14 个养成页签对应的 `effect/` 升阶光效（`effect_1star` / `effect_0star` 等）

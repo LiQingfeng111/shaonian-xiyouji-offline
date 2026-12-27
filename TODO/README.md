@@ -1,7 +1,8 @@
 # TODO · 页面级复刻任务板
 
-> 工作方法：**先把主体框架搭好，再一个页面一个页面对比、一个一个慢慢修**。
-> 每次开工前先看对应页面任务单，避免重复排查同一问题；每完成一项就在清单里打勾并附截图/证据。
+> 工作方法：**先把原版呈现方式完整找出来、留对照截图、写好 Todo，再一个页面一个页面对比、一个一个慢慢修**。
+> 全局取证：`docs/PRESENTATION-FORENSICS.md`；对照板：`tools/reference-board.html?board=login|knight|handbook|battle`（可生成 4 张原版呈现对照图）；入口对应表：`modules/entrance-audit.html`。
+> 每次开工前先看对应页面任务单与 `original-presentation-*.png`，避免重复排查同一问题；每完成一项就在清单里打勾并附截图/证据。
 
 ## 进度总览
 

@@ -33,3 +33,9 @@ python -m http.server 8899 --bind 127.0.0.1
 - 舞台固定 640×960，`#stage` 等比缩放。
 - 头像唯一正确链路：`knight_rank_info.res_id → character_performance.icon_id → icon/knight/<icon_id>.png`。
 - 新增页面时先读 `SUMMARY.md` 与 `docs/REA-findings.md`，不要再重新逆向 WAS/XXTEA。
+
+## 原版呈现方式基础能力（2026-12-27 续，见 docs/PRESENTATION-FORENSICS.md）
+- [ ] P1 `gen_full_data.py` 全量导出 `character_performance` 三层呈现字段：`icon_id / ui_character / ui_character_spine / fight_character_spine / ui_character_effect / ui_character_bg_spine / bg_draw / shift / dynamic_effect`，并为 1222 条关联 `images/knight/<ui_character>.png` 全身立绘
+- [ ] P2 实现 `effect-player.js`：按 `app/effect/EffectNode.luac`（`effectDesignInterval=1/30`）解析 `effect/<name>/<name>.json` + `.plist` 图集，支持图层关键帧 `start/mid/end`、`x/y/rotation/scaleX/scaleY/opacity/png`、`events`、嵌套 `"effect"` 子特效
+- [ ] P3 实现 `moving-player.js`：按 `app/effect/EffectMovingNode.luac` 解析 `moving/moving_*.json`（197 个，含 `nextFrame`/`frames` 关键帧插值）
+- [ ] P4 把 `assets/moving/`（2.8MB）、`assets/effect/`（已采样 9 组）、`assets/face/`（232K）、`assets/battle/shadow/` 纳入版本管理

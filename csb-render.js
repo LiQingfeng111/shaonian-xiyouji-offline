@@ -11,7 +11,7 @@
   async function load(path) {
     const key = norm(path);
     if (cache.has(key)) return cache.get(key);
-    const res = await fetch('csb_json/' + key + '.json');
+    const res = await fetch((window.CSB_BASE || '') + 'csb_json/' + key + '.json');
     if (!res.ok) throw new Error('CSB not found: ' + key);
     const doc = await res.json();
     cache.set(key, doc);

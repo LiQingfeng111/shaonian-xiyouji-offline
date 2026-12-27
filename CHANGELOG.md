@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-27 · 原版呈现方式完整取证 + 对照截图归档 + 逐页 Todo
+- 用户反馈「战斗和图鉴只有头像，立绘/动画都吃了」，暂停改页面，先做原版呈现方式取证并留证据。
+- 新增 `docs/PRESENTATION-FORENSICS.md`：查清角色呈现三层体系（头像 `icon/knight/` + **全身立绘 `images/knight/<ui_character>.png` 250×250** + Spine 骨骼动画 `spine/<ui_character_spine|fight_character_spine>`，scale 0.47 + `setToSetupPose()`），以及 30FPS JSON 关键帧特效 `effect/*.json`（8265 文件）、`moving/*.json`（197 个）、`face/`、`battle/shadow/shadow.png`。
+- 纠正此前误判：登录 4 个角色 `.skel/.atlas/.png`（138001/139001/140001/990004）**确实在基础包内**；战斗角色 `.skel` 属在线热更，包内可用 174 张全身立绘 + 8265 个特效替代。
+- 新增 `tools/reference-board.html`（`?board=login|knight|handbook|battle`），用原包真实 CSB / 全身立绘 / 品质框 / 特效图集生成 4 张对照图，归档至 `TODO/01-login`、`04-heroes`、`06-handbook`、`07-battle` 的 `screenshots/original-presentation-*.png`。
+- 拷贝 `assets/moving/`（2.8MB）、`assets/effect/`（9 组样本）、`assets/face/`、`assets/battle/shadow/`、`assets/spine/`（4 张登录 atlas）入仓；`csb-render.js` 支持 `window.CSB_BASE` 以便工具页加载 CSB。
+- 各页 Todo 按 P1→P5 重排（全身立绘链路 → EffectNode/MovingNode 运行时 → 图鉴/战斗/养成/登录逐项替换），明确验收标准，避免后续反复折腾。
+
 ## 2026-12-27 · 入口返工 + 模块化拆分 + 补底栏层级 + 图鉴查重
 - **入口唯一对应**：新增 `modules/entrances.js`，逐条取证 `MainCityLayer.luac` / `MainCityConfig.luac` / `ModuleEntranceHelper.luac` / `MainMenuWidget.luac`。13 个主城底栏按钮 + 收纳版充值 + NavigationBotMenu 六格全部有唯一 `functionId → 原版场景类 → 离线模块 → 主 CSB` 对应；删除旧 `game.js` 中「宝物/包裹/神兽/法术 → handbook」的错误 `bottomMap`。新增 `modules/entrance-audit.html` 可视化核对表。
 - **模块化拆分**：新增 `modules/registry.js`、`modules/common/nav-bottom.js`、`modules/pages/login.js`、`modules/pages/main-city.js`、`modules/pages/entrance.js`、`modules/pages/legacy.js`、`modules/assembler.js`；各页面/玩法先独立实现与独立验收，再由总装器统一注册；`game.js` 只走 `OfflineModules.open()` 单一分发链。

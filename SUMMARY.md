@@ -3,7 +3,7 @@
 > 更新时间：2026-12-27 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
 ## 一句话状态
-**已完成入口返工与模块化拆分**：`modules/` 下每个页面/玩法独立成模块，由 `modules/assembler.js` 统一拼装；`modules/entrances.js` 是唯一权威入口表（逐项取证自 `MainCityLayer.luac`、`MainCityConfig.luac`、`ModuleEntranceHelper.luac`、`MainMenuWidget.luac`），彻底修正了此前「神兽/法术/宝物/包裹全跳图鉴」的错误；补齐主城 `Panel_more` 展开层与子场景 `NavigationBotMenu` 六格底部导航层；登录页按 `LoginScene.luac` 还原背景/Logo/版本/备案/协议位置；14 类图鉴全量查重去重（9382 → 5822 独立实体，秘宝按 `base_id` 480 → 24）。E2E 69/69 通过。
+**已完成入口返工、模块化拆分与原版呈现方式取证**：`modules/` 下每个页面/玩法独立成模块，由 `modules/assembler.js` 统一拼装；`modules/entrances.js` 是唯一权威入口表；补齐主城 `Panel_more` 与子场景 `NavigationBotMenu`；登录页按 `LoginScene.luac` 还原；14 类图鉴查重去重（9382 → 5822）。**重点新发现**：角色呈现是「头像 + 全身立绘 + Spine 骨骼动画 + 30FPS JSON 特效」多层体系，此前网页版只用了头像；完整取证见 `docs/PRESENTATION-FORENSICS.md`，4 张原版呈现对照截图已归档至各页 `TODO/XX/screenshots/original-presentation-*.png`，后续按各页 Todo 的 P1→P5 逐项实现，不再用头像占位糊弄。E2E 69/69 通过。
 
 ## 已经查明、不要再重复做的事
 1. **APK 身份**：`com.ywh.sxbt4.x7sy`，v8.8.01（version_code 32795），Cocos2d-x Lua + LuaJIT 2.1.0-beta3，启动 `com.mle.splash.SplashActivity` / `org.cocos2dx.lua.AppActivity`。
@@ -18,6 +18,12 @@
 10. **图鉴查重规则**：原版多张配置表按星级/等级展开同一实体（如 `secret_treasure_info` 中「开天辟地斧」同 `base_id=1` 有 10 行），图鉴列表按 `base_id`（秘宝）或 `(名称, 图标)` 去重，保留最高品质/最高星级/最长描述。原始 9382 行 → 5822 独立实体。
 11. **主线与战斗热更资源**：`newui/mission/`、`battle/background/`、`newui/ui_battle/` 在 APK/WAS/plugin 中不存在，属在线热更资源，别再找。战斗站位按 `app/scenes/battle/Location.luac` 精确计算。
 12. **入口对应总表**：打开 `modules/entrance-audit.html` 可逐条核对按钮/functionId/原版场景类/离线模块/CSB 存在性。
+13. **原版角色呈现三层体系（最新最重要取证）**：
+    - ① 头像 `icon/knight/<icon_id>.png`（778 个，112×114）+ 品质框 + `<id>.json` 偏移；
+    - ② **全身立绘** `images/knight/<ui_character>.png`（174 个，250×250，覆盖 142 个 `ui_character`），链路 `Path.getKnightPic` / `Url:getImage_knight` / `TypeConverter.luac:359,865` 的 `_temp.pic`；
+    - ③ **Spine 骨骼动画** `spine/<ui_character_spine|fight_character_spine>.skel/.atlas/.png`（`KnightImg.luac:292` / `CardSprite.luac:513`，scale 0.47，`setToSetupPose()`，含 fore/back/法宝/神翼/阴影）；基础包 `spine/` 仅 26 个 `.skel`（登录/UI 用），**登录 4 个角色 138001/139001/140001/990004 确实在包内**，战斗角色 `.skel` 属在线热更。
+    - 动画/特效：`effect/<name>/*.json`（8265 文件，30 FPS 图层关键帧 + plist 图集）、`moving/moving_*.json`（197 个）、`face/`（40 个）、`battle/shadow/shadow.png`。已采样拷贝至 `assets/effect/`、`assets/moving/`、`assets/face/`、`assets/battle/shadow/`、`assets/spine/`。
+    - 对照板：`tools/reference-board.html?board=login|knight|handbook|battle`；截图归档于各页 `TODO/XX/screenshots/original-presentation-*.png`。
 
 ## 全量数据规模
 - `data/game-data.js`：730 章、5245 关、508 条神将形态（260 独立神将，204 图鉴神将）、1222 条角色表现、4702 技能名。
@@ -38,16 +44,18 @@ modules/assembler.js          总装 + audit() 自检
 modules/entrance-audit.html   入口对应表可视化核对
 ```
 
-## 下一步该做什么（按固定顺序）
-**不要东改一下西改一下。** 按 `TODO/` 顺序逐页对照，每次只改一个模块：
-1. `TODO/01-login/README.md`：补登录 4 个 Spine 形象（`.skel` 加密待解，当前未伪造）。
-2. `TODO/03-main-city/README.md`：逐像素对照主城底栏与 `Panel_more` 图标/文字。
-3. `TODO/08-entrances/README.md`：把 14 个独立玩法模块从「原版 CSB + 真实配置预览」升级到完整离线玩法。
-4. 每完成一页：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 69/69），再提交推送。
+## 下一步该做什么（按固定顺序，先证据后实现）
+**不要东改一下西改一下。** 先把原版对照截图与 Todo 看一遍，再按顺序一次只做一项：
+1. `TODO/00-framework/README.md` P1：全量导出 `character_performance` 三层字段 + 关联全身立绘。
+2. `TODO/00-framework/README.md` P2/P3：实现 `effect-player.js`（30 FPS 关键帧）与 `moving-player.js`。
+3. `TODO/06-handbook/README.md` P1→P5：图鉴格子由头像改为「全身立绘 + 品质框 + 头像角标」，详情弹窗加立绘与光效。
+4. `TODO/07-battle/README.md` P1→P5：战斗单位由头像改为「全身立绘 + 阴影 + 呼吸动画 + 技能特效」。
+5. `TODO/04-heroes/README.md`、`TODO/01-login/README.md`、`TODO/03-main-city/README.md`：养成详情立绘、登录 4 个真实角色形象、主城主角轮播与按钮光效。
+6. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 69/69），再提交推送。
 
 ## 当前已知限制
 - 服务端玩法逻辑不可得；14 个联网玩法入口已各自对应原版场景与原版 CSB，但离线内容为真实配置预览而非完整联网玩法。
-- 登录页 4 个 Spine 形象 `.skel` 为加密资源，当前未渲染（未用错误头像冒充）。
+- **当前最大差距**：战斗与图鉴仍只有头像，全身立绘/Spine/特效尚未接入（见 `docs/PRESENTATION-FORENSICS.md` 与各页 Todo P1→P5）；登录 4 个 `.skel` 在包内但加密，当前未渲染（未用错误头像冒充）。
 - 战斗角色用原版头像 + 品质框替代在线热更 Spine 动画。
 - 3/5822 条图鉴原包确无图标（去重后 1 条「怪物法宝」占位 + 2 条热更道具「斗战胜符」「争霸宝匣」）。
 - 模拟器已确认登录背景与 Logo；停服渠道 SDK 阻塞后续界面，见 `TODO/08-emulator-parity/README.md`。

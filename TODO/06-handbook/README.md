@@ -1,6 +1,7 @@
 # 06 · 三界图鉴
 
 ## 状态
+- [x] **原版呈现方式已取证并留截图**：`screenshots/original-presentation-handbook.png`（左侧为全身立绘 + 品质框在原版 `bg_recruiting_show` 上的呈现，右侧为资源链路与特效证据）
 - [x] 查清原版图鉴入口：原版没有独立「三界图鉴」总页，图鉴分散在各玩法模块；本页按全量配置聚合 14 类
 - [x] 接入原版 `knightCard/KnightCardHandBookMainLayer.csb` 作为主框架（标题栏、包裹/返回、左右翻页箭头、底部统计条），背景按原版 Lua `updateCommonBackgroundImg({imgUrl="bg_recruiting_show"})`
 - [x] **查重去重完成**：原版配置表按星级/等级展开同一实体（如 `secret_treasure_info` 同 `base_id=1`「开天辟地斧」有 10 行），已按 `base_id`（秘宝）/ `(名称,图标)` 去重，9382 行 → **5822 独立实体**，秘宝 480 → **24**（每 `base_id` 一条），保留最高品质/最高星级描述
@@ -9,6 +10,7 @@
 - [x] E2E 验收 69/69 通过（含全类 `(名称,图标)` 唯一性断言）
 
 ## 截图
+- `screenshots/original-presentation-handbook.png`：**原版呈现对照**（包内真实全身立绘 + 品质框 + 立绘光效 + 字段链路）
 - `screenshots/current-web-handbook.png`：三界图鉴主页面（神将图鉴，原版 CSB 主框架）
 - `screenshots/current-web-handbook-treasure.png`：秘宝图鉴分类（去重后 24/24 真实图标，无重复条目）
 - `screenshots/current-web-itembook.png`：旧版道具图鉴页（历史留存）
@@ -20,7 +22,8 @@
   - `getIcon_knight(id)` → `icon/knight/<id>.png`
 - `app/scenes/pet/PetPackHandBookLayer.luac`、`app/scenes/dress/DressHandbookLayer.luac`：神兽/时装图鉴走 `KnightImg(res_id)` Spine，静态图标对应 `character_performance[res_id].icon_id`
 - `app/scenes/equip/EquipCommon.luac` + `app/cfg/parameter_info.luac`：幻金装备 `equipment_coldgold_<id>` → `91001..91004` → `icon/equipment/<value>.png`
-- `data/handbook-data.js`：14 类 9382 条（神将 260、魂卡 129、神兽 288、星君 180、装备 204、法宝 2021、时装 48、道具 5233、符文 54、神器 231、秘宝 480、神魂 138、法术 71、神翼 45）
+- `data/handbook-data.js`：14 类 **5822 条查重后独立实体**（原始 9382 行，各条保留 `raw` 字段；神将 260、魂卡 129、神兽 48、星君 30、装备 8、法宝 155、时装 48、道具 4770、符文 54、神器 42、秘宝 24、神魂 138、法术 71、神翼 45）
+- **原版三层呈现**（`docs/PRESENTATION-FORENSICS.md`）：`TypeConverter.luac:359,865` 的 `_temp.icon`（头像 112×114）与 `_temp.pic`（全身立绘 250×250，`images/knight/<ui_character>.png`），再叠加 `KnightImg` Spine（热更）与 `effect_hkcj_bg` / `effect_knight_bless_bg` 立绘光效
 - 生成器：`rea_work/gen_full_data.py`
 
 ## 图标链路修复明细
@@ -33,8 +36,16 @@
 | 魂卡 129 | 直接 `icon/knight/<icon>`（128/129） | 魂·孔雀公主 `2492` 取同角色进阶卡 `12001`（129/129） |
 | 道具 5233 | `icon/item/<res_id>`（5229/5233） | 红色鞋子图纸 +5/+6 取同系列 `icon/instrument/94.png`（5231/5233） |
 
+## 按原版呈现方式逐项修复（一次只做一项）
+- [ ] **P1 数据链路**：`gen_full_data.py` 为图鉴条目补 `ui_character` / `pic`（全身立绘）/ `icon`（头像）/ `spine`，按 `character_performance` 全量关联 `images/knight/<ui_character>.png`（包内 174 张，覆盖 142 个 ui_character，神将 21、时装 35、星君 29、神器 42、秘宝 24、符文 54、神翼 28）
+- [ ] **P2 列表格子**：从「只有头像」改为「全身立绘为主体 + 品质框 + 头像角标」，无立绘者用真实图标 + 品质框，不再只有裸头像
+- [ ] **P3 详情弹窗**：`common/CommonFullPop` 内放 250×250 全身立绘 + 原版立绘偏移 `images/knight/<id>.json` + 头像/名称/描述/品质框
+- [ ] **P4 立绘光效**：接入 `effect_hkcj_bg` / `effect_knight_bless_bg`（`effect-player.js` 30FPS 关键帧）
+- [ ] **P5 逐类验收**：更新 `current-web-handbook.png`，与 `original-presentation-handbook.png` 对照，E2E 增加「全身立绘节点存在」断言
+
 ## 已知差距 / 不要重复踩的坑
-- 仅 9 条原包确无图标（法宝「怪物法宝」7 条占位配置 + 道具 `810050` 斗战胜符、`810051` 争霸宝匣为热更图标），页面显式显示「原包无图」，不使用错误兜底图。
+- 仅 3 条去重后原包确无图标（法宝「怪物法宝」1 条占位 + 道具 2 条热更 `斗战胜符`/`争霸宝匣`），页面显式显示「原包无图」，不使用错误兜底图。
+- 大量新神将的全身立绘/Spine 为在线热更资源，基础包只有 174 张立绘；不可用错误角色的立绘冒充，缺图时保留真实头像 + 品质框。
 - `R.mount(container, ...)` 会清空 `container.innerHTML`，自定义覆盖层必须在 `mount()` 之后追加。
 - `KnightCardHandBookMainLayer` 的标题 `Image_title` 路径是 `Layer/Image_bg_title/Image_title`，不是 `Layer/Image_title`。
 - 原版 42 个 HandBook 相关 CSB 分别属于各玩法模块（魂卡/仙灵/神兽/时装/神翼/星君等），本页为聚合视图，不逐个整屏套用；后续逐模块复刻时再按各自 Lua 接入。

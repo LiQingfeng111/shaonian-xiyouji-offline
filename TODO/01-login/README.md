@@ -29,3 +29,9 @@
 ## 已知差距
 - `ProjectNode_notice` 子 CSB 已加载，但公告内容是联网拉取的，离线版留空。
 - 原版登录特效为 Cocos 粒子/骨骼动画，当前未渲染。
+
+## 原版呈现方式取证（2026-12-27 续）
+- 对照截图：`screenshots/original-presentation-login.png`（左侧：原版 `bg_login11` + `login_log` + `LoginLayer.csb`；右侧：4 个登录角色真实 atlas PNG + 配置链路）
+- 已查清：登录 4 个角色 `.skel/.atlas/.png` **确实在基础包 `spine/` 中**（138001 / 139001 / 140001 / 990004 各含 `_back`/`_fore` 分层），并非热更缺失；此前误判为「全都没了」。
+- [ ] P1 解析 4 个加密 `.skel`（或按 `.atlas` 提取首帧）渲染登录角色，按 `LoginConfig.knightImages["1"]` 放在 `pos(320, 750) scale 2`
+- [ ] P2 接入 `LoginAdviceLayer` 健康公告层

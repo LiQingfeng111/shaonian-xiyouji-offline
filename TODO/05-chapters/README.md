@@ -1,25 +1,33 @@
 # 05 · 主线副本
 
 ## 状态
-- [x] 全量 730 章 / 5245 关、章节下拉、关卡搜索、战斗入口可用
-- [ ] 定位主线关卡选择界面的原版 CSB 与 Lua
-- [ ] 对照原版章节地图/关卡节点样式
-- [ ] 接入原版布局并截图验收
+- [x] 原版入口链查清：`MissionChoseStageScene` → `MissionChoseStageLayer` + `MissionStageGUILayout` + `MissionStageScrollLayer`
+- [x] `chapters` 场景接入原版 HUD CSB：`CommonBackNode`、`MissionStageStarAmountNode`、`MissionStarRankNode`、`MissionBoxTray`、`MissionPeotryNode`、`MissionChallengeButton`
+- [x] 18 个原版 `app/scenes/mission/mapcfg/*.luac` 全量解析为 `data/mapcfg.js`；按 `story_chapter.background` 取 `stages[i]` 的 `hero(x,y)` / `box(x,y)` 定位 BOSS 与宝箱
+- [x] BOSS 头像走真实链路 `story_stage_info.res_id → character_performance.icon_id → icon/knight/<icon_id>.png` + 品质框
+- [x] 章节切换（上一章/下一章）、章节诗句、星数进度、挑战进战斗可用
+- [x] 关卡列表抽屉保留 730 章 / 5245 关全量检索与进度存档
+- [x] `tools/e2e_csb.html` 扩展至 33/33 通过
+- [ ] `newui/mission/stageImages/` 分块地图图与 `mission_mirror01/02.png` 在 APK 中缺失（在线热更资源），当前用原版 `bg_dungeon_mainline.jpg` / `bg_mission02.jpg` / `bg_mission03.jpg` 替代
+- [ ] BOSS 为 Spine 动画（`KnightImg`），当前用真实头像 + 品质框静态替代
+- [ ] 2.5D 分段平滑滚动动画（`_mapPos` 缩放/位移）未实现
 
 ## 截图
-- `screenshots/current-web-chapters.png`：当前网页实现
+- `screenshots/current-web-chapters.png`：当前网页主线副本（原版 HUD + 真实 BOSS 映射 + 挑战按钮）
 
-## 原版依据（待补齐 CSB 路径）
+## 原版依据
+- `app/scenes/mission/MissionChoseStageScene.luac`、`MissionChoseStageLayer.luac`、`MissionStageScrollLayer.luac`
+- `app/scenes/mission/stageLayout/MissionStageBaseItemNode.luac`、`MissionStageScrollBaseLayer.luac`、`MissionStageHeroLayout.luac`
+- `app/scenes/mission/MissionStageGUILayout.luac`、`MissionBoxTrayLayout.luac`
+- `app/scenes/mission/mapcfg/*.luac`（18 个）→ `data/mapcfg.js`
+- `csb_json/mission/MissionChallengeButton.json`、`MissionStageStarAmountNode.json`、`MissionStarRankNode.json`、`MissionBoxTray.json`、`MissionPeotryNode.json`
 - `app/cfg/story_chapter.luac`（730 章）、`app/cfg/story_stage_info.luac`（5245 关）
-- 线索目录：`app/scenes/activeChapter/`、`csb/activeChapter/ActiveChapterMainLayer.csb`、`ActiveChapterStageLayer.csb`
-- 关卡 BOSS 头像同样走 `res_id → character_performance.icon_id`
 
-## 实施方案
-1. 在 `app/scenes/` 中grep `story_stage_info` 找到主线关卡界面 Lua 与 CSB。
-2. 用 `csb.html?f=<路径>` 渲染并归档原版截图。
-3. 按 730 章 / 每章关卡列表接入原版节点，保留搜索与进度存档。
-4. 与原版截图对比后打勾。
+## 关键取证结论（避免重复劳动）
+- `newui/mission/` 整个目录在 `assets/package.was`（32,468 条）与 `assets/plugin-release.zip` 内全部不存在，原始二进制中检索 `stageImages` / `bg_dungeon_palace` / `mission_mirror` 均为 0 命中，说明这些是停服前的在线动态下载资源，无法从 APK 离线还原。
+- `MissionStageScrollBaseLayer._mapPos` 分段坐标：前一段 `(cx,-500)`，选中 `(cx,0)`，后续 `(cx,250)`、`(cx,400)`、`(cx,450)`、`(cx,400)`；每段 `hero` 坐标相对段原点 `(cx, ypos)`。
+- `MissionStageItemNode:getHeroPerformace(resId)` 使用 `KnightImg` Spine 动画，不是静态 PNG；因此 BOSS 用 `icon/knight/<icon_id>.png` 作为离线静态替代。
 
 ## 已知差距
-- 当前是列表式 UI，非原版章节地图。
-- 星级/宝箱/扫荡等联网逻辑未实现。
+- 地图分块美术与 Spine 动态 BOSS 缺失，属于资源层面不可得。
+- 宝箱星级奖励、扫荡、星数排行等联网逻辑未实现。

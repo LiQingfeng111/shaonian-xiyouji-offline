@@ -4,6 +4,8 @@
 (function () {
   'use strict';
   const R = window.CSBRender;
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const BOTTOM_LABELS = {
     'Node/Panel_menu/Image_bg_lianhuatai/Button_lianhua/Text_button_title': '炼化台',
     'Node/Panel_menu/Image_bg_knight/Button_knight/Text_button_title': '神将',
@@ -517,5 +519,145 @@
     s.root.openHandbook = () => openHandbook(s.root, ctx);
   }
 
-  window.CSBScenes = { login, create, city, heroes, openHandbook };
+  // ---------- 05 主线副本（原版 MissionChoseStageScene / MissionStageGUILayout / mapcfg） ----------
+  const CHAPTER_BGS = [
+    'assets/newui/background/bg_dungeon_mainline.jpg',
+    'assets/newui/background/bg_mission02.jpg',
+    'assets/newui/background/bg_mission03.jpg'
+  ];
+  async function buildChallengeButton(doc, onFight) {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:relative;width:180px;height:76px;margin:6px auto 0;';
+    const el = R.buildNode(doc.n, { textByPath: { 'Node/Text_button_label': '挑战' } }, 'Node');
+    el.style.left = '90px';
+    el.style.bottom = '38px';
+    const btn = el.querySelector('[data-csb-name="Button_big"]');
+    if (btn) {
+      btn.classList.add('csb-clickable');
+      btn.style.cursor = 'pointer';
+      btn.addEventListener('click', (e) => { e.stopPropagation(); onFight(); });
+    }
+    const label = el.querySelector('[data-csb-name="Text_button_label"] .csb-text');
+    if (label) { label.style.fontSize = '30px'; label.style.color = '#fff3c4'; label.style.fontWeight = 'bold'; }
+    wrap.appendChild(el);
+    return wrap;
+  }
+  async function chapters(container, ctx) {
+    const D = window.GAME_DATA;
+    const st = ctx.state || {};
+    const chs = D.chapters || [];
+    const idx = Math.max(0, Math.min(chs.length - 1, Number(ctx.chapterIndex) || 0));
+    const ch = chs[idx] || chs[0];
+    const fields = D.stage_fields || [];
+    const list = (D.stages || []).map(r => {
+      const o = {};
+      for (let i = 0; i < fields.length; i++) o[fields[i]] = r[i];
+      o.icon = 'assets/icon/knight/' + (o.icon_id || '1001') + '.png';
+      return o;
+    }).filter(s => s.chapter_id === ch.id);
+    const map = (window.MAPCFG || {})[ch.background] || null;
+    const s = shell(CHAPTER_BGS[idx % CHAPTER_BGS.length]);
+    container.innerHTML = '';
+    container.appendChild(s.root);
+
+    // 2.5D 地图滚动容器：原版 MissionStageScrollBaseLayer 分段位置（选中 0，前 -500，后 +250/+400...）
+    const scroll = document.createElement('div');
+    scroll.className = 'csb-map-scroll';
+    const content = document.createElement('div');
+    content.className = 'csb-map-content';
+    scroll.appendChild(content);
+    s.root.appendChild(scroll);
+
+    const btnDoc = await R.load('mission/MissionChallengeButton');
+    const mapStages = (map && map.stages) || [];
+    for (let i = 0; i < list.length; i++) {
+      const stage = list[i];
+      const sec = mapStages[i % Math.max(1, mapStages.length)] || [];
+      const heroPos = sec.find(m => String(m.isBoss) === '1') || { x: (i % 2 ? 110 : -110), y: 170 };
+      const boxPos = sec.find(m => String(m.isBox) === '1');
+      const left = Math.max(10, Math.min(500, 320 + Number(heroPos.x || 0) * 0.85 - 70));
+      const top = 150 + i * 290;
+      const stars = (st.stars || {})['st_' + stage.id] || 0;
+      const cleared = (st.cleared || []).includes(stage.id);
+      const node = document.createElement('div');
+      node.className = 'csb-stage-node' + (cleared ? ' cleared' : '');
+      node.style.left = left + 'px';
+      node.style.top = top + 'px';
+      node.innerHTML = '<div class="csb-stage-frame" style="background-image:url(\'' +
+        frameUrl(stage.color || 5, true) + '\')">' +
+        '<img src="' + stage.icon + '" onerror="this.style.display=\'none\'">' +
+        '<div class="csb-stage-frame-over" style="background-image:url(\'' + frameUrl(stage.color || 5, false) + '\')"></div>' +
+        '</div><div class="csb-stage-name">' + esc(stage.name) + '</div>' +
+        '<div class="csb-stage-stars">' + '★'.repeat(stars) + '☆'.repeat(3 - stars) + '</div>';
+      const btn = await buildChallengeButton(btnDoc, () => ctx.onFightStage && ctx.onFightStage(stage));
+      if (btn) node.appendChild(btn);
+      if (boxPos) {
+        const box = document.createElement('img');
+        box.className = 'csb-stage-box';
+        box.src = R.asset('newui/uiicon/icon/star_box01.png');
+        box.style.left = (Number(boxPos.x || 0) - Number(heroPos.x || 0)) + 'px';
+        node.appendChild(box);
+      }
+      content.appendChild(node);
+    }
+
+    // 原版 MissionStageGUILayout HUD
+    const ownStars = list.reduce((n, x) => n + ((st.stars || {})['st_' + x.id] || 0), 0);
+    const totalStars = ch.star_sum || list.length * 3;
+    const chOrder = idx + 1;
+    const titleBar = document.createElement('div');
+    titleBar.className = 'csb-chapter-title';
+    titleBar.style.backgroundImage = 'url("' + R.asset('newui/common/img_com_title08.png') + '")';
+    titleBar.innerHTML = '<span>第' + chOrder + '章 ' + esc(ch.name) + '</span>';
+    s.root.appendChild(titleBar);
+
+    const nav = document.createElement('div');
+    nav.className = 'csb-chapter-nav';
+    nav.innerHTML = [
+      ['上一章', 'chapter-prev'], ['下一章', 'chapter-next'], ['关卡列表', 'open-chapter-list'], ['返回主城', 'city']
+    ].map(([t, a]) => '<button data-csb-act="' + a + '">' + t + '</button>').join('');
+    s.root.appendChild(nav);
+    nav.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-csb-act]');
+      if (b && ctx.onAction) ctx.onAction(b.dataset.csbAct);
+    });
+
+    await Promise.all([
+      subLayer(s.layer, 'common/CommonBackNode', {
+        offsetX: 442, offsetY: 818,
+        onClick: (n) => { if (n.name === 'Button_back') ctx.onAction && ctx.onAction('city'); }
+      }),
+      subLayer(s.layer, 'mission/MissionStageStarAmountNode', {
+        offsetX: 90, offsetY: 700,
+        textByPath: { 'Node/Label_star_num': ownStars + '/' + totalStars }
+      }),
+      subLayer(s.layer, 'mission/MissionStarRankNode', {
+        offsetX: 10, offsetY: 260,
+        textByPath: { 'Node/Text_title': '星数排行' },
+        onClick: (n) => { if (n.name === 'Button_rank') ctx.onLockedButton && ctx.onLockedButton('星数排行'); }
+      }),
+      subLayer(s.layer, 'mission/MissionBoxTray', {
+        offsetX: 0, offsetY: 730,
+        textByPath: { 'Layer/Panel_box/Label_star_num': String(ch.copperbox_star || 9) }
+      }),
+      subLayer(s.layer, 'mission/MissionPeotryNode', {
+        offsetX: 150, offsetY: 10,
+        textByPath: { 'Node/Text_1': ch.poetry1 || '', 'Node/Text_2': ch.poetry2 || '' }
+      }).then(root => {
+        [['Text_1', '36px'], ['Text_2', '0px']].forEach(([nm, bot]) => {
+          const el = root.querySelector('[data-csb-name="' + nm + '"]');
+          if (el) {
+            el.style.left = '0px'; el.style.bottom = bot;
+            el.style.width = '340px'; el.style.height = '34px';
+            const t = el.querySelector('.csb-text');
+            if (t) { t.style.fontSize = '22px'; t.style.justifyContent = 'center'; t.style.whiteSpace = 'nowrap'; }
+          }
+        });
+      })
+    ]);
+    // 默认从第一关开始
+    scroll.scrollTop = 0;
+  }
+
+  window.CSBScenes = { login, create, city, heroes, openHandbook, chapters };
 })();

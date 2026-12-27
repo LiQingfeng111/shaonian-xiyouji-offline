@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-27 · 05 主线副本接入原版 HUD CSB 与地图坐标
+- 查清 `MissionChoseStageScene` 组合链；确认 `newui/mission/` 地图分块图与 `mission_mirror` 未随 APK 下发（在线热更资源），避免重复排查。
+- 全量解析 18 个 `mapcfg/*.luac` 为 `data/mapcfg.js`，按 `story_chapter.background` 与 `stages[i].hero/box` 定位 BOSS 与宝箱。
+- `chapters` 场景接入 `CommonBackNode`、`MissionStageStarAmountNode`、`MissionStarRankNode`、`MissionBoxTray`、`MissionPeotryNode`、`MissionChallengeButton` 原版 CSB，BOSS 走真实 `res_id → icon_id` 头像与品质框。
+- 保留 730 章 / 5245 关关卡列表抽屉与进度存档；E2E 验收扩展至 33/33 通过。
+
 ## 2026-12-27 · 04 神将谱 / 养成接入原版 CSB
 - 纠偏原版入口链：主城「神将」→ `KnightsMainLayer`；`TeamKnightListLayer` 实为神将背包/出售。
 - `heroes` 场景接入 `knights/KnightsMainLayer.csb`，按原版 Lua 隐藏按下态/红点并设置 ScrollView 40.67% 初始位置。

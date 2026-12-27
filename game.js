@@ -181,12 +181,20 @@
         state = newState(nm, createGender); save(); toast('欢迎来到少年西游记！'); render('city');
       },
       onHeroDetail: (uid) => heroDialog(uid),
+      onFightStage: (stage) => startBattle(stage),
+      chapterIndex: viewChapterId != null ? Math.max(0, D.chapters.findIndex(c => c.id === viewChapterId)) : 0,
       onAction: (act) => {
         if (act === 'goto-chapters') { viewChapterId = state.chapter; render('chapters'); }
         else if (act === 'goto-heroes' || act === 'heroes') render('heroes');
         else if (act === 'goto-handbook' || act === 'handbook') render('handbook');
         else if (act === 'chapters') { viewChapterId = state.chapter; render('chapters'); }
         else if (act === 'city') render('city');
+        else if (act === 'chapter-prev' || act === 'chapter-next') {
+          const i = Math.max(0, D.chapters.findIndex(c => c.id === viewChapterId));
+          const ni = Math.max(0, Math.min(D.chapters.length - 1, i + (act === 'chapter-next' ? 1 : -1)));
+          viewChapterId = D.chapters[ni].id; render('chapters');
+        }
+        else if (act === 'open-chapter-list') openChapterListDialog();
         else if (act === 'open-heroes-handbook' && CS.openHandbook) {
           const sc = root.querySelector('.csb-scene');
           if (sc) CS.openHandbook(sc, ctx);
@@ -210,6 +218,7 @@
       if (scene === 'login') root.innerHTML = viewLogin();
       else if (scene === 'create') root.innerHTML = viewCreate();
       else if (scene === 'heroes') { root.innerHTML = viewHeroes(); heroSearch(); bind(root); }
+      else if (scene === 'chapters') { root.innerHTML = viewChapters(); stageSearch(); bind(root); }
       else root.innerHTML = viewCity();
       bind(root);
     });
@@ -220,7 +229,7 @@
     state.scene = scene;
     const root = $('#scene');
     if (scene !== 'battle') playBgm('assets/audio/bgm_city.mp3');
-    if (scene === 'login' || scene === 'create' || scene === 'city' || scene === 'heroes') return renderCSB(scene, root);
+    if (scene === 'login' || scene === 'create' || scene === 'city' || scene === 'heroes' || scene === 'chapters') return renderCSB(scene, root);
     if (scene === 'heroes') { root.innerHTML = viewHeroes(); heroSearch(); }
     else if (scene === 'chapters') { root.innerHTML = viewChapters(); stageSearch(); }
     else if (scene === 'handbook') { root.innerHTML = viewHandbook(); bookFilter(); }
@@ -429,6 +438,30 @@
       </div>`;
     }).join('') || '<div class="empty">没有匹配的关卡</div>';
     bind(el);
+  }
+
+  // 主线关卡列表抽屉：保留 730 章 / 5245 关全量检索与进度存档
+  function openChapterListDialog() {
+    const old = $('#chapter-list-dialog'); if (old) old.remove();
+    const d = document.createElement('div');
+    d.className = 'dialog'; d.id = 'chapter-list-dialog';
+    d.innerHTML = `<div class="panel" style="padding:14px 16px;max-height:860px">
+      <div class="row">
+        <div class="panel-title">主线副本 · ${D.chapters.length} 章 / ${D.stages.length} 关</div>
+        <button class="btn ghost" style="margin-left:auto;width:80px;height:36px" data-act="close-chapter-list">返回</button>
+      </div>
+      <div class="filter-bar" style="position:static;margin:10px 0">
+        <select name="chapter-sel">
+          ${D.chapters.map((c, i) => `<option value="${c.id}" ${c.id === viewChapterId ? 'selected' : ''}>${i + 1}. ${esc(c.name)} (Lv.${c.need_level})</option>`).join('')}
+        </select>
+        <input name="stage-q" placeholder="搜关卡…" value="${esc(stageQuery)}">
+      </div>
+      <div class="list-info" id="stage-info"></div>
+      <div class="scroll" id="stage-list" style="position:static;height:600px"></div>
+    </div>`;
+    $('#scene').appendChild(d);
+    bind(d);
+    stageSearch();
   }
 
   // ---------- 全量图鉴 ----------
@@ -671,6 +704,7 @@
       else if (act === 'reset-yes') { localStorage.removeItem(SAVE_KEY); state = { created: false, scene: 'login' }; render('login'); }
       else if (act === 'close-dialog') { const d = $('#hero-dialog') || $('#reset-dialog'); if (d) d.remove(); }
       else if (act === 'close-hero-bag') { const d = $('#hero-bag-dialog'); if (d) d.remove(); }
+      else if (act === 'close-chapter-list') { const d = $('#chapter-list-dialog'); if (d) d.remove(); }
       else if (act === 'save') { save(); toast('存档已保存到本机'); }
       else if (act === 'city') render('city');
       else if (act === 'heroes' || act === 'goto-heroes') render('heroes');

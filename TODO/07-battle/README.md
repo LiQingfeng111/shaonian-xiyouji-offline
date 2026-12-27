@@ -17,7 +17,7 @@
 - [x] **P1 数据链路**：`gen_full_data.py` 输出 1222 条 `character_performance` 全字段与严格 `images/knight/<ui_character>.png` 全身立绘；新增 `stage_enemies`（真实怪物名称/品质/BOSS 标记/头像/立绘链路）
 - [x] **P2 战斗单位呈现**：我方默认上阵 5 位改为基础包确有真实全身立绘的真实神将（大圣尊佛/显圣真君/哪吒天尊/道祖鸿钧/悯世女娲），战斗单位为「250×250 全身立绘 + `battle/shadow/shadow.png` 阴影 + 待机呼吸动画」；怪物无立绘者使用 `monster_info.res_id` 真实头像 + 品质框 + 阴影，绝不拿别的角色立绘冒充
 - [x] **P3 EffectNode 运行时**：`effect-engine.js` + `effect-player.js`（30 FPS 关键帧 + plist 图集裁切 + 嵌套子特效）；攻击/技能在目标站位播放 `effect_1` / `effect_dsdc_a2`，挂于不被 `renderUnits()` 重建的战斗图层；修复了特效飘字被单位重建清掉的问题
-- [ ] **P4 MovingNode 动画**：`moving-player.js` 已实现（197 个 moving JSON 共用帧引擎），但 `moving_boss_show` / `moving_boss_caution` 的图层需原版 UI 文本/特效节点注入，待逐项核对原版 BOSS 出场演出后再接入，不用臆造节点拼凑
+- [x] **P4 MovingNode 动画**：查清 `moving_boss_show` / `moving_boss_caution` 的真实归属是 `app/scenes/spooky/SpookyAppearPanel.luac:_showBossAppearAni()`（「惊魂现世」活动 BOSS 现身演出），**不套用到主线战斗**；新增 `boss-appear.js` + `modules/pages/spooky-appear.js`，按原版 `boss_appear / warning_effect1-3 / boss_word / show_dialog / black_bg*` 节点注入 `moving_boss_caution` + 嵌套 `moving_boss_show` + `effect_boss_caution_1/2` + `txt_sys_spooky_01.png`，BOSS 无全身立绘时用真实头像 + 品质框 + `battle/shadow/shadow.png`。归档 `screenshots/current-web-boss-appear.png`，E2E 90/90
 - [x] **P5 逐屏验收**：归档 `current-web-battle-fullpic.png` 与 `original-presentation-battle.png` 对照；E2E 新增阴影贴图、5 位我方全身立绘、真实怪物名称、技能特效节点断言（81/81）
 
 ## 原版依据

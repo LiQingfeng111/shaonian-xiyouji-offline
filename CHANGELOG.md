@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-27 · 06 详情立绘光效 + 07 P4 原版 BOSS 现身演出（MovingNode）
+- 查清 `moving_boss_caution` / `moving_boss_show` 的真实归属是 `app/scenes/spooky/SpookyAppearPanel.luac:_showBossAppearAni()`（「惊魂现世」活动），不再误套到主线战斗。
+- 新增 `boss-appear.js` 与 `modules/pages/spooky-appear.js`：挂载原版 `spooky/SpookyAppearPanel.csb`，隐藏原版默认隐藏的 `Button_later/Button_goto`，按 `boss_appear / warning_effect1-3 / boss_word / show_dialog / black_bg*` 注入节点，播放 `moving_boss_caution` + 嵌套 `moving_boss_show` + `effect_boss_caution_1/2` + `txt_sys_spooky_01.png`；BOSS 取真实高品质关卡怪物，无立绘时用真实头像 + 品质框 + `battle/shadow/shadow.png`。
+- 06 图鉴详情弹窗对有严格全身立绘的条目挂载 30FPS 循环 `effect_knight_bless_bg`。
+- 新增 `assets/effect/effect_boss_caution_1/`、`effect_boss_caution_2/`、`effect_boss_caution_4/`、`assets/newui/text/system/txt_sys_spooky_01.png`、`assets/newui/common/img_com_dialogbox.png` 入仓。
+- 归档 `TODO/07-battle/screenshots/current-web-boss-appear.png`，E2E 由 86/86 扩展至 **90/90**。
+
 ## 2026-12-27 · 03 主城主角头像按原版 ClippingNode 遮罩还原
 - `modules/pages/main-city.js` / `style.css`：移除自造圆形边框，按 `TopRoleInfo:_updateHeroImage` 在 `Node/Node_role` 下用 `img_com_boardteam09` 圆形遮罩（132×132 * 0.92）、`icon/knight/<icon_id>.json` 的 `(x, y+1)` 偏移和 `maincity_bar_new01/02` 圆形进度条（scaleX=-1）还原主角头像。
 - 归档 `TODO/03-main-city/screenshots/current-web-city-role.png`，E2E 扩展至 **86/86**。

@@ -41,7 +41,7 @@
 - [x] **P1 数据链路**：`gen_full_data.py` 统一 `character_performance` 为字符串键（1222 条，不再 int/str 双键膨胀），输出 `fullpic / ui_spine / fight_spine / dynamic_effect / bg_draw / shift` 等全量原版字段；新增 `fullpic_strict()` 只认 `images/knight/<ui_character>.png`，绝不跨目录把头像冒充立绘。严格命中 **81 条**：神将 51/260、星君 29/30、时装 1/48。
 - [x] **P2 列表格子**：从「只有头像」改为「250×250 全身立绘为主体 + 品质框」，按原版对照图不添加自创头像角标；无立绘者降级真实图标 + 品质框，并在统计条显示 `全身立绘 X · 真实图标 Y/Z`。
 - [x] **P3 详情弹窗**：`common/CommonFullPop` 内放 210×210 全身立绘 + 名称/品质/描述/关闭，不再显示头像格子。
-- [ ] **P4 立绘光效**：接入 `effect_hkcj_bg` / `effect_knight_bless_bg`（待 `effect-player.js` 30FPS 关键帧播放器完成后接入，不用整张图集冒充动态光效）
+- [x] **P4 立绘光效**：主界面按 `KnightCardMainLayer.luac:94` 挂载 `effect_hkcj_bg`；详情弹窗对有严格全身立绘的条目按原版 `KnightBlessMainLayer.luac:30` 挂载 30FPS 循环光效 `effect_knight_bless_bg`（`csb-scene.js`），E2E 90/90 含该断言
 - [x] **P5 逐类验收**：归档 `current-web-handbook-fullpic.png` 与 `original-presentation-handbook.png` 对照；E2E 扩展至 75/75（严格路径、全身立绘节点、无角标、星君列表与详情）
 
 ## 已知差距 / 不要重复踩的坑

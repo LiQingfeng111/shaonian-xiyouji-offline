@@ -806,6 +806,13 @@
         '<div class="desc">' + esc(e.d || ('原版「' + c.name + '」配置表条目 · 本条无文字说明')) + '</div>' +
         '<button class="csb-book-detail-close">关闭</button>';
       popup.appendChild(body);
+      // P4 原版立绘光效：KnightBlessMainLayer.luac:30 effect_knight_bless_bg（30FPS 循环播放）
+      if (e.p && window.EffectPlayer) {
+        const fx = EffectPlayer.create('effect_knight_bless_bg', { zIndex: 0 });
+        fx.el.style.left = '320px';
+        fx.el.style.bottom = '440px';
+        popup.appendChild(fx.el);
+      }
       body.querySelector('.csb-book-detail-close').addEventListener('click', () => ov.remove());
       const close = popup.querySelector('[data-csb-name="Button_close"]');
       if (close) {

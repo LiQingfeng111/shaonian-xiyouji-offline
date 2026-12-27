@@ -7,13 +7,13 @@
 
 | 目录 | 页面 | 状态 | 下一步 |
 |---|---|---|---|
-| [00-framework](00-framework/README.md) | 主体框架 / 数据 / 渲染器 | ✅ 已完成 | 保持 E2E 33/33 |
+| [00-framework](00-framework/README.md) | 主体框架 / 数据 / 渲染器 | ✅ 已完成 | 保持 E2E 42/42 |
 | [01-login](01-login/README.md) | 登录页 | 🟡 已接入原版 CSB | 与模拟器逐像素对照、补动态 logo/公告层 |
 | [02-create-role](02-create-role/README.md) | 创角页 | 🟡 已接入原版 CSB | 对照原版头像/输入/创建按钮位置 |
 | [03-main-city](03-main-city/README.md) | 主城 | 🟡 已接入 3 层 CSB | 补顶部动态菜单、主角头像遮罩、活动入口 |
 | [04-heroes](04-heroes/README.md) | 神将谱 / 养成 | 🟡 已接入原版主入口 + 图鉴 | 神将阁换 `TeamKnightListLayer`、详情换 `TeamCultivateScene` |
 | [05-chapters](05-chapters/README.md) | 主线副本 | 🟡 已接入原版 HUD + 地图坐标 | 地图分块图/BOSS Spine 资源缺失，见任务单 |
-| [06-handbook](06-handbook/README.md) | 三界图鉴 | ⬜ 待复刻 | 用原版图鉴 CSB 承载 14 类 9382 条 |
+| [06-handbook](06-handbook/README.md) | 三界图鉴 | 🟡 已接入原版主框架 + 全量真实图标 | 逐分类与原版模块页目视对照 |
 | [07-battle](07-battle/README.md) | 战斗 | ⬜ 待复刻 | 定位战斗场景 CSB 与角色站位 |
 | [08-emulator-parity](08-emulator-parity/README.md) | 模拟器逐屏对照 | 🟡 部分完成 | 突破停服 SDK 阻塞后补截图 |
 

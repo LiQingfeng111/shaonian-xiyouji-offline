@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-27 · 06 三界图鉴接入原版主框架并修正全量图标链路
+- `handbook` 场景接入原版 `knightCard/KnightCardHandBookMainLayer.csb` 与 `bg_recruiting_show.jpg`，14 类页签 + 搜索/排序 + 每页 15 条原版左右箭头翻页 + `common/CommonFullPop` 详情弹窗。
+- 修正 `rea_work/gen_full_data.py` 全量图标链路：秘宝 `icon/secret_treasure/<icon>.png`（480/480）、神兽/时装走 `character_performance.icon_id`、幻金装备走 `parameter_info["equipment_coldgold_<id>"]`、魂卡/道具同源派生 3 条。
+- 图鉴真实图标覆盖率由 8990/9382（95.82%）提升至 **9373/9382（99.90%）**，断链 0；仅 9 条原包无图显式标注。
+- 归档 `TODO/06-handbook/screenshots/`，E2E 验收扩展至 42/42 通过。
+
 ## 2026-12-27 · 05 主线副本接入原版 HUD CSB 与地图坐标
 - 查清 `MissionChoseStageScene` 组合链；确认 `newui/mission/` 地图分块图与 `mission_mirror` 未随 APK 下发（在线热更资源），避免重复排查。
 - 全量解析 18 个 `mapcfg/*.luac` 为 `data/mapcfg.js`，按 `story_chapter.background` 与 `stages[i].hero/box` 定位 BOSS 与宝箱。

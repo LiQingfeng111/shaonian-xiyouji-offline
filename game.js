@@ -183,6 +183,8 @@
       onHeroDetail: (uid) => heroDialog(uid),
       onFightStage: (stage) => startBattle(stage),
       chapterIndex: viewChapterId != null ? Math.max(0, D.chapters.findIndex(c => c.id === viewChapterId)) : 0,
+      bookKey,
+      onBookCat: (k) => { bookKey = k; },
       onAction: (act) => {
         if (act === 'goto-chapters') { viewChapterId = state.chapter; render('chapters'); }
         else if (act === 'goto-heroes' || act === 'heroes') render('heroes');
@@ -219,6 +221,7 @@
       else if (scene === 'create') root.innerHTML = viewCreate();
       else if (scene === 'heroes') { root.innerHTML = viewHeroes(); heroSearch(); bind(root); }
       else if (scene === 'chapters') { root.innerHTML = viewChapters(); stageSearch(); bind(root); }
+      else if (scene === 'handbook') { root.innerHTML = viewHandbook(); bookFilter(); bind(root); }
       else root.innerHTML = viewCity();
       bind(root);
     });
@@ -229,7 +232,7 @@
     state.scene = scene;
     const root = $('#scene');
     if (scene !== 'battle') playBgm('assets/audio/bgm_city.mp3');
-    if (scene === 'login' || scene === 'create' || scene === 'city' || scene === 'heroes' || scene === 'chapters') return renderCSB(scene, root);
+    if (scene === 'login' || scene === 'create' || scene === 'city' || scene === 'heroes' || scene === 'chapters' || scene === 'handbook') return renderCSB(scene, root);
     if (scene === 'heroes') { root.innerHTML = viewHeroes(); heroSearch(); }
     else if (scene === 'chapters') { root.innerHTML = viewChapters(); stageSearch(); }
     else if (scene === 'handbook') { root.innerHTML = viewHandbook(); bookFilter(); }

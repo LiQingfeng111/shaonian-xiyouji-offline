@@ -659,5 +659,172 @@
     scroll.scrollTop = 0;
   }
 
-  window.CSBScenes = { login, create, city, heroes, openHandbook, chapters };
+  // ---------- 06 · 三界图鉴（原版 knightCard/KnightCardHandBookMainLayer 主框架） ----------
+  async function handbook(container, ctx) {
+    const H = window.HANDBOOK_DATA || [];
+    // 原版 KnightCardHandBookMainLayer:_initUI -> updateCommonBackgroundImg({imgUrl="bg_recruiting_show"})
+    const s = shell('assets/newui/background/bg_recruiting_show.jpg');
+    container.innerHTML = '';
+    container.appendChild(s.root);
+
+    let catKey = new URLSearchParams(location.search).get('book') || (ctx && ctx.bookKey) || (H[0] && H[0].key) || '';
+    let query = '', page = 0, sortMode = 0;
+    const PAGE_SIZE = 15;
+    const SORTS = ['配置序', '品质↓', '名称'];
+    const QUALITY_NAME = ['', '凡', '绿', '蓝', '紫', '橙', '红', '金', '紫金', '赤金', '幻金', '皓金', '天金', '焰金'];
+    const cat = () => H.find(c => c.key === catKey) || H[0];
+    const frameUrl = (c) => {
+      const q = Math.min(13, Math.max(1, Number(c) || 1));
+      return R.asset('newui/common/frame/img_frame_0' + (q < 10 ? '0' + q : q) + 'bg.png');
+    };
+    const frameOver = (c) => {
+      const q = Math.min(13, Math.max(1, Number(c) || 1));
+      return R.asset('newui/common/frame/img_frame_0' + (q < 10 ? '0' + q : q) + '.png');
+    };
+
+    const main = await R.mount(s.layer, 'knightCard/KnightCardHandBookMainLayer', {
+      offsetY: 53,
+      hideByPath: [
+        'Layer/Image_bg_title/Image_title', 'Layer/Button_shop', 'Layer/Button_rank',
+        'Layer/ProjectNode_help', 'Layer/ProjectNode_summary', 'Layer/ProjectNode_res'
+      ],
+      onClick: (n) => {
+        if (n.path === 'Layer/ProjectNode_back') ctx.onAction && ctx.onAction('city');
+        else if (n.name === 'Button_lf') { page = Math.max(0, page - 1); refresh(); }
+        else if (n.name === 'Button_rt') { page = Math.min(maxPage(), page + 1); refresh(); }
+        else if (n.name === 'Button_rank') { sortMode = (sortMode + 1) % SORTS.length; page = 0; refresh(); }
+        else if (n.name === 'Button_bag') { const q = strip.querySelector('input'); if (q) q.focus(); }
+      }
+    });
+    const titleEl = document.createElement('div');
+    titleEl.className = 'csb-book-main-title';
+    s.layer.appendChild(titleEl);
+
+    const strip = document.createElement('div');
+    strip.className = 'csb-book-main-strip';
+    s.layer.appendChild(strip);
+
+    const mid = main.querySelector('[data-csb-name="Panel_mid"]');
+    const stats = main.querySelector('[data-csb-name="Text_attr_desc"]');
+    if (stats) {
+      stats.style.width = '460px'; stats.style.left = '90px';
+      const t = stats.querySelector('.csb-text');
+      if (t) { t.style.fontSize = '18px'; t.style.justifyContent = 'center'; t.style.color = '#ffe7b0'; }
+    }
+
+    const grid = document.createElement('div');
+    grid.className = 'csb-book-main-grid';
+    if (mid) mid.appendChild(grid);
+
+    function list() {
+      const c = cat();
+      if (!c) return [];
+      let arr = c.entries.slice();
+      const q = query.trim();
+      if (q) arr = arr.filter(e => e.n.includes(q) || (e.d || '').includes(q));
+      if (sortMode === 1) arr.sort((a, b) => (Number(b.c) || 1) - (Number(a.c) || 1));
+      else if (sortMode === 2) arr.sort((a, b) => a.n.localeCompare(b.n, 'zh'));
+      return arr;
+    }
+    function maxPage() { return Math.max(0, Math.ceil(list().length / PAGE_SIZE) - 1); }
+
+    function refresh() {
+      const c = cat();
+      if (!c) return;
+      const arr = list();
+      if (page > maxPage()) page = maxPage();
+      titleEl.innerHTML = '<span>三界图鉴</span><em>' + esc(c.name) + '</em>';
+      if (ctx.onBookCat) ctx.onBookCat(c.key);
+      strip.querySelectorAll('.csb-book-main-tab').forEach(b => {
+        b.classList.toggle('on', b.dataset.key === c.key);
+      });
+      const iconCount = c.entries.filter(e => e.i).length;
+      if (stats) {
+        const t = stats.querySelector('.csb-text');
+        if (t) t.textContent = '共 ' + c.entries.length + ' 条 · 真实图标 ' + iconCount + '/' + c.entries.length +
+          ' · ' + SORTS[sortMode] + ' · ' + (page + 1) + '/' + (maxPage() + 1) + ' 页';
+      }
+      const slice = arr.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+      grid.innerHTML = slice.map((e, i) => {
+        const idx = page * PAGE_SIZE + i;
+        return '<div class="csb-book-main-cell" data-idx="' + idx + '">' +
+          '<div class="frame" style="background-image:url(\'' + frameUrl(e.c) + '\')">' +
+          (e.i ? '<img src="' + e.i + '" alt="">' : '<span class="noimg">原包无图</span>') +
+          '<div class="frame-over" style="background-image:url(\'' + frameOver(e.c) + '\')"></div>' +
+          '</div><div class="nm">' + esc(e.n) + '</div></div>';
+      }).join('') || '<div class="csb-book-main-empty">没有匹配的图鉴条目</div>';
+      grid.querySelectorAll('.csb-book-main-cell').forEach(cell => {
+        cell.addEventListener('click', () => detail(c, arr[Number(cell.dataset.idx)]));
+      });
+      const lf = main.querySelector('[data-csb-name="Button_lf"]');
+      const rt = main.querySelector('[data-csb-name="Button_rt"]');
+      if (lf) lf.style.opacity = page > 0 ? '1' : '.35';
+      if (rt) rt.style.opacity = page < maxPage() ? '1' : '.35';
+    }
+
+    async function detail(c, e) {
+      if (!e) return;
+      const old = s.root.querySelector('.csb-book-detail-overlay');
+      if (old) old.remove();
+      const ov = document.createElement('div');
+      ov.className = 'csb-popup-overlay csb-book-detail-overlay';
+      const layer = document.createElement('div');
+      layer.className = 'csb-popup-layer';
+      ov.appendChild(layer);
+      s.root.appendChild(ov);
+      ov.addEventListener('click', (ev) => { if (ev.target === ov) ov.remove(); });
+      const popup = await R.mount(layer, 'common/CommonFullPop', { offsetX: 320, offsetY: 480, embed: true });
+      const title = popup.querySelector('[data-csb-name="Text_title"]');
+      if (title) {
+        const t = title.querySelector('.csb-text');
+        if (t) { t.textContent = c.name; t.style.fontSize = '28px'; }
+      }
+      const body = document.createElement('div');
+      body.className = 'csb-book-detail-body';
+      body.innerHTML =
+        '<div class="frame" style="background-image:url(\'' + frameUrl(e.c) + '\')">' +
+        (e.i ? '<img src="' + e.i + '" alt="">' : '<span class="noimg">原包无图</span>') +
+        '<div class="frame-over" style="background-image:url(\'' + frameOver(e.c) + '\')"></div></div>' +
+        '<div class="nm">' + esc(e.n) + ' <em>' + (QUALITY_NAME[Number(e.c)] || '玄') + '品</em></div>' +
+        '<div class="desc">' + esc(e.d || ('原版「' + c.name + '」配置表条目 · 本条无文字说明')) + '</div>' +
+        '<button class="csb-book-detail-close">关闭</button>';
+      popup.appendChild(body);
+      body.querySelector('.csb-book-detail-close').addEventListener('click', () => ov.remove());
+      const close = popup.querySelector('[data-csb-name="Button_close"]');
+      if (close) {
+        close.classList.add('csb-clickable'); close.style.cursor = 'pointer';
+        close.addEventListener('click', (ev) => { ev.stopPropagation(); ov.remove(); });
+      }
+    }
+
+    // 14 类原版图鉴分类页签
+    strip.innerHTML = H.map(c =>
+      '<button class="csb-book-main-tab' + (c.key === catKey ? ' on' : '') + '" data-key="' + c.key + '">' +
+      esc(c.name) + '<em>' + c.entries.length + '</em></button>').join('');
+    const search = document.createElement('div');
+    search.className = 'csb-book-main-search';
+    search.innerHTML = '<input type="text" placeholder="搜索名称或说明…"><span class="sort" data-act="sort">排序：' + SORTS[sortMode] + '</span>';
+    strip.appendChild(search);
+    strip.addEventListener('click', (ev) => {
+      const b = ev.target.closest('.csb-book-main-tab');
+      if (b) { catKey = b.dataset.key; query = ''; page = 0; search.querySelector('input').value = ''; refresh(); }
+      const so = ev.target.closest('.sort');
+      if (so) { sortMode = (sortMode + 1) % SORTS.length; page = 0; refresh(); }
+    });
+    search.querySelector('input').addEventListener('input', (ev) => { query = ev.target.value; page = 0; refresh(); });
+
+    const nav = document.createElement('div');
+    nav.className = 'csb-chapter-nav';
+    nav.innerHTML = [['返回主城', 'city'], ['神将谱', 'goto-heroes'], ['主线副本', 'chapters'], ['存档', 'save']]
+      .map(([t, a]) => '<button data-csb-act="' + a + '">' + t + '</button>').join('');
+    s.root.appendChild(nav);
+    nav.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-csb-act]');
+      if (b && ctx.onAction) ctx.onAction(b.dataset.csbAct);
+    });
+
+    refresh();
+  }
+
+  window.CSBScenes = { login, create, city, heroes, openHandbook, chapters, handbook };
 })();

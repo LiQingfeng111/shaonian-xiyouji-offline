@@ -158,10 +158,8 @@
         D.stages.length + ' 关 · ' + H.reduce((a, c) => a + c.entries.length, 0) + ' 条图鉴',
       userLabel: state.created ? state.name : '离线单机',
       serverLabel: state.created ? '本地存档' : '单机服',
-      bottomMap: {
-        Button_knight: 'heroes', Button_treasure: 'handbook', Button_pack: 'handbook',
-        Button_pet: 'handbook', Button_magic: 'handbook', Button_more: 'chapters'
-      },
+      // 唯一权威入口映射（modules/entrances.js，取证自 MainCityConfig + ModuleEntranceHelper）
+      bottomMap: Object.assign({}, window.BOTTOM_MAP),
       onEnter: () => render(state.created ? 'city' : 'create'),
       onServer: () => toast('离线单机版 · 全量资源来自原包'),
       onAgreement: () => toast('用户协议：仅用于离线单机测试'),
@@ -206,11 +204,26 @@
           else openHeroBagDialog();
         }
         else if (act === 'open-csb') window.open('csb.html', '_blank');
+        else if (act === 'open-entrances') window.open('modules/entrance-audit.html', '_blank');
         else if (act === 'save') { save(); toast('存档已保存到本机'); }
+        else if (window.OfflineModules && window.OfflineModules.get(act)) {
+          render(act);
+        }
+        else if (ctx.onLockedButton) ctx.onLockedButton(act);
       },
-      onLockedButton: (name) => toast('原版「' + name + '」为联网玩法，请用左侧离线入口')
+      onLockedButton: (name) => {
+        const E = window.ENTRANCES || {};
+        const hit = Object.keys(E).find(k => E[k].button === name || E[k].label === name);
+        const info = hit ? E[hit] : null;
+        toast('原版「' + (info ? info.label : name) + '」' +
+          (info ? '（' + info.functionId + ' → ' + info.luaScene + '）' : '') +
+          '为联网玩法，离线模式暂不可用');
+      }
     };
-    CS[scene](root, ctx).then(() => {
+    const openScene = (window.OfflineModules && window.OfflineModules.get(scene))
+      ? window.OfflineModules.open(scene, root, ctx)
+      : CS[scene](root, ctx);
+    openScene.then(() => {
       const qPopup = new URLSearchParams(location.search).get('popup');
       if (qPopup === 'handbook' && scene === 'heroes' && CS.openHandbook) {
         const sc = root.querySelector('.csb-scene');
@@ -247,6 +260,7 @@
     if (stageEl) stageEl.classList.toggle('in-battle', scene === 'battle');
     const root = $('#scene');
     if (scene !== 'battle') playBgm('assets/audio/bgm_city.mp3');
+    if (window.OfflineModules && window.OfflineModules.get(scene)) return renderCSB(scene, root);
     if (scene === 'login' || scene === 'create' || scene === 'city' || scene === 'heroes' || scene === 'chapters' || scene === 'handbook') return renderCSB(scene, root);
     if (scene === 'heroes') { root.innerHTML = viewHeroes(); heroSearch(); }
     else if (scene === 'chapters') { root.innerHTML = viewChapters(); stageSearch(); }
@@ -827,7 +841,10 @@
   }
 
   const qScene = new URLSearchParams(location.search).get('scene');
-  const VALID_SCENES = ['login', 'create', 'city', 'heroes', 'chapters', 'handbook', 'battle'];
+  const VALID_SCENES = Array.from(new Set([
+    'login', 'create', 'city', 'heroes', 'chapters', 'handbook', 'battle',
+    ...(window.OfflineModules ? window.OfflineModules.list() : [])
+  ]));
   if (qScene && VALID_SCENES.includes(qScene) && !state.created && qScene !== 'login') {
     state = newState('少年侠客', createGender);
   }

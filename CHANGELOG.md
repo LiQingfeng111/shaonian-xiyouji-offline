@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-27 · 入口返工 + 模块化拆分 + 补底栏层级 + 图鉴查重
+- **入口唯一对应**：新增 `modules/entrances.js`，逐条取证 `MainCityLayer.luac` / `MainCityConfig.luac` / `ModuleEntranceHelper.luac` / `MainMenuWidget.luac`。13 个主城底栏按钮 + 收纳版充值 + NavigationBotMenu 六格全部有唯一 `functionId → 原版场景类 → 离线模块 → 主 CSB` 对应；删除旧 `game.js` 中「宝物/包裹/神兽/法术 → handbook」的错误 `bottomMap`。新增 `modules/entrance-audit.html` 可视化核对表。
+- **模块化拆分**：新增 `modules/registry.js`、`modules/common/nav-bottom.js`、`modules/pages/login.js`、`modules/pages/main-city.js`、`modules/pages/entrance.js`、`modules/pages/legacy.js`、`modules/assembler.js`；各页面/玩法先独立实现与独立验收，再由总装器统一注册；`game.js` 只走 `OfflineModules.open()` 单一分发链。
+- **补齐缺失层级**：主城补 `MainCityLayer:_openMore` 对应的 `Panel_more` 更多功能展开层（13 项真实 `MOREMENU`）；子场景补 `Scene:regeditWidgets("mainmenu")` 对应的 `navigation/NavigationBotMenu.csb` 六格底部导航层。
+- **01 登录页按原版重做**：`bg_login11` 居中 640×1400、`login_log.png` scale 1.1 / top 50px、`v8.8.01 - 8.8.01`、APP 备案号、出版物号、红字 `beian.miit.gov.cn`，全部按 `LoginScene.luac` 的 `display.height-10-xx` 坐标换算；不再使用臆造排版。
+- **图鉴查重去重**：`rea_work/gen_full_data.py` 按 `base_id`（秘宝）与 `(名称, 图标)` 去重并保留最高品质/最高星级描述；14 类 9382 → 5822 独立实体，秘宝 480 → 24（每个 `base_id` 仅一条），真实图标覆盖 5819/5822 = 99.95%，断链 0。
+- **E2E 扩展**：新增登录元信息、入口审计、更多面板、神兽/法术/宝物/包裹逐入口对应、底部导航层、图鉴全类查重等断言，由 53/53 扩展至 **69/69 通过**。
+
 ## 2026-12-27 · 04 神将养成详情接入原版 TeamCultivateLayer
 - `CS.openHeroDetail` 挂载原版 `team/TeamCultivateLayer.csb` 与 `common/CommonBigTabButtons.csb`，按原版 14 个养成页签文案（升级/突破/天命/觉醒/飞升/元魂/吞噬/悟道/修行/炼魂/经脉/涅槃/化境/炼神）箭头翻页；背景用原版 `bg_weapon_loft.jpg`。
 - 保留升级、上下阵与详情关闭逻辑，新增 `?scene=heroes&hero=<uid>` 调试直达；归档 `TODO/04-heroes/screenshots/current-web-heroes-cultivate.png`，E2E 保持 53/53 通过。

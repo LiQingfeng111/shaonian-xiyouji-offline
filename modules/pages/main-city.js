@@ -1,0 +1,152 @@
+/* 03 主城 —— 按 app/scenes/mainCity/MainCityLayer.luac 组装
+ * _initUI: MainCityLayer.csb -> _initBottomButtons -> Panel_more(hidden) -> TopRoleInfo(0,display.top)
+ *          -> _createMenus -> Button_more -> KnightScroll -> _creatExclusiveEventNode
+ * _initBottomButtons: BottomButtonLast.csb，setPosition(0,85)
+ * 取证要点：此前缺少 Button_more 展开的 Panel_more 更多菜单层与右侧专享活动层。
+ */
+(function () {
+  'use strict';
+  const M = window.Modules;
+  const R = window.CSBRender;
+  const BOTTOM_MAP = window.BOTTOM_MAP || {};
+  const BOTTOM_LABELS = {
+    'Node/Panel_menu/Image_bg_lianhuatai/Button_lianhua/Text_button_title': '炼化台',
+    'Node/Panel_menu/Image_bg_knight/Button_knight/Text_button_title': '神将',
+    'Node/Panel_menu/Image_bg_treasure/Button_treasure/Text_button_title': '宝物',
+    'Node/Panel_menu/Image_bg_pack/Button_pack/Text_button_title': '包裹',
+    'Node/Panel_menu/Image_bg_moon/Button_moon/Text_button_title': '西游真经',
+    'Node/Panel_menu/Image_bg_more/Button_more/Text_button_title': '更多',
+    'Node/Panel_menu/Image_bg_guild/Button_guild/Text_button_title': '帮派',
+    'Node/Panel_menu/Image_bg_title/Button_title/Text_button_title': '头衔',
+    'Node/Panel_menu/Image_bg_soul/Button_soul/Text_button_title': '仙灵',
+    'Node/Panel_menu/Image_bg_homeland/Button_homeland/Text_button_title': '家园',
+    'Node/Panel_menu/Image_bg_pet/Button_pet/Text_button_title': '神兽',
+    'Node/Panel_menu/Image_bg_magic/Button_magic/Text_button_title': '法术',
+    'Node/Panel_menu/Image_bg_rune/Button_rune/Text_button_title': '神符',
+    'Node/Panel_menu/Image_bg_threegroup/Button_threegroup/Text_button_title': '三界逐鹿'
+  };
+  // MainCityConfig.MOREMENU 原版顺序（去掉渠道/运营专属项，保留离线可见项）
+  const MORE_ITEMS = [
+    { label: 'VIP', fid: 'FUNC_VIP', act: 'recharge' },
+    { label: '设置', fid: 'FUNC_SETTING', act: 'setting' },
+    { label: '手册', fid: 'FUNC_MANUAL', act: 'manual' },
+    { label: '好友', fid: 'FUNC_FRIEND', act: 'friend' },
+    { label: '邮件', fid: 'FUNC_MAIL', act: 'mail' },
+    { label: '西游真经', fid: 'FUNC_USER_BIBLE', act: 'moon' },
+    { label: '神将图鉴', fid: 'FUNC_KNIGHT_HANDBOOK', act: 'handbook' },
+    { label: '我要变强', fid: 'FUNC_STRENGTHEN', act: 'heroes' },
+    { label: '排行榜', fid: 'FUNC_RANKLIST', act: 'ranklist' },
+    { label: '魂卡', fid: 'FUNC_KNIGHT_CARD', act: 'knightCard' },
+    { label: '法宝包裹', fid: 'FUNC_INSTRUMENT_LIST', act: 'treasure' },
+    { label: '宝物', fid: 'FUNC_TREASURE_LIST', act: 'treasure' },
+    { label: '符石', fid: 'FUNC_RUNE_STONE', act: 'rune' }
+  ];
+
+  function subLayer(container, csb, opts) {
+    const d = document.createElement('div');
+    d.className = 'csb-sublayer';
+    container.appendChild(d);
+    return R.mount(d, csb, opts);
+  }
+
+  async function render(root, ctx) {
+    const st = ctx.state || {};
+    const s = M.shell('assets/newui/mainCity/bg_maincity01_world1a.jpg');
+    s.dataset.mainCityScene = 'MainCityLayer';
+    s.dataset.bottomOffsetY = '85';
+    root.innerHTML = '';
+    root.appendChild(s);
+
+    // 离线导航（不属于原版 UI，但便于验收；原版对应入口仍在底栏）
+    const nav = document.createElement('div');
+    nav.className = 'csb-quicknav';
+    nav.innerHTML = [
+      ['主线', 'goto-chapters'], ['神将', 'goto-heroes'], ['图鉴', 'goto-handbook'],
+      ['入口表', 'open-entrances'], ['原版布局', 'open-csb'], ['存档', 'save']
+    ].map(([t, a]) => '<button data-csb-act="' + a + '">' + t + '</button>').join('');
+    s.appendChild(nav);
+    nav.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-csb-act]');
+      if (b && ctx.onAction) ctx.onAction(b.dataset.csbAct);
+    });
+
+    await Promise.all([
+      subLayer(s.layers, 'mainCity/MainCityLayer', {
+        embed: false,
+        hideByPath: ['Layer/Image_bg_all', 'Layer/Panel_more', 'Layer/Panel_exclusiveevent']
+      }),
+      subLayer(s.layers, 'mainCity/TopRoleInfo', {
+        offsetY: 960,
+        assetByPath: {
+          'Node/res_silver/Node/Image_res_icon': 'newui/uiicon/miniicon/100021.png',
+          'Node/res_gold/Node/Image_res_icon': 'newui/uiicon/miniicon/100011.png',
+          'Node/res_tili/Node/Image_res_icon': 'newui/uiicon/miniicon/200001.png',
+          'Node/res_jingli/Node/Image_res_icon': 'newui/uiicon/miniicon/200002.png'
+        },
+        textByPath: {
+          'Node/Text_name': st.name,
+          'Node/Text_level': (st.level || 1) + '级',
+          'Node/Text_glory_level': '离线单机',
+          'Node/Image_vip/BitmapFontLabel_vip': 'V0',
+          'Node/Node_power_info/BitmapFontLabel_power': String(ctx.power || 0),
+          'Node/res_silver/Node/Label_res_amount': String(st.silver || 0),
+          'Node/res_gold/Node/Label_res_amount': String(st.gold || 0),
+          'Node/res_tili/Node/Label_res_amount': String(st.energy || 0),
+          'Node/res_jingli/Node/Label_res_amount': '∞'
+        }
+      }),
+      subLayer(s.layers, 'mainCity/BottomButtonLast', {
+        offsetY: 85,
+        fontSizeScale: 0.72,
+        textByPath: BOTTOM_LABELS,
+        onClick: (n) => {
+          const act = BOTTOM_MAP[n.name];
+          if (n.name === 'Button_more') { toggleMore(); return; }
+          if (act) ctx.onAction && ctx.onAction(act);
+          else if (ctx.onLockedButton) ctx.onLockedButton(n.name);
+        }
+      })
+    ]);
+
+    // 主角头像（KnightScroll 位置近似，待后续接入 Spine）
+    const first = (st.team || [])[0];
+    const hero = (ctx.heroById && first) ? ctx.heroById(first) : null;
+    if (hero && hero.icon) {
+      const av = document.createElement('div');
+      av.className = 'csb-hero-avatar';
+      av.innerHTML = '<img src="' + hero.icon + '" onerror="this.style.display=\'none\'">';
+      s.appendChild(av);
+    }
+
+    // 原版 Panel_more 展开层（MainCityLayer.luac:_openMore / MainCityConfig.MOREMENU）
+    let moreEl = null;
+    function toggleMore() {
+      if (moreEl) { moreEl.remove(); moreEl = null; return; }
+      moreEl = document.createElement('div');
+      moreEl.className = 'csb-more-panel';
+      moreEl.dataset.layer = 'Panel_more';
+      moreEl.innerHTML = '<div class="csb-more-title">更多功能 · MainCityConfig.MOREMENU</div>' +
+        '<div class="csb-more-grid">' + MORE_ITEMS.map((it, i) =>
+          '<button class="csb-more-item" data-fid="' + it.fid + '" data-act="' + it.act + '">' +
+          '<span>' + it.label + '</span><small>' + it.fid.replace('FUNC_', '') + '</small></button>').join('') +
+        '</div><button class="csb-more-close">收起</button>';
+      s.appendChild(moreEl);
+      moreEl.addEventListener('click', (e) => {
+        if (e.target.classList.contains('csb-more-close')) { toggleMore(); return; }
+        const b = e.target.closest('.csb-more-item');
+        if (b && ctx.onAction) { toggleMore(); ctx.onAction(b.dataset.act); }
+      });
+    }
+    s.toggleMore = toggleMore;
+    return s;
+  }
+
+  M.register('city', { title: '主城', csb: 'mainCity/MainCityLayer', render });
+  M.register('more', {
+    title: '更多（Panel_more）', csb: 'mainCity/MainCityLayer',
+    async render(root, ctx) {
+      const s = await render(root, ctx);
+      if (s && s.toggleMore) s.toggleMore();
+    }
+  });
+})();

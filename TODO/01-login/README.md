@@ -4,9 +4,11 @@
 - [x] 原版背景/Logo 经模拟器目视确认
 - [x] `login/LoginLayer` 已挂载（23 节点，坐标与原版 CSB 一致）
 - [x] 用户名/服务器/开始游戏/协议/17+ 提示均可点击
+- [x] 按 `LoginScene.luac` 补齐 `bg_login11` 居中 640×1400、`login_log` scale 1.1/top 50px、版本 `v8.8.01 - 8.8.01`、APP 备案号、出版物号、红字 `beian.miit.gov.cn`（用 `display.height-10-xx` + anchor(0,1) 换算 `bottom`）
+- [x] 独立模块 `modules/pages/login.js`，不再在 `csb-scene.js` 里零散补丁
 - [ ] 与模拟器逐像素对照（字号、阴影、动态特效）
-- [ ] 补 `LoginAdviceLayer`（健康忠告）与动态公告层
-- [ ] 补原版登录页角色立绘/特效（`effect_login_bg`）
+- [ ] 补 `LoginAdviceLayer`（健康忠告，框架已支持 `ctx.showAdvice`）与动态公告层
+- [ ] 补原版登录页 4 个角色立绘/特效（`LoginConfig.knightImages["1"]`，id 990004/990001/990002/990003，`spine/138001|139001|140001|990004.skel` 为加密资源，未用错误头像冒充）
 
 ## 截图
 - `screenshots/original-emulator-login-bg.png`：模拟器实机登录背景 + Logo

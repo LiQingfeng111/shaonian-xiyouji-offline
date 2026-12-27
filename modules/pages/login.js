@@ -1,0 +1,78 @@
+/* 01 登录页 —— 按 app/scenes/login/LoginScene.luac 逐层还原
+ * _initUI: _addBgImage -> _addLoginEffects -> _addLogo -> _addVersion -> _addRecordNumber
+ * ZORDER: SPINE=200, EFFECT=300, LOGO=400, VERSION=500, DEBUG=1000
+ * _showLogin: LoginLayer.csb（btn_user / btn_server / Button_enter / 协议文本）
+ */
+(function () {
+  'use strict';
+  const M = window.Modules;
+  const R = window.CSBRender;
+  const DISPLAY_W = 640, DISPLAY_H = 960;
+
+  M.register('login', {
+    title: '登录',
+    csb: 'login/LoginLayer',
+    async render(root, ctx) {
+      const s = M.shell('assets/newui/background/bg_login11.jpg');
+      // LoginConfig.bgImages 默认 "bg_login11"，UpdateNodeHelper.updateCommonBackgroundImg(alignType=CENTER)
+      s.bg.style.backgroundSize = '640px 1400px';
+      s.bg.style.backgroundPosition = 'center center';
+      s.bg.style.backgroundRepeat = 'no-repeat';
+      s.dataset.loginScene = 'LoginScene';
+      s.setAttribute('data-login-scene', 'LoginScene');
+      root.innerHTML = '';
+      root.appendChild(s);
+
+      // _addLogo(): logoLogin = login/login_log.png, scale=1.1, myoffy=50, offSetY=0 (960/640=1.5)
+      // position(display.cx, display.top - h/2*scale - offSetY - myoffy) => CSS top=50px
+      const logo = document.createElement('img');
+      logo.className = 'csb-logo csb-login-logo';
+      logo.src = 'assets/newui/login/login_log.png';
+      logo.style.top = '50px';
+      logo.style.transform = 'translateX(-50%) scale(1.1)';
+      logo.style.transformOrigin = '50% 0';
+      s.appendChild(logo);
+
+      // _addVersion / _addRecordNumber：原版按 display.height-10-xx 锚点(0,1)定位
+      const meta = document.createElement('div');
+      meta.className = 'csb-login-meta';
+      meta.innerHTML =
+        '<div class="csb-login-version">v8.8.01 - 8.8.01</div>' +
+        '<div class="csb-login-record1">APP备案号：\n黔ICP备2024032791号-36A</div>' +
+        '<div class="csb-login-record2">出版物号:ISBN 978-7-89988-665-6   软著登记号:2016SR035468\n' +
+        '审批文号:新广出审[2016]648号         来文文号:沪新出科数[2016]354号\n' +
+        '著作权人:上海驰游信息技术有限公司  出版单位:上海游族信息技术有限公司\n' +
+        '运营单位:上海游族信息技术有限公司</div>' +
+        '<a class="csb-login-beian" href="https://beian.miit.gov.cn" target="_blank" rel="noopener">beian.miit.gov.cn</a>';
+      s.appendChild(meta);
+
+      const info = document.createElement('div');
+      info.className = 'csb-offline-note';
+      info.innerHTML = ctx.info || '';
+      s.appendChild(info);
+
+      await R.mount(s.layers, 'login/LoginLayer', {
+        textByPath: {
+          'Layer/btn_user/label_user': ctx.userLabel || '离线单机',
+          'Layer/btn_server/label_server': ctx.serverLabel || '单机服'
+        },
+        onClick: (n) => {
+          if (n.path === 'Layer/Button_enter') ctx.onEnter && ctx.onEnter();
+          else if (n.path === 'Layer/btn_user' || n.path === 'Layer/btn_server') ctx.onServer && ctx.onServer();
+        }
+      });
+      const agree = s.querySelector('[data-csb-path="Layer/Node_agree/label_agree"]');
+      if (agree) { agree.style.cursor = 'pointer'; agree.addEventListener('click', () => ctx.onAgreement && ctx.onAgreement()); }
+      const privacy = s.querySelector('[data-csb-path="Layer/Node_agree/label_agree_privacy"]');
+      if (privacy) { privacy.style.cursor = 'pointer'; privacy.addEventListener('click', () => ctx.onPrivacy && ctx.onPrivacy()); }
+
+      // 原版健康公告 LoginAdviceLayer（仅首次进入且显式启用时展示）
+      if (ctx.showAdvice) {
+        await R.mount(s, 'login/LoginAdviceLayer', {
+          onClick: (n) => { if (n.name === 'Button_close' || n.name === 'Button_agree') s.querySelector('.csb-advice-layer').remove(); }
+        });
+      }
+      return s;
+    }
+  });
+})();

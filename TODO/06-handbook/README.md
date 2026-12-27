@@ -1,15 +1,16 @@
 # 06 · 三界图鉴
 
 ## 状态
-- [x] 查清原版图鉴入口：原版没有独立「三界图鉴」总页，图鉴分散在各玩法模块；本页按全量配置聚合 14 类 / 9382 条
+- [x] 查清原版图鉴入口：原版没有独立「三界图鉴」总页，图鉴分散在各玩法模块；本页按全量配置聚合 14 类
 - [x] 接入原版 `knightCard/KnightCardHandBookMainLayer.csb` 作为主框架（标题栏、包裹/返回、左右翻页箭头、底部统计条），背景按原版 Lua `updateCommonBackgroundImg({imgUrl="bg_recruiting_show"})`
-- [x] 全量 9382 条真实图标映射修正，覆盖率 **9373/9382 = 99.90%**，断链 0
+- [x] **查重去重完成**：原版配置表按星级/等级展开同一实体（如 `secret_treasure_info` 同 `base_id=1`「开天辟地斧」有 10 行），已按 `base_id`（秘宝）/ `(名称,图标)` 去重，9382 行 → **5822 独立实体**，秘宝 480 → **24**（每 `base_id` 一条），保留最高品质/最高星级描述
+- [x] 去重后真实图标覆盖率 **5819/5822 = 99.95%**，断链 0
 - [x] 14 类页签、搜索、排序（配置序/品质↓/名称）、每页 15 条翻页、详情弹窗（原版 `common/CommonFullPop` + 品质框）
-- [x] E2E 验收 42/42 通过
+- [x] E2E 验收 69/69 通过（含全类 `(名称,图标)` 唯一性断言）
 
 ## 截图
 - `screenshots/current-web-handbook.png`：三界图鉴主页面（神将图鉴，原版 CSB 主框架）
-- `screenshots/current-web-handbook-treasure.png`：秘宝图鉴分类（480/480 真实图标）
+- `screenshots/current-web-handbook-treasure.png`：秘宝图鉴分类（去重后 24/24 真实图标，无重复条目）
 - `screenshots/current-web-itembook.png`：旧版道具图鉴页（历史留存）
 
 ## 原版依据

@@ -1,0 +1,48 @@
+# 09 · 入口对应总表与模块化拆分（返工项）
+
+## 状态
+- [x] 逐条取证 `MainCityLayer.luac` / `MainCityConfig.luac` / `ModuleEntranceHelper.luac` / `MainMenuWidget.luac`
+- [x] 建立唯一权威入口表 `modules/entrances.js`（`ENTRANCES` / `BOTTOM_MAP` / `NAV_MAP`）
+- [x] 删除 `game.js` 中错误的 `bottomMap`（宝物/包裹/神兽/法术 → handbook）
+- [x] 13 个主城底栏按钮 + 收纳版充值 + 六格导航，每个对应独立模块与原版主 CSB
+- [x] 补齐主城 `Panel_more` 展开层（原版 `_openMore` / `MOREMENU`）
+- [x] 补齐子场景 `NavigationBotMenu.csb` 底部导航层（原版 `Scene:regeditWidgets("mainmenu")`）
+- [x] `modules/assembler.js` 统一总装与 `audit()` 自检；`modules/entrance-audit.html` 可视化核对
+- [x] E2E 逐入口点击验收通过（69/69）
+- [ ] 14 个联网玩法模块从「原版 CSB + 真实配置预览」升级为完整离线玩法
+
+## 原版入口对照（按钮 → functionId → 原版场景类 → 离线模块）
+
+| 按钮 | 标签 | functionId | 原版场景类 | 模块 | 主 CSB |
+|---|---|---|---|---|---|
+| Button_lianhua | 炼化台 | FUNC_RECYCLE | app.scenes.recycle.RecycleScene | lianhua | recycle/RecycleLayer |
+| Button_knight | 神将 | FUNC_KNIGHT_LIST | app.scenes.knights.KnightsMainScene | heroes | knights/KnightsMainLayer |
+| Button_treasure | 宝物 | FUNC_TREASURE_LIST | app.scenes.treasure.TreasureListScene | treasure | treasure/TreasureListLayer |
+| Button_moon | 西游真经 | FUNC_USER_BIBLE | app.scenes.userBible.UserBibleScene | moon | userBible/UserBibleScene |
+| Button_pack | 包裹 | FUNC_PACK | app.scenes.pack.PackScene | pack | pack/PackViewLayer |
+| Button_rune | 神符 | FUNC_RUNE | app.scenes.rune.RunePackScene | rune | rune/RunePackMainLayer |
+| Button_more | 更多 | FUNC_MAINCITY_MORE | MainCityLayer:_openMore / MOREMENU | more | mainCity/MainCityLayer |
+| Button_guild | 帮派 | FUNC_GUILD | app.scenes.guild.GuildMainScene | guild | guild/GuildMainLayer |
+| Button_title | 头衔 | FUNC_TITLE | app.scenes.title.TitleScene | title | title/TitleMainLayer |
+| Button_soul | 仙灵 | FUNC_SOUL | app.scenes.soul.SoulMainScene | soul | soul/SoulMainLayer |
+| Button_homeland | 家园 | FUNC_HOMELAND | app.scenes.homeland.HomelandScene | homeland | homeland/HomelandMainLayer |
+| Button_pet | 神兽 | FUNC_PET | app.scenes.pet.PetPackScene | pet | pet/PetPackMainLayer |
+| Button_magic | 法术 | FUNC_MAGIC | app.scenes.magic.MagicPackScene / MagicMainScene | magic | magic/MagicPackMainLayer |
+| Button_threegroup | 三界逐鹿 | FUNC_THREE_GROUP | ThreeGroupLoadingHelper.getScene() | threegroup | threeGroup/ThreeGroupMainLayer |
+| Button_rechrge | 充值 | FUNC_RECHARGE | app.scenes.shop.ShopScene (VIP_TAG) | recharge | shop/ShopScene |
+
+## 底栏层级依据
+- `MainCityLayer:_initBottomButtons()`：`BottomButtonLast.csb` / `BottomButtonNew.csb` + `setPosition(0,85)`。
+- `BottomButtonLast.csb` 下排 6 个（y=60）+ 上排 6 个（y=167）+ 独立三界逐鹿（y=277），共 13 个按钮。
+- `Panel_more` 初始 scale=0 隐藏，点「更多」后按 `MainCityConfig.MOREMENU` 展开。
+- 所有子场景通过 `regeditWidgets("mainmenu")` 额外挂载 `navigation/NavigationBotMenu.csb` 六格底栏（此前缺失的一层）。
+
+## 截图
+- `screenshots/current-web-pet.png`：神兽入口独立模块（FUNC_PET / PetPackScene + NavigationBotMenu）
+- `screenshots/current-web-magic.png`：法术入口独立模块（FUNC_MAGIC / MagicPackScene + NavigationBotMenu）
+- `../03-main-city/screenshots/current-web-city.png`：主城三排底栏
+- 可视化核对：`modules/entrance-audit.html`
+
+## 验收方式
+1. 打开 `modules/entrance-audit.html` 检查每个按钮的 functionId/场景类/CSB 存在性。
+2. 运行 `tools/e2e_csb.html`，确认 `Entrance audit ok`、`No wrong handbook mapping`、四个易错入口逐项跳转与 `NavBottom layer present` 全部 PASS。

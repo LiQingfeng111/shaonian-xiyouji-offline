@@ -7,15 +7,16 @@
 
 | 目录 | 页面 | 状态 | 下一步 |
 |---|---|---|---|
-| [00-framework](00-framework/README.md) | 主体框架 / 数据 / 渲染器 | ✅ 已完成 | 保持 E2E 53/53 |
-| [01-login](01-login/README.md) | 登录页 | 🟡 已接入原版 CSB | 与模拟器逐像素对照、补动态 logo/公告层 |
+| [00-framework](00-framework/README.md) | 主体框架 / 数据 / 渲染器 | ✅ 已完成 | 保持 E2E 69/69 |
+| [01-login](01-login/README.md) | 登录页 | 🟡 已按 `LoginScene.luac` 还原背景/Logo/版本/备案 | 补 4 个加密 Spine 登录形象、健康公告层 |
 | [02-create-role](02-create-role/README.md) | 创角页 | 🟡 已接入原版 CSB | 对照原版头像/输入/创建按钮位置 |
-| [03-main-city](03-main-city/README.md) | 主城 | 🟡 已接入 3 层 CSB | 补顶部动态菜单、主角头像遮罩、活动入口 |
+| [03-main-city](03-main-city/README.md) | 主城 | 🟡 3 层 CSB + Panel_more 展开层 + 13 底栏入口对应 | 补顶部动态菜单、主角 Spine、活动入口 |
 | [04-heroes](04-heroes/README.md) | 神将谱 / 养成 | 🟡 已接入主入口 + 图鉴 + 神将阁 + 养成详情 CSB | 14 养成页签子面板逐项还原 |
 | [05-chapters](05-chapters/README.md) | 主线副本 | 🟡 已接入原版 HUD + 地图坐标 | 地图分块图/BOSS Spine 资源缺失，见任务单 |
-| [06-handbook](06-handbook/README.md) | 三界图鉴 | 🟡 已接入原版主框架 + 全量真实图标 | 逐分类与原版模块页目视对照 |
+| [06-handbook](06-handbook/README.md) | 三界图鉴 | 🟡 原版主框架 + 14 类查重去重 5822 条 | 逐分类与原版模块页目视对照 |
 | [07-battle](07-battle/README.md) | 战斗 | 🟡 已按原版站位与贴图实现 | 战斗背景/骨骼动画为热更资源，见任务单 |
 | [08-emulator-parity](08-emulator-parity/README.md) | 模拟器逐屏对照 | 🟡 部分完成 | 突破停服 SDK 阻塞后补截图 |
+| [09-entrance-mapping](09-entrance-mapping/README.md) | 入口对应与模块化拆分 | 🟡 权威入口表 + 独立模块 + 底部导航层已就位 | 14 个联网玩法模块从配置预览升级为完整离线玩法 |
 
 图例：⬜ 未开始 · 🟡 进行中 · ✅ 已完成 · ⛔ 阻塞
 

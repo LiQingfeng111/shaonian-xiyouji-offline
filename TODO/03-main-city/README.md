@@ -4,7 +4,9 @@
 - [x] 三层原版 CSB 已挂载：`MainCityLayer` + `TopRoleInfo` + `BottomButtonLast`
 - [x] 原版背景 `bg_maincity01_world1a.jpg` 与主角头像已接入
 - [x] 顶部角色名/等级/战力/银两/元宝/精力/灵力已用真实存档数据覆盖
-- [x] 底部 14 个按钮文案取自 `LangTemplate.luac`
+- [x] 底部 13 个按钮文案取自 `LangTemplate.luac`，入口按 `MainCityConfig.BOTMENU`/`BOTMENU_SUB` + `ModuleEntranceHelper.luac` 逐一对应（不再有按钮统一跳图鉴）
+- [x] 补齐「底下缺少的一层」：主城 `Panel_more` 更多功能展开层（`MainCityLayer:_openMore` / `MOREMENU` 13 项）；子场景 `NavigationBotMenu.csb` 六格底部导航层（`Scene:regeditWidgets("mainmenu")`）
+- [x] 独立模块 `modules/pages/main-city.js`
 - [ ] 补顶部动态菜单（`MainCityConfig.TOPMENU` 由 Lua 动态创建，不在 CSB 内）
 - [ ] 补主角头像圆形遮罩 `img_com_boardteam09` 与 `icon_character_id` 定位
 - [ ] 与模拟器主城画面逐项对照

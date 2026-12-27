@@ -1,0 +1,162 @@
+/* 原版 Cocos Studio 2.1 CSB 布局渲染器（基于 FlatBuffers 解析结果 csb_json/）
+ * Cocos 左下原点 Y 向上 -> CSS left / bottom 直接对应，零误差
+ * 支持路径级文本/贴图覆盖与点击回调，便于把原版 UI 接入离线业务逻辑
+ */
+(function () {
+  'use strict';
+  const cache = new Map();
+  function norm(path) {
+    return String(path || '').replace(/\\/g, '/').replace(/^csb\//, '').replace(/\.csb$/i, '');
+  }
+  async function load(path) {
+    const key = norm(path);
+    if (cache.has(key)) return cache.get(key);
+    const res = await fetch('csb_json/' + key + '.json');
+    if (!res.ok) throw new Error('CSB not found: ' + key);
+    const doc = await res.json();
+    cache.set(key, doc);
+    return doc;
+  }
+  function asset(path) {
+    if (!path) return '';
+    return 'assets/' + String(path).replace(/\\/g, '/').replace(/^\/+/, '');
+  }
+  function rgba(c, alpha) {
+    if (!c) return 'rgba(255,255,255,' + ((alpha == null ? 255 : alpha) / 255) + ')';
+    const a = ((c.a == null ? 255 : c.a) / 255) * ((alpha == null ? 255 : alpha) / 255);
+    return 'rgba(' + (c.r ?? 255) + ',' + (c.g ?? 255) + ',' + (c.b ?? 255) + ',' + a + ')';
+  }
+  function resPath(o) {
+    for (const k of ['fileNameData', 'normalData', 'backGroundImageData', 'textureData', 'pressedData']) {
+      if (o[k] && o[k].path) return asset(o[k].path);
+    }
+    return '';
+  }
+  function pick(mapPath, mapName, path, name) {
+    if (mapPath && mapPath[path] != null) return mapPath[path];
+    if (mapName && mapName[name] != null) return mapName[name];
+    return null;
+  }
+
+  function buildNode(node, opts, parentPath) {
+    const cls = node.class || 'Node';
+    const o = node.options || {};
+    const w = o.widgetOptions || o.nodeOptions || o;
+    const pos = w.position || {}, sz = w.size || {}, anc = w.anchorPoint || {};
+    const sc = w.scale || {}, rot = w.rotationSkew || {};
+    const W = sz.width || 0, H = sz.height || 0;
+    const x = pos.x || 0, y = pos.y || 0;
+    const ax = anc.scaleX || 0, ay = anc.scaleY || 0;
+    const name = w.name || '';
+    const path = parentPath ? (parentPath + '/' + name) : (name || cls);
+
+    const el = document.createElement('div');
+    el.className = 'csb-node csb-' + cls.toLowerCase();
+    if (name) { el.dataset.csbName = name; el.dataset.name = name; }
+    el.dataset.csbPath = path;
+    el.dataset.csbClass = cls;
+    el.style.position = 'absolute';
+    el.style.left = (x - ax * W) + 'px';
+    el.style.bottom = (y - ay * H) + 'px';
+    if (W) el.style.width = W + 'px';
+    if (H) el.style.height = H + 'px';
+    if (w.visible === false || (opts && opts.hideByPath && opts.hideByPath.includes(path))) el.style.display = 'none';
+    if (w.alpha != null && w.alpha < 255) el.style.opacity = (w.alpha / 255).toFixed(3);
+    const sx = sc.scaleX == null ? 1 : sc.scaleX, sy = sc.scaleY == null ? 1 : sc.scaleY;
+    const rx = rot.rotationSkewX || 0;
+    if (sx !== 1 || sy !== 1 || rx) {
+      el.style.transformOrigin = (ax * 100) + '% ' + ((1 - ay) * 100) + '%';
+      el.style.transform = (rx ? 'skewX(' + (-rx) + 'deg) ' : '') + 'scale(' + sx + ',' + sy + ')';
+    }
+    if (o.clipEnabled) el.style.overflow = 'hidden';
+
+    let img = resPath(o);
+    const ovAsset = opts && pick(opts.assetByPath, opts.assetByName, path, name);
+    if (ovAsset != null) img = ovAsset ? asset(ovAsset) : '';
+    if (img && /\.(png|jpg|jpeg|webp)$/i.test(img) && W && H) {
+      if (cls !== 'Text' && cls !== 'TextField' && cls !== 'TextBMFont') {
+        const im = document.createElement('img');
+        im.src = img; im.className = 'csb-img';
+        im.style.width = '100%'; im.style.height = '100%';
+        im.style.display = 'block'; im.style.objectFit = 'fill';
+        im.onerror = () => { im.style.visibility = 'hidden'; };
+        el.appendChild(im);
+      }
+    } else if ((cls === 'Panel' || cls === 'Layout' || cls === 'ScrollView' || cls === 'ListView') && (o.colorType || 0) > 0) {
+      const col = o.colorType === 2 && o.bgStartColor
+        ? 'linear-gradient(90deg,' + rgba(o.bgStartColor, o.bgColorOpacity) + ',' + rgba(o.bgEndColor || o.bgStartColor, o.bgColorOpacity) + ')'
+        : rgba(o.bgColor || o.bgStartColor, o.bgColorOpacity);
+      el.style.background = col;
+    }
+
+    const ovText = opts && pick(opts.textByPath, opts.textByName, path, name);
+    const txt = ovText != null ? ovText : (o.text != null ? o.text : (o.stringValue != null ? o.stringValue : ''));
+    if (txt !== '' && txt != null &&
+        (cls === 'Text' || cls === 'Button' || cls === 'TextField' || cls === 'TextBMFont' || cls === 'TextAtlas')) {
+      const t = document.createElement('div');
+      t.className = 'csb-text';
+      t.textContent = txt;
+      t.style.position = 'absolute'; t.style.inset = '0';
+      t.style.fontSize = Math.round((o.fontSize || (cls === 'TextBMFont' ? 24 : 20)) * (opts.fontSizeScale || 1)) + 'px';
+      t.style.color = cls === 'TextBMFont' ? '#ffe27a' : rgba(o.textColor, w.alpha);
+      t.style.lineHeight = '1.15';
+      t.style.fontFamily = "'XYFont','Microsoft YaHei',sans-serif";
+      t.style.textShadow = '0 1px 2px rgba(0,0,0,.5)';
+      t.style.whiteSpace = 'pre-wrap';
+      const ha = o.hAlignment == null ? 0 : o.hAlignment;
+      t.style.textAlign = ha === 1 ? 'center' : (ha === 2 ? 'right' : 'left');
+      const va = o.vAlignment == null ? 0 : o.vAlignment;
+      t.style.display = 'flex';
+      t.style.alignItems = va === 1 ? 'center' : (va === 2 ? 'flex-end' : 'flex-start');
+      if (o.outlineEnabled) t.style.webkitTextStroke = (o.outlineSize || 1) + 'px ' + rgba(o.outlineColor || { r: 0, g: 0, b: 0, a: 255 });
+      el.appendChild(t);
+    }
+
+    if (node.children && node.children.length) {
+      const box = document.createElement('div');
+      box.className = 'csb-children';
+      box.style.position = 'absolute'; box.style.left = '0'; box.style.bottom = '0';
+      box.style.width = '0'; box.style.height = '0'; box.style.overflow = 'visible';
+      node.children.forEach(c => box.appendChild(buildNode(c, opts, path)));
+      el.appendChild(box);
+    }
+
+    if (cls === 'ProjectNode' && o.fileName && opts && opts.embed !== false) {
+      const sub = document.createElement('div');
+      sub.className = 'csb-embed';
+      sub.style.position = 'absolute'; sub.style.left = '0'; sub.style.bottom = '0';
+      el.appendChild(sub);
+      opts.pending = opts.pending || [];
+      opts.pending.push(load(o.fileName).then(d => {
+        sub.appendChild(buildNode(d.n, Object.assign({}, opts, { pending: [] }), path));
+      }).catch(() => {}));
+    }
+
+    const clickable = opts && opts.onClick &&
+      (cls === 'Button' || (cls === 'Panel' && /^Button/.test(name)) || /^Button_/.test(name) || /^btn_/.test(name));
+    if (clickable) {
+      el.classList.add('csb-clickable');
+      el.style.cursor = 'pointer';
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        opts.onClick({ path, name, cls, el, node });
+      });
+    }
+    return el;
+  }
+
+  async function mount(container, path, opts) {
+    opts = opts || {};
+    container.innerHTML = '';
+    const doc = await load(path);
+    const root = buildNode(doc.n, opts, '');
+    root.style.position = 'absolute'; root.style.left = (opts.offsetX || 0) + 'px';
+    root.style.bottom = (opts.offsetY || 0) + 'px';
+    container.appendChild(root);
+    if (opts.pending && opts.pending.length) await Promise.all(opts.pending);
+    if (opts.onReady) opts.onReady(root, doc);
+    return root;
+  }
+
+  window.CSBRender = { load, mount, buildNode, asset };
+})();

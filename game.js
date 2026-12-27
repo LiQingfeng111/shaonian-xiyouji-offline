@@ -1,0 +1,702 @@
+/* 少年西游记 · 8.8.01 全量离线单机版
+ * 素材与配置来自 Juvenile Journey to West-8.8.01-com.ywh.sxbt4.x7sy.apk / assets/package.was
+ * 资源链路：knight_rank_info.res_id -> character_performance.icon_id -> icon/knight/<icon_id>.png
+ * 纯离线运行，无 SDK、无网络请求，存档在 localStorage。
+ */
+(function () {
+  'use strict';
+  const D = window.GAME_DATA;
+  const H = window.HANDBOOK_DATA || [];
+  const SAVE_KEY = 'shaonian_xiyouji_offline_v881';
+  const DATA_VERSION = 2;
+  const SKILL_NAMES = Object.values(D.skills || {}).filter(n => typeof n === 'string' && n.length >= 2);
+  const QUALITY_NAME = { 1: '白', 2: '灵', 3: '玄', 4: '金', 5: '红', 6: '金身', 7: '金身', 8: '圣', 9: '神' };
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const STAGE_FIELDS = D.stage_fields;
+
+  function stageObj(row) {
+    const o = {};
+    for (let i = 0; i < STAGE_FIELDS.length; i++) o[STAGE_FIELDS[i]] = row[i];
+    o.icon = 'assets/icon/knight/' + (o.icon_id || '1001') + '.png';
+    return o;
+  }
+
+  function fitStage() {
+    const k = Math.min(window.innerWidth / 640, window.innerHeight / 960);
+    $('#stage').style.transform = 'scale(' + k + ')';
+  }
+  window.addEventListener('resize', fitStage);
+  fitStage();
+
+  let toastTimer = null;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 1900);
+  }
+
+  // ---------- 音频（原包素材） ----------
+  let bgm = new Audio('assets/audio/bgm_city.mp3');
+  bgm.loop = true; bgm.volume = 0.45;
+  let audioOn = true;
+  function playBgm(src) {
+    if (!audioOn || bgm.src.endsWith(src)) return;
+    bgm.pause(); bgm = new Audio(src); bgm.loop = true; bgm.volume = 0.45;
+    bgm.play().catch(() => {});
+  }
+  function sfx(freq, dur) {
+    if (!audioOn) return;
+    try {
+      const ctx = sfx.ctx || (sfx.ctx = new (window.AudioContext || window.webkitAudioContext)());
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'triangle'; o.frequency.value = freq || 520;
+      g.gain.setValueAtTime(.12, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(.001, ctx.currentTime + (dur || .12));
+      o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + (dur || .12));
+    } catch (e) {}
+  }
+  $('#btn-audio').addEventListener('click', () => {
+    audioOn = !audioOn;
+    $('#btn-audio').textContent = audioOn ? '♪ 音乐' : '✕ 静音';
+    if (audioOn) playBgm(state.scene === 'battle' ? 'assets/audio/bgm_fight.mp3' : 'assets/audio/bgm_city.mp3');
+    else bgm.pause();
+  });
+  document.addEventListener('click', () => { if (audioOn && bgm.paused) bgm.play().catch(() => {}); }, { once: true });
+
+  // ---------- 全量数据建模 ----------
+  function buildRoster() {
+    return (D.heroes_unique || D.heroes).map((h, i) => ({
+      uid: h.id, name: h.name, icon: h.icon, color: h.color || 1,
+      potential: h.potential || 100, feature: h.feature || '', job: h.job || '',
+      desc: h.description || '', res_id: h.res_id,
+      skill: SKILL_NAMES.length ? SKILL_NAMES[(Number(h.id) + i * 13) % SKILL_NAMES.length] : '无双',
+      level: 1, exp: 0
+    }));
+  }
+  function newState(name, gender, keep) {
+    const roster = buildRoster();
+    const byName = (n) => roster.find(h => h.name === n);
+    const start = [byName(gender === 'female' ? '女主角' : '男主角'), byName('孙悟空'), byName('嫦娥'),
+      byName('托塔天王'), byName('二郎神')].filter(Boolean);
+    const team = (start.length >= 5 ? start : roster.slice(0, 5)).map(h => h.uid);
+    const s = {
+      dataVersion: DATA_VERSION,
+      name: name || '少年侠客', gender: gender || 'male',
+      level: 1, exp: 0, silver: 5000, gold: 1000, energy: 60,
+      chapter: D.chapters[0] ? D.chapters[0].id : 1001,
+      stageIndex: 0, cleared: [], stars: {},
+      roster: roster, team: team, scene: 'city', created: true
+    };
+    if (keep) {
+      s.name = keep.name || s.name; s.gender = keep.gender || s.gender;
+      s.level = keep.level || 1; s.exp = keep.exp || 0;
+      s.silver = keep.silver == null ? s.silver : keep.silver;
+      s.gold = keep.gold == null ? s.gold : keep.gold;
+      s.energy = keep.energy == null ? s.energy : keep.energy;
+      s.cleared = keep.cleared || []; s.stars = keep.stars || {};
+      s.chapter = keep.chapter || s.chapter;
+    }
+    return s;
+  }
+  function load() {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (raw) {
+        const s = JSON.parse(raw);
+        if (s && s.created) {
+          if (s.dataVersion === DATA_VERSION && s.roster && s.roster.length === (D.heroes_unique || D.heroes).length) return s;
+          return newState(s.name, s.gender, s); // 旧存档迁移到全量数据
+        }
+      }
+    } catch (e) {}
+    return { created: false, scene: 'login' };
+  }
+  let state = load();
+  function save() {
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { toast('存档空间不足'); }
+  }
+  function heroById(uid) { return (state.roster || []).find(h => h.uid === uid); }
+  function heroPower(h) {
+    return Math.round((120 + h.level * 48 + h.potential * 1.6 + (h.color || 3) * 90) * (1 + (h.level > 20 ? (h.level - 20) * .03 : 0)));
+  }
+  function teamPower() { return (state.team || []).reduce((s, uid) => s + (heroById(uid) ? heroPower(heroById(uid)) : 0), 0); }
+  function gainHeroExp(h, amt) {
+    h.exp += amt;
+    let need = h.level * 120;
+    while (h.exp >= need && h.level < state.level * 2 + 10) { h.exp -= need; h.level++; need = h.level * 120; }
+  }
+
+  // ---------- 原版 CSB 场景渲染 ----------
+  let csbSeq = 0;
+  function randomName(gender) {
+    const N = window.RANDOM_NAMES;
+    if (!N || !N.surname.length) return '少年侠客';
+    const given = (gender === 'female' ? N.girl : N.boy);
+    return N.surname[Math.floor(Math.random() * N.surname.length)] +
+      given[Math.floor(Math.random() * given.length)];
+  }
+  function renderCSB(scene, root) {
+    const seq = ++csbSeq;
+    const CS = window.CSBScenes;
+    if (!CS || !window.CSBRender || !window.CSB_LIST) {
+      if (scene === 'login') root.innerHTML = viewLogin();
+      else if (scene === 'create') root.innerHTML = viewCreate();
+      else root.innerHTML = viewCity();
+      bind(root);
+      return;
+    }
+    const prevName = document.querySelector('input[name=rolename]');
+    const ctx = {
+      state,
+      heroById,
+      power: teamPower(),
+      gender: createGender,
+      name: (prevName && prevName.value.trim()) || '少年侠客',
+      info: '全量 ' + (D.heroes_unique || D.heroes).length + ' 将 · ' + D.chapters.length + ' 章 · ' +
+        D.stages.length + ' 关 · ' + H.reduce((a, c) => a + c.entries.length, 0) + ' 条图鉴',
+      userLabel: state.created ? state.name : '离线单机',
+      serverLabel: state.created ? '本地存档' : '单机服',
+      bottomMap: {
+        Button_knight: 'heroes', Button_treasure: 'handbook', Button_pack: 'handbook',
+        Button_pet: 'handbook', Button_magic: 'handbook', Button_more: 'chapters'
+      },
+      onEnter: () => render(state.created ? 'city' : 'create'),
+      onServer: () => toast('离线单机版 · 全量资源来自原包'),
+      onAgreement: () => toast('用户协议：仅用于离线单机测试'),
+      onPrivacy: () => toast('隐私政策：本地存档，不联网'),
+      onGender: (g) => {
+        createGender = g;
+        const sc = root.querySelector('.csb-scene');
+        if (sc && sc.setGender) sc.setGender(g);
+      },
+      onRandom: () => {
+        const inp = root.querySelector('.csb-rolename');
+        if (inp) inp.value = randomName(createGender);
+      },
+      onCreate: () => {
+        const inp = root.querySelector('.csb-rolename');
+        const nm = (inp && inp.value.trim()) || '少年侠客';
+        state = newState(nm, createGender); save(); toast('欢迎来到少年西游记！'); render('city');
+      },
+      onAction: (act) => {
+        if (act === 'goto-chapters') { viewChapterId = state.chapter; render('chapters'); }
+        else if (act === 'goto-heroes' || act === 'heroes') render('heroes');
+        else if (act === 'goto-handbook' || act === 'handbook') render('handbook');
+        else if (act === 'chapters') { viewChapterId = state.chapter; render('chapters'); }
+        else if (act === 'open-csb') window.open('csb.html', '_blank');
+        else if (act === 'save') { save(); toast('存档已保存到本机'); }
+      },
+      onLockedButton: (name) => toast('原版「' + name + '」为联网玩法，请用左侧离线入口')
+    };
+    CS[scene](root, ctx).catch((e) => {
+      if (seq !== csbSeq) return;
+      console.error(e);
+      toast('原版布局加载失败，已回退兼容界面');
+      if (scene === 'login') root.innerHTML = viewLogin();
+      else if (scene === 'create') root.innerHTML = viewCreate();
+      else root.innerHTML = viewCity();
+      bind(root);
+    });
+  }
+
+  // ---------- 场景渲染 ----------
+  function render(scene) {
+    state.scene = scene;
+    const root = $('#scene');
+    if (scene !== 'battle') playBgm('assets/audio/bgm_city.mp3');
+    if (scene === 'login' || scene === 'create' || scene === 'city') return renderCSB(scene, root);
+    if (scene === 'heroes') { root.innerHTML = viewHeroes(); heroSearch(); }
+    else if (scene === 'chapters') { root.innerHTML = viewChapters(); stageSearch(); }
+    else if (scene === 'handbook') { root.innerHTML = viewHandbook(); bookFilter(); }
+    else if (scene === 'battle') root.innerHTML = viewBattle();
+    bind(root);
+  }
+
+  function viewLogin() {
+    return `<div class="bg" style="background-image:url('assets/maincity2.jpg')"></div>
+      <div class="layer center">
+        <img src="assets/logo.png" style="width:360px;margin-top:150px;filter:drop-shadow(0 8px 12px #000)">
+        <div style="font-size:20px;letter-spacing:6px;color:#ffe3a0;margin-top:12px;text-shadow:0 2px 6px #000">少 年 西 游 记</div>
+        <div class="panel login-panel">
+          <div class="login-title">离线单机版</div>
+          <div style="font-size:14px;color:#d7c5a4;margin:8px 0 16px;line-height:1.6">
+            全量还原 ${(D.heroes_unique || D.heroes).length} 位神将（${D.heroes.length} 条形态）· ${D.chapters.length} 章 · ${D.stages.length} 关<br>
+            ${H.reduce((a, c) => a + c.entries.length, 0)} 条图鉴 · 无需联网 · 本地存档
+          </div>
+          <button class="btn" style="width:100%;height:58px;font-size:24px" data-act="login-enter">${state.created ? '继续冒险' : '开始游戏'}</button>
+          ${state.created ? '<button class="btn ghost" style="width:100%;height:44px;margin-top:12px;font-size:17px" data-act="reset-ask">重置存档</button>' : ''}
+          <div style="font-size:12px;color:#a89270;margin-top:10px">v8.8.01 · 原版资源还原 · 本地存档</div>
+        </div>
+      </div>`;
+  }
+
+  let createGender = 'male';
+  function viewCreate() {
+    return `<div class="bg" style="background-image:url('assets/maincity.jpg')"></div>
+      <div class="layer">
+        <div class="panel" style="margin:110px 40px 0;padding:18px">
+          <div class="panel-title center">创建角色 · 选择主角</div>
+          <div class="row" style="justify-content:center;margin:18px 0">
+            <div class="card quality-6" data-act="pick-gender" data-g="male" style="width:150px;padding:8px;cursor:pointer;${createGender === 'male' ? 'box-shadow:0 0 18px #ffd76a' : 'opacity:.6'}">
+              <img class="hero-icon" src="${(state.roster || []).find(h => h.name === '男主角')?.icon || 'assets/icon/knight/2.png'}"><div class="center" style="margin-top:6px">男主角</div></div>
+            <div class="card quality-6" data-act="pick-gender" data-g="female" style="width:150px;padding:8px;cursor:pointer;${createGender === 'female' ? 'box-shadow:0 0 18px #ffd76a' : 'opacity:.6'}">
+              <img class="hero-icon" src="${(state.roster || []).find(h => h.name === '女主角')?.icon || 'assets/icon/knight/11.png'}"><div class="center" style="margin-top:6px">女主角</div></div>
+          </div>
+          <div style="font-size:15px;color:#e5d3b0;margin:10px 0 6px">自时空之门走出的神秘少年，发誓以手中之剑斩妖除魔、匡扶三界！</div>
+          <input name="rolename" maxlength="10" placeholder="请输入角色名" value="少年侠客">
+          <button class="btn" style="width:100%;height:54px;margin-top:16px;font-size:22px" data-act="create-start">踏上西游路</button>
+        </div>
+      </div>`;
+  }
+
+  function topBar() {
+    const av = heroById(state.team[0]) || state.roster[0];
+    return `<div class="topbar">
+      <img class="avatar" src="${av ? av.icon : 'assets/icon/knight/2.png'}">
+      <div class="stat"><b>${esc(state.name)}</b><br><span class="tag">Lv.${state.level}</span> <span class="tag">战力 ${teamPower()}</span></div>
+      <div style="margin-left:auto;text-align:right" class="stat">
+        银两 <b>${state.silver}</b><br>元宝 <b>${state.gold}</b> · 精力 <b>${state.energy}</b>
+      </div>
+    </div>`;
+  }
+  function bottomBar() {
+    const items = [['主城', '🏯', 'city'], ['神将', '⚔', 'heroes'], ['主线', '🗺', 'chapters'],
+      ['图鉴', '📖', 'handbook'], ['存档', '💾', 'save'], ['重置', '↺', 'reset-ask']];
+    return `<div class="bottombar">${items.map(([n, i, a]) =>
+      `<button class="btn menu-btn" data-act="${a}"><span class="ico">${i}</span>${n}</button>`).join('')}</div>`;
+  }
+
+  function currentChapter() { return D.chapters.find(c => c.id === state.chapter) || D.chapters[0]; }
+  function chapterStages(chId) { return D.stages.map(stageObj).filter(s => s.chapter_id === chId); }
+  function currentStage() { return chapterStages(state.chapter)[Math.min(state.stageIndex, 9)] || stageObj(D.stages[0]); }
+
+  function viewCity() {
+    const ch = currentChapter();
+    const stage = currentStage();
+    return `<div class="bg" style="background-image:url('assets/maincity.jpg')"></div>${topBar()}
+      <div class="layer">
+        <div class="panel" style="position:absolute;top:108px;left:14px;right:14px;padding:12px 16px">
+          <div style="font-size:20px;color:#ffd76a;font-weight:bold">${esc(ch ? ch.name : '南天门试炼')}</div>
+          <div style="font-size:14px;color:#f2dfb8;margin-top:4px">${esc(ch ? ch.poetry1 : '')}　${esc(ch ? ch.poetry2 : '')}</div>
+          <div style="font-size:13px;color:#cbb694;margin-top:6px">${esc(ch ? ch.subtitle : '')}</div>
+          <div class="row" style="margin-top:10px">
+            <button class="btn" style="flex:1;height:44px;font-size:18px" data-act="goto-chapters">征战主线 · ${esc(stage ? stage.name : '挑战')}</button>
+            <button class="btn secondary" style="width:120px;height:44px" data-act="goto-heroes">神将养成</button>
+          </div>
+        </div>
+        <div style="position:absolute;top:340px;left:26px;display:flex;gap:8px">
+          ${state.team.slice(0, 3).map(uid => {
+            const h = heroById(uid); return h ? `<div class="card quality-${h.color}" style="width:78px;height:78px;box-shadow:0 4px 12px #000"><img class="hero-icon" src="${h.icon}"></div>` : '';
+          }).join('')}
+        </div>
+      </div>${bottomBar()}`;
+  }
+
+  let heroQuery = '', heroQuality = 0;
+  function viewHeroes() {
+    return `<div class="bg" style="background-image:url('assets/maincity2.jpg')"></div>${topBar()}
+      <div class="layer">
+        <div class="panel-title center" style="position:absolute;top:96px;left:14px;right:14px">神将谱 · 共 ${state.roster.length} 将 · 上阵 ${state.team.length}/5</div>
+        <div class="filter-bar">
+          <input name="hero-q" placeholder="搜索神将姓名…" value="${esc(heroQuery)}">
+          <select name="hero-color">
+            <option value="0">全部品质</option>
+            ${[6, 5, 4, 3, 2, 1].map(q => `<option value="${q}" ${heroQuality === q ? 'selected' : ''}>${QUALITY_NAME[q]}品</option>`).join('')}
+          </select>
+        </div>
+        <div class="list-info" id="hero-info"></div>
+        <div class="scroll grid-heroes" id="hero-grid" style="position:absolute;top:206px;bottom:124px;left:14px;right:14px"></div>
+      </div>${bottomBar()}`;
+  }
+  function heroSearch() {
+    const grid = $('#hero-grid'); if (!grid) return;
+    const q = heroQuery.trim();
+    const list = state.roster.filter(h => (!q || h.name.includes(q)) && (!heroQuality || h.color === heroQuality));
+    $('#hero-info').textContent = '显示 ' + list.length + ' / ' + state.roster.length + ' 位神将';
+    grid.innerHTML = list.map(h => {
+      const inTeam = state.team.includes(h.uid);
+      return `<div class="hero-cell quality-${h.color} ${inTeam ? 'in-team' : ''}" data-act="select-hero" data-uid="${h.uid}">
+        <div class="card"><img class="hero-icon" src="${h.icon}" onerror="this.src='assets/icon/knight/1001.png'"></div>
+        <div class="nm">${esc(h.name)}</div><div class="lv">Lv.${h.level}</div></div>`;
+    }).join('') || '<div class="empty">没有匹配的神将</div>';
+    bind(grid);
+  }
+
+  function heroDialog(uid) {
+    const h = heroById(uid); if (!h) return;
+    const inTeam = state.team.includes(h.uid);
+    const cost = 300 + h.level * 120;
+    const d = document.createElement('div');
+    d.className = 'dialog'; d.id = 'hero-dialog';
+    d.innerHTML = `<div class="panel">
+      <div class="panel-title center">${esc(h.name)} <span class="tag">${QUALITY_NAME[h.color] || '玄'}品</span></div>
+      <div class="row" style="padding:14px 0;align-items:flex-start">
+        <div class="card quality-${h.color}" style="width:124px;height:124px;flex:none"><img class="hero-icon" src="${h.icon}" onerror="this.src='assets/icon/knight/1001.png'"></div>
+        <div style="font-size:15px;line-height:1.7">
+          <div>等级：<b class="gold">Lv.${h.level}</b>　资质：<b class="gold">${h.potential}</b></div>
+          <div>战力：<b class="gold">${heroPower(h)}</b>　技能：<b class="gold">${esc(h.skill)}</b></div>
+          <div>定位：${esc(h.job || h.feature || '三界神将')}</div>
+          <div style="color:#e8d5b0;font-size:13px;margin-top:4px">${esc(h.desc || h.feature || '')}</div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn" style="flex:1;height:48px" data-act="level-up" data-uid="${h.uid}">升级 (${cost} 银两)</button>
+        <button class="btn ${inTeam ? 'ghost' : 'secondary'}" style="flex:1;height:48px" data-act="toggle-team" data-uid="${h.uid}">${inTeam ? '下阵' : '上阵'}</button>
+      </div>
+      <button class="btn ghost" style="width:100%;margin-top:12px;height:40px" data-act="close-dialog">返回</button>
+    </div>`;
+    $('#scene').appendChild(d);
+    bind(d);
+  }
+
+  let viewChapterId = null, stageQuery = '';
+  function viewChapters() {
+    if (viewChapterId == null) viewChapterId = state.chapter;
+    const ch = D.chapters.find(c => c.id === viewChapterId) || D.chapters[0];
+    return `<div class="bg" style="background-image:url('assets/battle2.jpg')"></div>${topBar()}
+      <div class="layer">
+        <div class="panel-title center" style="position:absolute;top:96px;left:14px;right:14px">主线副本 · ${D.chapters.length} 章 / ${D.stages.length} 关</div>
+        <div class="filter-bar">
+          <select name="chapter-sel">
+            ${D.chapters.map((c, i) => `<option value="${c.id}" ${c.id === ch.id ? 'selected' : ''}>${i + 1}. ${esc(c.name)} (Lv.${c.need_level})</option>`).join('')}
+          </select>
+          <input name="stage-q" placeholder="搜关卡…" value="${esc(stageQuery)}">
+        </div>
+        <div class="list-info" id="stage-info"></div>
+        <div class="scroll" id="stage-list" style="position:absolute;top:206px;bottom:124px;left:14px;right:14px"></div>
+      </div>${bottomBar()}`;
+  }
+  function stageSearch() {
+    const el = $('#stage-list'); if (!el) return;
+    const q = stageQuery.trim();
+    const ch = D.chapters.find(c => c.id === viewChapterId) || D.chapters[0];
+    const list = q ? D.stages.map(stageObj).filter(s => s.name.includes(q)).slice(0, 80) : chapterStages(ch.id);
+    $('#stage-info').textContent = q ? '搜索「' + q + '」：' + list.length + ' 关（最多显示 80）' :
+      '第 ' + (D.chapters.indexOf(ch) + 1) + ' 章 ' + ch.name + ' · 共 ' + chapterStages(ch.id).length + ' 关 · ' + (ch.poetry1 || '');
+    const first = chapterStages(ch.id)[0];
+    el.innerHTML = list.map(s => {
+      const stars = state.stars['st_' + s.id] || 0;
+      const cleared = state.cleared.includes(s.id);
+      const locked = ch.need_level > state.level ||
+        (!q && !cleared && first && s.id !== first.id && !state.cleared.includes(first.id));
+      return `<div class="panel row" style="padding:9px 12px;margin-bottom:8px;opacity:${locked ? .5 : 1}">
+        <div class="card quality-${s.color}" style="width:54px;height:54px;flex:none">
+          <img class="hero-icon" src="${s.icon}" onerror="this.src='assets/icon/knight/1001.png'"></div>
+        <div style="flex:1"><div style="font-size:17px;color:#ffeba8">${esc(s.name)} ${s.type === 1 ? '<span class="tag">BOSS</span>' : ''}</div>
+          <div style="font-size:12px;color:#c9b694">精力 ${s.cost} · 波次 ${s.wave} · ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div></div>
+        <button class="btn" style="height:40px;width:92px;font-size:16px" data-act="fight-stage" data-id="${s.id}" ${locked ? 'disabled' : ''}>${cleared ? '再战' : '挑战'}</button>
+      </div>`;
+    }).join('') || '<div class="empty">没有匹配的关卡</div>';
+    bind(el);
+  }
+
+  // ---------- 全量图鉴 ----------
+  let bookKey = H[0] ? H[0].key : '', bookQuery = '', bookLimit = 120;
+  function viewHandbook() {
+    const cat = H.find(c => c.key === bookKey) || H[0];
+    return `<div class="bg" style="background-image:url('assets/maincity2.jpg')"></div>${topBar()}
+      <div class="layer">
+        <div class="panel-title center" style="position:absolute;top:96px;left:14px;right:14px">三界图鉴 · 共 ${H.reduce((a, c) => a + c.entries.length, 0)} 条</div>
+        <div class="book-tabs" id="book-tabs">
+          ${H.map(c => `<button class="book-tab ${c.key === cat.key ? 'on' : ''}" data-act="book-cat" data-key="${c.key}">${esc(c.name)} <em>${c.entries.length}</em></button>`).join('')}
+        </div>
+        <div class="filter-bar" style="top:186px">
+          <input name="book-q" placeholder="搜索 ${esc(cat.name)}…" value="${esc(bookQuery)}">
+          <span class="list-info-inline" id="book-count"></span>
+        </div>
+        <div class="scroll grid-book" id="book-grid" style="position:absolute;top:232px;bottom:124px;left:14px;right:14px"></div>
+      </div>${bottomBar()}`;
+  }
+  function bookFilter() {
+    const grid = $('#book-grid'); if (!grid) return;
+    const cat = H.find(c => c.key === bookKey) || H[0];
+    const q = bookQuery.trim();
+    const list = cat.entries.filter(e => !q || e.n.includes(q));
+    $('#book-count').textContent = list.length + ' 条';
+    const shown = list.slice(0, bookLimit);
+    grid.innerHTML = shown.map((e, i) => `<div class="book-cell quality-${e.c || 1}" data-act="book-detail" data-cat="${cat.key}" data-idx="${list.indexOf(e)}">
+      <div class="card"><img class="hero-icon" src="${e.i || 'assets/icon/knight/1001.png'}" onerror="this.src='assets/icon/knight/1001.png'"></div>
+      <div class="nm">${esc(e.n)}</div></div>`).join('') || '<div class="empty">没有匹配的图鉴条目</div>';
+    if (list.length > shown.length) {
+      grid.innerHTML += `<button class="btn ghost" style="width:100%;height:44px;margin:8px 0" data-act="book-more">显示更多（剩余 ${list.length - shown.length} 条）</button>`;
+    }
+    bind(grid);
+  }
+  function bookDetail(catKey, idx) {
+    const cat = H.find(c => c.key === catKey); if (!cat) return;
+    const e = cat.entries[idx]; if (!e) return;
+    const d = document.createElement('div');
+    d.className = 'dialog'; d.id = 'book-dialog';
+    d.innerHTML = `<div class="panel center" style="padding:22px">
+      <div class="panel-title center">${esc(cat.name)}</div>
+      <div class="card quality-${e.c || 1}" style="width:150px;height:150px;margin:16px auto"><img class="hero-icon" src="${e.i || 'assets/icon/knight/1001.png'}" onerror="this.src='assets/icon/knight/1001.png'"></div>
+      <div style="font-size:24px;color:#ffd76a">${esc(e.n)} <span class="tag">${QUALITY_NAME[e.c] || '玄'}品</span></div>
+      <div style="font-size:14px;color:#e6d5b4;line-height:1.7;margin:12px 0">${esc(e.d || '原版图鉴条目 · 来自 ' + cat.name + ' 配置表')}</div>
+      <button class="btn ghost" style="width:200px;height:44px" data-act="close-book">返回图鉴</button>
+    </div>`;
+    $('#scene').appendChild(d);
+    bind(d);
+  }
+
+  // ---------- 回合制战斗 ----------
+  let battle = null;
+  function makeFighter(h, side, pos) {
+    const hp = Math.round(450 + heroPower(h) * 2.1);
+    return { uid: h.uid, name: h.name, icon: h.icon, side, pos,
+      hp, maxHp: hp, rage: 20, skill: h.skill, atk: Math.round(heroPower(h) * .42), dead: false };
+  }
+  function viewBattle() {
+    const st = battle.stage;
+    return `<div class="bg" style="background-image:url('assets/battle.jpg')"></div>
+      <div class="layer">
+        <div style="position:absolute;top:10px;left:0;right:0;text-align:center;font-size:18px;color:#ffd76a;text-shadow:0 2px 5px #000">
+          ${esc((currentChapter() || {}).name || '')} · ${esc(st.name)}
+        </div>
+        <div id="units"></div>
+        <div class="panel battle-log" id="battle-log"></div>
+        <div style="position:absolute;bottom:12px;left:0;right:0;text-align:center">
+          <button class="btn ghost" style="height:40px;padding:0 20px;font-size:15px" data-act="flee-battle">撤离副本</button>
+        </div>
+      </div>`;
+  }
+  function renderUnits() {
+    const el = $('#units'); if (!el) return;
+    el.innerHTML = battle.all.map(u => {
+      const col = u.pos % 3, row = Math.floor(u.pos / 3);
+      const left = 26 + col * 196 + (row % 2) * 22;
+      const top = u.side === 'enemy' ? (120 + row * 124) : (520 + row * 124);
+      return `<div class="battle-unit ${u.side === 'enemy' ? 'enemy' : ''} ${u.dead ? 'dead' : ''} ${battle.actor === u ? 'act' : ''}"
+        id="u-${u.side}-${u.pos}" style="left:${left}px;top:${top}px">
+        <div class="portrait"><img class="hero-icon" src="${u.icon}" onerror="this.src='assets/icon/knight/1001.png'"></div>
+        <div class="uname">${esc(u.name)}</div>
+        <div class="bar"><i style="width:${Math.max(0, u.hp / u.maxHp * 100)}%"></i></div>
+        <div class="bar rage"><i style="width:${Math.min(100, u.rage)}%"></i></div>
+      </div>`;
+    }).join('');
+  }
+  function blog(msg) {
+    const el = $('#battle-log'); if (!el) return;
+    const lines = Array.from(el.children).map(c => c.textContent);
+    lines.push(msg);
+    el.innerHTML = lines.slice(-4).map(l => '<div>' + esc(l) + '</div>').join('');
+  }
+  function floater(u, text, cls) {
+    const el = document.getElementById('u-' + u.side + '-' + u.pos);
+    if (!el) return;
+    const f = document.createElement('div');
+    f.className = 'float-num ' + (cls || '');
+    f.textContent = text;
+    f.style.left = '10px'; f.style.top = '-8px';
+    el.appendChild(f);
+    setTimeout(() => f.remove(), 950);
+  }
+  function startBattle(stage) {
+    if (state.energy < stage.cost) { toast('精力不足，稍后再来！'); return; }
+    state.energy -= stage.cost; save();
+    playBgm('assets/audio/bgm_fight.mp3');
+    const allies = state.team.map(uid => heroById(uid)).filter(Boolean).map((h, i) => makeFighter(h, 'ally', i));
+    const chStages = chapterStages(stage.chapter_id);
+    const idx = chStages.findIndex(s => s.id === stage.id);
+    const diff = Math.max(0, idx) + Math.max(0, D.chapters.findIndex(c => c.id === stage.chapter_id));
+    const scale = 0.72 + diff * 0.055;
+    const enemyNames = [stage.name, '天兵', '护法', '神将', '先锋'];
+    const enemies = [];
+    for (let i = 0; i < Math.min(5, Math.max(2, Math.ceil(2 + diff / 4))); i++) {
+      const nm = i === 0 ? stage.name : enemyNames[i % enemyNames.length];
+      const base = { uid: -100 - i, name: nm, icon: stage.icon,
+        level: 1, color: stage.color, potential: 90 + diff * 4,
+        skill: SKILL_NAMES.length ? SKILL_NAMES[(diff + i * 17) % SKILL_NAMES.length] : '无双' };
+      const f = makeFighter(base, 'enemy', i);
+      f.maxHp = Math.round(f.maxHp * scale * (i === 0 ? 1.35 : .78));
+      f.hp = f.maxHp; f.atk = Math.round(f.atk * scale * (i === 0 ? 1.2 : .8));
+      enemies.push(f);
+    }
+    battle = { stage, all: allies.concat(enemies), allies, enemies, turn: 0, actor: null, ended: false };
+    render('battle');
+    renderUnits();
+    blog('战斗开始！' + stage.name + ' 率众来袭！');
+    setTimeout(battleStep, 550);
+  }
+  function alive(list) { return list.filter(u => !u.dead); }
+  function battleStep() {
+    if (!battle || battle.ended) return;
+    const A = alive(battle.allies), E = alive(battle.enemies);
+    if (!A.length || !E.length) { finishBattle(A.length > 0); return; }
+    const order = battle.all.concat().sort((a, b) => b.atk - a.atk);
+    const actor = order[battle.turn % order.length];
+    if (actor.dead) { battle.turn++; return setTimeout(battleStep, 120); }
+    battle.actor = actor; renderUnits();
+    const foes = alive(actor.side === 'ally' ? battle.enemies : battle.allies);
+    if (!foes.length) { finishBattle(actor.side === 'ally'); return; }
+    const useSkill = actor.rage >= 100;
+    const target = foes[Math.floor(Math.random() * foes.length)];
+    const crit = Math.random() < .18;
+    const dmg = Math.round(actor.atk * (useSkill ? 1.95 : 1) * (crit ? 1.6 : 1) * (0.88 + Math.random() * .24));
+    if (useSkill && actor.skill === '普惠众生') {
+      const heal = Math.round(actor.atk * .9);
+      alive(actor.side === 'ally' ? battle.allies : battle.enemies).forEach(u => {
+        u.hp = Math.min(u.maxHp, u.hp + heal); floater(u, '+' + heal, 'heal');
+      });
+      blog(actor.name + ' 施展【' + actor.skill + '】，全军回复 ' + heal + ' 点气血！');
+    } else {
+      target.hp = Math.max(0, target.hp - dmg);
+      blog(actor.name + (useSkill ? ' 释放【' + actor.skill + '】' : ' 普攻') +
+        ' ' + target.name + '，造成 ' + dmg + ' 点伤害' + (crit ? '（暴击！）' : '') + '。');
+      floater(target, '-' + dmg, crit ? 'crit' : '');
+      if (target.hp <= 0) { target.dead = true; blog(target.name + ' 倒下了！'); }
+    }
+    actor.rage = useSkill ? 20 : Math.min(100, actor.rage + 34);
+    target.rage = Math.min(100, target.rage + 12);
+    sfx(useSkill ? 740 : 480, useSkill ? .22 : .1);
+    renderUnits();
+    battle.turn++;
+    setTimeout(battleStep, useSkill ? 720 : 520);
+  }
+  function finishBattle(win) {
+    battle.ended = true;
+    const st = battle.stage;
+    const dlg = document.createElement('div');
+    dlg.className = 'dialog'; dlg.id = 'result-dialog';
+    if (win) {
+      const silver = 500 + st.id % 97 * 8;
+      const exp = 60 + st.id % 43 * 3;
+      state.silver += silver; state.exp += exp;
+      state.level = Math.max(state.level, 1 + Math.floor(state.exp / 300));
+      state.gold += st.type === 1 ? 50 : 20;
+      if (!state.cleared.includes(st.id)) state.cleared.push(st.id);
+      state.stars['st_' + st.id] = Math.max(state.stars['st_' + st.id] || 0, 3);
+      state.roster.forEach(h => gainHeroExp(h, exp));
+      const list = chapterStages(st.chapter_id);
+      const i = list.findIndex(x => x.id === st.id);
+      if (i >= 0 && i + 1 < list.length) state.stageIndex = i + 1;
+      else {
+        const ci = D.chapters.findIndex(c => c.id === st.chapter_id);
+        if (ci >= 0 && ci + 1 < D.chapters.length) { state.chapter = D.chapters[ci + 1].id; state.stageIndex = 0; }
+      }
+      save();
+      dlg.innerHTML = `<div class="panel center" style="padding:26px">
+        <div style="font-size:40px;color:#ffd76a;text-shadow:0 3px 6px #000">战 胜</div>
+        <div style="font-size:26px;margin:10px 0;color:#ffe680">★★★</div>
+        <div style="font-size:17px;line-height:2">银两 +${silver}　元宝 +${st.type === 1 ? 50 : 20}<br>主角经验 +${exp}　全神将经验 +${exp}</div>
+        <div class="row" style="justify-content:center;margin-top:18px">
+          <button class="btn" style="width:180px;height:48px" data-act="result-continue">继续征战</button>
+          <button class="btn ghost" style="width:140px;height:48px" data-act="result-city">返回主城</button>
+        </div></div>`;
+    } else {
+      dlg.innerHTML = `<div class="panel center" style="padding:26px">
+        <div style="font-size:40px;color:#ff7a7a;text-shadow:0 3px 6px #000">战 败</div>
+        <div style="font-size:16px;color:#e6d5b4;margin:14px 0">提升神将等级与阵容战力后再来挑战！</div>
+        <div class="row" style="justify-content:center;margin-top:12px">
+          <button class="btn" style="width:150px;height:46px" data-act="result-retry">重新挑战</button>
+          <button class="btn ghost" style="width:150px;height:46px" data-act="result-city">返回主城</button>
+        </div></div>`;
+    }
+    $('#scene').appendChild(dlg);
+    bind(dlg);
+    renderUnits();
+  }
+
+  // ---------- 事件绑定 ----------
+  function bind(root) {
+    root.querySelectorAll('[data-act]').forEach(el => {
+      if (el.dataset.bound === '1') return;
+      el.dataset.bound = '1';
+      el.addEventListener('click', () => {
+      const act = el.dataset.act;
+      sfx(620, .06);
+      if (act === 'login-enter') render(state.created ? 'city' : 'create');
+      else if (act === 'pick-gender') {
+        createGender = el.dataset.g;
+        root.querySelectorAll('[data-act=pick-gender]').forEach(c => {
+          c.style.opacity = c === el ? '1' : '.6';
+          c.style.boxShadow = c === el ? '0 0 18px #ffd76a' : 'none';
+        });
+      }
+      else if (act === 'create-start') {
+        const nm = root.querySelector('input[name=rolename]').value.trim() || '少年侠客';
+        state = newState(nm, createGender); save(); toast('欢迎来到少年西游记！'); render('city');
+      }
+      else if (act === 'reset-ask') {
+        const d = document.createElement('div'); d.className = 'dialog'; d.id = 'reset-dialog';
+        d.innerHTML = `<div class="panel center" style="padding:24px;width:460px">
+          <div style="font-size:24px;color:#ffd76a">重置本地存档？</div>
+          <div style="font-size:15px;margin:12px 0;color:#e0cda8">将清除当前单机进度，重新创建角色。</div>
+          <div class="row" style="justify-content:center">
+            <button class="btn" style="width:140px;height:44px" data-act="reset-yes">确认重置</button>
+            <button class="btn ghost" style="width:140px;height:44px" data-act="close-dialog">取消</button>
+          </div></div>`;
+        $('#scene').appendChild(d); bind(d);
+      }
+      else if (act === 'reset-yes') { localStorage.removeItem(SAVE_KEY); state = { created: false, scene: 'login' }; render('login'); }
+      else if (act === 'close-dialog') { const d = $('#hero-dialog') || $('#reset-dialog'); if (d) d.remove(); }
+      else if (act === 'save') { save(); toast('存档已保存到本机'); }
+      else if (act === 'city') render('city');
+      else if (act === 'heroes' || act === 'goto-heroes') render('heroes');
+      else if (act === 'chapters') render('chapters');
+      else if (act === 'goto-chapters') { viewChapterId = state.chapter; render('chapters'); }
+      else if (act === 'handbook') render('handbook');
+      else if (act === 'select-hero') heroDialog(Number(el.dataset.uid));
+      else if (act === 'level-up') {
+        const h = heroById(Number(el.dataset.uid));
+        const cost = 300 + h.level * 120;
+        if (state.silver < cost) { toast('银两不足'); return; }
+        state.silver -= cost; h.level++; save();
+        const d = $('#hero-dialog'); if (d) d.remove();
+        heroDialog(h.uid); toast(h.name + ' 升至 Lv.' + h.level);
+      }
+      else if (act === 'toggle-team') {
+        const uid = Number(el.dataset.uid), i = state.team.indexOf(uid);
+        if (i >= 0) {
+          if (state.team.length <= 1) { toast('至少保留一名上阵神将'); return; }
+          state.team.splice(i, 1);
+        } else {
+          if (state.team.length >= 5) { toast('上阵已满 5 人，请先下阵'); return; }
+          state.team.push(uid);
+        }
+        save(); const d = $('#hero-dialog'); if (d) d.remove(); heroDialog(uid);
+        toast('阵容已更新，战力 ' + teamPower());
+      }
+      else if (act === 'fight-stage') {
+        const st = stageObj(D.stages.find(r => r[0] === Number(el.dataset.id)));
+        if (st.id) startBattle(st);
+      }
+      else if (act === 'flee-battle') { if (battle) battle.ended = true; render('chapters'); }
+      else if (act === 'result-continue' || act === 'result-city') {
+        const d = $('#result-dialog'); if (d) d.remove();
+        render(act === 'result-city' ? 'city' : 'chapters');
+      }
+      else if (act === 'result-retry') {
+        const d = $('#result-dialog'); if (d) d.remove();
+        startBattle(battle.stage);
+      }
+      else if (act === 'book-cat') { bookKey = el.dataset.key; bookQuery = ''; bookLimit = 120; render('handbook'); }
+      else if (act === 'book-more') { bookLimit += 240; bookFilter(); }
+      else if (act === 'book-detail') bookDetail(el.dataset.cat, Number(el.dataset.idx));
+      else if (act === 'close-book') { const d = $('#book-dialog'); if (d) d.remove(); }
+    });
+    });
+    root.querySelectorAll('input,select').forEach(el => {
+      if (el.dataset.bound === '1') return;
+      el.dataset.bound = '1';
+      const name = el.name;
+      const handler = () => {
+        if (name === 'hero-q') { heroQuery = el.value; heroSearch(); }
+        else if (name === 'hero-color') { heroQuality = Number(el.value); heroSearch(); }
+        else if (name === 'chapter-sel') { viewChapterId = Number(el.value); stageQuery = ''; render('chapters'); }
+        else if (name === 'stage-q') { stageQuery = el.value; stageSearch(); }
+        else if (name === 'book-q') { bookQuery = el.value; bookLimit = 120; bookFilter(); }
+      };
+      el.addEventListener('input', handler);
+      el.addEventListener('change', handler);
+    });
+  }
+
+  const qScene = new URLSearchParams(location.search).get('scene');
+  const VALID_SCENES = ['login', 'create', 'city', 'heroes', 'chapters', 'handbook'];
+  if (qScene && VALID_SCENES.includes(qScene) && !state.created && qScene !== 'login') {
+    state = newState('少年侠客', createGender);
+  }
+  render(qScene && VALID_SCENES.includes(qScene) ? qScene : (state.created ? 'city' : 'login'));
+})();

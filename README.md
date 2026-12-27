@@ -1,0 +1,34 @@
+# 少年西游记 8.8.01 · 离线单机版还原（REA 测试）
+
+基于已停服且已获许可的《少年西游记》手游 APK，用于测试 REA 静态分析与还原能力。全量资源与配置来自原包 `assets/package.was`，纯离线运行，无 SDK、无联网请求，存档在 `localStorage`。
+
+## 快速开始
+```bash
+python -m http.server 8899 --bind 127.0.0.1
+```
+- 可玩单机版：<http://127.0.0.1:8899/index.html>
+- 原版 CSB 布局浏览器（3369 个）：<http://127.0.0.1:8899/csb.html?f=login/LoginLayer>
+- E2E 验收：<http://127.0.0.1:8899/tools/e2e_csb.html>
+- 调试直达：<http://127.0.0.1:8899/index.html?scene=city>
+
+## 目录
+| 路径 | 说明 |
+|---|---|
+| `SUMMARY.md` | **下次开工先读**：当前进度、已查明事实、避免重复踩坑 |
+| `TODO/` | 页面级任务板，每页含原版/当前截图、方案、验收清单与勾选 |
+| `CHANGELOG.md` | 每次更新记录 |
+| `docs/REA-findings.md` | 技术取证结论（WAS/XXTEA/资源链路/CSB 坐标） |
+| `tools/` | 可复现的提取、解析、生成、验收脚本 |
+| `index.html` / `game.js` / `style.css` | 可玩单机版 |
+| `csb-render.js` / `csb-scene.js` / `csb.html` | 原版 CSB 渲染器、场景合成、布局浏览器 |
+| `data/` | 全量配置与图鉴数据（JS） |
+| `csb_json/` | 3369 个 CSB 的 FlatBuffers 解析结果 |
+| `assets/` | 原版图片、字体、音频（按原相对路径） |
+
+## 还原规模
+- 730 章 / 5245 关 / 260 位独立神将（508 条形态）/ 14 类图鉴 9382 条
+- 登录、创角、主城三屏已接入原版 CSB 布局；其余页面按 TODO 顺序逐页复刻
+- 端到端验收 20/20 通过
+
+## 许可与声明
+仅用于 REA 功能测试与个人离线研究；原游戏版权归原权利人所有，不用于任何商业用途。

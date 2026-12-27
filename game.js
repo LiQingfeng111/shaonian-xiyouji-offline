@@ -180,22 +180,36 @@
         const nm = (inp && inp.value.trim()) || '少年侠客';
         state = newState(nm, createGender); save(); toast('欢迎来到少年西游记！'); render('city');
       },
+      onHeroDetail: (uid) => heroDialog(uid),
       onAction: (act) => {
         if (act === 'goto-chapters') { viewChapterId = state.chapter; render('chapters'); }
         else if (act === 'goto-heroes' || act === 'heroes') render('heroes');
         else if (act === 'goto-handbook' || act === 'handbook') render('handbook');
         else if (act === 'chapters') { viewChapterId = state.chapter; render('chapters'); }
+        else if (act === 'city') render('city');
+        else if (act === 'open-heroes-handbook' && CS.openHandbook) {
+          const sc = root.querySelector('.csb-scene');
+          if (sc) CS.openHandbook(sc, ctx);
+        }
+        else if (act === 'open-heroes-bag') openHeroBagDialog();
         else if (act === 'open-csb') window.open('csb.html', '_blank');
         else if (act === 'save') { save(); toast('存档已保存到本机'); }
       },
       onLockedButton: (name) => toast('原版「' + name + '」为联网玩法，请用左侧离线入口')
     };
-    CS[scene](root, ctx).catch((e) => {
+    CS[scene](root, ctx).then(() => {
+      const qPopup = new URLSearchParams(location.search).get('popup');
+      if (qPopup === 'handbook' && scene === 'heroes' && CS.openHandbook) {
+        const sc = root.querySelector('.csb-scene');
+        if (sc) CS.openHandbook(sc, ctx);
+      }
+    }).catch((e) => {
       if (seq !== csbSeq) return;
       console.error(e);
       toast('原版布局加载失败，已回退兼容界面');
       if (scene === 'login') root.innerHTML = viewLogin();
       else if (scene === 'create') root.innerHTML = viewCreate();
+      else if (scene === 'heroes') { root.innerHTML = viewHeroes(); heroSearch(); bind(root); }
       else root.innerHTML = viewCity();
       bind(root);
     });
@@ -206,7 +220,7 @@
     state.scene = scene;
     const root = $('#scene');
     if (scene !== 'battle') playBgm('assets/audio/bgm_city.mp3');
-    if (scene === 'login' || scene === 'create' || scene === 'city') return renderCSB(scene, root);
+    if (scene === 'login' || scene === 'create' || scene === 'city' || scene === 'heroes') return renderCSB(scene, root);
     if (scene === 'heroes') { root.innerHTML = viewHeroes(); heroSearch(); }
     else if (scene === 'chapters') { root.innerHTML = viewChapters(); stageSearch(); }
     else if (scene === 'handbook') { root.innerHTML = viewHandbook(); bookFilter(); }
@@ -349,6 +363,31 @@
     </div>`;
     $('#scene').appendChild(d);
     bind(d);
+  }
+
+  // 神将阁：260 位全量神将列表 + 升级/上下阵（挂载在 KnightsMainLayer「神将阁」建筑上）
+  function openHeroBagDialog() {
+    const old = $('#hero-bag-dialog'); if (old) old.remove();
+    const d = document.createElement('div');
+    d.className = 'dialog'; d.id = 'hero-bag-dialog';
+    d.innerHTML = `<div class="panel" style="padding:14px 16px;max-height:860px">
+      <div class="row">
+        <div class="panel-title">神将阁 · 共 ${state.roster.length} 将 · 上阵 ${state.team.length}/5</div>
+        <button class="btn ghost" style="margin-left:auto;width:80px;height:36px" data-act="close-hero-bag">返回</button>
+      </div>
+      <div class="filter-bar" style="position:static;margin:10px 0">
+        <input name="hero-q" placeholder="搜索神将姓名…" value="${esc(heroQuery)}">
+        <select name="hero-color">
+          <option value="0">全部品质</option>
+          ${[6, 5, 4, 3, 2, 1].map(q => `<option value="${q}" ${heroQuality === q ? 'selected' : ''}>${QUALITY_NAME[q]}品</option>`).join('')}
+        </select>
+      </div>
+      <div class="list-info" id="hero-info"></div>
+      <div class="scroll grid-heroes" id="hero-grid" style="position:static;height:600px"></div>
+    </div>`;
+    $('#scene').appendChild(d);
+    bind(d);
+    heroSearch();
   }
 
   let viewChapterId = null, stageQuery = '';
@@ -631,6 +670,7 @@
       }
       else if (act === 'reset-yes') { localStorage.removeItem(SAVE_KEY); state = { created: false, scene: 'login' }; render('login'); }
       else if (act === 'close-dialog') { const d = $('#hero-dialog') || $('#reset-dialog'); if (d) d.remove(); }
+      else if (act === 'close-hero-bag') { const d = $('#hero-bag-dialog'); if (d) d.remove(); }
       else if (act === 'save') { save(); toast('存档已保存到本机'); }
       else if (act === 'city') render('city');
       else if (act === 'heroes' || act === 'goto-heroes') render('heroes');

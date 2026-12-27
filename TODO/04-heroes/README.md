@@ -1,29 +1,43 @@
 # 04 · 神将谱 / 养成
 
 ## 状态
-- [x] 全量 260 位独立神将 + 搜索 + 品质筛选 + 升级 + 上下阵可用
-- [ ] 定位并拼装原版神将界面 CSB
-- [ ] 对照原版神将列表/详情布局
-- [ ] 截图归档并逐项打勾
+- [x] 原版入口链查清：主城 `Button_knight` → `KnightsMainScene` → `KnightsMainLayer`；`Button_handbook` → `KnightsHandbookPanel`；`Panel_bag` → `TeamKnightListScene`
+- [x] `heroes` 场景接入原版 `knights/KnightsMainLayer.csb`（背景 `bg_shenjiang.jpg`、5 建筑、顶部标题/图鉴/返回/商店、ScrollView 初始 40.67%）
+- [x] 原版 `knights/KnightsHandbookPanel.csb` 图鉴弹窗（3 族页签 × 12 品质分组 × 每行 5 个 `CommonIconNode`）
+- [x] 204 位图鉴神将按 `is_show_tujian=1`、`group/color` 与 `knights_color_title2..13` 原版精确分组
+- [x] 头像链路：`knight_rank_info.res_id → character_performance.icon_id → icon/knight/<icon_id>.png` + `icon/knight/<icon_id>.json` 偏移 + `img_frame_0<color>[bg].png`
+- [x] 神将阁弹窗保留 260 位全量神将 + 搜索 + 品质筛选 + 升级 + 上下阵
+- [x] `tools/e2e_csb.html` 扩展至 30/30 通过
+- [ ] 神将阁换成原版 `TeamKnightListLayer` + `TeamKnightListCell` CSB
+- [ ] 神将养成详情换成原版 `TeamCultivateScene` CSB
+- [ ] 法宝养成 / 神将护佑 / 画卷入口的原版 CSB 对接
 
 ## 截图
-- `screenshots/original-csb-KnightsMainLayer.png`：原版神养成入口 CSB
-- `screenshots/original-csb-TeamKnightListLayer.png`：原版神将列表面板
-- `screenshots/current-web-heroes.png`：当前网页实现（全量数据网格）
+- `screenshots/original-csb-KnightsMainLayer.png`：原版 `KnightsMainLayer` CSB 渲染
+- `screenshots/current-web-heroes.png`：当前网页 `KnightsMainLayer`（含原版滚动位置）
+- `screenshots/original-csb-KnightsHandbookPanel.png`：原版 `KnightsHandbookPanel` 单独 CSB
+- `screenshots/current-web-heroes-handbook.png`：当前网页神将图鉴弹窗（人族）
+- `screenshots/current-web-heroes-handbook-scroll.png`：当前网页神将图鉴滚动区（橙色/蓝色神将）
+- `screenshots/original-csb-TeamKnightListLayer.png`：已纠偏——这是神将背包/出售界面
 
 ## 原版依据
-- `app/scenes/knights/KnightsMainLayer.luac` → `knights/KnightsMainLayer.csb`（神将养成/法宝养成/神将护佑入口）
-- `app/scenes/knights/KnightsHandbookPanel.luac` → `knights/KnightsHandbookPanel.csb`
-- `team/TeamKnightListLayer.csb` + `team/TeamKnightListCell.csb`（列表与单卡）
-- 头像链路：`knight_rank_info.res_id → character_performance.icon_id → icon/knight/<icon_id>.png`
+- `app/common/ModuleEntranceHelper.luac`：`FUNC_KNIGHT_LIST → app.scenes.knights.KnightsMainScene`
+- `app/scenes/knights/KnightsMainLayer.luac` + `knights/KnightsMainLayer.csb`
+- `app/scenes/knights/KnightsHandbookPanel.luac` + `knights/KnightsHandbookPanel.csb`
+- `app/common/TabButtonsHelper.luac`、`csb/common/CommonSmallTabButtons.csb`
+- `csb/common/CommonIconNode.csb`、`app/common/UpdateNodeHelper.luac:_updateIconNode`
+- `app/setting/Colors.luac`：`COLOR_QUALITY` / `COLOR_QUALITY_DARK`
+- `app/lang/LangTemplate.luac`：`knights_handbook_title`、`knights_tab_title1..3`、`knights_progress_title1..3`、`knights_color_title2..13`
+- `app/cfg/knight_info.luac`：508 行，`is_show_tujian=1` 共 204 条，人/妖/仙各 68 条
 
-## 实施方案（按顺序）
-1. 先查 `app/scenes/team/TeamKnightListLayer.luac` 的定位/背景图，确认它在哪个父层下。
-2. 用 `CSBScenes` 扩展 `heroes()`：背景 + 顶部标题/资源条 CSB + 原版卡片单元格。
-3. 把 260 位神将填入原版滚动列表（分页/虚拟滚动，避免一次建 260×N 个 DOM）。
-4. 保留现有升级/上下阵弹窗逻辑，逐步替换为原版详情 CSB。
-5. 每完成一步截取 `current-*.png` 与原版对比。
+## 关键实现说明
+1. `KnightListGroup = {4, 3, 1}` 对应页签「人 族 / 妖 族 / 仙 族」，`group=4` 是唐僧/孙悟空等人族，`group=3` 是妖族，`group=1` 是天庭仙族。
+2. 每个品质块是 `Image_list1` 的克隆，高度 `70 + row * 140`（每行 5 个）；`Panel_top` 的 `anchorY=1`，`setPositionY(conHeight)` 表示顶边贴面板顶部。
+3. 每个图标是 `CommonIconNode.csb` 缩放 `0.9`，`posX = 60 + ((index-1)%5)*107`，`posY = conHeight - 115 - floor((index-1)/5)*140`；头像 112×114 按 `icon/knight/<icon_id>.json` 的 `(x, y+1)` 偏移。
+4. 嵌套 `ProjectNode` 的 `pending` 必须共享并循环等待，否则 `CommonFullPop → CommonFullPopBg → CommonPopupTitleNode` 的标题与关闭按钮来不及挂载。
+5. `csb-render.js` 新增 `offsetByPath`（用于 `Panel_con` 的滚动位置）与 `clickPaths`（用于 `Panel_bag` 等 Panel 建筑点击）。
 
 ## 已知差距
-- 当前是 HTML/CSS 网格，虽然数据 100% 全量，但视觉不是原版。
-- 服务端突破/觉醒/资质养成逻辑不可得，仅实现单机等级与上下阵。
+- 神将阁仍为兼容弹窗，下一步改为 `TeamKnightListLayer` CSB。
+- 法宝/护佑/画卷为联网玩法入口，仅给出原版提示。
+- `NodeAction` / `TimeLine` 动画与 `showFrameEffect` 光效未实现。

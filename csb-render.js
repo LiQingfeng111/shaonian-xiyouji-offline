@@ -58,6 +58,11 @@
     el.style.position = 'absolute';
     el.style.left = (x - ax * W) + 'px';
     el.style.bottom = (y - ay * H) + 'px';
+    const ovOff = opts && opts.offsetByPath && opts.offsetByPath[path];
+    if (ovOff) {
+      if (ovOff.x) el.style.left = (parseFloat(el.style.left) + ovOff.x) + 'px';
+      if (ovOff.y) el.style.bottom = (parseFloat(el.style.bottom) + ovOff.y) + 'px';
+    }
     if (W) el.style.width = W + 'px';
     if (H) el.style.height = H + 'px';
     if (w.visible === false || (opts && opts.hideByPath && opts.hideByPath.includes(path))) el.style.display = 'none';
@@ -128,12 +133,13 @@
       el.appendChild(sub);
       opts.pending = opts.pending || [];
       opts.pending.push(load(o.fileName).then(d => {
-        sub.appendChild(buildNode(d.n, Object.assign({}, opts, { pending: [] }), path));
+        sub.appendChild(buildNode(d.n, opts, path));
       }).catch(() => {}));
     }
 
     const clickable = opts && opts.onClick &&
-      (cls === 'Button' || (cls === 'Panel' && /^Button/.test(name)) || /^Button_/.test(name) || /^btn_/.test(name));
+      ((opts.clickPaths && opts.clickPaths.includes(path)) ||
+        cls === 'Button' || (cls === 'Panel' && /^Button/.test(name)) || /^Button_/.test(name) || /^btn_/.test(name));
     if (clickable) {
       el.classList.add('csb-clickable');
       el.style.cursor = 'pointer';
@@ -153,7 +159,10 @@
     root.style.position = 'absolute'; root.style.left = (opts.offsetX || 0) + 'px';
     root.style.bottom = (opts.offsetY || 0) + 'px';
     container.appendChild(root);
-    if (opts.pending && opts.pending.length) await Promise.all(opts.pending);
+    while (opts.pending && opts.pending.length) {
+      const batch = opts.pending.splice(0);
+      await Promise.all(batch);
+    }
     if (opts.onReady) opts.onReady(root, doc);
     return root;
   }

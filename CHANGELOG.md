@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-27 · 04 神将谱 / 养成接入原版 CSB
+- 纠偏原版入口链：主城「神将」→ `KnightsMainLayer`；`TeamKnightListLayer` 实为神将背包/出售。
+- `heroes` 场景接入 `knights/KnightsMainLayer.csb`，按原版 Lua 隐藏按下态/红点并设置 ScrollView 40.67% 初始位置。
+- 实现原版 `knights/KnightsHandbookPanel.csb` 神将图鉴弹窗：人/妖/仙 3 族 × 12 品质分组 × 每行 5 个 `CommonIconNode`，204 位图鉴与 `is_show_tujian=1` 精确一致；头像附带 `icon/knight/<icon_id>.json` 偏移与 `img_frame_0<color>[bg].png` 品质框。
+- `csb-render.js` 新增 `offsetByPath`、`clickPaths`，并修复多层嵌套 `ProjectNode` 的异步等待。
+- 新增 `data/icon-pos.js`（301 个头像偏移配置）；神将阁弹窗保留 260 位全量神将升级/上下阵。
+- 归档 `TODO/04-heroes/screenshots/` 对照截图，E2E 验收扩展至 30/30 通过。
+
 ## 2026-12-27 · 初始化仓库与交接文档
 - 建立 `TODO/` 页面级任务板（00 框架 + 01 登录 ~ 08 模拟器对照），归档原版/当前对照截图。
 - 新增 `SUMMARY.md`、`docs/REA-findings.md`、`tools/` 脚本归档。

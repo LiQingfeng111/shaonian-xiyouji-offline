@@ -23,6 +23,18 @@
       root.innerHTML = '';
       root.appendChild(s);
 
+      // _addLoginEffects(): LoginConfig.knightImages["1"] 990004/990001/990002/990003
+      // 990001/990002/990003 的 ui_character_spine = 138001/139001/140001，
+      // character_performance[138001|139001|140001] 有基础包真实全身立绘 138101/139101/140101
+      // （与模拟器实机登录 bg 中 3 位角色逐一对应）；990004 无全身立绘，不拿头像或他人立绘冒充。
+      const cast = document.createElement('div');
+      cast.className = 'csb-login-cast';
+      cast.innerHTML =
+        '<img class="csb-login-hero hero-left" src="assets/images/knight/139101.png" alt="">' +
+        '<img class="csb-login-hero hero-right" src="assets/images/knight/138101.png" alt="">' +
+        '<img class="csb-login-hero hero-mid" src="assets/images/knight/140101.png" alt="">';
+      s.appendChild(cast);
+
       // _addLogo(): logoLogin = login/login_log.png, scale=1.1, myoffy=50, offSetY=0 (960/640=1.5)
       // position(display.cx, display.top - h/2*scale - offSetY - myoffy) => CSS top=50px
       const logo = document.createElement('img');

@@ -8,11 +8,13 @@
 - [x] 独立模块 `modules/pages/login.js`，不再在 `csb-scene.js` 里零散补丁
 - [ ] 与模拟器逐像素对照（字号、阴影、动态特效）
 - [ ] 补 `LoginAdviceLayer`（健康忠告，框架已支持 `ctx.showAdvice`）与动态公告层
-- [ ] 补原版登录页 4 个角色立绘/特效（`LoginConfig.knightImages["1"]`，id 990004/990001/990002/990003，`spine/138001|139001|140001|990004.skel` 为加密资源，未用错误头像冒充）
+- [x] 补原版登录页 3 个角色真实全身立绘（第 4 个 990004 基础包无立绘，未用错误头像冒充）
+- [x] P2 支持 `LoginAdviceLayer` 健康公告层（`ctx.showAdvice`）
 
 ## 截图
-- `screenshots/original-emulator-login-bg.png`：模拟器实机登录背景 + Logo
-- `screenshots/current-web-login.png`：当前网页实现
+- `screenshots/original-emulator-login-bg.png`：模拟器实机登录背景 + Logo + 3 位角色
+- `screenshots/current-web-login-cast.png`：**当前网页登录页**（3 位真实全身立绘按模拟器相对站位摆放，与实机图对照）
+- `screenshots/current-web-login.png`：旧版无角色立绘（历史留存）
 
 ## 原版依据
 - `csb_json/login/LoginLayer.json`
@@ -33,5 +35,6 @@
 ## 原版呈现方式取证（2026-12-27 续）
 - 对照截图：`screenshots/original-presentation-login.png`（左侧：原版 `bg_login11` + `login_log` + `LoginLayer.csb`；右侧：4 个登录角色真实 atlas PNG + 配置链路）
 - 已查清：登录 4 个角色 `.skel/.atlas/.png` **确实在基础包 `spine/` 中**（138001 / 139001 / 140001 / 990004 各含 `_back`/`_fore` 分层），并非热更缺失；此前误判为「全都没了」。
-- [ ] P1 解析 4 个加密 `.skel`（或按 `.atlas` 提取首帧）渲染登录角色，按 `LoginConfig.knightImages["1"]` 放在 `pos(320, 750) scale 2`
-- [ ] P2 接入 `LoginAdviceLayer` 健康公告层
+- [x] P1 按 `LoginConfig.knightImages["1"]` 的 `990001/990002/990003 → ui_character_spine 138001/139001/140001 → character_performance.fullpic` 链路，接入基础包真实全身立绘 `138101.png`（银白男）、`139101.png`（红金男）、`140101.png`（白绿女），与模拟器实机登录画面 3 位角色一一对应；按原版 ZORDER（SPINE=200 < LOGO=400）置于 Logo 下方。第 4 位 `990004` 基础包无全身立绘，`.skel` 加密未解析，保持不画
+- [x] P2 支持 `LoginAdviceLayer` 健康公告层（按 `ctx.showAdvice` 挂载）
+- [x] E2E 扩展至 84/84（登录 3 位真实全身立绘断言）

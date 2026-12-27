@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-12-27 · 01 登录页接入 3 位原版角色真实全身立绘
+- 按 `LoginConfig.knightImages["1"]` 的 `990001/990002/990003 → ui_character_spine 138001/139001/140001 → character_performance.fullpic` 链路，接入基础包真实立绘 `138101 / 139101 / 140101`，与模拟器实机登录 bg 中的银白男/红金男/白绿女一一对应；按原版 ZORDER（SPINE < LOGO）置于 Logo 下方，相对站位按模拟器截图对齐。
+- 第 4 位 `990004` 基础包无全身立绘（`.skel` 加密），不拿头像或其他角色冒充。
+- 归档 `TODO/01-login/screenshots/current-web-login-cast.png`，E2E 扩展至 **84/84**。
+
 ## 2026-12-27 · 04 神将养成详情接入全身立绘与赐福光效
 - `csb-scene.js` / `style.css`：`openHeroDetail` 左侧由 150×150 头像框改为 250×250 真实全身立绘 + 品质框 + `battle/shadow/shadow.png` 阴影，严格走 `character_performance[res_id].fullpic`；无立绘者保留真实头像。
 - 按原版 `KnightBlessMainLayer.luac:30` 挂载循环光效 `effect_knight_bless_bg`（与原版对照图同角色「玄霄·羲和」`129101.png` 对照）。

@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-27 · 原版特效运行时 + 07 战斗改为全身立绘与真实怪物队伍
+- 新增 `effect-engine.js` / `effect-player.js` / `moving-player.js`：严格按 `EffectNode.luac` 与 `EffectMovingNode.luac` 的 `1/30s`、`fN / start / nextFrame / frames` 线性插值、`events(forever/finish)`、嵌套 `"effect"` 子特效实现；Cocos plist 按 `frame/offset/rotated/sourceSize` 精确裁切；DOM 卸载自动停帧。递归收集 28 个依赖特效目录（0.59MB）入仓。
+- 06 图鉴主界面按 `KnightCardMainLayer.luac:94` 接入 `effect_hkcj_bg`。
+- `gen_full_data.py` 新增 `stage_enemies`：按原版 `story_stage_info.monster_team_id → monster_team → monster_info` 导出 3209 关、18487 个真实敌人（名称/品质/BOSS 标记/真实图标 100%），不再用关卡名复制占位。
+- `game.js` / `style.css`：战斗单位改为「250×250 全身立绘 + `battle/shadow/shadow.png` 阴影 + 待机呼吸动画」，默认上阵选基础包确有真实立绘的 5 位真实神将（其余 260 位仍在名册可自由替换）；攻击/技能按目标站位播放 `effect_1` / `effect_dsdc_a2`，并修复特效与飘字被 `renderUnits()` 重建清掉的缺陷。
+- 归档 `TODO/07-battle/screenshots/current-web-battle-fullpic.png`，与 `original-presentation-battle.png` 对照；E2E 由 75/75 扩展至 **81/81**。
+
 ## 2026-12-27 · 06 图鉴全身立绘落地（只认 images/knight/，不再头像占位）
 - `rea_work/gen_full_data.py`：统一 `character_performance` 字符串键（1222 条，修复 int/str 双键导致的 2444 膨胀），输出 `fullpic / ui_spine / ui_effect / ui_bg_spine / fight_spine / dynamic_effect / bg_draw / shift` 等原版字段；新增 `fullpic_strict()` 严格只认 `images/knight/<ui_character>.png`，杜绝跨目录兜底把头像当立绘。
 - 图鉴严格全身立绘覆盖 **81 条**（神将 51/260、星君 29/30、时装 1/48），真实图标 5819/5822 = 99.95%，14 类 5822 条查重不变。

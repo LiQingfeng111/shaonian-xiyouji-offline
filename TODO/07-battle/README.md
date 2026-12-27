@@ -2,22 +2,23 @@
 
 ## 状态
 - [x] **原版呈现方式已取证并留截图**：`screenshots/original-presentation-battle.png`（左侧为原版 Location 站位 + 全身立绘 + 阴影示意，右侧为资源链路与动画系统证据）
-- [x] 回合制战斗可玩，敌人使用真实 `icon_id` 头像与技能名
+- [x] 回合制战斗可玩，敌人来自原版 `story_stage_info.monster_team_id → monster_team → monster_info` 真实队伍（3209 关、18487 个敌人，真实图标 100%）
 - [x] 按原版 `app/scenes/battle/Location.luac` 透视公式计算 640×960 的 6 个站位坐标与缩放
 - [x] 接入原版战斗贴图：`img_com_title08.png` 标题、`img_bar_battle01.png` / `img_bar_monster01.png` + `battle_bar_green_01.png` / `battle_bar_red.png` 血条、`battle_tiaoguo_02.png` 跳过按钮、品质框
 - [x] 原版 `battle/background/sc*.jpg` 与 `newui/ui_battle/*` 缺失，使用同包 `bg_boss01.jpg` / `bg_fightthreerealms.jpg` / `bg_mission03.jpg` 按章节轮换
-- [x] 截图归档并 E2E 验收 49/49 通过
+- [x] E2E 验收 **81/81** 通过
 
 ## 截图
 - `screenshots/original-presentation-battle.png`：**原版呈现对照**（真实全身立绘 + `battle/shadow/shadow.png` + Location 12 站位 + 特效证据）
-- `screenshots/current-web-battle.png`：当前网页战斗画面（只有头像，**差距明显，待按下面清单修**）
+- `screenshots/current-web-battle-fullpic.png`：**全身立绘 + 阴影 + 真实怪物队伍 + 技能特效**（当前实现，与原版对照图同链路）
+- `screenshots/current-web-battle.png`：旧版头像占位画面（历史留存，勿再回退）
 
 ## 按原版呈现方式逐项修复（一次只做一项）
-- [ ] **P1 数据链路**：`gen_full_data.py` 输出 1222 条 `character_performance` 全字段（`icon_id / ui_character / ui_character_spine / fight_character_spine / bg_draw / shift / dynamic_effect`），关联 `images/knight/<ui_character>.png` 全身立绘（包内 174 张）
-- [ ] **P2 战斗单位呈现**：把当前裸头像格子改为「全身立绘（有则显示） + `battle/shadow/shadow.png` 阴影 + 品质框 + 呼吸/待机动画」，无立绘者用真实头像 + 立绘框而非裸头像
-- [ ] **P3 EffectNode 运行时**：实现 `effect-player.js`（30 FPS 图层关键帧 + plist 图集），接入 `effect/effect_1` 等战斗/技能特效
-- [ ] **P4 MovingNode 动画**：接入 `moving/moving_boss_show.json` 等 BOSS 出场/飘字动画
-- [ ] **P5 逐屏验收**：更新 `current-web-battle.png`，与 `original-presentation-battle.png` 对照，E2E 增加「立绘/阴影/特效节点存在」断言
+- [x] **P1 数据链路**：`gen_full_data.py` 输出 1222 条 `character_performance` 全字段与严格 `images/knight/<ui_character>.png` 全身立绘；新增 `stage_enemies`（真实怪物名称/品质/BOSS 标记/头像/立绘链路）
+- [x] **P2 战斗单位呈现**：我方默认上阵 5 位改为基础包确有真实全身立绘的真实神将（大圣尊佛/显圣真君/哪吒天尊/道祖鸿钧/悯世女娲），战斗单位为「250×250 全身立绘 + `battle/shadow/shadow.png` 阴影 + 待机呼吸动画」；怪物无立绘者使用 `monster_info.res_id` 真实头像 + 品质框 + 阴影，绝不拿别的角色立绘冒充
+- [x] **P3 EffectNode 运行时**：`effect-engine.js` + `effect-player.js`（30 FPS 关键帧 + plist 图集裁切 + 嵌套子特效）；攻击/技能在目标站位播放 `effect_1` / `effect_dsdc_a2`，挂于不被 `renderUnits()` 重建的战斗图层；修复了特效飘字被单位重建清掉的问题
+- [ ] **P4 MovingNode 动画**：`moving-player.js` 已实现（197 个 moving JSON 共用帧引擎），但 `moving_boss_show` / `moving_boss_caution` 的图层需原版 UI 文本/特效节点注入，待逐项核对原版 BOSS 出场演出后再接入，不用臆造节点拼凑
+- [x] **P5 逐屏验收**：归档 `current-web-battle-fullpic.png` 与 `original-presentation-battle.png` 对照；E2E 新增阴影贴图、5 位我方全身立绘、真实怪物名称、技能特效节点断言（81/81）
 
 ## 原版依据
 - `app/scenes/battle/Location.luac`：640×960 下透视站位计算结果（Y 为 Cocos 左下原点）：
@@ -36,4 +37,5 @@
 - 服务端战斗数值/技能效果不可得，当前为按战力缩放的近似回合制。
 - `battle/background/`、`newui/ui_battle/`、`spine/*.skel` 均未在 `package.was` 32,468 条中下发（在线热更资源），不要再耗时搜索。
 - 战斗角色 Spine 骨骼动画（`CardSprite.luac:513` → `SpineCache:addSpine(path, 0.47)` → `setToSetupPose()`）的 `.skel` 属在线热更资源，基础包 `spine/` 仅 26 个 `.skel`（登录/UI 用）；`wing/` 另有 105 个 `.skel`。**可用替代是包内 174 张 `images/knight/<ui_character>.png` 250×250 全身立绘 + 8265 个 `effect/` 特效文件 + `battle/shadow/shadow.png` 阴影**，不要再退回头像格子。
+- 基础包 174 张全身立绘对应 51 位后期神将（如大圣尊佛/显圣真君/哪吒天尊/道祖鸿钧/悯世女娲），早期形态（男主角/孙悟空/嫦娥/托塔天王/二郎神）与全部 18487 个怪物的立绘/Spine 属在线热更；因此默认上阵选基础包确有真实立绘的 5 位真实神将，怪物保留 `monster_info` 真实头像 + 品质框 + 阴影，不冒充。玩家可在神将阁自由换人。
 - 战斗场景 CSS 坐标使用 `bottom`，与 Cocos Y-up 一致。

@@ -19,6 +19,8 @@
     const o = {};
     for (let i = 0; i < STAGE_FIELDS.length; i++) o[STAGE_FIELDS[i]] = row[i];
     o.icon = 'assets/icon/knight/' + (o.icon_id || '1001') + '.png';
+    // 原版 Path.getKnightPic / TypeConverter._temp.pic 严格全身立绘链路
+    o.fullpic = (D.perf[String(o.res_id)] || {}).fullpic || '';
     return o;
   }
 
@@ -78,8 +80,10 @@
   function newState(name, gender, keep) {
     const roster = buildRoster();
     const byName = (n) => roster.find(h => h.name === n);
-    const start = [byName(gender === 'female' ? '女主角' : '男主角'), byName('孙悟空'), byName('嫦娥'),
-      byName('托塔天王'), byName('二郎神')].filter(Boolean);
+    // 基础包 images/knight/ 仅下发 174 张后期神将全身立绘，早期形态（男主角/孙悟空/嫦娥等）属在线热更。
+    // 默认上阵选用基础包确有真实 250x250 全身立绘的真实神将，避免头像占位或拿错角色立绘冒充；
+    // 260 位神将全部保留在名册中，可在神将阁自由替换上阵。
+    const start = ['大圣尊佛', '显圣真君', '哪吒天尊', '道祖鸿钧', '悯世女娲'].map(byName).filter(Boolean);
     const team = (start.length >= 5 ? start : roster.slice(0, 5)).map(h => h.uid);
     const s = {
       dataVersion: DATA_VERSION,
@@ -580,7 +584,9 @@
   let battle = null;
   function makeFighter(h, side, pos) {
     const hp = Math.round(450 + heroPower(h) * 2.1);
+    const perf = D.perf[String(h.res_id)] || {};
     return { uid: h.uid, name: h.name, icon: h.icon, color: h.color || 1, side, pos,
+      res_id: h.res_id, fullpic: perf.fullpic || '',
       hp, maxHp: hp, rage: 20, skill: h.skill, atk: Math.round(heroPower(h) * .42), dead: false };
   }
   function viewBattle() {
@@ -607,12 +613,17 @@
       const q = Math.min(13, Math.max(1, Number(u.color) || 1));
       const qp = (q < 10 ? '0' + q : q);
       const hpPct = Math.max(0, u.hp / u.maxHp * 100);
+      // 原版 CardSprite.luac:513 -> SpineCache:addSpine(path,0.47)；基础包无战斗 .skel，
+      // 用包内真实 250x250 全身立绘呈现；无立绘的怪物保留真实 monster_info.icon_id 头像 + 品质框，不冒充。
+      const figure = u.fullpic
+        ? '<img class="fullpic" src="' + u.fullpic + '" alt="">'
+        : '<div class="portrait" style="background-image:url(\'assets/newui/common/frame/img_frame_0' + qp + 'bg.png\')">' +
+          '<img class="hero-icon" src="' + u.icon + '" onerror="this.src=\'assets/icon/knight/1001.png\'">' +
+          '<div class="frame-over" style="background-image:url(\'assets/newui/common/frame/img_frame_0' + qp + '.png\')"></div></div>';
       return `<div class="battle-unit ${enemy ? 'enemy' : ''} ${u.dead ? 'dead' : ''} ${battle.actor === u ? 'act' : ''}"
         id="u-${u.side}-${u.pos}" style="left:${slot.x}px;bottom:${slot.y}px;transform:translateX(-50%) scale(${slot.s})">
-        <div class="portrait" style="background-image:url('assets/newui/common/frame/img_frame_0${qp}bg.png')">
-          <img class="hero-icon" src="${u.icon}" onerror="this.src='assets/icon/knight/1001.png'">
-          <div class="frame-over" style="background-image:url('assets/newui/common/frame/img_frame_0${qp}.png')"></div>
-        </div>
+        <div class="battle-shadow" style="background-image:url('assets/battle/shadow/shadow.png')"></div>
+        <div class="battle-figure">${figure}</div>
         <div class="uname">${esc(u.name)}</div>
         <div class="bar" style="background-image:url('assets/newui/common/${enemy ? 'img_bar_monster01.png' : 'img_bar_battle01.png'}')">
           <i style="width:${hpPct}%;background-image:url('assets/newui/common/${enemy ? 'battle_bar_red.png' : 'battle_bar_green_01.png'}')"></i>
@@ -628,14 +639,31 @@
     el.innerHTML = lines.slice(-4).map(l => '<div>' + esc(l) + '</div>').join('');
   }
   function floater(u, text, cls) {
-    const el = document.getElementById('u-' + u.side + '-' + u.pos);
-    if (!el) return;
+    const host = $('.csb-battle-layer');
+    if (!host) return;
+    const slots = BATTLE_SLOTS[u.side === 'enemy' ? 'enemy' : 'ally'];
+    const slot = slots[u.pos % 6] || slots[0];
     const f = document.createElement('div');
     f.className = 'float-num ' + (cls || '');
     f.textContent = text;
-    f.style.left = '10px'; f.style.top = '-8px';
-    el.appendChild(f);
+    f.style.left = (slot.x - 20) + 'px';
+    f.style.bottom = (slot.y + 130 * slot.s) + 'px';
+    host.appendChild(f);
     setTimeout(() => f.remove(), 950);
+  }
+  // 原版 EffectNode 技能/受击特效，按 30FPS plist 图集关键帧播放
+  // 挂在战斗图层而非单个 .battle-unit 上，避免 renderUnits() 重建单位时清掉特效
+  function playHitFx(u, useSkill) {
+    if (!window.EffectPlayer) return;
+    const host = $('.csb-battle-layer');
+    if (!host) return;
+    const slots = BATTLE_SLOTS[u.side === 'enemy' ? 'enemy' : 'ally'];
+    const slot = slots[u.pos % 6] || slots[0];
+    const fx = EffectPlayer.create(useSkill ? 'effect_dsdc_a2' : 'effect_1', { zIndex: 40 });
+    fx.el.style.left = slot.x + 'px';
+    fx.el.style.bottom = (slot.y + 60 * slot.s) + 'px';
+    host.appendChild(fx.el);
+    setTimeout(() => fx.destroy(), 1800);
   }
   function startBattle(stage) {
     if (state.energy < stage.cost) { toast('精力不足，稍后再来！'); return; }
@@ -646,18 +674,25 @@
     const idx = chStages.findIndex(s => s.id === stage.id);
     const diff = Math.max(0, idx) + Math.max(0, D.chapters.findIndex(c => c.id === stage.chapter_id));
     const scale = 0.72 + diff * 0.055;
-    const enemyNames = [stage.name, '天兵', '护法', '神将', '先锋'];
-    const enemies = [];
-    for (let i = 0; i < Math.min(5, Math.max(2, Math.ceil(2 + diff / 4))); i++) {
-      const nm = i === 0 ? stage.name : enemyNames[i % enemyNames.length];
-      const base = { uid: -100 - i, name: nm, icon: stage.icon,
-        level: 1, color: stage.color, potential: 90 + diff * 4,
-        skill: SKILL_NAMES.length ? SKILL_NAMES[(diff + i * 17) % SKILL_NAMES.length] : '无双' };
+    // 原版真实敌人链路：story_stage_info.monster_team_id -> monster_team -> monster_info
+    const rawEnemies = (D.stage_enemies && D.stage_enemies[String(stage.id)]) || [];
+    const pick = rawEnemies.slice(0, 6).map((e, i) => ({
+      uid: e.id, name: e.n, icon: e.i || stage.icon, color: e.c,
+      res_id: e.res, fullpic: e.p || '', isBoss: !!e.b,
+      level: 1, potential: 90 + diff * 4,
+      skill: SKILL_NAMES.length ? SKILL_NAMES[(diff + i * 17) % SKILL_NAMES.length] : '无双'
+    }));
+    if (!pick.length) pick.push({
+      uid: stage.res_id, name: stage.name, icon: stage.icon, color: stage.color,
+      res_id: stage.res_id, fullpic: stage.fullpic || '', isBoss: true,
+      level: 1, potential: 90 + diff * 4, skill: '无双'
+    });
+    const enemies = pick.map((base, i) => {
       const f = makeFighter(base, 'enemy', i);
-      f.maxHp = Math.round(f.maxHp * scale * (i === 0 ? 1.35 : .78));
-      f.hp = f.maxHp; f.atk = Math.round(f.atk * scale * (i === 0 ? 1.2 : .8));
-      enemies.push(f);
-    }
+      f.maxHp = Math.round(f.maxHp * scale * (base.isBoss ? 1.35 : .85));
+      f.hp = f.maxHp; f.atk = Math.round(f.atk * scale * (base.isBoss ? 1.2 : .85));
+      return f;
+    });
     battle = { stage, all: allies.concat(enemies), allies, enemies, turn: 0, actor: null, ended: false };
     render('battle');
     renderUnits();
@@ -690,6 +725,7 @@
       blog(actor.name + (useSkill ? ' 释放【' + actor.skill + '】' : ' 普攻') +
         ' ' + target.name + '，造成 ' + dmg + ' 点伤害' + (crit ? '（暴击！）' : '') + '。');
       floater(target, '-' + dmg, crit ? 'crit' : '');
+      playHitFx(target, useSkill);
       if (target.hp <= 0) { target.dead = true; blog(target.name + ' 倒下了！'); }
     }
     actor.rage = useSkill ? 20 : Math.min(100, actor.rage + 34);
@@ -853,6 +889,7 @@
     const st = D.stages.find(s => s[0] === qStage) || D.stages[0];
     state.energy = Math.max(state.energy, st[4] || 5);
     startBattle({ id: st[0], name: st[1], chapter_id: st[2], type: st[3], cost: st[4] || 5,
+      res_id: st[6], fullpic: (D.perf[String(st[6])] || {}).fullpic || '',
       icon: (D.perf[String(st[6])] || {}).icon ? 'assets/icon/knight/' + D.perf[String(st[6])].icon + '.png' : 'assets/icon/knight/1001.png',
       color: st[8] });
   } else {

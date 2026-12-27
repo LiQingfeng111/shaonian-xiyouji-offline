@@ -666,6 +666,14 @@
     const s = shell('assets/newui/background/bg_recruiting_show.jpg');
     container.innerHTML = '';
     container.appendChild(s.root);
+    // 原版 KnightCardMainLayer.luac:94 effect_hkcj_bg 挂于 Image_bg 中心 (320,480)
+    if (window.EffectPlayer) {
+      const bgFx = EffectPlayer.create('effect_hkcj_bg', { zIndex: 1 });
+      bgFx.el.style.left = '320px';
+      bgFx.el.style.bottom = '480px';
+      if (s.bg) s.bg.appendChild(bgFx.el);
+      else s.root.appendChild(bgFx.el);
+    }
 
     let catKey = new URLSearchParams(location.search).get('book') || (ctx && ctx.bookKey) || (H[0] && H[0].key) || '';
     let query = '', page = 0, sortMode = 0;

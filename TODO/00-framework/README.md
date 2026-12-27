@@ -35,7 +35,8 @@ python -m http.server 8899 --bind 127.0.0.1
 - 新增页面时先读 `SUMMARY.md` 与 `docs/REA-findings.md`，不要再重新逆向 WAS/XXTEA。
 
 ## 原版呈现方式基础能力（2026-12-27 续，见 docs/PRESENTATION-FORENSICS.md）
-- [ ] P1 `gen_full_data.py` 全量导出 `character_performance` 三层呈现字段：`icon_id / ui_character / ui_character_spine / fight_character_spine / ui_character_effect / ui_character_bg_spine / bg_draw / shift / dynamic_effect`，并为 1222 条关联 `images/knight/<ui_character>.png` 全身立绘
-- [ ] P2 实现 `effect-player.js`：按 `app/effect/EffectNode.luac`（`effectDesignInterval=1/30`）解析 `effect/<name>/<name>.json` + `.plist` 图集，支持图层关键帧 `start/mid/end`、`x/y/rotation/scaleX/scaleY/opacity/png`、`events`、嵌套 `"effect"` 子特效
-- [ ] P3 实现 `moving-player.js`：按 `app/effect/EffectMovingNode.luac` 解析 `moving/moving_*.json`（197 个，含 `nextFrame`/`frames` 关键帧插值）
-- [ ] P4 把 `assets/moving/`（2.8MB）、`assets/effect/`（已采样 9 组）、`assets/face/`（232K）、`assets/battle/shadow/` 纳入版本管理
+- [x] P1 `gen_full_data.py` 全量导出 `character_performance` 三层呈现字段：`icon_id / ui_character / ui_character_spine / fight_character_spine / ui_character_effect / ui_character_bg_spine / bg_draw / shift / dynamic_effect`，并为 1222 条关联 `images/knight/<ui_character>.png` 全身立绘（统一字符串键，严格链路）
+- [x] P2 `effect-engine.js` + `effect-player.js`：按 `app/effect/EffectNode.luac`（`effectDesignInterval=1/30`）解析 `effect/<name>/<name>.json` + `.plist` 图集，支持 `start / nextFrame / frames` 插值、`x/y/rotation/scaleX/scaleY/opacity/png/color`、`events`（`forever`/`finish`）、嵌套 `"effect"` 子特效递归加载，plist 帧按 `frame/offset/rotated/sourceSize` 精确裁切；DOM 卸载自动停帧
+- [x] P3 `moving-player.js`：按 `app/effect/EffectMovingNode.luac` 解析 `moving/moving_*.json`（197 个），复用同一 `EffectEngine.Timeline`，图层由 `opts.nodes` / `opts.createNode` 注入
+- [x] P4 `assets/moving/`（2.8MB）、`assets/effect/`（9 组根特效 + 28 个递归子特效，共 0.59MB）、`assets/face/`（232K）、`assets/battle/shadow/` 已纳入版本管理；06 图鉴主界面已按 `KnightCardMainLayer.luac:94` 接入 `effect_hkcj_bg`
+- [x] E2E 扩展至 77/77（含 `effect_hkcj_bg` 挂载与 plist 图集帧渲染断言）

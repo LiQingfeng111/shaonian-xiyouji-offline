@@ -201,7 +201,10 @@
           const sc = root.querySelector('.csb-scene');
           if (sc) CS.openHandbook(sc, ctx);
         }
-        else if (act === 'open-heroes-bag') openHeroBagDialog();
+        else if (act === 'open-heroes-bag') {
+          if (CS.openHeroBag) CS.openHeroBag(root, ctx);
+          else openHeroBagDialog();
+        }
         else if (act === 'open-csb') window.open('csb.html', '_blank');
         else if (act === 'save') { save(); toast('存档已保存到本机'); }
       },
@@ -212,6 +215,10 @@
       if (qPopup === 'handbook' && scene === 'heroes' && CS.openHandbook) {
         const sc = root.querySelector('.csb-scene');
         if (sc) CS.openHandbook(sc, ctx);
+      }
+      if (qPopup === 'bag' && scene === 'heroes' && CS.openHeroBag) {
+        const sc = root.querySelector('.csb-scene');
+        if (sc) CS.openHeroBag(sc, ctx);
       }
     }).catch((e) => {
       if (seq !== csbSeq) return;
@@ -381,6 +388,14 @@
 
   // 神将阁：260 位全量神将列表 + 升级/上下阵（挂载在 KnightsMainLayer「神将阁」建筑上）
   function openHeroBagDialog() {
+    const sc = document.querySelector('.csb-scene');
+    if (sc && window.CSBScenes && window.CSBScenes.openHeroBag) {
+      window.CSBScenes.openHeroBag(sc, {
+        state, heroById, power: teamPower(), onHeroDetail: heroDialog,
+        onLockedButton: (n) => toast('原版「' + n + '」为联网玩法')
+      });
+      return;
+    }
     const old = $('#hero-bag-dialog'); if (old) old.remove();
     const d = document.createElement('div');
     d.className = 'dialog'; d.id = 'hero-bag-dialog';

@@ -826,5 +826,148 @@
     refresh();
   }
 
-  window.CSBScenes = { login, create, city, heroes, openHandbook, chapters, handbook };
+  // ---------- 04 补完 · 神将阁（原版 team/TeamKnightListLayer + CommonListCellNode） ----------
+  async function openHeroBag(root, ctx) {
+    const scene = root || document.querySelector('.csb-scene');
+    if (!scene) return;
+    const old = scene.querySelector('.csb-herobag-overlay');
+    if (old) old.remove();
+    const ov = document.createElement('div');
+    ov.className = 'csb-popup-overlay csb-herobag-overlay';
+    const layer = document.createElement('div');
+    layer.className = 'csb-popup-layer';
+    ov.appendChild(layer);
+    scene.appendChild(ov);
+    ov.addEventListener('click', (e) => { if (e.target === ov) ov.remove(); });
+
+    const roster = (ctx.state && ctx.state.roster) || [];
+    const team = (ctx.state && ctx.state.team) || [];
+    const main = await R.mount(layer, 'team/TeamKnightListLayer', {
+      embed: true,
+      hideByPath: ['Layer/ProjectNode_sell'],
+      textByPath: { 'Layer/Image_bot_num/Text_knight_num_desc': '神将数量：' + roster.length },
+      onClick: (n) => { if (n.name === 'Button_back') ov.remove(); }
+    });
+    const backBtn = main.querySelector('[data-csb-name="Button_back"]');
+    if (backBtn) {
+      backBtn.classList.add('csb-clickable'); backBtn.style.cursor = 'pointer';
+      backBtn.addEventListener('click', (e) => { e.stopPropagation(); ov.remove(); });
+    }
+
+    // 原版 CommonBigTabButtons：神 将 / 神将碎片（独立容器，避免嵌入层偏移）
+    const embeddedTabs = main.querySelector('[data-csb-name="ProjectNode_tab_buttons"]');
+    if (embeddedTabs) embeddedTabs.style.display = 'none';
+    const ownTabs = document.createElement('div');
+    ownTabs.className = 'csb-herobag-tabs';
+    layer.appendChild(ownTabs);
+    await R.mount(ownTabs, 'common/CommonBigTabButtons', { embed: false });
+    const tabsCon = ownTabs.querySelector('[data-csb-name="Node_tabs_con"]') || ownTabs;
+    const tabTpl = ownTabs.querySelector('[data-csb-name="Button_template"]');
+    if (tabTpl) {
+      tabTpl.style.display = 'none';
+      ['神 将', '神将碎片'].forEach((label, i) => {
+        const b = tabTpl.cloneNode(true);
+        b.style.display = '';
+        b.dataset.csbName = 'Button_tab' + (i + 1);
+        b.style.position = 'absolute';
+        b.style.left = (80 + i * 240) + 'px';
+        b.style.bottom = '8px';
+        b.style.top = '';
+        const w = b.querySelector('[data-csb-name="Text_Button_text"]');
+        if (w) {
+          w.style.left = '0px'; w.style.bottom = '24px';
+          w.style.width = '160px'; w.style.height = '36px';
+          const t = w.querySelector('.csb-text');
+          if (t) {
+            t.textContent = label; t.style.fontSize = '26px';
+            t.style.whiteSpace = 'nowrap'; t.style.justifyContent = 'center';
+          }
+        }
+        ['Image_red_dot', 'Image_lock', 'Image_corner'].forEach(nm => {
+          const x = b.querySelector('[data-csb-name="' + nm + '"]');
+          if (x) x.style.display = 'none';
+        });
+        b.classList.add('csb-clickable'); b.style.cursor = 'pointer';
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          ownTabs.querySelectorAll('.csb-tab-clone').forEach(x => x.style.opacity = '.65');
+          b.style.opacity = '1';
+          if (i === 1 && ctx.onLockedButton) ctx.onLockedButton('神将碎片');
+        });
+        b.classList.add('csb-tab-clone');
+        tabsCon.appendChild(b);
+      });
+    }
+
+    const panel = main.querySelector('[data-csb-name="Panel_con"]');
+    if (!panel) return;
+    panel.innerHTML = '';
+    const bar = document.createElement('div');
+    bar.className = 'csb-herobag-bar';
+    bar.innerHTML = '<input type="text" placeholder="搜索神将姓名…"><span class="cnt"></span>';
+    panel.appendChild(bar);
+    const list = document.createElement('div');
+    list.className = 'csb-herobag-list';
+    panel.appendChild(list);
+
+    const cellDoc = await R.load('common/CommonListCellNode');
+    let query = '';
+    function render() {
+      const arr = roster.filter(h => !query || h.name.includes(query));
+      bar.querySelector('.cnt').textContent = '显示 ' + arr.length + ' / ' + roster.length + ' 位 · 上阵 ' + team.length + '/5';
+      list.innerHTML = '';
+      arr.forEach(h => {
+        const q = Math.min(13, Math.max(1, Number(h.color) || 1));
+        const qp = (q < 10 ? '0' + q : q);
+        const inTeam = team.includes(h.uid);
+        const cell = R.buildNode(cellDoc.n, { embed: true }, 'Node');
+        cell.className += ' csb-herobag-cell';
+        cell.style.position = 'relative'; cell.style.left = ''; cell.style.bottom = '';
+        cell.dataset.uid = h.uid;
+        // 隐藏道具型角标（原版 CommonIconItemNode 的碎片/首通/进阶标记）
+        ['Image_icon_fragment', 'Image_need_icon', 'Image_once_icon', 'Image_soul_refine', 'Image_soul_deity', 'Text_item_num']
+          .forEach(nm => {
+            const x = cell.querySelector('[data-csb-name="' + nm + '"]');
+            if (x) x.style.display = 'none';
+          });
+        const iconSlot = cell.querySelector('[data-csb-name="Node_item_icon"]');
+        if (iconSlot) iconSlot.style.display = 'none';
+        const portrait = document.createElement('div');
+        portrait.className = 'csb-herobag-portrait';
+        portrait.style.backgroundImage = 'url("' + R.asset('newui/common/frame/img_frame_0' + qp + 'bg.png') + '")';
+        portrait.innerHTML = '<img src="' + h.icon + '" onerror="this.src=\'assets/icon/knight/1001.png\'">' +
+          '<div class="frame-over" style="background-image:url(\'' + R.asset('newui/common/frame/img_frame_0' + qp + '.png') + '\')"></div>';
+        cell.appendChild(portrait);
+        const nm = cell.querySelector('[data-csb-name="Text_item_name"]');
+        if (nm) {
+          nm.style.left = '145px'; nm.style.bottom = '86px'; nm.style.width = '320px'; nm.style.height = '32px';
+          const t = nm.querySelector('.csb-text');
+          if (t) {
+            t.textContent = h.name; t.style.fontSize = '24px'; t.style.color = '#5a3418';
+            t.style.textShadow = 'none';
+          }
+        }
+        const extra = document.createElement('div');
+        extra.className = 'csb-herobag-meta';
+        extra.innerHTML = '<span class="lv">Lv.' + h.level + '</span>' +
+          '<span>战力 ' + (ctx.power && ctx.heroById ? heroPowerText(ctx, h) : '') + '</span>' +
+          (inTeam ? '<span class="team">已上阵</span>' : '');
+        cell.appendChild(extra);
+        cell.classList.add('csb-clickable'); cell.style.cursor = 'pointer';
+        cell.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (ctx.onHeroDetail) ctx.onHeroDetail(h.uid);
+        });
+        list.appendChild(cell);
+      });
+    }
+    bar.querySelector('input').addEventListener('input', (e) => { query = e.target.value.trim(); render(); });
+    render();
+  }
+  function heroPowerText(ctx, h) {
+    const p = h.level * 120 + (Number(h.potential) || 0) * 14 + (Number(h.color) || 1) * 160;
+    return String(p);
+  }
+
+  window.CSBScenes = { login, create, city, heroes, openHandbook, chapters, handbook, openHeroBag };
 })();

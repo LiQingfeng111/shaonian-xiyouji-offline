@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-12-27 · 04 神将阁接入原版 TeamKnightListLayer + CommonListCellNode
+- `CS.openHeroBag` 挂载原版 `team/TeamKnightListLayer.csb`、`common/CommonBigTabButtons.csb`（神将 / 神将碎片），260 位神将按 `common/CommonListCellNode.csb` 逐行渲染，真实头像 + 品质框 + 等级/战力，点击可进详情升级/上下阵。
+- 隐藏 `CommonIconItemNode` 的道具角标，修正 `R.buildNode` 根节点行内 `position:absolute` 导致的列表堆叠与页签偏移。
+- 新增 `?scene=heroes&popup=bag` 调试直达；归档 `TODO/04-heroes/screenshots/current-web-heroes-bag.png`，E2E 验收扩展至 53/53 通过。
+
 ## 2026-12-27 · 07 战斗按原版透视站位与贴图实现
 - 按 `app/scenes/battle/Location.luac` 公式计算 640×960 下全部 6 个站位坐标与缩放；战斗单位使用原版 `img_frame_0<color>[bg].png` 品质框与真实头像。
 - 接入原版 `img_com_title08.png` 章节标题、`img_bar_battle01/img_bar_monster01` + `battle_bar_green_01/battle_bar_red` 血条、`battle_tiaoguo_02.png` 跳过按钮；背景按章节轮换原版 `bg_boss01.jpg` / `bg_fightthreerealms.jpg` / `bg_mission03.jpg`。

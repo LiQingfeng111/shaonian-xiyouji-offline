@@ -1011,6 +1011,26 @@
     });
   }
 
+  // 原版 CSB 退出/返回按钮全局兜底：
+  // 任何场景若 CSB 挂载时漏绑 onClick，仍可通过原版 Button_back / Button_return /
+  // Button_home / Button_close / Button_exit 退出弹窗或回到主城。
+  // 已绑 onClick 的 CSB 节点在 CSBRender 内会 stopPropagation，不会重复触发。
+  const sceneRoot = $('#scene');
+  if (sceneRoot && !sceneRoot.dataset.exitBound) {
+    sceneRoot.dataset.exitBound = '1';
+    sceneRoot.addEventListener('click', (ev) => {
+      const el = ev.target.closest('[data-csb-name]');
+      if (!el) return;
+      const nm = el.dataset.csbName;
+      if (nm !== 'Button_back' && nm !== 'Button_return' && nm !== 'Button_home' &&
+          nm !== 'Button_close' && nm !== 'Button_exit') return;
+      const ov = el.closest('.csb-popup-overlay, .csb-cultivate-overlay, .csb-book-detail-overlay, [data-sys-modal]');
+      if (ov) { ov.remove(); return; }
+      if (nm === 'Button_close' || nm === 'Button_exit') return;
+      render('city');
+    });
+  }
+
   const qScene = new URLSearchParams(location.search).get('scene');
   const VALID_SCENES = Array.from(new Set([
     'login', 'create', 'city', 'heroes', 'chapters', 'handbook', 'battle',

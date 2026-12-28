@@ -230,6 +230,9 @@
       });
     }
     s.toggleMore = toggleMore;
+    // 原版 MainCityScene:regeditWidgets("mainmenu") -> navigation/NavigationBotMenu.csb
+    // 六格底栏（首页/阵容/副本/冒险/任务/商城），此前主城漏挂这一层
+    if (window.NavBottom) await window.NavBottom.mount(s, ctx, 'Button_home');
     return s;
   }
 

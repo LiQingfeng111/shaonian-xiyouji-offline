@@ -12,6 +12,7 @@
 
 ## 截图
 - `screenshots/original-presentation-handbook.png`：**原版呈现对照**（包内真实全身立绘 + 品质框 + 立绘光效 + 字段链路）
+- `screenshots/current-web-handbook-with-navbottom.png`：**三界图鉴补齐底部六格导航 + 可点「包裹/返回」**（`KnightCardHandBookMainLayer` + `NavigationBotMenu`）
 - `screenshots/current-web-knight-popup.png`：**神将图鉴头像详情（原版 KnightPopup/KnightBaseInfo）**，玄霄·羲和真实全身立绘 + `knight_info.description` 介绍
 - `screenshots/current-web-knight-popup-portrait.png`：无热更立绘时的降级展示（如来佛祖真实头像 + 红将品质框 + 完整介绍）
 - `screenshots/before-knights-handbook.png`：改造前的原版神将图鉴面板（点击头像误入养成弹窗）

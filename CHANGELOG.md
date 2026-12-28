@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 补齐主城六格底栏与全场景可点退出入口
+- **问题取证**：用户指出首页缺少原版底部六格导航，且「包裹 / 返回」等按钮点不动。原版 `MainCityScene.luac:92`、`MainCityLayer.luac:1870`、`KnightCardHandBookMainScene.luac:18` 均 `regeditWidgets("mainmenu")`（`navigation/NavigationBotMenu.csb`：首页/阵容/副本/冒险/任务/商城）；原版 `KnightCardHandBookMainLayer.luac:35-44` 中 `Button_back` → `G_ModuleDirector:popModule()`，`Button_bag` → `FUNC_KNIGHT_CARD_BAG`。
+- `modules/pages/main-city.js` / `csb-scene.js:city` / `modules/pages/legacy.js`：主城与三界图鉴补挂 `NavBottom.mount`（`NavigationBotMenu.csb`），六格按钮按 `NAV_MAP` 可点击路由，选中态 `Image_menu_selected` 对齐原版 x=79。
+- `csb-scene.js:handbook`：修复返回按钮误绑不可点击的 `ProjectNode_back`，改为 `Button_back` → `city`；`Button_bag` 由误接搜索框聚焦改为 `pack`（魂卡包裹离线就近玩法）；补 `Button_shop` → `recharge`。
+- `game.js`：新增 `#scene` 事件委托兜底，任何未绑 `onClick` 的 CSB `Button_back`/`Button_return`/`Button_home`/`Button_close`/`Button_exit` 都能退出弹窗或回主城；已绑 `onClick` 的节点在 `CSBRender` 内 `stopPropagation`，不会重复触发。
+- `tools/e2e_csb.html`：新增主城六格底栏存在/选中/点击路由、三界图鉴包裹/返回、各入口原版返回按钮、神将与主线底栏退出入口断言，E2E **213/213** 通过；截图归档 `TODO/03-main-city/screenshots/current-web-city-with-navbottom.png` 与 `TODO/06-handbook/screenshots/current-web-handbook-with-navbottom.png`。
+
 ## 2026-12-28 · 神将图鉴头像点击复原为原版立绘 + 介绍弹窗
 - **问题取证**：原版 `ModuleEntranceHelper.luac:510`（`FUNC_KNIGHT_HANDBOOK`）与 `KnightsMainLayer.luac:62` 均打开 `knights/KnightsHandbookPanel.csb` 神将图鉴面板；点击头像触发 `UpdateNodeHelper._updateIconNode` → `G_Popup.showBaseInfo(TYPE_KNIGHT, knightId)` → `KnightPopup` / `KnightBaseInfo`（立绘 + `knight_info.description` 介绍）。此前 `buildKnightIcon` 误接 `ctx.onHeroDetail` 养成面板，且 `rosterMap.get(cfg.id)` 覆盖了配置字段导致 `data-hero-id="undefined"`。
 - `csb-scene.js`：新增 `openKnightPopup`，挂载原版 `common/itemPop/CommonBaseInfoPopup.csb`（内嵌 `CommonNormalBigPop.csb`）+ `common/itemPop/KnightBaseInfo.csb` / `FragmentBaseInfo.csb` / `FabaoBaseInfo.csb`，按 `knight_info` 注入真实全身立绘 `images/knight/<icon_id>.png`（21/204 基础包实有）、品质字 `txt_sys_quality_0X.png`、种族 `txt_sys_com_race0X.png`、资质、定位与 `description` 介绍；缺热更 Spine/立绘时降级真实头像 + 原版品质框（不冒充他人立绘）；4 页签「碎片/神将/法宝/缘分」与左右翻页箭头按原版启用。图鉴头像点击改接 `openKnightPopup`，并修复 `renderTab` 合并实例时保留原版配置字段。

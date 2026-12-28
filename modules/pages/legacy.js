@@ -8,7 +8,7 @@
     ['create', 'createRole/CreateRoleLayer', 'create', 'Button_home'],
     ['heroes', 'knights/KnightsMainLayer', 'heroes', 'Button_team'],
     ['chapters', 'mission/MissionStageStarAmountNode', 'chapters', 'Button_fuben'],
-    ['handbook', 'knightCard/KnightCardHandBookMainLayer', 'handbook', null]
+    ['handbook', 'knightCard/KnightCardHandBookMainLayer', 'handbook', 'Button_home']
   ];
   BRIDGE.forEach(([id, csb, sceneKey, navSel]) => {
     M.register(id, {

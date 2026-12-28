@@ -14,7 +14,8 @@
 
 ## 截图
 - `screenshots/original-csb-MainCityLayer.png`：原版 CSB 渲染图
-- `screenshots/current-web-city-topmenu.png`：当前网页主城 640×960（顶部动态菜单最终效果：离线仅「每日特惠」，文字叠于图标底部）
+- `screenshots/current-web-city-with-navbottom.png`：当前网页主城 640×960（21 格 TOPMENU + `BottomButtonLast` + 原版 `NavigationBotMenu` 六格底栏）
+- `screenshots/current-web-city-topmenu.png`：历史截图（顶部动态菜单早期效果：离线仅「每日特惠」，文字叠于图标底部）
 - `screenshots/current-web-city-role.png`：当前网页主城（原版圆形遮罩主角头像 + 圆形进度条）
 - `screenshots/current-web-city.png`：旧版头像实现（历史留存）
 

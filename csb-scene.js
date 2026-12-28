@@ -173,6 +173,8 @@
       av.innerHTML = '<img src="' + hero.icon + '" onerror="this.style.display=\'none\'">';
       s.root.appendChild(av);
     }
+    // 原版 MainCityScene:regeditWidgets("mainmenu") 底部六格导航
+    if (window.NavBottom) window.NavBottom.mount(s.root, ctx, 'Button_home');
   }
 
   // ---------- 04 神将谱 / 养成（原版 KnightsMainLayer + KnightsHandbookPanel） ----------
@@ -1012,11 +1014,15 @@
         'Layer/ProjectNode_help', 'Layer/ProjectNode_summary', 'Layer/ProjectNode_res'
       ],
       onClick: (n) => {
-        if (n.path === 'Layer/ProjectNode_back') ctx.onAction && ctx.onAction('city');
+        // 原版 KnightCardHandBookMainLayer.luac:35-44
+        //   Button_back -> G_ModuleDirector:popModule()（回主城）
+        //   Button_bag  -> FUNC_KNIGHT_CARD_BAG（魂卡包裹，离线就近进入包裹玩法）
+        if (n.name === 'Button_back' || n.path === 'Layer/ProjectNode_back') ctx.onAction && ctx.onAction('city');
+        else if (n.name === 'Button_bag') ctx.onAction && ctx.onAction('pack');
         else if (n.name === 'Button_lf') { page = Math.max(0, page - 1); refresh(); }
         else if (n.name === 'Button_rt') { page = Math.min(maxPage(), page + 1); refresh(); }
         else if (n.name === 'Button_rank') { sortMode = (sortMode + 1) % SORTS.length; page = 0; refresh(); }
-        else if (n.name === 'Button_bag') { const q = strip.querySelector('input'); if (q) q.focus(); }
+        else if (n.name === 'Button_shop') ctx.onAction && ctx.onAction('recharge');
       }
     });
     const titleEl = document.createElement('div');

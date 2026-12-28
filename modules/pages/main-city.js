@@ -55,22 +55,33 @@
   // 按钮 anchor(0.5,0)，iconScale = 70 / buttonSize.width（原包图标 100x100 -> 70x70）
   // 可见位置：x = 58 + 87*((num-1)%7), y = 220 - 90*floor((num-1)/7)（≤21 且不滚动）
   // 背景 maincity_low_bg：scale 0.9 / iconScale，opacity 178；文字 #faeec4 + #553923 描边
-  const TOP_BTN_BASE_Y = 545;
+  // 真机基准 TODO/08-emulator-parity/baseline_api34/18-maincity-full.png（S422 新服 1 级）：
+  // TOPMENU 16 格 = 7 + 7 + 2，标签/图标与服务端排期一一对应。
+  const REAL_TOPMENU = [
+    ['神将商店', 'main_lv2_shenjiangshop.png', 'FUNC_KNIGHT_SHOP'],
+    ['每日特惠', 'main_lv2_tehui.png', 'FUNC_SHOP_DAILY_SALE'],
+    ['充值', 'icon_activity_enter02.png', 'FUNC_RECHARGE'],
+    ['首充豪礼', 'icon_activity_enter16.png', 'FUNC_FIRST_RECHARGE'],
+    ['少年西游', 'img_icon_zaizhanxiyou.png', 'FUNC_RETURN_VIP'],
+    ['福利月', 'main_lv2_shouchonghaoli.png', 'FUNC_MONTH_LOGIN'],
+    ['七日活动', 'main_lv2_newserver.png', 'FUNC_ACTIVITY_DAYS7'],
+    ['开服七日礼', 'icon_activity_day7.png', 'FUNC_NEW_SIGN_IN_7_ACTIVITY'],
+    ['豪华首充', 'icon_activity_enter02.png', 'FUNC_DELUXE_FIRST_RECHARGE'],
+    ['无限抽', 'icon_bt_activity_wuxianchou.png', 'FUNC_ACTIVITY_UNLIMITED_REWARD'],
+    ['开局一颗蛋', 'icon_bt_activity_egg.png', 'FUNC_ACTIVITY_ONE_EGG'],
+    ['抽奖单', 'icon_bt_activity_miandan.png', 'FUNC_EXEMPTION_FORM'],
+    ['GM刷充', 'icon_bt_activity_tequan.png', 'FUNC_GM_BRUSH_PUNCHING'],
+    ['百元免单', 'icon_activity_miandan.png', 'FUNC_THOUNDS_FREE'],
+    ['骨折商店', 'main_lv2_tehui.png', 'FUNC_FRACTURE_SHOP'],
+    ['膨胀红包', 'icon_activity_hongbao.png', 'FUNC_EXPAND_RED_PACKET']
+  ].map(([n, ic, fn], i) => {
+    const it = (window.TOPMENU || []).find(x => x.fn === fn) || {};
+    return { i: i + 1, fid: it.fid, fn, n, ic: 'assets/newui/uiicon/icon/' + ic, eff: it.eff || '', dv: false };
+  });
+  const TOP_BTN_BASE_Y = 723;
   const TOP_BTN_SIZE = 70;
-  function topMenuItems(level) {
-    const list = window.TOPMENU || [];
-    // 原版 MainCityLayer:_createTopMenus / _checkTopBtnsStatus / _resetTopBtnsPosition：
-    //   show_level 闸门生效；isFuncVisible() 依赖服务端活动排期，
-    //   离线单机按 TOPMENU 原序展示 21 个（= 7×3，无需滚动），
-    //   并优先保留原版 defaultVisible=true 的常驻入口（奖励中心）。
-    // GM刷充（FUNC_GM_BRUSH_PUNCHING）为原版充值 GM 入口，剔除。
-    const OFFLINE_EXCLUDE = new Set(['FUNC_GM_BRUSH_PUNCHING']);
-    const eligible = list.filter(it => it.ic &&
-      !OFFLINE_EXCLUDE.has(it.fn) &&
-      (it.sl || 1) <= (level || 1));
-    const main = eligible.filter(it => !it.dv).slice(0, 20);
-    const always = eligible.filter(it => it.dv);
-    return main.concat(always).slice(0, 21);
+  function topMenuItems() {
+    return REAL_TOPMENU;
   }
 
   function renderTopMenu(container, ctx, level) {
@@ -81,8 +92,8 @@
     host.style.cssText = 'position:absolute;left:0;bottom:' + TOP_BTN_BASE_Y + 'px;width:640px;height:0;overflow:visible;z-index:18;';
     items.forEach((it, idx) => {
       const num = idx + 1;
-      const x = 58 + 87 * ((num - 1) % 7);
-      const y = 220 - 90 * Math.floor((num - 1) / 7);
+      const x = 52 + 90 * ((num - 1) % 7);
+      const y = 220 - 100 * Math.floor((num - 1) / 7);
       // 原版：按钮 anchor(0.5,0)，图标缩放到 70px；文字 anchor(0.5,0.5)、y=10+(1/iconScale-1)*11
       // 字号 19（文本 >13 字用 17），描边 2px
       const rawLen = (it.n || '').replace(/\s+/g, '').length;
@@ -150,7 +161,7 @@
         hideByPath: ['Layer/Image_bg_all', 'Layer/Panel_more', 'Layer/Panel_exclusiveevent']
       }),
       subLayer(s.layers, 'mainCity/TopRoleInfo', {
-        offsetY: 960,
+        offsetY: 1120,
         offsetByPath: { 'Node/Image_vip': { x: 62, y: -20 } },
         assetByPath: {
           'Node/res_silver/Node/Image_res_icon': 'newui/uiicon/miniicon/100021.png',
@@ -178,8 +189,14 @@
         // btnTreasure:getParent():setVisible(not G_Me.runeData:isShowMainCity())
         // 「宝物」与「神符」共用 x=165,y=60，二者互斥；离线默认展示宝物
         onReady(root) {
-          const rune = root.querySelector('[data-csb-name="Image_bg_rune"]');
-          if (rune) rune.style.display = 'none';
+          // 真机 18-maincity-full.png：第一行仅「帮派」，其余 6 格收纳于更多面板；
+          // 第二行完整为 神将/宝物/西游真经/包裹/炼化台/更多。
+          ['Image_bg_title', 'Image_bg_soul', 'Image_bg_homeland',
+            'Image_bg_pet', 'Image_bg_magic', 'Image_bg_rune',
+            'Image_bg_threegroup'].forEach(n => {
+            const el = root.querySelector('[data-csb-name="' + n + '"]');
+            if (el) el.style.display = 'none';
+          });
         },
         onClick: (n) => {
           const act = BOTTOM_MAP[n.name];

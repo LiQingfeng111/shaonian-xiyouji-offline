@@ -34,7 +34,7 @@
       const panel = document.createElement('div');
       panel.className = 'csb-entrance-panel';
       panel.dataset.modulePanel = 'adventure';
-      panel.style.cssText = 'position:absolute;left:24px;right:24px;top:230px;bottom:140px;' +
+      panel.style.cssText = 'position:absolute;left:24px;right:24px;top:410px;bottom:140px;' +
         'overflow:auto;pointer-events:auto;z-index:12;';
       scene.appendChild(panel);
 

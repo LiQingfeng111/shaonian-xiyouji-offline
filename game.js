@@ -25,9 +25,9 @@
   }
 
   function fitStage() {
-    const k = Math.min(window.innerWidth / 640, window.innerHeight / 960);
+    const k = Math.min(window.innerWidth / 640, window.innerHeight / 1138);
     const st = $('#stage');
-    // 用 zoom 按最终尺寸重新布局与栅格化，避免 transform:scale 对 640x960 合成层做二次采样而整体发糊
+    // 用 zoom 按最终尺寸重新布局与栅格化，避免 transform:scale 对 640x1138 合成层做二次采样而整体发糊
     if (window.CSS && CSS.supports && CSS.supports('zoom', String(k))) {
       st.style.zoom = String(k);
       st.style.transform = '';

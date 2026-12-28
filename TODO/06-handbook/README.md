@@ -49,6 +49,11 @@
 - [x] **P4 立绘光效**：主界面按 `KnightCardMainLayer.luac:94` 挂载 `effect_hkcj_bg`；详情弹窗对有严格全身立绘的条目按原版 `KnightBlessMainLayer.luac:30` 挂载 30FPS 循环光效 `effect_knight_bless_bg`（`csb-scene.js`），E2E 90/90 含该断言
 - [x] **P5 逐类验收**：归档 `current-web-handbook-fullpic.png` 与 `original-presentation-handbook.png` 对照；E2E 扩展至 75/75（严格路径、全身立绘节点、无角标、星君列表与详情）
 
+## 2026-12-28 · 三界图鉴按原版魂卡图鉴彻底重做
+- 上述 14 类聚合视图（`.csb-book-main-*` 自造标签/搜索/网格）已废弃并移除；`?scene=handbook` 现完全按 `KnightCardHandBookMainLayer.csb` + `KnightCardHandBookChapterItem.csb` + `KnightCardHandBookListLayer.csb` + `KnightCardHandBookListCell.csb` 渲染（`modules/pages/knight-card-handbook.js`）。
+- 数据由 `tools/gen_knight_card_handbook.py` 从 `knight_card_info.luac`（129 魂卡）与 `knight_cardteam_info.luac`（586 组合 / 9 章）生成 `data/knight-card-handbook.js`。主界面 9 章横向滚动、每章 3×3 魂卡格与章节名贴图；点章节进原版列表；点头像/「查看」进 `CommonBaseInfoPopup.csb` 立绘 + `knight_card_info.description` 介绍弹窗；排行榜走 `KnightCardRankPop.csb`。
+- 截图：`screenshots/current-web-handbook-original-layout.png`（主界面）、`current-web-handbook-chapter-list.png`（章节列表）、`current-web-handbook-card-detail.png`（魂卡立绘+介绍）；画质前后对比 `quality-before-1280x800.png` / `quality-after-sharpen-1280x800.png`。
+
 ## 已知差距 / 不要重复踩的坑
 - 仅 3 条去重后原包确无图标（法宝「怪物法宝」1 条占位 + 道具 2 条热更 `斗战胜符`/`争霸宝匣`），页面显式显示「原包无图」，不使用错误兜底图。
 - 大量新神将的全身立绘/Spine 为在线热更资源，基础包只有 174 张立绘；不可用错误角色的立绘冒充，缺图时保留真实头像 + 品质框。

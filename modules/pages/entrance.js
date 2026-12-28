@@ -110,6 +110,24 @@
     if (id === 'treasure') return '宝物数量：' + n + '/100';
     return '';
   }
+  function applyTabFilter(panel, tab, label, ctx) {
+    panel.dataset.activeTab = String(tab);
+    const rs = [...panel.querySelectorAll('.csb-sys-original-row')];
+    if (!rs.length) return;
+    const tabCount = (TABS[panel.dataset.modulePanel] || []).length || 1;
+    let matched = 0;
+    rs.forEach((r, idx) => {
+      let show = true;
+      if (/碎片/.test(label)) show = r.textContent.includes('碎片');
+      else if (/道具|材料|觉醒/.test(label)) show = /令|丹|石|卷|符|包|材料|觉醒/.test(r.textContent);
+      else if (/法宝|宝物/.test(label)) show = /剑|镜|塔|瓶|盒|炉|珠|鼎|宝/.test(r.textContent);
+      else show = (idx % tabCount) + 1 === tab;
+      if (show) matched++;
+      r.style.display = show ? '' : 'none';
+    });
+    panel.dataset.activeTab = String(tab);
+    if (ctx.toast) ctx.toast('已切换：' + label + '（' + matched + ' 条）');
+  }
   function modalHtml(title, body, actions) {
     return '<div class="csb-sys-modal" data-sys-modal>' +
       '<div class="csb-sys-modal-box"><div class="csb-sys-modal-title">' + esc(title) + '</div>' +
@@ -885,6 +903,7 @@
         if (id === 'adventure') {
           mountOpts.hideByPath = [1, 2, 3, 4].map(i => 'Layer/Button_tab' + i + '/Image_lock');
         }
+        let panel = null;
         const scene = await M.mountEntrance(root, Object.assign({}, ctx, { moduleId: id }), info.csb, {
           title: info.label,
           bg: BG[id] || 'assets/newui/background/bg_mission03.jpg',
@@ -893,12 +912,15 @@
           mountOpts,
           navSelected: NAV_BY_MODULE[id] || 'Button_home',
           onTabChange: (i) => {
-            if (tabs[i - 1] === '图 鉴' && info.handbookKey) {
+            const label = tabs[i - 1] || '';
+            if (label === '图 鉴' && info.handbookKey) {
               ctx.onAction && ctx.onAction('handbook', { book: info.handbookKey });
+            } else if (panel) {
+              applyTabFilter(panel, i, label, ctx);
             }
           }
         });
-        const panel = basePanel(id);
+        panel = basePanel(id);
         scene.appendChild(panel);
         if (COLLECT[id]) renderCollect(panel, ctx, id, COLLECT[id], info);
         else if (id === 'pack') renderPack(panel, ctx, info);

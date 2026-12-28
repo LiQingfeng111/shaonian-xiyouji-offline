@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 画质锐化修复 + 三界图鉴按原版彻底重做 + 全玩法死按钮交互补齐
+- **画质糊的根因与修复**：原包贴图本身按 640×960 逻辑分辨率下发低分辨率版本（`bg_recruiting_show.jpg` 416×910 拉伸到 640×960，头像 112×114、品质框 120×120），`game.js:fitStage()` 又用 `transform:scale(k)` 把整个舞台作为合成层二次采样，窗口高度≠960 时整屏发糊。改为 `zoom:k` 按最终尺寸栅格化，并对 k≠1 启用 `index.html` 中 SVG `feConvolveMatrix` 轻度 unsharp 卷积（`style.css:#stage.stage-sharpen`）+ `image-rendering:-webkit-optimize-contrast`。前后对比截图：`quality-before-1280x800.png` / `quality-after-sharpen-1280x800.png`。
+- **三界图鉴（魂卡图鉴）按原版重做**：此前 `?scene=handbook` 仍是自造 14 分类标签 + 搜索框 + 5 列网格 + 调试文案，且点头像未接原版详情。新增 `tools/gen_knight_card_handbook.py` 从 `app/cfg/knight_card_info.luac`（129 魂卡）与 `knight_cardteam_info.luac`（586 组合 / 9 章）生成 `data/knight-card-handbook.js`；新增 `modules/pages/knight-card-handbook.js` 替换自造实现，按 `KnightCardHandBookMainLayer.csb` + `KnightCardHandBookChapterItem.csb` 复原横向 9 章章节卡片（3×3 魂卡格、章节名贴图 `txt_sys_title_knightcard_hoodbook0X.png`、图鉴值进度、原版标题/包裹/返回/排行榜/奖励/图鉴属性），点章节进 `KnightCardHandBookListLayer.csb` + `KnightCardHandBookListCell.csb` 原版列表，点头像或详情按钮进入 `common/itemPop/CommonBaseInfoPopup.csb` 原版立绘 + `description` 介绍弹窗；排行榜走 `KnightCardRankPop.csb`。截图：`current-web-handbook-original-layout.png`、`current-web-handbook-chapter-list.png`、`current-web-handbook-card-detail.png`。
+- **神将图鉴弹窗微调**：`csb-scene.js:openKnightPopup` 页签栏上移 20px，避免文字压在弹窗下边框。
+- **全玩法死按钮交互补齐**：审计 15 个玩法入口发现大量原版按钮无响应。新增 `modules/common/entrance-buttons.js`，在 `modules/registry.js:mountEntrance` 末尾统一绑定翻页、帮助、搜索、包裹、商店、公告、阵营筛选、冒险页签、阵容查看等按钮；`modules/pages/entrance.js` 的 `onTabChange` 增加 `applyTabFilter` 使页签切换真正过滤/切换内容并更新 `activeTab`。
+- `tools/e2e_csb.html`：替换旧三界图鉴自造断言为原版章节/列表/详情/排行榜/包裹/返回断言，新增画质缩放松弛与页签/帮助按钮断言，E2E **218/218** 通过。
+
 ## 2026-12-28 · 补齐主城六格底栏与全场景可点退出入口
 - **问题取证**：用户指出首页缺少原版底部六格导航，且「包裹 / 返回」等按钮点不动。原版 `MainCityScene.luac:92`、`MainCityLayer.luac:1870`、`KnightCardHandBookMainScene.luac:18` 均 `regeditWidgets("mainmenu")`（`navigation/NavigationBotMenu.csb`：首页/阵容/副本/冒险/任务/商城）；原版 `KnightCardHandBookMainLayer.luac:35-44` 中 `Button_back` → `G_ModuleDirector:popModule()`，`Button_bag` → `FUNC_KNIGHT_CARD_BAG`。
 - `modules/pages/main-city.js` / `csb-scene.js:city` / `modules/pages/legacy.js`：主城与三界图鉴补挂 `NavBottom.mount`（`NavigationBotMenu.csb`），六格按钮按 `NAV_MAP` 可点击路由，选中态 `Image_menu_selected` 对齐原版 x=79。

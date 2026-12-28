@@ -26,7 +26,18 @@
 
   function fitStage() {
     const k = Math.min(window.innerWidth / 640, window.innerHeight / 960);
-    $('#stage').style.transform = 'scale(' + k + ')';
+    const st = $('#stage');
+    // 用 zoom 按最终尺寸重新布局与栅格化，避免 transform:scale 对 640x960 合成层做二次采样而整体发糊
+    if (window.CSS && CSS.supports && CSS.supports('zoom', String(k))) {
+      st.style.zoom = String(k);
+      st.style.transform = '';
+    } else {
+      st.style.zoom = '';
+      st.style.transform = 'scale(' + k + ')';
+    }
+    // 原版资源按 640x960 下发的低分辨率贴图在非 1:1 缩放时会二次采样发糊，
+    // 用轻度 unsharp 卷积恢复缩放后的边缘锐度
+    st.classList.toggle('stage-sharpen', Math.abs(k - 1) > 0.01);
   }
   window.addEventListener('resize', fitStage);
   fitStage();

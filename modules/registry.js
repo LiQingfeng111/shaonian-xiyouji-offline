@@ -135,6 +135,8 @@
       bindOriginalBack(csbRoot, () => ctx.onAction && ctx.onAction('city'));
       // 原版子场景底部导航层（NavigationBotMenu）——此前缺失的一层
       if (window.NavBottom) window.NavBottom.mount(scene, ctx, (opts && opts.navSelected) || null);
+      // 页签/翻页/帮助/搜索等原版按钮交互兜底
+      if (window.EntranceButtons) window.EntranceButtons.bind(scene, ctx, ctx.moduleId, opts);
       return scene;
     }
   };

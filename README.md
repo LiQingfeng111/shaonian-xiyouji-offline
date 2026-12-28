@@ -11,6 +11,7 @@ python -m http.server 8899 --bind 127.0.0.1
 - E2E 验收：<http://127.0.0.1:8899/tools/e2e_csb.html>
 - TOPMENU 原版 CSB 逐项验收：<http://127.0.0.1:8899/tools/topmenu_audit.html>
 - 93 活动场景完整 CSB 注入审计：<http://127.0.0.1:8899/tools/activity_csb_audit.html>
+- 阵容功能交互验收：<http://127.0.0.1:8899/tools/team_e2e.html>
 - 调试直达：<http://127.0.0.1:8899/index.html?scene=city>
 
 ## 目录

@@ -2,7 +2,13 @@
 
 > 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
-## 2026-12-28 最新进展（热更贴图断图清零）
+## 2026-12-28 最新进展（阵容功能 1:1 可玩）
+- **验收口径升级**：DOM 存在 ≠ 能玩。新增 `tools/team_e2e.html` 检查真实点击与状态变化（22/22）。
+- `tools/gen_team_knights.py` → `data/team-knights.js`：508 神将突破属性/9 套经验/148 组缘分/173 张全身像索引，全部来自 `app/cfg`。
+- `modules/pages/team.js` 替换旧空壳：中央原版 `images/knight/<res_id>.png` 立绘、6 槽切换、原版换将列表（259 将）、下阵、布阵交换、培养（突破/升级/升星真实消耗与属性变化）、缘分/属性/装备弹窗、存档持久化。
+- 回归：`e2e_csb.html` 228/228、`visual_audit.html` 0、`activity_csb_audit.html` 93/93 0 断图 0 视觉问题。下一批按同一标准做神将阁（#2）与包裹/炼化（#3），见 `TODO/1to1-parity/README.md`「功能性逐系统清单」。
+
+## 2026-12-28 进展（热更贴图断图清零）
 - `tools/gen_hotfix_assets.py` + `data/hotfix-targets.json` + `data/hotfix-assets.js`：基础包/APK/模拟器均无热更原图，按 93 场景 205 个 CSB 引用的 595 个贴图定位 205 个缺失路径，从基础包 8933 张原版贴图按同场景兄弟/语义/尺寸打分选源，Lanczos 重采样补齐至对应路径；基础包原图零修改，幂等无自引用，逐条登记来源。
 - 验收：`activity_csb_audit.html` 与 `topmenu_audit.html` **0 断图**，`visual_audit.html` 0 项，`e2e_csb.html` 228/228。口径：原版同系列像素适配复原，非热更原始贴图。
 

@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 阵容按原版 Lua 做成真正可玩（切换/更换/上下阵/布阵/培养/立绘/缘分/存档）
+- **问题**：此前仅挂 `TeamMainLayer.csb` 骨架与静态头像，属性用自造公式，点按钮无反应、无立绘、换将/培养/上下阵全部缺失；原有 E2E 只查 DOM 存在，未覆盖交互行为。
+- **原版权威数据**：新增 `tools/gen_team_knights.py` → `data/team-knights.js`（508 神将突破表、9 套升级经验、148 组缘分、1222 形象记录、173 张全身像索引），全部来自 `app/cfg/knight_rank_info / knight_exp_info / association_info / character_performance / knight_info`。
+- **完整交互**：新增 `modules/pages/team.js` 替换空壳注册，按 `TeamMainLayer.luac` / `TeamData:getKnightBaseAttrsByID` / `Path.getKnightPic` 实现：中央 `images/knight/<res_id>.png` 全身立绘；6 槽点击切换并刷新属性/缘分/战力；`Button_change` 打开 `CommonFullListLayer1` 原版换将列表（259 将按品质/等级排序）；`Button_down` 下阵；`Button_buzhen` 打开 `LineUpPop` 交换阵位；`Button_practice` 打开 `TeamDetailLayer` 培养弹窗，突破/升级/升星按原版消耗与 `knight_rank_info` 成长值真实改变属性并写回存档；属性、缘分、装备弹窗使用 `TeamAttrPopup` / `DetailAssociationPop` / `CommonFullListLayer1`。
+- **断图与视觉**：阵容 5 个热更装饰路径纳入 `data/hotfix-targets.json` 并重生成兜底；隐藏基础包缺失热更装饰层，属性文本按原版木板配色修正，0 断图、无遮挡。
+- **验收**：新增 `tools/team_e2e.html` **22/22**（含切换、换将、下阵、布阵、突破/升级/升星、存档持久化与断图）；回归 `tools/e2e_csb.html` 228/228、`tools/visual_audit.html` 0 项、`tools/activity_csb_audit.html` 93/93、0 断图、0 视觉问题。对照 `TODO/1to1-parity/screenshots/team-playable.png`。
+
 ## 2026-12-28 · 热更贴图断图清零（205 张原版同系列适配）
 - **取证**：基础包 `package.was`（32467 条索引）、APK 与模拟器/实机缓存均无 `newui/activity/` 等 17 个热更目录，热更原图客观不存在于本地素材源。
 - **补齐**：新增 `tools/gen_hotfix_assets.py` + `data/hotfix-targets.json` + `data/hotfix-assets.js`，从 93 场景 205 个 CSB 引用的 595 个贴图识别 205 个缺失路径，按同 CSB 兄弟贴图/文件名语义/宽高比/背景大图优先打分，从基础包 8933 张原版贴图中选源，按节点尺寸 Lanczos 重采样生成对应路径的真实 PNG/JPG；基础包原图零修改，脚本幂等、无自引用，来源逐条可追溯。

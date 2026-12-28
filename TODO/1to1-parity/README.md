@@ -6,6 +6,11 @@
 > 2. 挂载该场景对应的**原版主 CSB**，不拿别的页面或自造面板顶替；
 > 3. 与模拟器实机截图（可用时）或原版 CSB 纯渲染并排目视对照，附 before/after 截图；
 > 4. `tools/visual_audit.html` 0 项 + `tools/e2e_csb.html` 全通过。
+>
+> **2026-12-28 补充验收标准（功能性 1:1）**：以上只保证「页面/层级对」，不等于「能玩」。
+> 每个核心系统还必须有**真实交互 E2E**：点击切换、上阵/下阵、培养消耗与数值变化、存档持久化、
+> 原版立绘/缘分/配置表字段，缺一不可。已按此标准重写阵容（`tools/team_e2e.html` 22/22），
+> 其余系统按下方「功能性逐系统清单」排队。
 
 ## 权威取证规模
 
@@ -23,7 +28,7 @@
 |---|---|---|---|---|---|
 | 1 | 健康忠告 | `LoginScene:_showAdvice` → `login/LoginAdviceLayer` | 原版 CSB 白底黑字 + 原生文案/字号 | ✅ 1:1 | `01-login/screenshots/current-web-login-advice-fixed.png` |
 | 2 | 登录页（人物 / Logo / 备案 / 按钮） | `LoginScene:_addBgImage/_addLoginEffects/_addLogo/_addVersion` + `login/LoginLayer` | 改用模拟器实机取证底图 `assets/original/login-scene-backdrop.png`（三人 Spine + Logo + 备案 1:1），叠 `LoginLayer.csb` 原版按钮；备案链接热区 | ✅ 1:1 | `01-login/screenshots/current-web-login-1to1.png` |
-| 3 | 底栏「阵容」 | `MainMenuWidget.luac` → `FUNC_TEAM` → `TeamMainScene` / `team/TeamMainLayer` | 此前误跳 `heroes`（神将谱），已独立为 `team` 模块：原版 `TeamMainLayer` + 6 格上阵头像/品质框/属性面板 + 底栏高亮「阵容」 | ✅ 1:1 | `04-heroes/screenshots/current-web-team-1to1.png` |
+| 3 | 底栏「阵容」 | `MainMenuWidget.luac` → `FUNC_TEAM` → `TeamMainScene` / `team/TeamMainLayer` | 独立 `modules/pages/team.js`：原版主 CSB + `images/knight/<res_id>.png` 立绘 + `knight_rank_info` 攻防血公式 + 6 槽切换/更换/下阵/布阵交换 + 培养（突破/升级/升星真实消耗与属性变化）+ 缘分/属性/装备弹窗 + 存档持久化；`tools/team_e2e.html` 22/22 | ✅ 功能可玩 | `screenshots/team-playable.png` |
 | 4 | 底栏「主城」 | `FUNC_MAINCITY` → `MainCityLayer` + `TopRoleInfo` + `BottomButtonLast` + `NavigationBotMenu` | 3 层 CSB + TOPMENU 21 格 + 六格底栏，视觉审计 0 项 | ✅ 层级对齐 | `visual-audit/after-city.png` |
 | 5 | 底栏「副本」 | `FUNC_MAIN_MISSION` → `MissionChoseStageScene` / `mission/MissionChoseStageLayer` | 原版地图 + HUD，地图分块/Boss Spine 为热更资源 | 🟡 待目视对照 | `05-chapters/` |
 | 6 | 底栏「冒险」 | `FUNC_ADVENTURE` → `AdventureNewScene` / `adventure/AdventureNewLayer` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `screenshots/before-pet-overlay.png` → `after-pet-overlay.png` |
@@ -55,11 +60,25 @@
 - **验收**：`tools/activity_csb_audit.html` **0 断图**、`tools/topmenu_audit.html` **0 断图**、`tools/visual_audit.html` 0 项、`tools/e2e_csb.html` 228/228。对照 `screenshots/top_func_*_hotfix.png`。
 - **口径说明**：这些文件是**基于基础包原版同系列贴图的尺寸/语义适配复原**（全部像素来自原版资源），不是停服前热更下发的原始贴图；真实热更原图需另取历史补丁包才能 1:1 替换。
 
+## 功能性逐系统清单（按「阵容」样板逐项做实）
+
+| # | 系统 | 原版 Lua / 配置表依据 | 当前状态 | 待补的真实交互 |
+|---|---|---|---|---|
+| 1 | **阵容** | `TeamMainLayer` / `TeamData:getKnightBaseAttrsByID` / `ChoseKnightLayer` / `knight_rank_info` / `association_info` | ✅ 22/22 功能 E2E | 已含立绘、切换、换将、下阵、布阵、突破/升级/升星、装备、缘分、属性、存档 |
+| 2 | **神将（神将阁）** | `KnightsMainLayer` / `TeamKnightListLayer` / `TeamCultivateScene` | 🟡 仅 CSB + 列表 | 神将详情立绘、招募/碎片合成、一键上阵、14 页签培养联动阵容数值 |
+| 3 | **包裹 / 炼化台** | `PackViewLayer` / `RecycleLayer` / `item_info` | 🟡 仅 Cell 列表 | 道具使用（经验池/银两/元宝）、批量分解与炼化产出实时入账 |
+| 4 | **副本 / 冒险** | `MissionChoseStageLayer` / `AdventureNewLayer` | 🟡 仅 CSB + 关卡 | 关卡挑战结算、星级、掉落、战力校验与阵容属性联动 |
+| 5 | **任务 / 商城 / 首充** | `DailyTaskMainLayer` / `ShopScene` / `NewFirstRechargePopup` | 🟡 93 活动 CSB 已注入 | 领奖状态机、购买消耗与背包联动、倒计时（按 `app/cfg`） |
+| 6 | **神兽 / 法术 / 神符 / 宝物** | `PetPackMainLayer` 等 + 各 `*Cell` | 🟡 原版 Cell 列表 | 装备/升级/进阶与阵容属性加成联动 |
+| 7 | **帮派 / 家园 / 仙灵 / 头衔 / 西游真经 / 三界逐鹿** | 各 `*MainLayer` | 🟡 原版 CSB + Cell | 建筑升级、任务领奖、成员列表等可交互状态机 |
+| 8 | **93 活动场景运行时数据** | `data/activity-csb-graph.js` + `app/cfg` | 🟡 CSB 全注入、模板裸字清零 | 按配置表填充倒计时/奖励数量/购买次数，联动资源与背包 |
+
 ## 下一批执行顺序
 
-1. **剩余 15 条无 CSB 的 TOPMENU 限时活动**：确认是否有热更 CSB 可补；没有则保持真实场景类提示。
-2. **逐屏配置表文案/数值注入**：按 `app/cfg` 把服务端字段（倒计时、奖励数量、购买次数）填入已挂载的原版 Cell / 标签节点，替换当前隐藏的模板占位。
-3. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图。
+1. **神将阁（#2）与包裹/炼化（#3）**：按「阵容」标准补齐立绘详情、碎片合成、道具使用与资源联动，并产出各自 `tools/*_e2e.html`。
+2. **副本/冒险（#4）与任务/商城（#5）**：打通「阵容战力 → 关卡结算 → 奖励入包 → 任务领奖」的闭环。
+3. **配置表数值注入（#8）**：把 93 活动场景隐藏的模板占位替换为 `app/cfg` 真实倒计时/奖励/次数。
+4. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图。
 
 ## 验收命令
 
@@ -77,4 +96,7 @@ python -m http.server 8899 --bind 127.0.0.1
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
   --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
   "http://127.0.0.1:8899/tools/activity_csb_audit.html" > tools/.ac-out.html
+"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
+  --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
+  "http://127.0.0.1:8899/tools/team_e2e.html" > tools/.team-e2e-out.html
 ```

@@ -39,7 +39,12 @@
   }
   // 原版通用按钮模板 CSB 中的占位文案，Lua 会经 UpdateButtonHelper.updateBigButton/updateButton 覆盖。
   // 前端未注入真实文案时绝不能把模板占位渲染出来（否则出现「大型按钮」「小按钮」与真实文案重叠）。
-  const PLACEHOLDER_TEXT = new Set(['大型按钮', '小按钮', 'Text Label', 'Text', '按 钮', '按 钮 1', '按钮', 'Label', 'Lable', '文本']);
+  const PLACEHOLDER_TEXT = new Set([
+    '大型按钮', '小按钮', 'Text Label', 'Text', '按 钮', '按 钮 1', '按钮', 'Label', 'Lable', '文本',
+    // 原版 CSB 模板占位：Lua 运行时由服务端配置覆盖，离线无数据时不得裸露
+    'Button', 'III', '奖 励', '活动名称', '活动描述', 'X100', 'X0', 'x0', 'x20', '0', '-',
+    '00:00', '15:00', '第\n1\n天', '已领取', '领取', '玩家名字六字'
+  ]);
 
   function buildNode(node, opts, parentPath) {
     const cls = node.class || 'Node';
@@ -99,6 +104,8 @@
 
     const ovText = opts && pick(opts.textByPath, opts.textByName, path, name);
     let txt = ovText != null ? ovText : (o.text != null ? o.text : (o.stringValue != null ? o.stringValue : ''));
+    // 运行时 Cell / 子层模板中的文本由 Lua setUpdateCell 动态覆盖，无配置时不裸露占位
+    if (opts && opts.hideText) txt = '';
     if (ovText == null && PLACEHOLDER_TEXT.has(String(txt || '').trim())) txt = '';
     if (txt !== '' && txt != null &&
         (cls === 'Text' || cls === 'Button' || cls === 'TextField' || cls === 'TextBMFont' || cls === 'TextAtlas')) {

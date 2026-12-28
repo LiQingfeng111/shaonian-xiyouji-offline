@@ -41,11 +41,18 @@
 - **首批动态子层补齐**：`activity-csb.js:ENHANCE` 按原版 Lua 为 `GameHelperMainLayer` 补挂 `GameHelperDailyLayer`（`GameHelperMainLayer.luac:406 _pageContent:addPage`），为 `Days7ActivityMainLayer` 隐藏无服务端数据时的模板占位文案（倒计时/进度）；对照 `screenshots/top_func_activity_days7-enhanced.png`、`top_func_game_helper-enhanced.png`。
 - 验收：`tools/topmenu_audit.html` **93/93** 原版 CSB 挂载通过（37 个热更贴图在基础包缺失，不伪装）；`tools/visual_audit.html` **21 屏 0 项**；`tools/e2e_csb.html` **228/228**。
 
+## 93 个活动场景完整 CSB 注入（2026-12-28 下午）
+
+- `tools/gen_activity_csb.py` → `data/activity-csb-graph.js`：从 93 个 `functionId` 的 `luaScene`、同包 `require(*Layer/*Cell/*Pop)` 与 `csb_json` 递归 `ProjectNode.fileName` 生成完整依赖图与容器/精确挂载规则：**55 个去重嵌入 CSB（267 处）、64 个动态子层、27 个 Cell 模板、2 个弹窗、49 处配置表引用、90 个原版容器**。
+- `modules/pages/activity-inject.js`：按图把所有依赖 CSB 注入到原版容器（`mountRules` 精确 `addPage/addChild`、Cell 模板按容器高度注入最多 4 个实例、子层挂内容容器、弹窗/互斥状态分支按原版按钮点击切换）。默认画面保持原版纯净，无自造深色面板叠加。
+- `csb-render.js` 新增 `hideText` 选项并扩充原版模板占位集合；`activity-csb.js` 隐藏 Lua 运行时由服务端覆盖的标签/数值占位与互斥态文案，消除 93 屏 189 项模板裸字重叠至 **0**。
+- 验收：`tools/activity_csb_audit.html` **93/93** 主 CSB、**55/55** 嵌入 CSB 文件存在并渲染、**51 场景 99 处**动态/状态 CSB 注入、pending 0、**93 屏视觉 0 项**；`tools/visual_audit.html` 21 屏 0 项；`tools/e2e_csb.html` 228/228。对照 `screenshots/top_func_*_injected.png`。
+
 ## 下一批执行顺序
 
 1. **剩余 15 条无 CSB 的 TOPMENU 限时活动**：确认是否有热更 CSB 可补；没有则保持真实场景类提示。
-2. **逐屏动态数据注入**：对 93 张原版活动 CSB 中由 Lua 运行时填充的列表/文案（如七日活动倒计时、首充三日奖励、商店 Cell）按 `app/cfg` 原版表注入，消除模板占位与重叠。
-3. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；37 个基础包缺失热更贴图保持原样不伪装。
+2. **逐屏配置表文案/数值注入**：按 `app/cfg` 把服务端字段（倒计时、奖励数量、购买次数）填入已挂载的原版 Cell / 标签节点，替换当前隐藏的模板占位；基础包缺失的 37 个热更贴图保持原样不伪装。
+3. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`。
 
 ## 验收命令
 
@@ -58,6 +65,9 @@ python -m http.server 8899 --bind 127.0.0.1
   --window-size=1280,960 --virtual-time-budget=180000 --dump-dom \
   "http://127.0.0.1:8899/tools/e2e_csb.html" > tools/.e2e-out.html
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
-  --window-size=1280,960 --virtual-time-budget=120000 --dump-dom \
+  --window-size=1280,960 --virtual-time-budget=150000 --dump-dom \
   "http://127.0.0.1:8899/tools/topmenu_audit.html" > tools/.top-audit-out.html
+"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
+  --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
+  "http://127.0.0.1:8899/tools/activity_csb_audit.html" > tools/.ac-out.html
 ```

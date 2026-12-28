@@ -2,7 +2,12 @@
 
 > 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
-## 2026-12-28 最新进展（TOPMENU 逐项纠错）
+## 2026-12-28 最新进展（93 活动场景完整 CSB 注入）
+- `tools/gen_activity_csb.py` → `data/activity-csb-graph.js` 从 93 场景 Lua + `csb_json` 递归生成完整依赖图（55 嵌入 CSB / 267 处、64 动态子层、27 Cell、2 弹窗、90 容器、6 条精确 `addPage` 规则）。
+- `modules/pages/activity-inject.js` 按图注入原版子层、原版 Cell 模板、弹窗与可切换互斥状态层；`csb-render.js` 新增 `hideText` 并扩充模板占位集合，`activity-csb.js` 隐藏服务端运行时占位文案。
+- 验收：`tools/activity_csb_audit.html` 93/93 主 CSB + 55/55 嵌入 CSB + 51 场景 99 处注入、pending 0、93 屏视觉 0 项；`tools/visual_audit.html` 21 屏 0 项；`tools/e2e_csb.html` 228/228。详见 `TODO/1to1-parity/README.md`。
+
+## 2026-12-28 进展（TOPMENU 逐项纠错）
 - `tools/gen_entrance_map.py` → `data/entrance-map.js`：从 `ModuleEntranceHelper.luac:getEntranceByFuncId` 生成 463 条 `functionId → 原版场景类/主 CSB` 权威表（跟随场景 `require(*Layer)`、`G_Url:getCSB`、直引 `"csb/..."`，按 `ShopConst` 解析商店）。TOPMENU 108 格：96 命中场景类、93 挂真实 CSB；其余 15 条基础包无 CSB，如实提示。
 - `modules/pages/activity-csb.js`：93 个独立 `top_<functionId>` 模块按 `isPop` 分别走 `G_Popup.newPopup`（遮罩+居中弹窗+`CommonBackNode`）或 `Scene:regeditWidgets("mainmenu")`（主 CSB + 六格底栏）；`game.js:onTopMenu` 已删除 30 条把活动合并到 `recharge`/`task` 的错误路由。
 - `style.css`：`.csb-entrance-panel` 透明化、自造标题/筛选行默认隐藏（`?dev=1` 可查）、原版 Cell 行去自造底板；`csb-render.js` 屏蔽裸字 `Text`。

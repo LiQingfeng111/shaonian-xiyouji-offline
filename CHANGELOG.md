@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-28 · 93 个活动场景完整原版 CSB 注入 + 93 屏模板裸字清零
+- **完整依赖图取证**：新增 `tools/gen_activity_csb.py` → `data/activity-csb-graph.js`，解析 93 个 `functionId` 对应 `luaScene`、同包 `require(*Layer/*Cell/*Pop)` 与 `csb_json` 递归 `ProjectNode.fileName`，产出 55 个去重嵌入 CSB（267 处）、64 个动态子层、27 个 Cell 模板、2 个弹窗、49 处配置表引用、90 个原版容器与 6 条 `addPage` 精确规则。
+- **按图全量注入**：新增 `modules/pages/activity-inject.js`，按原版容器挂载精确子层、原版 Cell 模板（按容器高度最多 4 实例）、内容子层、弹窗与互斥状态分支（点击原版按钮切换）；默认画面保持原版纯净，无自造面板叠加。`activity-csb.js` 移除手写 `ENHANCE`，改由图驱动；隐藏 `app/cfg` / 服务端运行时覆盖的模板标签与互斥态文案。
+- **模板裸字清理**：`csb-render.js` 新增 `hideText` 选项并扩充原版模板占位集合，消除 93 屏 189 项模板裸字重叠/越界至 0。
+- **验收**：新增 `tools/activity_csb_audit.html` → 93/93 主 CSB、55/55 嵌入 CSB 存在并渲染、51 场景 99 处动态/状态注入、pending 0、93 屏视觉 0 项；`tools/visual_audit.html` 21 屏 0 项；`tools/e2e_csb.html` 228/228。对照截图：`TODO/1to1-parity/screenshots/top_func_*_injected.png`。
+
 ## 2026-12-28 · TOPMENU 108 格原版入口逐项纠错 + 去除离线自造面板叠加
 - **权威映射取证**：`tools/gen_entrance_map.py` 解析 `app/common/ModuleEntranceHelper.luac:getEntranceByFuncId`（463 条 `functionId` / 253 个场景类），跟随场景 `require(*Layer)`、`G_Url:getCSB` 与 `"csb/.../*.csb"` 直引，按 `ShopConst` + `ShopCommonScene` 分支解析 shopId，用 `csb_json/` 校验真实存在性，生成 `data/entrance-map.js`。`MainCityConfig.TOPMENU` 108 格中 96 条命中原版场景类、93 条有基础包原版 CSB；其余 15 条为服务端限时活动，点击时如实显示 `luaScene`，不再合并到 `recharge`/`task`。
 - **93 个独立原版活动场景**：新增 `modules/pages/activity-csb.js`，按原版 `isPop` 区分 `G_Popup.newPopup`（原版背景 + 遮罩 + 居中弹窗 CSB + `common/CommonBackNode`）与 `Scene:regeditWidgets("mainmenu")`（主 CSB + 六格底栏），注册 `top_<functionId>` 独立模块；`game.js:onTopMenu` 删除 30 条粗暴合并路由，优先路由到权威原版 CSB 场景。

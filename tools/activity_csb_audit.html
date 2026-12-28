@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>93 活动场景完整 CSB 注入审计</title></head>
+<body>
+<pre id="out">RUNNING</pre>
+<script>
+/* 逐项验证 93 个 TOPMENU 活动场景的完整原版 CSB 注入：
+ * - 主 CSB 节点树存在
+ * - ProjectNode.fileName 嵌入子层 JSON 存在并已渲染 .csb-embed
+ * - Lua 运行时子层 / Cell / 弹窗按原版容器注入（主依赖覆盖）
+ * - 无文本重叠/越界、无 JS 异常、断图如实统计
+ */
+(async () => {
+  const f = document.createElement('iframe');
+  f.style.cssText = 'position:absolute;left:-9999px;width:640px;height:960px;border:0';
+  f.src = '../index.html?scene=city';
+  document.body.appendChild(f);
+  await new Promise(r => f.addEventListener('load', r, { once: true }));
+  const w = f.contentWindow, d = f.contentDocument;
+  const G = (w.ACTIVITY_CSB_GRAPH || {}).graphs || {};
+  const ids = w.OfflineModules.list().filter(id => id.startsWith('top_'));
+  const ctx = { onAction: () => {}, toast: () => {}, save: () => {}, state: {} };
+
+  // 预检所有嵌入 CSB 文件是否存在（去重）
+  const embedPaths = [...new Set(Object.values(G).flatMap(g => g.embeds || []))];
+  const embedExists = {};
+  await Promise.all(embedPaths.map(async p => {
+    try { const r = await fetch(new URL('../csb_json/' + p + '.json', location.href)); embedExists[p] = r.ok; }
+    catch (_) { embedExists[p] = false; }
+  }));
+
+  function visualIssues(sc) {
+    const issues = [];
+    const stage = d.getElementById('stage');
+    const sr = stage ? stage.getBoundingClientRect() : { left: 0, top: 0, width: 640, height: 960 };
+    const W = 640, H = 960;
+    const vis = el => {
+      const cs = w.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const texts = [...sc.querySelectorAll('.csb-text:not([data-csb-name])')].filter(vis);
+    const info = texts.map(el => {
+      const r = el.getBoundingClientRect();
+      return { r: { x: r.left - sr.left, y: r.top - sr.top, r: r.right - sr.left, b: r.bottom - sr.top,
+                    w: r.width, h: r.height }, t: (el.textContent || '').trim() };
+    }).filter(x => x.t);
+    for (let i = 0; i < info.length; i++) {
+      const a = info[i];
+      if (a.r.x < -4 || a.r.y < -4 || a.r.r > W + 4 || a.r.b > H + 4) {
+        issues.push('oob:' + a.t.slice(0, 12));
+      }
+      for (let j = i + 1; j < info.length; j++) {
+        const b = info[j];
+        const ix = Math.min(a.r.r, b.r.r) - Math.max(a.r.x, b.r.x);
+        const iy = Math.min(a.r.b, b.r.b) - Math.max(a.r.y, b.r.y);
+        if (ix > 3 && iy > 3 && ix * iy / Math.max(1, Math.min(a.r.w * a.r.h, b.r.w * b.r.h)) > 0.35) {
+          issues.push('overlap:' + a.t.slice(0, 10) + '/' + b.t.slice(0, 10));
+        }
+      }
+    }
+    return issues.slice(0, 40);
+  }
+
+  const results = [];
+  for (const id of ids) {
+    const mod = w.OfflineModules.get(id);
+    const g = G[mod.functionId];
+    try {
+      const root = d.getElementById('scene');
+      await w.OfflineModules.open(id, root, ctx);
+      const sc = root.querySelector('.csb-activity-mode[data-module="' + id + '"]');
+      const nodes = sc ? sc.querySelectorAll('.csb-node').length : 0;
+      const embeds = sc ? sc.querySelectorAll('.csb-embed').length : 0;
+      const injections = sc ? [...sc.querySelectorAll('[data-inject-csb]')].map(e => ({
+        csb: e.dataset.injectCsb, kind: e.dataset.injectKind,
+        disp: w.getComputedStyle(e).display, vis: w.getComputedStyle(e).visibility
+      })) : [];
+      const injected = sc ? (sc.__injectedCsb || []) : [];
+      const pending = sc ? (sc.__pendingCsb || []) : [];
+      const imgs = sc ? [...sc.querySelectorAll('img')] : [];
+      const broken = imgs.filter(i => i.complete && i.naturalWidth === 0).length;
+      results.push({
+        id, fn: mod.functionId, csb: mod.csb, nodes, embeds,
+        mainOk: !!sc && sc.dataset.csb === g.main && nodes > 0,
+        embedExpected: (g.embeds || []).length,
+        embedFilesOk: (g.embeds || []).every(p => embedExists[p]),
+        embedRendered: embeds > 0 || !(g.embeds || []).length,
+        injectedCount: injected.length,
+        injected: injected.map(x => x.csb + ':' + x.kind),
+        pending,
+        visual: visualIssues(sc),
+        broken
+      });
+    } catch (e) {
+      results.push({ id, fn: mod.functionId, csb: mod.csb, error: String(e.message) });
+    }
+  }
+  const out = {
+    totalScenes: ids.length,
+    mainOk: results.filter(r => r.mainOk).length,
+    embedFilesOk: results.filter(r => r.embedFilesOk).length,
+    embedRendered: results.filter(r => r.embedRendered).length,
+    totalEmbedFiles: embedPaths.length,
+    embedFileExists: embedPaths.filter(p => embedExists[p]).length,
+    withInjection: results.filter(r => r.injectedCount > 0).length,
+    totalInjected: results.reduce((s, r) => s + (r.injectedCount || 0), 0),
+    withPending: results.filter(r => r.pending && r.pending.length).length,
+    visualScenes: results.filter(r => r.visual && r.visual.length).length,
+    visualIssues: results.reduce((s, r) => s + (r.visual ? r.visual.length : 0), 0),
+    brokenImages: results.reduce((s, r) => s + (r.broken || 0), 0),
+    failed: results.filter(r => r.error || !r.mainOk || !r.embedRendered || (r.visual && r.visual.length)),
+    pendingList: [...new Set(results.flatMap(r => (r.pending || []).map(p => r.fn + ' -> ' + p)))].slice(0, 40),
+    visualSamples: results.filter(r => r.visual && r.visual.length).slice(0, 8).map(r => ({ fn: r.fn, issues: r.visual }))
+  };
+  document.getElementById('out').textContent = JSON.stringify(out, null, 1);
+  document.title = 'DONE ' + out.mainOk + '/' + out.totalScenes + ' visual=' + out.visualIssues;
+})().catch(e => {
+  document.getElementById('out').textContent = 'ERROR ' + e.stack;
+  document.title = 'DONE ERROR';
+});
+</script>
+</body>
+</html>

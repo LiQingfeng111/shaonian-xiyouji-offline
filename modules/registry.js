@@ -102,6 +102,63 @@
     });
   }
 
+  // 真机 20-treasure.png / 19-knight.png：子场景顶部 1级 + 经验条 + 战力 + 银两 + 元宝
+  // 原版 NavigationTopBarLevelNode + NavigationLevelNode
+  async function mountLevelTopbar(scene, st, power) {
+    if (!scene || !R) return null;
+    const topHost = document.createElement('div');
+    topHost.className = 'csb-sublayer csb-entrance-topbar';
+    topHost.style.cssText = 'position:absolute;left:0;top:auto;bottom:1138px;width:640px;height:60px;z-index:30;';
+    scene.appendChild(topHost);
+    await R.mount(topHost, 'navigation/NavigationTopBarLevelNode', {
+      assetByName: { LoadingBar_exp: 'newui/top/img_topbar_bar01.png' }
+    });
+    const lvNode = topHost.querySelector('[data-csb-path$="/Node_level"]');
+    if (lvNode) {
+      const lvt = document.createElement('div');
+      lvt.style.cssText = 'position:absolute;left:0;bottom:0;width:260px;height:60px;';
+      lvNode.appendChild(lvt);
+      await R.mount(lvt, 'navigation/NavigationLevelNode', {
+        textByName: { Text_level: (st.level || 1) + '级' },
+        assetByName: { LoadingBar_exp: 'newui/top/img_topbar_bar01.png' }
+      });
+      const lvText = lvt.querySelector('[data-csb-name="Text_level"] .csb-text');
+      if (lvText) {
+        lvText.style.fontSize = '26px'; lvText.style.fontWeight = 'bold';
+        lvText.style.color = '#ffe04a'; lvText.style.webkitTextStroke = '1px #5a2c10';
+        lvText.style.textShadow = '0 1px 2px #3b2412'; lvText.style.whiteSpace = 'nowrap';
+      }
+    }
+    const fmtWan = n => Number(n) >= 10000 ? (Number(n) / 10000).toFixed(0) + '万' : String(n || 0);
+    const resVals = [String(power == null ? 0 : power), fmtWan(st.silver), fmtWan(st.gold)];
+    const resIcons = ['newui/text/system/txt_sys_arena_zhanli.png',
+      'newui/uiicon/miniicon/100021.png', 'newui/uiicon/miniicon/100011.png'];
+    for (let i = 1; i <= 3; i++) {
+      const box = topHost.querySelector('[data-csb-path$="/Node_top_res' + i + '"]');
+      if (!box) continue;
+      const lab = box.querySelector('[data-csb-name="Label_res_amount"] .csb-text');
+      if (lab) {
+        lab.textContent = resVals[i - 1];
+        lab.style.fontSize = '21px'; lab.style.color = '#fff5dc';
+        lab.style.textShadow = '0 1px 2px #3b2412'; lab.style.whiteSpace = 'nowrap';
+      }
+      const ico = box.querySelector('[data-csb-name="Image_res_icon"] .csb-img');
+      if (ico) {
+        ico.src = R.asset(resIcons[i - 1]);
+        // 真机顶栏战力徽章仅露单字「战」，裁剪 txt_sys_arena_zhanli.png 左半
+        if (i === 1) {
+          ico.style.width = '22px'; ico.style.height = '36px';
+          ico.style.objectFit = 'cover'; ico.style.objectPosition = 'left center';
+          const iconBox = box.querySelector('[data-csb-name="Image_res_icon"]');
+          if (iconBox) iconBox.style.left = '-80px';
+          const labBox = box.querySelector('[data-csb-name="Label_res_amount"]');
+          if (labBox) { labBox.style.left = '-46px'; labBox.style.width = '60px'; }
+        }
+      }
+    }
+    return topHost;
+  }
+
   function bindOriginalBack(root, onBack) {
     if (!root || !onBack) return;
     root.querySelectorAll('[data-csb-name="Button_back"]').forEach(b => {
@@ -112,6 +169,7 @@
   const Mod = {
     shell,
     applyTabs,
+    mountLevelTopbar,
     bindOriginalBack,
     register(id, def) {
       if (!id || !def || typeof def.render !== 'function') throw new Error('invalid module ' + id);

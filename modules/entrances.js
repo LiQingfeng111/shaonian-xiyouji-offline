@@ -23,10 +23,16 @@
     source: 'MainCityConfig.BOTMENU["recycle"] -> ModuleEntranceHelper.luac:262'
   });
   def('heroes', {
-    label: '神将', button: 'Button_knight', group: 'bottom',
+    label: '神将养成', group: 'bottom',
     functionId: 'FUNC_KNIGHT_LIST', luaScene: 'app.scenes.knights.KnightsMainScene',
     csb: 'knights/KnightsMainLayer',
     source: 'MainCityConfig.BOTMENU["knights"] -> ModuleEntranceHelper.luac (FUNC_KNIGHT_LIST)'
+  });
+  def('knightlist', {
+    label: '神将', button: 'Button_knight', group: 'bottom',
+    functionId: 'FUNC_KNIGHT_LIST', luaScene: 'app.scenes.knights.KnightsMainScene',
+    csb: 'team/TeamKnightListLayer',
+    source: '真机 19-knight.png / team/TeamKnightListLayer.csb + TeamKnightListCell.csb'
   });
   def('treasure', {
     label: '宝物', button: 'Button_treasure', group: 'bottom',

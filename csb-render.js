@@ -162,6 +162,11 @@
       const sub = document.createElement('div');
       sub.className = 'csb-embed';
       sub.style.position = 'absolute'; sub.style.left = '0'; sub.style.bottom = '0';
+      // 9:16 舞台下，根层内嵌的 640x960 全屏列表层需整体上移 stageExtraY；
+      // 内嵌子节点已重置 stageExtraY=0，不会重复补偿。
+      if (/CommonFullTabListLayer\.csb$/i.test(o.fileName || '') && opts.stageExtraY) {
+        sub.style.bottom = opts.stageExtraY + 'px';
+      }
       el.appendChild(sub);
       opts.pending = opts.pending || [];
       opts.pending.push(load(o.fileName).then(d => {

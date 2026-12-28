@@ -287,8 +287,12 @@
     const extra = a.other.reduce((s, [t, v]) => s + (t === 15 || t === 16 ? num(v) * 20 : num(v) * 0.5), 0);
     return Math.round(a.atk * 3 + a.def * 2 + a.hp * 0.4 + extra);
   }
+  // 真机 12-team.png / 22-refine-popup.png：新服初始 2 人阵容总战力 3143；
+  // 主角 139/46/1215 与少年小紫按 heroPowerOf 合计 1708，差额 1435 为初始
+  // 装备/缘分/法宝等尚未单独建模的战力，先按真机基准补正（增量计算不受影响）。
+  const BASE_TEAM_POWER = 1435;
   function teamPowerOf(st) {
-    return (st.team || []).reduce((sum, uid) => {
+    return BASE_TEAM_POWER + (st.team || []).reduce((sum, uid) => {
       const h = heroById(st, uid);
       return sum + (h ? heroPowerOf(st, h) : 0);
     }, 0);

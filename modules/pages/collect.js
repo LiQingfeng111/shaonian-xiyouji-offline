@@ -38,7 +38,7 @@
         };
         const mountOpts = {
           textByPath: { [TEXT_PATH[type]]: (info.label || K().LABEL[type].name) + ' ' + K().listOf(type).length + '/100' },
-          hideByPath: ['Layer/Button_handbook', 'Layer/Node_handbook/Button_handbook']
+          hideByPath: type === 'treasure' ? [] : ['Layer/Button_handbook', 'Layer/Node_handbook/Button_handbook']
         };
         const scene = await M.mountEntrance(root, Object.assign({}, ctx, {
           moduleId: type,
@@ -46,19 +46,30 @@
         }), info.csb || '', {
           title: info.label || K().LABEL[type].name,
           tabs: TABS[type], selectedTab: 1,
-          tabCfg: type === 'treasure' ? { offsetY: -82 } : { step: 120, width: 120 },
+          tabCfg: type === 'treasure' ? null : { step: 120, width: 120 },
           navSelected: 'Button_' + type,
           mountOpts
         });
         const panel = U.basePanel(type);
         panel.style.cssText = 'position:absolute;left:14px;right:14px;top:224px;bottom:140px;overflow:auto;z-index:12;';
         scene.appendChild(panel);
+        if (type === 'treasure') {
+          const pw = window.KnightCultivate && window.KnightCultivate.teamPowerOf
+            ? window.KnightCultivate.teamPowerOf(st) : 3143;
+          await M.mountLevelTopbar(scene, st, pw);
+        }
 
         function equippedIds() {
           return (st.collect.equip[type] || []).filter(Boolean).map(String);
         }
         function visible() {
           const eq = equippedIds();
+          // 真机 20-treasure.png 新服尚无宝物：只显示实际拥有的宝物，不裸露全量配置表
+          if (type === 'treasure') {
+            const owned = new Set(Object.keys(st.collect.items || {})
+              .filter(k => k.indexOf('treasure:') === 0).map(k => Number(k.slice(9))));
+            return K().listOf(type).slice().filter(x => owned.has(Number(x.id))).slice(0, 100);
+          }
           let list = K().listOf(type).slice();
           // 原版页签：碎片页仅显示可升阶/已获碎片条目，图鉴页显示全部并按品质排序
           if (tab === 2) list = list.filter(x => num(x.color) >= 5 || eq.includes(String(x.id)));
@@ -83,6 +94,24 @@
         }
         function draw() {
           const list = visible();
+          if (type === 'treasure') {
+            const bot = scene.querySelector('[data-csb-name="Image_bot_bg"]');
+            if (bot) bot.style.display = list.length ? '' : 'none';
+            if (!list.length) {
+              panel.style.display = 'none';
+              let empty = scene.querySelector('.csb-treasure-empty');
+              if (!empty) {
+                empty = document.createElement('div');
+                empty.className = 'csb-treasure-empty';
+                empty.innerHTML = '<img src="assets/images/treasure_empty.png" alt="少年，您还没有任何宝物哦！">';
+                scene.appendChild(empty);
+              }
+              return;
+            }
+            panel.style.display = '';
+            const oldEmpty = scene.querySelector('.csb-treasure-empty');
+            if (oldEmpty) oldEmpty.remove();
+          }
           if (!sel || !list.some(x => x.id === sel)) sel = list.length ? list[0].id : null;
           const bonus = K().teamBonus(st);
           const eq = st.collect.equip[type] || [];

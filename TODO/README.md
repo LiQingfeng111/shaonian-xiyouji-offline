@@ -1,8 +1,8 @@
 # TODO · 页面级复刻任务板
 
 > 工作方法：**先把原版呈现方式完整找出来、留对照截图、写好 Todo，再一个页面一个页面对比、一个一个慢慢修**。
-> 全局取证：`docs/PRESENTATION-FORENSICS.md`；对照板：`tools/reference-board.html?board=login|knight|handbook|battle`（可生成 4 张原版呈现对照图）；入口对应表：`modules/entrance-audit.html`。
-> 每次开工前先看对应页面任务单与 `original-presentation-*.png`，避免重复排查同一问题；每完成一项就在清单里打勾并附截图/证据。
+> 全局取证：`docs/PRESENTATION-FORENSICS.md`；**逐屏对照索引：[TODO/reference/index.html](reference/index.html)**（按模拟器实机 / 原版 CSB / 当前实现三类归档）；**视觉自查清单：[TODO/visual-audit/README.md](visual-audit/README.md)**（`tools/visual_audit.html` 检出 162 项文字重叠/遮挡/越界）；对照板：`tools/reference-board.html?board=login|knight|handbook|battle`；入口对应表：`modules/entrance-audit.html`。
+> 每次开工前先看对应页面任务单、`TODO/reference/index.html` 与 `TODO/visual-audit-report.json`，避免重复排查同一问题；每完成一项就在清单里打勾并附截图/证据。
 
 ## 进度总览
 
@@ -18,6 +18,8 @@
 | [07-battle](07-battle/README.md) | 战斗 | 🟡 已按原版站位与贴图实现 | 战斗背景/骨骼动画为热更资源，见任务单 |
 | [08-emulator-parity](08-emulator-parity/README.md) | 模拟器逐屏对照 | 🟡 确认健康忠告/登录背景/LoginErrorScene | 停服热更/SDK 阻塞 `MyApp:run()`，以 CSB+Lua 源码为准 |
 | [09-entrance-mapping](09-entrance-mapping/README.md) | 入口对应与模块化拆分 | 🟡 权威入口表 + 原版壳层 + 14 个可交互离线玩法 | 其余 11 个入口列表单元逐项替换为原版 Cell CSB |
+| [visual-audit](visual-audit/README.md) | 视觉自查（重叠/遮挡/越界） | 🟡 173→123，登录页 11→0、city 9→3 | 按根因 R6–R8 逐屏销项至 0 |
+| [reference](reference/index.html) | 逐屏对照索引 | ✅ 实机 / 原版 CSB / 当前实现三类归档 | 每修一屏同步更新 before/after |
 
 图例：⬜ 未开始 · 🟡 进行中 · ✅ 已完成 · ⛔ 阻塞
 

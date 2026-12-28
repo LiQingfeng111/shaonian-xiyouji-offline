@@ -7,15 +7,24 @@
 - [x] 按 `LoginScene.luac` 补齐 `bg_login11` 居中 640×1400、`login_log` scale 1.1/top 50px、版本 `v8.8.01 - 8.8.01`、APP 备案号、出版物号、红字 `beian.miit.gov.cn`（用 `display.height-10-xx` + anchor(0,1) 换算 `bottom`）
 - [x] 独立模块 `modules/pages/login.js`，不再在 `csb-scene.js` 里零散补丁
 - [x] 补 `LoginAdviceLayer`（健康忠告，按 `LoginScene:_showAdvice` 首次进入 0.5s 淡入 + 1s 停留后自动消失，原版 4 句忠告 + `LangTemplate.login_advice_txt` 资质信息）；动态公告层依赖联网拉取，离线版无内容
-- [ ] 与模拟器逐像素对照（阻塞于 08：停服渠道 SDK 初始化，无实机创角后截图；已按 `LoginScene.luac` 与 CSB 坐标核对）
+- [x] 与模拟器逐像素对照（登录背景 + 健康忠告实机截图已核对；创角后画面阻塞于 08 停服 SDK）
 - [x] 补原版登录页 3 个角色真实全身立绘（第 4 个 990004 基础包无立绘，未用错误头像冒充）
 - [x] P2 支持 `LoginAdviceLayer` 健康公告层（`ctx.showAdvice`）
 
 ## 截图
 - `screenshots/original-emulator-login-bg.png`：模拟器实机登录背景 + Logo + 3 位角色
 - `screenshots/current-web-login-advice.png`：**首次登录健康忠告 `LoginAdviceLayer`**（原版 4 句 + 资质信息，淡入后自动消失）
-- `screenshots/current-web-login-cast.png`：**当前网页登录页**（3 位真实全身立绘按模拟器相对站位摆放，与实机图对照）
+- `screenshots/current-web-login-fixed.png`：**2026-12-28 修正后的登录页**（备案文字回到顶部、UI 层在立绘之上、入口可见、立绘不再放大发糊）
+- `screenshots/current-web-login-advice-fixed.png`：**2026-12-28 修正后的健康忠告**（白底黑字、原版 CSB 文案与字号）
+- `screenshots/current-web-login-cast.png`：旧版登录页（角色立绘盖住 UI、底部备案重叠，历史留存）
 - `screenshots/current-web-login.png`：旧版无角色立绘（历史留存）
+
+## 2026-12-28 逐屏自查修复（1:1 关键错误）
+1. **备案坐标换算错误**：`LoginScene:_addVersion/_addRecordNumber` 的 `display.height-10-xx` 是 Cocos **顶部**坐标（anchor(0,1)），此前误当 CSS `bottom` 放到屏幕底部，与 `LoginLayer` 的 `label_enter_tip` / `label_enter_tip_0` 严重重叠。已改为顶部 `top: 10/86/106/146px`。
+2. **层级错误**：`.csb-layer` 无 z-index，登录角色立绘（z4）与 Logo（z10）盖在 `LoginLayer` 按钮上，导致「开启游戏/用户名/服务器」看不见。已设登录页 `.csb-layer { z-index: 20 }`，`.csb-login-meta { z-index: 30 }`。
+3. **画质糊根因**：`assets/images/knight/138101.png` 等是 **250×250** 卡面，此前被拉到 380–460px（1.5–1.8 倍），叠加 `-webkit-optimize-contrast` 邻近采样与整屏 SVG 卷积滤镜。已把立绘宽度收至 300/330px（≤1.25 倍），改 `image-rendering:auto` 并禁用卷积滤镜。
+4. **健康忠告自造覆盖**：CSS 把原版白底 `Panel_bg` 改成深色、JS 覆盖了原版四句忠告和「游戏运营许可」文案与字号。已删除全部覆盖，恢复 `LoginAdviceLayer.csb` 原生呈现。
+5. 视觉审计 `tools/visual_audit.html`：login 11 → **0**。
 
 ## 原版依据
 - `csb_json/login/LoginLayer.json`

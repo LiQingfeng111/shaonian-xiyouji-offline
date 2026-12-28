@@ -11,7 +11,13 @@
 - `screenshots/original-emulator-advisory.png`：原版健康游戏忠告
 - `screenshots/emulator-sdk-blocked.png`：停服 SDK 阻塞后的 Lua 错误弹窗
 - `screenshots/original-emulator-login-error.png`：2026-12-28 实机 `LoginErrorScene`「少年，请重启客户端！」
+- `../reference/index.html`：全部实机 / 原版 CSB / 当前网页截图的分类索引（可按界面逐屏对照）
 - `screenshots/audit-*.png`：当前网页主流程与 14 个入口界面的 640×960 逐屏对照（与 `csb.html?f=<csb>` 原版布局对照）
+
+## 2026-12-28 复核补充
+- `adb root` 可用（uid=0）；`/data/data/com.ywh.sxbt4.x7sy/files/runVerison` 为 `version=80801, no_package_directory=true, no_patch=true`，即客户端认为无热更包、直接用 APK 内资源；`files/` 下仅 `runVerison` 与 `smallpackageconfig`，无 patch.was / package/ 缓存可替换。
+- 点击「开始游戏」后 `logcat` 仅有 Cocos 触屏事件，无 Lua traceback（`ErrorTool.tip` 吞异常、应用 `debuggable=false`），因此实机可截画面上限仍为：健康忠告、登录背景、LoginErrorScene 三张。
+- 已按用户要求把**实机截图 + 各界面原版 CSB 布局渲染 + 当前网页截图**分类归档到 `TODO/reference/index.html`，并新增 `tools/visual_audit.html` 做逐屏视觉自查（不依赖实机也能发现重叠/遮挡）。
 
 ## 已查明事实（避免重复排查）
 - 模拟器：`C:/Users/L2522/AppData/Local/Android/Sdk`，AVD `avd30`（x86_64，带 arm64 转译）；`avd30arm` 在 x86_64 host 上不可用。

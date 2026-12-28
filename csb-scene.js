@@ -158,6 +158,11 @@
         offsetY: 85,
         fontSizeScale: 0.72,
         textByPath: bottomText,
+        // 原版 _initBottomButtonsLast：宝物/神符互斥，离线默认展示宝物
+        onReady(root) {
+          const rune = root.querySelector('[data-csb-name="Image_bg_rune"]');
+          if (rune) rune.style.display = 'none';
+        },
         onClick: (n) => {
           const act = (ctx.bottomMap || {})[n.name];
           if (act) ctx.onAction(act);

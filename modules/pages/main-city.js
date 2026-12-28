@@ -173,6 +173,13 @@
         offsetY: 85,
         fontSizeScale: 0.72,
         textByPath: BOTTOM_LABELS,
+        // 原版 MainCityLayer:_initBottomButtonsLast 末行：
+        // btnTreasure:getParent():setVisible(not G_Me.runeData:isShowMainCity())
+        // 「宝物」与「神符」共用 x=165,y=60，二者互斥；离线默认展示宝物
+        onReady(root) {
+          const rune = root.querySelector('[data-csb-name="Image_bg_rune"]');
+          if (rune) rune.style.display = 'none';
+        },
         onClick: (n) => {
           const act = BOTTOM_MAP[n.name];
           if (n.name === 'Button_more') { toggleMore(); return; }

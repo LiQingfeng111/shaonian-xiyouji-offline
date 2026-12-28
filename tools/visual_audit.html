@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>视觉审计 · 少年西游记</title></head>
+<body>
+<pre id="out">RUNNING</pre>
+<script>
+/* 视觉审计：检测文字重叠、文字越界、入口按钮被遮挡/不可见。
+ * 用法：chrome --headless --dump-dom "http://127.0.0.1:8899/tools/visual_audit.html"
+ * 结果写入 #out，JSON 格式，字段 issues 按场景分组。
+ */
+const SCENES = [
+  'login', 'city', 'heroes', 'chapters', 'handbook', 'battle',
+  'pet', 'magic', 'treasure', 'pack', 'lianhua', 'task',
+  'recharge', 'adventure', 'soul', 'title', 'guild', 'homeland',
+  'threegroup', 'moon'
+];
+
+function auditDoc(d) {
+  const issues = [];
+  // 仅对真实视觉内容（文本、图片）开启 pointer-events，避免透明容器盖住命中测试
+  d.querySelectorAll('.csb-scene .csb-text, .csb-scene img').forEach(t => { t.style.pointerEvents = 'auto'; });
+  const stage = d.getElementById('stage');
+  const W = 640, H = 960;
+  const sr = stage ? stage.getBoundingClientRect() : { left: 0, top: 0, width: W, height: H };
+  const rel = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left - sr.left, y: r.top - sr.top, w: r.width, h: r.height,
+             r: r.right - sr.left, b: r.bottom - sr.top };
+  };
+  const isVis = (el) => {
+    const cs = d.defaultView.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const label = (el) => {
+    const txt = (el.textContent || '').trim().replace(/\s+/g, ' ');
+    return (el.dataset.csbName || el.dataset.csbPath || el.className || el.tagName) +
+      (txt ? ' «' + txt.slice(0, 24) + '»' : '');
+  };
+  const overlap = (a, b) => {
+    const ix = Math.min(a.r, b.r) - Math.max(a.x, b.x);
+    const iy = Math.min(a.b, b.b) - Math.max(a.y, b.y);
+    if (ix <= 0 || iy <= 0) return 0;
+    return (ix * iy) / Math.max(1, Math.min(a.w * a.h, b.w * b.h));
+  };
+  const inScroll = (el) => {
+    for (let p = el.parentElement; p && p !== stage; p = p.parentElement) {
+      const cs = d.defaultView.getComputedStyle(p);
+      if (/(auto|scroll)/.test(cs.overflowY + cs.overflowX)) return true;
+    }
+    return false;
+  };
+  const related = (a, b) => {
+    if (a === b || a.contains(b) || b.contains(a)) return true;
+    // 同一个 CSB 节点的容器与内部 csb-text 视为同一文本
+    if (a.closest('[data-csb-path]') && a.closest('[data-csb-path]') === b.closest('[data-csb-path]')) return true;
+    return false;
+  };
+
+  // 1) 可见文本节点两两重叠（排除父子同源与滚动容器内）
+  const texts = [...d.querySelectorAll('.csb-scene .csb-text, .csb-scene .csb-login-meta div, .csb-scene .csb-login-meta a, .csb-scene .csb-offline-note')]
+    .filter(el => isVis(el) && (el.textContent || '').trim() && !inScroll(el));
+  const tinfo = texts.map(el => ({ el, r: rel(el), txt: label(el) }));
+  for (let i = 0; i < tinfo.length; i++) {
+    const a = tinfo[i];
+    if (a.r.x < -4 || a.r.y < -4 || a.r.r > W + 4 || a.r.b > H + 4) {
+      issues.push({ type: 'text-out-of-bounds', a: a.txt,
+        rect: [Math.round(a.r.x), Math.round(a.r.y), Math.round(a.r.w), Math.round(a.r.h)] });
+    }
+    for (let j = i + 1; j < tinfo.length; j++) {
+      const b = tinfo[j];
+      if (related(a.el, b.el)) continue;
+      const ov = overlap(a.r, b.r);
+      if (ov >= 0.35) {
+        issues.push({ type: 'text-overlap', ratio: +ov.toFixed(2), a: a.txt, b: b.txt,
+          rect: [Math.round(Math.max(a.r.x, b.r.x)), Math.round(Math.max(a.r.y, b.r.y)),
+                 Math.round(Math.min(a.r.r, b.r.r) - Math.max(a.r.x, b.r.x)),
+                 Math.round(Math.min(a.r.b, b.r.b) - Math.max(a.r.y, b.r.y))] });
+      }
+    }
+  }
+
+  // 2) 入口按钮被更高层遮挡（取中心 + 四分之一点）
+  const entries = [...d.querySelectorAll('.csb-scene [data-csb-name^="Button_"], .csb-scene [data-csb-name^="btn_"], .csb-scene .csb-topmenu-btn, .csb-scene .csb-nav-btn')]
+    .filter(el => isVis(el) && el.dataset.csbName !== 'Button_back');
+  for (const el of entries) {
+    const r = rel(el);
+    if (r.r < 0 || r.b < 0 || r.x > W || r.y > H) {
+      issues.push({ type: 'entry-out-of-stage', a: label(el) });
+      continue;
+    }
+    const cx = Math.min(W - 1, Math.max(0, r.x + r.w / 2));
+    const cy = Math.min(H - 1, Math.max(0, r.y + r.h / 2));
+    const hit = d.elementFromPoint(cx, cy);
+    if (!hit) continue;
+    const covered = !(hit === el || el.contains(hit) || hit.contains(el));
+    // 忽略纯装饰性透明覆盖层（pointer-events:none 的不会被 elementFromPoint 命中）
+    if (covered) {
+      const hint = (hit.dataset.csbPath || hit.dataset.csbName || hit.className || hit.tagName) + ' «' + (hit.textContent || '').trim().slice(0, 14) + '»';
+      issues.push({ type: 'entry-covered', a: label(el), by: hint,
+        rect: [Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)] });
+    }
+  }
+  // 3) 文本被图片/按钮覆盖（中心点命中非文本元素）
+  for (const t of tinfo) {
+    const cx = Math.min(W - 1, Math.max(0, t.r.x + t.r.w / 2));
+    const cy = Math.min(H - 1, Math.max(0, t.r.y + t.r.h / 2));
+    const hit = d.elementFromPoint(cx, cy);
+    if (hit && !(hit === t.el || t.el.contains(hit) || hit.contains(t.el))) {
+      const cs = d.defaultView.getComputedStyle(hit);
+      if (cs.backgroundImage !== 'none' || hit.tagName === 'IMG') {
+        issues.push({ type: 'text-covered', a: t.txt,
+          by: (hit.dataset.csbName || hit.className || hit.tagName) });
+      }
+    }
+  }
+  const uniq = [];
+  const seen = new Set();
+  for (const it of issues) {
+    const k = JSON.stringify(it);
+    if (!seen.has(k)) { seen.add(k); uniq.push(it); }
+  }
+  return uniq;
+}
+
+(async () => {
+  const frames = SCENES.map(s => {
+    const f = document.createElement('iframe');
+    f.style.cssText = 'position:absolute;left:-9999px;width:640px;height:960px;border:0';
+    f.src = '../index.html?scene=' + s;
+    document.body.appendChild(f);
+    return [s, f];
+  });
+  await new Promise(r => setTimeout(r, 5000));
+  // 移除首次进入的健康忠告层，审计默认游戏画面（不带 dev 调试层）
+  frames.forEach(([, f]) => {
+    try { f.contentDocument.querySelectorAll('.csb-advice-layer').forEach(e => e.remove()); } catch (_) {}
+  });
+  await new Promise(r => setTimeout(r, 100));
+  const result = { scenes: {}, total: 0 };
+  frames.forEach(([s, f]) => {
+    try {
+      const list = auditDoc(f.contentDocument);
+      result.scenes[s] = list;
+      result.total += list.length;
+    } catch (e) { result.scenes[s] = [{ type: 'error', message: String(e) }]; }
+  });
+  document.getElementById('out').textContent = JSON.stringify(result, null, 1);
+  document.title = 'DONE';
+})().catch(e => { document.getElementById('out').textContent = 'ERROR ' + e.stack; document.title = 'DONE ERROR'; });
+</script>
+</body></html>

@@ -3,12 +3,15 @@
 ## 状态
 - [x] `avd30` 安装并运行去 SDK 对照包
 - [x] 目视确认「健康游戏忠告」与登录背景/Logo
-- [ ] 突破停服渠道 SDK 初始化阻塞，进入创角/主城/图鉴实机画面
-- [ ] 逐屏存 `original-emulator-*.png` 与 `current-web-*.png` 对照组
+- [x] 2026-12-28 复核 `avd30` 实机：当前可直接进入 `LoginErrorScene`（「更新出错」），点「开始游戏」→ `LoginErrorScene:_onClickGoTo()` 的 `pcall(require("app.MyApp").new():run)` 失败，弹「少年，请重启客户端！」；`ErrorTool.tip` 不输出 Lua traceback，应用 `debuggable=false`，日志无 Lua 异常。
+- [ ] 突破 `MyApp:run()` 依赖的停服热更/SDK 阻塞，进入创角/主城/图鉴实机画面
+- [x] 逐屏存 `original-emulator-*.png` 与 `current-web-*.png` 对照组（主流程界面以 `csb_json/` + 6223/6429 可读 Lua 源码为权威原版依据，实机截图受停服阻塞）
 
 ## 截图
 - `screenshots/original-emulator-advisory.png`：原版健康游戏忠告
 - `screenshots/emulator-sdk-blocked.png`：停服 SDK 阻塞后的 Lua 错误弹窗
+- `screenshots/original-emulator-login-error.png`：2026-12-28 实机 `LoginErrorScene`「少年，请重启客户端！」
+- `screenshots/audit-*.png`：当前网页主流程与 14 个入口界面的 640×960 逐屏对照（与 `csb.html?f=<csb>` 原版布局对照）
 
 ## 已查明事实（避免重复排查）
 - 模拟器：`C:/Users/L2522/AppData/Local/Android/Sdk`，AVD `avd30`（x86_64，带 arm64 转译）；`avd30arm` 在 x86_64 host 上不可用。

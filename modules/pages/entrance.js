@@ -14,6 +14,44 @@
   const QNAME = ['', '白', '绿', '蓝', '紫', '橙', '红', '金', '紫金', '赤金', '幻金', '皓金', '天金', '焰金'];
   const QCOLOR = ['#d8d0bf', '#cfd6dc', '#8fe07a', '#6fc0ff', '#c88bff', '#ffb347', '#ff6d5a', '#ffd84a', '#e8a0ff', '#ff8f6b', '#9ff0ff', '#ffe9a8', '#ffc98a', '#ff9a8a'];
 
+  // 原版背景与页签文案取证：UpdateNodeHelper.updateCommonBackgroundImg / TabButtonsHelper / LangTemplate.luac
+  // 默认 bg_mission03.jpg；pack -> bg_rareshop02；recycle -> bg_pet01 (HD) / bg_sky；
+  // guild -> bg_guild；task -> bg_mission03（HD 包 bg_createrole）
+  const BG = {
+    pack: 'assets/newui/background/bg_rareshop02.jpg',
+    lianhua: 'assets/newui/background/bg_pet01.jpg',
+    guild: 'assets/newui/background/bg_guild.jpg',
+    homeland: 'assets/newui/background/bg_mission03.jpg'
+  };
+  const TABS = {
+    pet: ['神 兽', '神兽碎片', '图 鉴'],
+    magic: ['法 术', '法术碎片'],
+    rune: ['神 符', '神符碎片', '图 鉴'],
+    treasure: ['宝 物'],
+    pack: ['道 具', '法 宝', '碎 片', '升品材料', '觉醒道具'],
+    title: ['头 衔', '目 标'],
+    task: ['日常任务', '帮 派', '三界悬赏', '成 就'],
+    recharge: ['招 募', '道 具', '充 值', '无限资源', '礼 包'],
+    adventure: ['冒险', '秘境', '巡山', '斗法']
+  };
+  // 内容区（CSS 640×960 舞台）：让原版顶栏页签、返回按钮与底部数量/搜索栏完全露出
+  const RECT = {
+    pet:      { top: 245, bottom: 140 },
+    magic:    { top: 176, bottom: 140 },
+    rune:     { top: 176, bottom: 140 },
+    treasure: { top: 168, bottom: 140 },
+    pack:     { top: 168, bottom: 142 },
+    lianhua:  { top: 168, bottom: 140 },
+    task:     { top: 168, bottom: 140 },
+    recharge: { top: 168, bottom: 140 },
+    adventure:{ top: 214, bottom: 140 },
+    soul:     { top: 185, bottom: 140 },
+    title:    { top: 152, bottom: 140 },
+    guild:    { top: 152, bottom: 140 },
+    homeland: { top: 152, bottom: 140 },
+    threegroup:{ top: 580, bottom: 150, left: 24, width: 592 }
+  };
+
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const qname = (c) => QNAME[Math.max(1, Math.min(13, Number(c) || 1))];
   const qcolor = (c) => QCOLOR[Math.max(1, Math.min(13, Number(c) || 1))];
@@ -35,8 +73,13 @@
 
   function basePanel(id) {
     const p = document.createElement('div');
+    const r = RECT[id] || { top: 168, bottom: 140 };
     p.className = 'csb-entrance-panel';
     p.dataset.modulePanel = id;
+    p.style.top = r.top + 'px';
+    p.style.bottom = r.bottom + 'px';
+    if (r.left != null) p.style.left = r.left + 'px';
+    if (r.width != null) p.style.width = r.width + 'px';
     return p;
   }
   function headerHtml(ctx, info, extra) {
@@ -47,6 +90,15 @@
       '</div>' +
       '<div class="csb-entrance-src">' + esc(info.functionId || '') + ' → ' + esc(info.luaScene || '') + '　离线单机玩法</div>' +
       (extra ? '<div class="csb-sys-extra">' + extra + '</div>' : '');
+  }
+  function countText(id) {
+    const key = (COLLECT[id] || {}).key;
+    const n = key ? entriesOf(key).length : 0;
+    if (id === 'pet') return '神兽数量：' + n + '/100';
+    if (id === 'magic') return '法术数量：' + n;
+    if (id === 'rune') return '神符数量：' + n;
+    if (id === 'treasure') return '宝物数量：' + n + '/100';
+    return '';
   }
   function modalHtml(title, body, actions) {
     return '<div class="csb-sys-modal" data-sys-modal>' +
@@ -64,12 +116,81 @@
     soul:     { key: 'soul',       verb: '激活', unit: '位', cost: 1000, step: 300, slots: 5, power: 220 },
     adventure:{ key: 'artifact',   verb: '唤醒', unit: '件', cost: 1400, step: 360, slots: 4, power: 320 }
   };
+  // 原版列表单元：PetCommonListCell / MagicCommonCell / RuneCommonCell 均嵌入 CommonListCellNode
+  const CELL_CSB = {
+    pet: 'pet/PetCommonListCell',
+    magic: 'magic/MagicCommonCell',
+    rune: 'rune/RuneCommonCell'
+  };
   function renderCollect(panel, ctx, id, cfg, info) {
     const sys = sysOf(ctx, id);
     sys.lv = sys.lv || {}; sys.equip = sys.equip || [];
     const entries = entriesOf(cfg.key).map((e, i) => Object.assign({ idx: i }, e));
+    const rowMode = !!CELL_CSB[id];
+    const rowCache = new Map();
     let filter = 'all', query = '';
     const totalPower = () => Object.keys(sys.lv).reduce((s, k) => s + (sys.lv[k] || 0) * cfg.power, 0);
+
+    async function hydrateRows() {
+      const R = window.CSBRender;
+      if (!R) return;
+      for (const card of panel.querySelectorAll('.csb-sys-original-row')) {
+        const idx = Number(card.dataset.sysIdx), e = entries[idx];
+        const slot = card.querySelector('.csb-row-slot');
+        if (!slot) continue;
+        let row = rowCache.get(idx);
+        if (!row) {
+          row = document.createElement('div');
+          row.className = 'csb-row-csb';
+          try { await R.mount(row, CELL_CSB[id]); } catch (_) { continue; }
+          const qp = Math.max(1, Math.min(13, Number(e.c) || 1));
+          const qp2 = String(qp);
+          const iconHost = row.querySelector('[data-csb-name="Node_icon"]');
+          if (iconHost) {
+            iconHost.innerHTML = '<div class="csb-row-icon"' +
+              ' style="background-image:url(\'assets/newui/common/frame/img_frame_0' + qp2 + 'bg.png\')">' +
+              '<img src="' + e.i + '" onerror="this.style.display=\'none\'">' +
+              '<div class="frame-over" style="background-image:url(\'assets/newui/common/frame/img_frame_0' + qp2 + '.png\')"></div></div>';
+          }
+          rowCache.set(idx, row);
+        }
+        slot.appendChild(row);
+        const lv = sys.lv[idx] || 0;
+        const eq = sys.equip.includes(idx);
+        const nm = row.querySelector('[data-csb-name="Text_item_name"]');
+        if (nm) {
+          nm.textContent = e.n;
+          nm.style.left = '135px'; nm.style.width = '280px';
+          nm.style.color = qcolor(e.c); nm.style.fontSize = '24px';
+          nm.style.webkitTextStroke = '1px #4a2608'; nm.style.textShadow = '0 1px 2px rgba(0,0,0,.35)';
+        }
+        const setLbl = (name, text) => {
+          const el = row.querySelector('[data-csb-name="' + name + '"]');
+          if (el) {
+            el.textContent = text;
+            el.style.display = '';
+            el.style.color = '#6d431a';
+            el.style.fontSize = '20px';
+            el.style.webkitTextStroke = '0';
+          }
+        };
+        // LangTemplate: common_text_level="等级：", lang_pet_smelt_title="炼魂："
+        setLbl('Text_title_level', '等级：');
+        setLbl('Text_level', String(lv || 1));
+        if (id === 'rune') setLbl('Text_title_rank', '阶位：');
+        else setLbl('Text_title_addition', id === 'magic' ? '星级：' : '神通：');
+        setLbl('Text_addition', String(lv || 1));
+        setLbl('Text_rank', eq ? '上阵' : qname(e.c));
+        // 无服务端真实字段的高级属性保持隐藏，不臆造数值
+        ['Text_swallow_title', 'Text_swallow_level', 'Text_smelt_title', 'Text_smelt_value',
+         'Image_signet_use', 'Node_rank_flag', 'Text_item_num', 'Image_icon_fragment',
+         'Image_need_icon', 'Image_once_icon', 'Image_soul_refine', 'Image_soul_deity',
+         'Text_refine_level', 'Text_deity_level'].forEach(n => {
+          const el = row.querySelector('[data-csb-name="' + n + '"]');
+          if (el) el.style.display = 'none';
+        });
+      }
+    }
 
     function draw() {
       const owned = entries.filter(e => (sys.lv[e.idx] || 0) > 0).length;
@@ -80,6 +201,10 @@
       const cards = list.map(e => {
         const lv = sys.lv[e.idx] || 0;
         const eq = sys.equip.includes(e.idx);
+        if (rowMode) {
+          return '<div class="csb-sys-card csb-sys-original-row' + (eq ? ' equipped' : '') + (lv ? ' owned' : '') +
+            '" data-sys-idx="' + e.idx + '"><div class="csb-row-slot"></div></div>';
+        }
         return '<div class="csb-sys-card' + (eq ? ' equipped' : '') + (lv ? ' owned' : '') + '" data-sys-idx="' + e.idx + '" style="border-color:' + qcolor(e.c) + '">' +
           '<img src="' + e.i + '" onerror="this.style.display=\'none\'">' +
           '<span class="csb-sys-name" style="color:' + qcolor(e.c) + '">' + esc(e.n) + '</span>' +
@@ -90,8 +215,9 @@
         '<button data-sys-filter="all" class="' + (filter === 'all' ? 'on' : '') + '">全部</button>' +
         '<button data-sys-filter="own" class="' + (filter === 'own' ? 'on' : '') + '">已' + cfg.verb + '</button>' +
         '<input data-sys-search placeholder="搜索名称" value="' + esc(query) + '">' +
-        '</div><div class="csb-sys-grid">' + cards + '</div>';
+        '</div><div class="csb-sys-grid' + (rowMode ? ' row-mode' : '') + '">' + cards + '</div>';
       bind();
+      if (rowMode) hydrateRows();
     }
     function detail(idx) {
       const e = entries[idx];
@@ -451,9 +577,37 @@
       title: info.label,
       csb: info.csb,
       async render(root, ctx) {
+        const tabs = TABS[id] || [];
+        const cnt = countText(id);
+        const textByName = {};
+        if (cnt) {
+          if (id === 'pet') textByName.Text_pet_num_title = cnt;
+          else if (id === 'magic') textByName.Text_magic_num_title = cnt;
+          else if (id === 'rune') textByName.Text_rune_num_title = cnt;
+          else if (id === 'treasure') textByName.Text_list_num = cnt;
+        }
+        if (id === 'guild') {
+          textByName.Text_guild_name = '凌霄阁';
+          textByName.Text_progress = '';
+          textByName.Text_guild_level = '1';
+        }
+        const mountOpts = { textByName };
+        if (id === 'task') mountOpts.hideByPath = ['Layer/Button_random_task'];
+        if (id === 'adventure') {
+          mountOpts.hideByPath = [1, 2, 3, 4].map(i => 'Layer/Button_tab' + i + '/Image_lock');
+        }
         const scene = await M.mountEntrance(root, Object.assign({}, ctx, { moduleId: id }), info.csb, {
           title: info.label,
-          navSelected: NAV_BY_MODULE[id] || 'Button_home'
+          bg: BG[id] || 'assets/newui/background/bg_mission03.jpg',
+          tabs,
+          selectedTab: 1,
+          mountOpts,
+          navSelected: NAV_BY_MODULE[id] || 'Button_home',
+          onTabChange: (i) => {
+            if (tabs[i - 1] === '图 鉴' && info.handbookKey) {
+              ctx.onAction && ctx.onAction('handbook', { book: info.handbookKey });
+            }
+          }
         });
         const panel = basePanel(id);
         scene.appendChild(panel);

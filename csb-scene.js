@@ -226,7 +226,7 @@
     if (color) t.style.color = color;
   }
   function frameUrl(color, bg) {
-    const c = color < 10 ? '0' + color : String(color);
+    const c = String(color);
     return R.asset('newui/common/frame/img_frame_0' + c + (bg ? 'bg' : '') + '.png');
   }
   function heroById(uid, ctx) {
@@ -794,11 +794,11 @@
     const cat = () => H.find(c => c.key === catKey) || H[0];
     const frameUrl = (c) => {
       const q = Math.min(13, Math.max(1, Number(c) || 1));
-      return R.asset('newui/common/frame/img_frame_0' + (q < 10 ? '0' + q : q) + 'bg.png');
+      return R.asset('newui/common/frame/img_frame_0' + q + 'bg.png');
     };
     const frameOver = (c) => {
       const q = Math.min(13, Math.max(1, Number(c) || 1));
-      return R.asset('newui/common/frame/img_frame_0' + (q < 10 ? '0' + q : q) + '.png');
+      return R.asset('newui/common/frame/img_frame_0' + q + '.png');
     };
 
     const main = await R.mount(s.layer, 'knightCard/KnightCardHandBookMainLayer', {
@@ -1053,7 +1053,7 @@
       list.innerHTML = '';
       arr.forEach(h => {
         const q = Math.min(13, Math.max(1, Number(h.color) || 1));
-        const qp = (q < 10 ? '0' + q : q);
+        const qp = String(q);
         const inTeam = team.includes(h.uid);
         const cell = R.buildNode(cellDoc.n, { embed: true }, 'Node');
         cell.className += ' csb-herobag-cell';
@@ -1153,7 +1153,7 @@
     const con = main.querySelector('[data-csb-name="Panel_con"]');
     if (!con) return;
     const q = Math.min(13, Math.max(1, Number(h.color) || 1));
-    const qp = (q < 10 ? '0' + q : q);
+    const qp = String(q);
     const qname = ['', '凡', '绿', '蓝', '紫', '橙', '红', '金', '紫金', '赤金', '幻金', '皓金', '天金', '焰金'][q] || '玄';
     const inTeam = ((ctx.state && ctx.state.team) || []).includes(h.uid);
     const HR = window.HeroRules || null;

@@ -673,7 +673,7 @@
       const slot = (BATTLE_SLOTS[u.side === 'enemy' ? 'enemy' : 'ally'][u.pos % 6]) || BATTLE_SLOTS.ally[0];
       const enemy = u.side === 'enemy';
       const q = Math.min(13, Math.max(1, Number(u.color) || 1));
-      const qp = (q < 10 ? '0' + q : q);
+      const qp = String(q);
       const hpPct = Math.max(0, u.hp / u.maxHp * 100);
       // 原版 CardSprite.luac:513 -> SpineCache:addSpine(path,0.47)；基础包无战斗 .skel，
       // 用包内真实 250x250 全身立绘呈现；无立绘的怪物保留真实 monster_info.icon_id 头像 + 品质框，不冒充。

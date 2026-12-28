@@ -1,5 +1,14 @@
 # 更新记录
 
+## 2026-12-28 · 全界面原版壳层复原：14 玩法入口按 Lua+CSB 重做 + 隐藏非原版调试层 + 品质框路径修正
+- **REA 取证**：`rea_work/extracted/` 下 6223/6429 个 `.luac` 为可读 Lua 源码；逐项核对 `UpdateNodeHelper.updateCommonBackgroundImg`（默认 `bg_mission03.jpg`）、`TabButtonsHelper.updateTabButtons`（`btnW=160, step=155`）、`common/CommonBigTabButtons.csb`、`common/CommonBackNode.csb`、`LangTemplate.luac` 页签文案、`common/CommonListCellNode.csb` 行单元链路与 15 个主 CSB 节点坐标。
+- `modules/registry.js`：`mountEntrance` 不再用主城背景 + 0.55 亮度压暗，改为按 Lua 注入原版背景；新增 `applyTabs` 按 `TabButtonsHelper` 克隆 `Button_template` 注入真实页签（隐藏 `Image_lock/Image_red_dot/Image_corner`）、`bindOriginalBack` 绑定 `CommonBackNode/Button_back`；导出 `Modules.applyTabs` / `Modules.bindOriginalBack`。
+- `modules/pages/entrance.js`：14 个入口按 `BG` / `TABS` / `RECT` 精确映射；离线面板收进原版 `Panel_content` 内容区，让顶栏页签、返回按钮、底部数量/搜索栏完全露出；`pet/magic/rune` 改用原版 `pet/PetCommonListCell`、`magic/MagicCommonCell`、`rune/RuneCommonCell`（内嵌 `common/CommonListCellNode` + `CommonIconItemNode`）逐行渲染，注入真实图标、品质框与 `等级：`/`神通：`/`星级：` 文案；`guild` 注入帮派名，`task` 隐藏 `Button_random_task`，`adventure` 隐藏未解锁锁标，`threegroup` 改为底部紧凑面板露出原版三界地图。
+- **隐藏非原版调试层**：`index.html` 增加 `?dev=1` 开关，默认隐藏 `.csb-quicknav` / `.csb-chapter-nav` / `.csb-module-head` / `.csb-module-back` / `.csb-entrance-src` / `#audio-bar`，主城、英雄、图鉴、主线、14 入口默认画面与原版一致；调试时追加 `?dev=1` 即可恢复。
+- **全局品质框路径修正**：`img_frame_0' + qp` 在 `qp='03'` 时拼出 `img_frame_003.png`（不存在），导致品质框静默失效；统一为 `img_frame_0` + 原始品质数字（1..13 对应 `img_frame_01`..`img_frame_013`），覆盖 `csb-scene.js` / `game.js` / `boss-appear.js` / `modules/pages/entrance.js`，1..13 全档位文件已校验存在。
+- **模拟器实机复核**：`avd30` 当前可直接进入 `LoginErrorScene`，点「开始游戏」触发 `require("app.MyApp").new():run()` 的 `pcall` 失败并提示「少年，请重启客户端！」；应用非 debuggable、无 Lua traceback，受停服热更/SDK 阻塞，截图归档 `TODO/08-emulator-parity/screenshots/original-emulator-login-error.png`。主流程以原版 CSB + 可读 Lua 为权威依据逐屏核对。
+- `tools/e2e_csb.html` 新增调试层隐藏、原版背景/返回/无压暗、原版行单元与品质框路径断言，E2E **149/149** 通过；640×960 对照截图归档至 `TODO/08-emulator-parity/screenshots/` 与各页 `TODO/XX/screenshots/`。
+
 ## 2026-12-28 · 04 神将升级 / 突破按原版数值与流程重做（knight_rank_info / knight_exp_info）
 - `rea_work/gen_full_data.py` 新增导出：`knight_ranks`（`knight_rank_info` 508 神将 × 突破行的 level_limit / base+develop 三围 / cost_money / cost_card / res_id / 天赋名与描述）、`knight_exp`（`knight_exp_info` 9 套 260 级经验曲线）、`lvup_silver`（`parameter_info.get(128)` = 1000/1000 → 1 经验 = 1 银两）；`heroes` 补 `exp_type / max_rank / base_rank / re_knight_id / fragment_id`。
 - 新增 `data/hero-rules.js`（`window.HeroRules`）逐条对照 `TeamUtils.getKnightLevelUpPreview`、`TeamShengjiLayer:_checkKnightLevel/_levelUpAttrPreview/_updateBaseAttrValue`、`TeamTupoLayer:_tupoCheck/_updateView`：三围 `base + develop*(level-1)`；等级上限 `min(主角等级, 260)`；升级按原版经验曲线 + 银两 `经验×lvup_silver`；主角卡（`exp_type=0`）随主角等级；突破需 等级 ≥ 当前突破行 `level_limit`，扣该行 `cost_money`，成功后突破等级 +1、切换新突破行三围与形态 `res_id`。

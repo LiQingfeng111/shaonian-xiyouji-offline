@@ -35,14 +35,14 @@
       boss.appendChild(im);
     } else if (o.icon) {
       const q = Math.min(13, Math.max(1, Number(o.color) || 5));
-      const qp = q < 10 ? '0' + q : q;
+      const qp = String(q);
       const frame = el('div', 'csb-boss-frame',
         'position:absolute;left:34px;top:34px;width:182px;height:182px;' +
-        'background:url("assets/newui/common/frame/img_frame_0' + qp + 'bg.png") center/100% 100% no-repeat;');
+        'background:url("assets/newui/common/frame/img_frame_' + qp + 'bg.png") center/100% 100% no-repeat;');
       const im = el('img', 'hero-icon', 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;');
       im.src = o.icon;
       const over = el('div', 'frame-over',
-        'position:absolute;inset:0;background:url("assets/newui/common/frame/img_frame_0' + qp + '.png") center/100% 100% no-repeat;');
+        'position:absolute;inset:0;background:url("assets/newui/common/frame/img_frame_' + qp + '.png") center/100% 100% no-repeat;');
       frame.appendChild(im); frame.appendChild(over);
       boss.appendChild(frame);
     }

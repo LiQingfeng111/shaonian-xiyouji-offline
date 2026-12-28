@@ -16,8 +16,8 @@
 | [05-chapters](05-chapters/README.md) | 主线副本 | 🟡 已接入原版 HUD + 地图坐标 | 地图分块图/BOSS Spine 资源缺失，见任务单 |
 | [06-handbook](06-handbook/README.md) | 三界图鉴 | 🟡 原版主框架 + 14 类查重去重 5822 条 | 逐分类与原版模块页目视对照 |
 | [07-battle](07-battle/README.md) | 战斗 | 🟡 已按原版站位与贴图实现 | 战斗背景/骨骼动画为热更资源，见任务单 |
-| [08-emulator-parity](08-emulator-parity/README.md) | 模拟器逐屏对照 | 🟡 部分完成 | 突破停服 SDK 阻塞后补截图 |
-| [09-entrance-mapping](09-entrance-mapping/README.md) | 入口对应与模块化拆分 | 🟡 权威入口表 + 独立模块 + 底部导航层已就位 | 14 个联网玩法模块从配置预览升级为完整离线玩法 |
+| [08-emulator-parity](08-emulator-parity/README.md) | 模拟器逐屏对照 | 🟡 确认健康忠告/登录背景/LoginErrorScene | 停服热更/SDK 阻塞 `MyApp:run()`，以 CSB+Lua 源码为准 |
+| [09-entrance-mapping](09-entrance-mapping/README.md) | 入口对应与模块化拆分 | 🟡 权威入口表 + 原版壳层 + 14 个可交互离线玩法 | 其余 11 个入口列表单元逐项替换为原版 Cell CSB |
 
 图例：⬜ 未开始 · 🟡 进行中 · ✅ 已完成 · ⛔ 阻塞
 

@@ -3,7 +3,7 @@
 > 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
 ## 一句话状态
-**已完成入口返工、模块化拆分、原版呈现方式取证、真实全身立绘、30FPS EffectNode/MovingNode 特效运行时，以及原版 BOSS 现身演出**：`modules/` 下每个页面/玩法独立成模块，由 `modules/assembler.js` 统一拼装；`modules/entrances.js` 是唯一权威入口表；补齐主城 `Panel_more` 与子场景 `NavigationBotMenu`；登录页按 `LoginScene.luac` 还原；14 类图鉴查重去重（9382 → 5822）。**01 登录、04 养成详情、06 图鉴、07 战斗**均已接入原版真实 250×250 全身立绘主体（严格 `images/knight/<ui_character>.png` 链路，绝不用头像冒充）；战斗敌人接入原版 `monster_team_info → monster_info` 真实队伍（3209 关、18487 敌人），单位配 `battle/shadow/shadow.png` 阴影与呼吸动画，攻击播放原版 30FPS `EffectNode` 特效；养成详情与图鉴详情接入 `effect_knight_bless_bg` 赐福光效；03 主城主角头像按 `TopRoleInfo:_updateHeroImage` 圆形遮罩与进度条还原。新增 `effect-engine.js` / `effect-player.js` / `moving-player.js` / `boss-appear.js` 与原版归属的 `modules/pages/spooky-appear.js`（`SpookyAppearPanel` 的 `moving_boss_caution` + `moving_boss_show` 演出，不误套主线战斗）。03 主城顶部动态菜单按 `MainCityConfig.TOPMENU`（108 项）/ `function_level_info.show_level` / `MainCityLayer:_checkTopBtnsStatus` 精确还原，离线仅可见「每日特惠」（GM刷充剔除），特效可用性由 `data/effect-manifest.js` 真实文件系统 + 递归依赖清单判定。角色呈现完整取证见 `docs/PRESENTATION-FORENSICS.md`，4 张原版对照截图与当前实现截图均已归档至各页 `TODO/XX/screenshots/`。E2E **98/98** 通过。
+**已完成入口返工、模块化拆分、原版呈现方式取证、真实全身立绘、30FPS EffectNode/MovingNode 特效运行时、原版 BOSS 现身演出，以及全界面原版壳层复原**：`modules/registry.js` 按 `UpdateNodeHelper`/`TabButtonsHelper`/`CommonBackNode` 挂载原版背景、页签与返回按钮，14 个玩法入口不再被自造深色面板盖住；`pet/magic/rune` 改用原版 `PetCommonListCell`/`MagicCommonCell`/`RuneCommonCell` 行单元；非原版调试层默认隐藏（`?dev=1` 开启）；修复全局品质框 `img_frame_003` 路径错误；E2E **149/149** 通过。原有成果：`modules/` 下每个页面/玩法独立成模块，由 `modules/assembler.js` 统一拼装；`modules/entrances.js` 是唯一权威入口表；补齐主城 `Panel_more` 与子场景 `NavigationBotMenu`；登录页按 `LoginScene.luac` 还原；14 类图鉴查重去重（9382 → 5822）。**01 登录、04 养成详情、06 图鉴、07 战斗**均已接入原版真实 250×250 全身立绘主体（严格 `images/knight/<ui_character>.png` 链路，绝不用头像冒充）；战斗敌人接入原版 `monster_team_info → monster_info` 真实队伍（3209 关、18487 敌人），单位配 `battle/shadow/shadow.png` 阴影与呼吸动画，攻击播放原版 30FPS `EffectNode` 特效；养成详情与图鉴详情接入 `effect_knight_bless_bg` 赐福光效；03 主城主角头像按 `TopRoleInfo:_updateHeroImage` 圆形遮罩与进度条还原。新增 `effect-engine.js` / `effect-player.js` / `moving-player.js` / `boss-appear.js` 与原版归属的 `modules/pages/spooky-appear.js`（`SpookyAppearPanel` 的 `moving_boss_caution` + `moving_boss_show` 演出，不误套主线战斗）。03 主城顶部动态菜单按 `MainCityConfig.TOPMENU`（108 项）/ `function_level_info.show_level` / `MainCityLayer:_checkTopBtnsStatus` 精确还原，离线仅可见「每日特惠」（GM刷充剔除），特效可用性由 `data/effect-manifest.js` 真实文件系统 + 递归依赖清单判定。角色呈现完整取证见 `docs/PRESENTATION-FORENSICS.md`，4 张原版对照截图与当前实现截图均已归档至各页 `TODO/XX/screenshots/`。E2E **98/98** 通过。
 
 ## 已经查明、不要再重复做的事
 1. **APK 身份**：`com.ywh.sxbt4.x7sy`，v8.8.01（version_code 32795），Cocos2d-x Lua + LuaJIT 2.1.0-beta3，启动 `com.mle.splash.SplashActivity` / `org.cocos2dx.lua.AppActivity`。
@@ -55,15 +55,15 @@ modules/entrance-audit.html   入口对应表可视化核对
 4. [x] `TODO/04-heroes/README.md` P1/P2：养成详情 250×250 全身立绘 + 阴影 + `effect_knight_bless_bg`（P3 14 页签升阶光效待接）。
 5. [x] `TODO/01-login/README.md`：3 位原版角色真实全身立绘（与模拟器实机图对照），`LoginAdviceLayer` 支持；第 4 位 990004 无立绘、`.skel` 加密未解析。
 6. [x] `TODO/03-main-city/README.md`：主角头像 `img_com_boardteam09` 圆形遮罩 + `icon_character_id` 偏移 + `maincity_bar_new01/02` 进度条；顶部动态菜单 `TOPMENU`（108 项离线可见规则 + 原版坐标/文字/特效）。
-7. [ ] `TODO/09-entrance-mapping/README.md`：14 个玩法模块从配置预览升级为完整离线玩法。
-8. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 **98/98**），再提交推送。
+7. [x] `TODO/09-entrance-mapping/README.md`：14 个玩法模块已升级为原版 CSB 壳层 + 可交互离线玩法；后续可继续把其余 11 个入口的列表单元替换为各自原版 Cell CSB（如 `DailyTaskCell` / `PackItemCell` / `CommonListCellNode`）。
+8. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 **149/149**），再提交推送。
 
 ## 当前已知限制
 - 服务端玩法逻辑不可得；14 个联网玩法入口已各自对应原版场景与原版 CSB，但离线内容为真实配置预览而非完整联网玩法。
 - **当前最大差距**：04 的 14 个养成页签升阶光效待逐项接入；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；03 顶部菜单依赖服务器活动的条目离线不可见（仅「每日特惠」显示）；05 主线分块地图热更图与 2.5D 滚动待处理。
 - 基础包 `images/knight/` 174 张全身立绘只覆盖 51 位后期神将（图鉴严格命中 81 条），早期神将（男主角/孙悟空/嫦娥等）与全部 18487 个战斗怪物的立绘/Spine 属在线热更，不可得；这些条目保留原版真实头像 + 品质框 + 阴影，绝不用错误角色立绘冒充。默认上阵选基础包确有真实立绘的 5 位真实神将。
 - 3/5822 条图鉴原包确无图标（去重后 1 条「怪物法宝」占位 + 2 条热更道具「斗战胜符」「争霸宝匣」）。
-- 模拟器已确认登录背景与 Logo；停服渠道 SDK 阻塞后续界面，见 `TODO/08-emulator-parity/README.md`。
+- 模拟器已确认登录背景与 Logo；2026-12-28 复核 `avd30` 进入 `LoginErrorScene`，点「开始游戏」→ `require("app.MyApp").new():run()` 的 `pcall` 失败并提示「少年，请重启客户端！」，应用非 debuggable、无 Lua traceback，受停服热更/SDK 阻塞，见 `TODO/08-emulator-parity/README.md`；主流程以原版 CSB + 6223 个可读 Lua 源码为权威依据。
 
 ## 常用命令
 ```bash

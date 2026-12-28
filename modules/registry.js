@@ -1,5 +1,9 @@
 /* 独立模块注册表与组装器
  * 每个页面/玩法先作为一个独立模块实现并单独验收，最后由 assembler.js 统一注册拼装。
+ * 入口壳层按原版 Lua 还原：
+ *   UpdateNodeHelper.updateCommonBackgroundImg 默认 bg_mission03.jpg（CENTER_TOP）
+ *   TabButtonsHelper.updateTabButtons + common/CommonBigTabButtons.csb（btnW=160, step=155）
+ *   common/CommonBackNode.csb 的 Button_back -> G_ModuleDirector:popModule()
  */
 (function () {
   'use strict';
@@ -26,8 +30,60 @@
     return root;
   }
 
+  // TabButtonsHelper.updateTabButtons: startX=btnW/2=80, step=btnW-5=155, template w=160 h=82, y=-84
+  function applyTabs(root, labels, selected, onSelect) {
+    if (!root || !Array.isArray(labels) || !labels.length) return;
+    const tpl = root.querySelector('[data-csb-path$="/Node_tabs_con/Button_template"]');
+    if (!tpl || !tpl.parentNode) return;
+    const parent = tpl.parentNode;
+    tpl.style.display = 'none';
+    const existing = parent.querySelectorAll('[data-csb-tab]');
+    existing.forEach(e => e.remove());
+    labels.forEach((label, i) => {
+      const btn = tpl.cloneNode(true);
+      btn.style.display = '';
+      btn.style.left = (155 * i) + 'px';
+      btn.classList.add('csb-tab-btn');
+      if (i + 1 === selected) btn.classList.add('is-selected');
+      btn.dataset.csbTab = String(i + 1);
+      btn.dataset.csbName = 'Button_tab_' + (i + 1);
+      btn.dataset.csbPath = (tpl.dataset.csbPath || '').replace(/Button_template$/, 'Button_tab_' + (i + 1));
+      // TabButtonsHelper: Image_lock / Image_red_dot / Image_corner 默认隐藏
+      ['Image_lock', 'Image_red_dot', 'Image_corner'].forEach(n => {
+        const im = btn.querySelector('[data-csb-name="' + n + '"]');
+        if (im) im.style.display = 'none';
+      });
+      const txt = btn.querySelector('[data-csb-name="Text_Button_text"]');
+      if (txt) {
+        txt.textContent = label;
+        txt.style.left = '0px';
+        txt.style.width = '160px';
+        txt.style.textAlign = 'center';
+        txt.style.display = 'flex';
+        txt.style.alignItems = 'center';
+        txt.style.justifyContent = 'center';
+      }
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        parent.querySelectorAll('[data-csb-tab]').forEach(b => b.classList.remove('is-selected'));
+        btn.classList.add('is-selected');
+        if (onSelect) onSelect(i + 1);
+      });
+      parent.appendChild(btn);
+    });
+  }
+
+  function bindOriginalBack(root, onBack) {
+    if (!root || !onBack) return;
+    root.querySelectorAll('[data-csb-name="Button_back"]').forEach(b => {
+      b.addEventListener('click', (ev) => { ev.stopPropagation(); onBack(); });
+    });
+  }
+
   const Mod = {
     shell,
+    applyTabs,
+    bindOriginalBack,
     register(id, def) {
       if (!id || !def || typeof def.render !== 'function') throw new Error('invalid module ' + id);
       mods[id] = Object.assign({ id }, def);
@@ -48,7 +104,9 @@
     async mountEntrance(root, ctx, csb, opts) {
       const E = window.ENTRANCES || {};
       const info = E[ctx.moduleId] || {};
-      const scene = shell(opts && opts.bg ? opts.bg : 'assets/newui/background/bg_maincity01_world1a.jpg');
+      // UpdateNodeHelper.updateCommonBackgroundImg 默认 bg_mission03，CENTER_TOP 铺满
+      const bg = (opts && opts.bg) || 'assets/newui/background/bg_mission03.jpg';
+      const scene = shell(bg);
       root.innerHTML = '';
       root.appendChild(scene);
       scene.classList.add('csb-entrance-mode');
@@ -56,6 +114,7 @@
       scene.dataset.functionId = info.functionId || '';
       scene.dataset.luaScene = info.luaScene || '';
       scene.dataset.csb = csb || '';
+      scene.dataset.bg = bg;
       const head = document.createElement('div');
       head.className = 'csb-module-head';
       head.innerHTML = '<span class="csb-module-title">' + (opts && opts.title || info.label || ctx.moduleId) + '</span>' +
@@ -66,9 +125,14 @@
       back.textContent = '返回主城';
       back.addEventListener('click', () => ctx.onAction && ctx.onAction('city'));
       scene.appendChild(back);
+      let csbRoot = null;
       if (csb && window.CSBRender && Array.isArray(window.CSB_LIST) && window.CSB_LIST.includes(csb)) {
-        await R.mount(scene.layers, csb, (opts && opts.mountOpts) || {});
+        csbRoot = await R.mount(scene.layers, csb, (opts && opts.mountOpts) || {});
       }
+      applyTabs(csbRoot, opts && opts.tabs, (opts && opts.selectedTab) || 1, (i) => {
+        if (ctx.onTabChange) ctx.onTabChange(i);
+      });
+      bindOriginalBack(csbRoot, () => ctx.onAction && ctx.onAction('city'));
       // 原版子场景底部导航层（NavigationBotMenu）——此前缺失的一层
       if (window.NavBottom) window.NavBottom.mount(scene, ctx, (opts && opts.navSelected) || null);
       return scene;

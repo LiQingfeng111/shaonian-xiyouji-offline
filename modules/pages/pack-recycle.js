@@ -13,7 +13,9 @@
   const CFG = window.PACK_RECYCLE_CONFIGS || {};
   const esc = U.esc, num = U.num, say = U.say, persist = U.persist;
 
-  const QCOLOR = ['#ffffff', '#ffffff', '#4ee200', '#49c2ff', '#a864ff', '#ffb431', '#ff6e28', '#ff3636', '#ff3636', '#ff3636', '#ff3636', '#ff3636', '#ff3636', '#ff3636'];
+  // 真机 21-pack.png 道具品质色（与 img_frame_0{q}bg.png 品质框对应）
+  const QCOLOR = ['#ffffff', '#ffffff', '#4ee200', '#49c2ff', '#a864ff', '#ffb431', '#ff6e28', '#ff3636',
+    '#3ecb57', '#ff8c2a', '#20c8eb', '#3ecb57', '#ffd84a', '#ff4d9e'];
   const qcolor = (c) => QCOLOR[Math.max(1, Math.min(13, Number(c) || 1))];
   const fmt = (n) => n >= 10000 ? (Math.round(n / 100) / 100) + '万' : String(Math.floor(n || 0));
 
@@ -43,11 +45,14 @@
   }
 
   // ==================== 包裹（PackLayer / PackItemLayer） ====================
-  const PACK_TABS = ['道 具', '材 料', '觉醒道具']; // PackConfigConst.TABS
+  const PACK_TABS = ['道 具', '升品材料', '觉醒道具']; // 真机 21-pack.png / PackConfigConst.TABS
+  // 真机 21-pack.png 新服首屏道具顺序（item_info 原版 ID）
+  const REAL_FIRST = [7152, 7140, 7507, 7577, 7508];
 
   function packCategory(it, tab) {
     const t = it.type;
-    if (tab === 1) return K.DROP_BOX_TYPES.has(t) || K.SELECT_BOX_TYPES.has(t) || K.DIRECT_TYPES[t] || t === 14;
+    if (tab === 1) return K.DROP_BOX_TYPES.has(t) || K.SELECT_BOX_TYPES.has(t) || K.DIRECT_TYPES[t] ||
+      t === 14 || t === 36 || t === 2006;
     if (tab === 2) return !K.DROP_BOX_TYPES.has(t) && ![4, 8].includes(t) &&
       !(t === 14 && it.value > 0) && [9, 12, 13, 14, 17, 29, 39, 67, 23, 54].includes(t);
     return t === 39 || it.fn === 10007 || /觉醒|水符|火符|风符|雷符/.test(it.name);
@@ -62,7 +67,12 @@
       return out;
     }
     return K.ownedItems(st).map(K.item).filter(it =>
-      packCategory(it, tab) && (!sortFilter || it.sort === sortFilter) && (!colorFilter || it.color === colorFilter));
+      packCategory(it, tab) && (!sortFilter || it.sort === sortFilter) && (!colorFilter || it.color === colorFilter))
+      .sort((a, b) => {
+        const ia = REAL_FIRST.indexOf(Number(a.id)), ib = REAL_FIRST.indexOf(Number(b.id));
+        if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+        return 0;
+      });
   }
 
   M.register('pack', {
@@ -77,6 +87,46 @@
         title: info.label, bg: 'assets/newui/background/bg_rareshop02.jpg',
         tabs: PACK_TABS, selectedTab: 1, navSelected: 'Button_home'
       });
+      // 真机 21-pack.png 顶部 4 资源栏：体 / 精 / 银两 / 元宝（NavigationTopBarBaseNode）
+      const topHost = document.createElement('div');
+      topHost.className = 'csb-sublayer csb-entrance-topbar';
+      topHost.style.cssText = 'position:absolute;left:0;top:auto;bottom:1138px;width:640px;height:60px;z-index:30;';
+      scene.appendChild(topHost);
+      await R.mount(topHost, 'navigation/NavigationTopBarBaseNode', {});
+      const fmtWan = n => Number(n) >= 10000 ? (Number(n) / 10000).toFixed(0) + '万' : String(n || 0);
+      const vals = [(st.energy || 0) + '/100', (st.stamina == null ? 30 : st.stamina) + '/30', fmtWan(st.silver), fmtWan(st.gold)];
+      const icos = ['newui/uiicon/miniicon/200001.png', 'newui/uiicon/miniicon/200002.png',
+        'newui/uiicon/miniicon/100021.png', 'newui/uiicon/miniicon/100011.png'];
+      for (let i = 1; i <= 4; i++) {
+        const box = topHost.querySelector('[data-csb-name="Node_top_res' + i + '"]');
+        if (!box) continue;
+        const lab = box.querySelector('[data-csb-name="Label_res_amount"] .csb-text');
+        if (lab) {
+          lab.textContent = vals[i - 1];
+          lab.style.fontSize = '20px'; lab.style.color = '#fff5dc';
+          lab.style.textShadow = '0 1px 2px #3b2412'; lab.style.whiteSpace = 'nowrap';
+        }
+        const ico = box.querySelector('[data-csb-name="Image_res_icon"] .csb-img');
+        if (ico) ico.src = R.asset(icos[i - 1]);
+      }
+      // 原版 PackLayer 的「选择道具类型 / 选择道具品质」下拉位于页签正下方（真机 y≈145..185）
+      const selectNode = scene.querySelector('[data-csb-name="Node_select"]');
+      if (selectNode) selectNode.style.bottom = '155px';
+      // 原版 Btn_drop_use 在 PackLayer 中默认隐藏（真机 21-pack.png 底部只有搜索条）
+      const dropUse = scene.querySelector('[data-csb-name="Btn_drop_use"]');
+      if (dropUse) dropUse.style.display = 'none';
+      const searchBg = scene.querySelector('[data-csb-name="Node_search"] [data-csb-name="Image_search_bg"]');
+      if (searchBg) searchBg.style.display = 'none';
+      const searchBtnOrig = scene.querySelector('[data-csb-name="Node_search"] [data-csb-name="Button_search"]');
+      if (searchBtnOrig) searchBtnOrig.style.display = 'none';
+      // 底部搜索条对齐真机位置（x≈190..430, y≈1000..1038）
+      const filterBar = document.createElement('div');
+      filterBar.className = 'pk-filter';
+      filterBar.style.cssText = 'position:absolute;left:190px;bottom:100px;width:230px;z-index:26;margin:0;gap:4px;';
+      filterBar.innerHTML = '<input data-pk-search placeholder="搜索" value="">' +
+        '<button class="pk-search-btn" data-pk-search-btn></button>' +
+        '<button data-pk-onekey style="display:none">一键开启礼包</button>';
+      scene.appendChild(filterBar);
       const panel = U.basePanel('pack');
       // 避开原版「选择道具类型/品质」下拉条与底部搜索条
       panel.style.top = '205px';
@@ -132,19 +182,18 @@
 
       function draw() {
         const rows = packRows(st, tab, query, sortFilter, colorFilter).map((it, idx) => ({ idx, item: it }));
-        panel.innerHTML = resbar(st) +
-          '<div class="pk-filter"><input data-pk-search placeholder="搜索原版道具名" value="' + esc(query) + '">' +
-          '<button data-pk-onekey>一键开启礼包</button></div>' +
-          '<div class="csb-sys-grid row-mode">' +
+        panel.innerHTML = '<div class="csb-sys-grid row-mode">' +
           (rows.map(r => U.originalRow(r.idx, ' data-pk-item="' + r.item.id + '"')).join('') ||
             '<div class="csb-sys-empty">' + (query ? '未找到道具' : '该页签暂无道具') + '</div>') + '</div>';
-        const inp = panel.querySelector('[data-pk-search]');
+        const inp = filterBar.querySelector('[data-pk-search]');
         inp.addEventListener('input', () => {
           query = inp.value.trim(); draw();
-          const n = panel.querySelector('[data-pk-search]');
+          const n = filterBar.querySelector('[data-pk-search]');
           if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
         });
-        panel.querySelector('[data-pk-onekey]').addEventListener('click', () => {
+        const sb = filterBar.querySelector('[data-pk-search-btn]');
+        if (sb) sb.addEventListener('click', () => { const n = filterBar.querySelector('[data-pk-search]'); if (n) n.focus(); });
+        filterBar.querySelector('[data-pk-onekey]').addEventListener('click', () => {
           let n = 0;
           K.ownedItems(st).forEach(id => {
             const it = K.item(id);
@@ -169,20 +218,67 @@
         }));
         const LBL = { color: '#6d431a', fontSize: '18px', webkitTextStroke: '0' };
         U.mountCellRows(panel, 'pack', rows, (row, r) => {
-          const it = r.item;
+          const it = r.item, cnt = K.count(st, it.id);
           U.cellIcon(row, it.icon, it.color);
           U.cellName(row, 'pack', it.name, qcolor(it.color));
-          U.cellText(row, 'Text_out_time', '×' + fmt(K.count(st, it.id)), Object.assign({ left: '490px', width: '96px', textAlign: 'right' }, LBL));
-          const usable = K.awardsOf(it.id, 1).length > 0 && K.count(st, it.id) > 0;
-          U.cellButton(row, ['Button_operate'], usable ? '使用' : '详情');
+          const nm = row.querySelector('[data-csb-name="Text_item_name"]');
+          if (nm) {
+            nm.style.left = '175px'; nm.style.width = '260px'; nm.style.fontSize = '24px';
+            nm.style.webkitTextStroke = '0'; nm.style.textShadow = '0 1px 0 rgba(255,255,255,.55)';
+          }
+          U.cellText(row, 'Text_out_time', cnt > 1 ? '' : '×' + fmt(cnt),
+            Object.assign({ left: '565px', width: '40px', textAlign: 'right', fontSize: '18px' }, LBL));
+          const usable = K.awardsOf(it.id, 1).length > 0 && cnt > 0;
+          U.cellButton(row, ['Button_operate'], usable ? '使用' : (it.id === 7140 ? '去激活' : '详情'));
           const desc = row.querySelector('[data-csb-name="ScrollView_items"]');
-          if (desc) desc.innerHTML = '<div style="padding:6px 4px;font-size:15px;line-height:1.4;color:#8a6640;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">' + esc(it.desc || '') + '</div>';
+          if (desc) {
+            desc.style.left = '162.5px'; desc.style.width = '255px';
+            const prefix = it.id === 7140 ? '(50级可使用）' : '';
+            desc.innerHTML = '<div style="padding:4px 4px;font-size:16px;line-height:1.42;color:#8a6640;' +
+              'overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">' +
+              esc(prefix + (it.desc || '')) + '</div>';
+          }
           U.cellHide(row, ['Button_get', 'Node_multy', 'Image_icon_fragment', 'Image_need_icon', 'Image_once_icon',
             'Image_soul_refine', 'Image_soul_deity', 'Text_refine_level', 'Text_deity_level']);
+          const iconBox = row.querySelector('.csb-row-icon');
+          if (iconBox) {
+            if (cnt > 1) {
+              const qty = document.createElement('span');
+              qty.className = 'csb-row-qty'; qty.textContent = 'x' + fmt(cnt);
+              iconBox.appendChild(qty);
+            }
+            if (K.SELECT_BOX_TYPES.has(it.type)) {
+              const b = document.createElement('span');
+              b.className = 'csb-row-badge opt'; b.textContent = '任选';
+              iconBox.appendChild(b);
+            }
+            if (it.id === 7140) {
+              const b = document.createElement('span');
+              b.className = 'csb-row-badge owned'; b.textContent = '已拥有';
+              iconBox.appendChild(b);
+            }
+          }
           const op = row.querySelector('[data-csb-name="Button_operate"]');
           if (op) {
             op.dataset.pkUse = String(it.id);
             op.style.zIndex = '26';
+            const opBg = op.querySelector('[data-csb-name="Button_normal"] > img.csb-img');
+            if (opBg) opBg.src = R.asset('newui/common/img_btn_ctrl_lit02.png');
+            // 真机 21-pack.png：可选宝箱（如焰金法宝六选一宝箱）显示上下两个按钮「使用 / 快捷使用」
+            if (K.SELECT_BOX_TYPES.has(it.type) && usable && !row.querySelector('[data-pk-quick]')) {
+              op.style.bottom = '128px';
+              const quick = op.cloneNode(true);
+              quick.dataset.pkUse = String(it.id);
+              quick.dataset.pkQuick = '1';
+              quick.style.bottom = '78px';
+              quick.style.zIndex = '26';
+              const qBg = quick.querySelector('[data-csb-name="Button_normal"] > img.csb-img');
+              if (qBg) qBg.src = R.asset('newui/common/img_btn_ctrl_lit01.png');
+              const qt = quick.querySelector('[data-csb-name="Text_btn_desc"] .csb-text') ||
+                quick.querySelector('[data-csb-name="Text_btn_desc"]');
+              if (qt) qt.textContent = '快捷使用';
+              row.appendChild(quick);
+            }
           }
         }, cache);
       }
@@ -191,7 +287,7 @@
       if (comp) comp.addEventListener('click', () => openComposite(scene, ctx, st));
       const searchBtn = scene.querySelector('[data-csb-name="Button_search"]');
       if (searchBtn) searchBtn.addEventListener('click', () => {
-        const n = panel.querySelector('[data-pk-search]'); if (n) n.focus();
+        const n = filterBar.querySelector('[data-pk-search]'); if (n) n.focus();
       });
       // 原版「选择道具类型 / 选择道具品质」下拉按钮（PackLayer:_updateSelectTypeName/_updateSelectColorName）
       const typeBtn = scene.querySelector('[data-csb-path$="/Node_select_type/Button_select"]');

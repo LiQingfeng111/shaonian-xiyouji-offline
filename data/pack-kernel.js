@@ -65,6 +65,10 @@
         const it = item(id);
         if (it) st.bag[id] = num(st.bag[id]) + (id === 18 || id === 1686 ? 2 : 5);
       });
+      // 真机新服背包首屏（TODO/08-emulator-parity/baseline_api34/21-pack.png）
+      [[7152, 100], [7140, 1], [7507, 1], [7577, 1], [7508, 1]].forEach(([id, n]) => {
+        if (item(id)) st.bag[id] = num(st.bag[id]) + n;
+      });
       st.bagInit = 1;
     }
     syncMaterials(st);

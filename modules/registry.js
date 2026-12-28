@@ -56,7 +56,18 @@
       if (btnW !== 160) btn.style.width = btnW + 'px';
       if (cfg.offsetY) btn.style.bottom = (parseFloat(btn.style.bottom || '0') + cfg.offsetY) + 'px';
       btn.classList.add('csb-tab-btn');
-      if (i + 1 === selected) btn.classList.add('is-selected');
+      // 原版 TabButtonsHelper.updateTabButtons：选中页签换 img_com_tab_big01.png（亮底），未选中 big02
+      const tplImg = tpl.querySelector('img.csb-img');
+      const btnImg = btn.querySelector('img.csb-img');
+      if (tplImg && btnImg && (tplImg.getAttribute('src') || '').includes('img_com_tab_big02.png')) {
+        const selImg = (tplImg.getAttribute('src') || '').replace('img_com_tab_big02.png', 'img_com_tab_big01.png');
+        btnImg.dataset.tabNormal = tplImg.getAttribute('src');
+        btnImg.dataset.tabSelected = selImg;
+      }
+      if (i + 1 === selected) {
+        btn.classList.add('is-selected');
+        if (btnImg && btnImg.dataset.tabSelected) btnImg.src = btnImg.dataset.tabSelected;
+      }
       btn.dataset.csbTab = String(i + 1);
       btn.dataset.csbName = 'Button_tab_' + (i + 1);
       btn.dataset.csbPath = (tpl.dataset.csbPath || '').replace(/Button_template$/, 'Button_tab_' + (i + 1));
@@ -80,7 +91,12 @@
         ev.stopPropagation();
         // 先刷新内容再更新高亮，避免内容与选中态短暂错位（用户视角即“点了没切换”）
         if (onSelect) onSelect(i + 1);
-        parent.querySelectorAll('[data-csb-tab]').forEach(b => b.classList.toggle('is-selected', b === btn));
+        parent.querySelectorAll('[data-csb-tab]').forEach(b => {
+          const on = b === btn;
+          b.classList.toggle('is-selected', on);
+          const im = b.querySelector('img.csb-img');
+          if (im && im.dataset.tabSelected) im.src = on ? im.dataset.tabSelected : im.dataset.tabNormal;
+        });
       });
       parent.appendChild(btn);
     });
@@ -140,7 +156,8 @@
       scene.appendChild(back);
       let csbRoot = null;
       if (csb && window.CSBRender && Array.isArray(window.CSB_LIST) && window.CSB_LIST.includes(csb)) {
-        csbRoot = await R.mount(scene.layers, csb, (opts && opts.mountOpts) || {});
+        const mo = Object.assign({ stageExtraY: 178 }, (opts && opts.mountOpts) || {});
+        csbRoot = await R.mount(scene.layers, csb, mo);
       }
       applyTabs(csbRoot, opts && opts.tabs, (opts && opts.selectedTab) || 1, (i) => {
         if (ctx.onTabChange) ctx.onTabChange(i);

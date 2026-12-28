@@ -42,11 +42,13 @@
   const PLACEHOLDER_TEXT = new Set([
     '大型按钮', '小按钮', 'Text Label', 'Text', '按 钮', '按 钮 1', '按钮', 'Label', 'Lable', '文本',
     // 原版 CSB 模板占位：Lua 运行时由服务端配置覆盖，离线无数据时不得裸露
-    'Button', 'III', '奖 励', '活动名称', '活动描述', 'X100', 'X0', 'x0', 'x20', '0', '-',
+    'Button', 'III', 'desc', '奖 励', '活动名称', '活动描述', 'X100', 'X0', 'x0', 'x20', '0', '-',
     '00:00', '15:00', '第\n1\n天', '已领取', '领取', '玩家名字六字'
   ]);
 
   function buildNode(node, opts, parentPath) {
+    opts = opts || {};
+    opts.pending = opts.pending || [];
     const cls = node.class || 'Node';
     const o = node.options || {};
     const w = o.widgetOptions || o.nodeOptions || o;
@@ -66,6 +68,14 @@
     el.style.position = 'absolute';
     el.style.left = (x - ax * W) + 'px';
     el.style.bottom = (y - ay * H) + 'px';
+    // Cocos Studio 的 TopEdge 约束按父容器顶边定位；原版根层在 9:16 屏上 setContentSize(640,1138)，
+    // 而 CSB 以 640x960 设计，故顶端对齐节点需补偿 178px 才能与真机截图一致。
+    const lc = w.layoutComponent || {};
+    // 只有直接挂在全屏容器（设计高 960）下的 TopEdge 节点才随容器扩展到 1138 上移；
+    // 零高度 SingleNode 等局部坐标父节点不能再叠加，否则下拉控件会被推飞出屏。
+    if (lc.verticalEdge === 'TopEdge' && opts && opts.stageExtraY && (opts.parentDesignH || 0) >= 900) {
+      el.style.bottom = (parseFloat(el.style.bottom) + opts.stageExtraY) + 'px';
+    }
     const ovOff = opts && opts.offsetByPath && opts.offsetByPath[path];
     if (ovOff) {
       if (ovOff.x) el.style.left = (parseFloat(el.style.left) + ovOff.x) + 'px';
@@ -96,9 +106,16 @@
         el.appendChild(im);
       }
     } else if ((cls === 'Panel' || cls === 'Layout' || cls === 'ScrollView' || cls === 'ListView') && (o.colorType || 0) > 0) {
-      const col = o.colorType === 2 && o.bgStartColor
-        ? 'linear-gradient(90deg,' + rgba(o.bgStartColor, o.bgColorOpacity) + ',' + rgba(o.bgEndColor || o.bgStartColor, o.bgColorOpacity) + ')'
-        : rgba(o.bgColor || o.bgStartColor, o.bgColorOpacity);
+      // Cocos Studio 编辑器默认「未设置背景色」占位为 (150,200,255,255)；原版 CSLoader 将其视为透明容器，
+      // 若直接绘制会在这 99 个 CSB 的 Panel 上出现大面积蓝色遮罩（背包/任务/充值等页面）。
+      const bc = o.bgColor || {};
+      const isStudioDefaultBlue = bc.r === 150 && bc.g === 200 && bc.b === 255;
+      let col = '';
+      if (!isStudioDefaultBlue) {
+        col = o.colorType === 2 && o.bgStartColor
+          ? 'linear-gradient(90deg,' + rgba(o.bgStartColor, o.bgColorOpacity) + ',' + rgba(o.bgEndColor || o.bgStartColor, o.bgColorOpacity) + ')'
+          : rgba(o.bgColor || o.bgStartColor, o.bgColorOpacity);
+      }
       el.style.background = col;
     }
 
@@ -133,18 +150,24 @@
       box.className = 'csb-children';
       box.style.position = 'absolute'; box.style.left = '0'; box.style.bottom = '0';
       box.style.width = '0'; box.style.height = '0'; box.style.overflow = 'visible';
-      node.children.forEach(c => box.appendChild(buildNode(c, opts, path)));
+      const chOpts = Object.assign({}, opts, { parentDesignH: H, pending: opts && opts.pending });
+      node.children.forEach(c => box.appendChild(buildNode(c, chOpts, path)));
       el.appendChild(box);
     }
 
-    if (cls === 'ProjectNode' && o.fileName && opts && opts.embed !== false) {
+    // 原版 NavigationTopBarItemNode:ctor 默认 setVisible(false) 隐藏资源说明气泡，
+    // 仅在点击顶栏资源图标时弹出；若默认渲染，半透明黑底板会压住背包/副本页的页签行。
+    const isDefaultHiddenTip = /NavigationTipNode\.csb$/i.test(o.fileName || '') && !(opts && opts.showTopTips);
+    if (cls === 'ProjectNode' && o.fileName && opts && opts.embed !== false && !isDefaultHiddenTip) {
       const sub = document.createElement('div');
       sub.className = 'csb-embed';
       sub.style.position = 'absolute'; sub.style.left = '0'; sub.style.bottom = '0';
       el.appendChild(sub);
       opts.pending = opts.pending || [];
       opts.pending.push(load(o.fileName).then(d => {
-        sub.appendChild(buildNode(d.n, opts, path));
+        // 嵌入子 CSB 使用自身局部坐标系，不能再叠加根层的 9:16 TopEdge 补偿
+        const subOpts = Object.assign({}, opts, { stageExtraY: 0, parentDesignH: 0 });
+        sub.appendChild(buildNode(d.n, subOpts, path));
       }).catch(() => {}));
     }
 
@@ -164,6 +187,7 @@
 
   async function mount(container, path, opts) {
     opts = opts || {};
+    opts.pending = opts.pending || [];
     const doc = await load(path);
     // 在异步加载完成后再清空容器，避免并发 mount 时旧调用把新挂载的节点追加成双份
     container.innerHTML = '';

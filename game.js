@@ -74,7 +74,10 @@
       potential: h.potential || 100, feature: h.feature || '', job: h.job || '',
       desc: h.description || '', res_id: h.res_id,
       skill: SKILL_NAMES.length ? SKILL_NAMES[(Number(h.id) + i * 13) % SKILL_NAMES.length] : '无双',
-      level: 1, exp: 0
+      level: 1, exp: 0,
+      // 原版养成字段（knight_info / knight_rank_info）
+      exp_type: h.exp_type || 0, max_rank: h.max_rank || 0, rank: h.base_rank || 0,
+      re_knight_id: h.re_knight_id, fragment_id: h.fragment_id
     }));
   }
   function newState(name, gender, keep) {
@@ -91,6 +94,8 @@
       level: 1, exp: 0, silver: 5000, gold: 1000, energy: 60,
       chapter: D.chapters[0] ? D.chapters[0].id : 1001,
       stageIndex: 0, cleared: [], stars: {},
+      // 原版神将升级靠吞噬其他神将取得经验（TeamShengjiLayer:_doNormalLvup）；离线单机以「神将经验池」等价承载，战斗胜利入池
+      heroExpPool: 2000,
       roster: roster, team: team, scene: 'city', created: true
     };
     if (keep) {
@@ -101,6 +106,7 @@
       s.energy = keep.energy == null ? s.energy : keep.energy;
       s.cleared = keep.cleared || []; s.stars = keep.stars || {};
       s.chapter = keep.chapter || s.chapter;
+      s.heroExpPool = keep.heroExpPool == null ? s.heroExpPool : keep.heroExpPool;
     }
     return s;
   }
@@ -122,14 +128,22 @@
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { toast('存档空间不足'); }
   }
   function heroById(uid) { return (state.roster || []).find(h => h.uid === uid); }
+  // 自动化测试/调试钩子：读取当前存档对象（闭包内 state 会被整体替换，故用 getter）
+  window.GameDebug = { state: () => state, save: () => save(), render: (s) => render(s || state.scene) };
   function heroPower(h) {
     return Math.round((120 + h.level * 48 + h.potential * 1.6 + (h.color || 3) * 90) * (1 + (h.level > 20 ? (h.level - 20) * .03 : 0)));
   }
   function teamPower() { return (state.team || []).reduce((s, uid) => s + (heroById(uid) ? heroPower(heroById(uid)) : 0), 0); }
   function gainHeroExp(h, amt) {
-    h.exp += amt;
-    let need = h.level * 120;
-    while (h.exp >= need && h.level < state.level * 2 + 10) { h.exp -= need; h.level++; need = h.level * 120; }
+    // 战斗胜利的经验进入「神将经验池」（原版吞噬神将取得经验的离线等价）
+    if (!h) { state.heroExpPool = (Number(state.heroExpPool) || 0) + Math.max(0, amt | 0); return; }
+    // 原版主角卡（exp_type=0）等级直接跟随主角
+    if (window.HeroRules && HeroRules.isMainRole(h)) { h.level = Math.min(HeroRules.MAX_LEVEL, Math.max(1, state.level || 1)); return; }
+    state.heroExpPool = (Number(state.heroExpPool) || 0) + Math.max(0, amt | 0);
+  }
+  function syncMainHeroes() {
+    if (!window.HeroRules) return;
+    (state.roster || []).forEach(h => { if (HeroRules.isMainRole(h)) h.level = Math.min(HeroRules.MAX_LEVEL, Math.max(1, state.level || 1)); });
   }
 
   // ---------- 原版 CSB 场景渲染 ----------
@@ -258,11 +272,20 @@
         const sc = root.querySelector('.csb-scene');
         if (sc) CS.openHeroBag(sc, ctx);
       }
-      const qHero = Number(new URLSearchParams(location.search).get('hero'));
+      const qs = new URLSearchParams(location.search);
+      const qHero = Number(qs.get('hero'));
       if (qHero && scene === 'heroes' && CS.openHeroDetail) {
         const h = heroById(qHero);
         const sc = root.querySelector('.csb-scene');
-        if (h && sc) CS.openHeroDetail(sc, ctx, h);
+        if (h && sc) {
+          const p = CS.openHeroDetail(sc, ctx, h);
+          // 深链：?scene=heroes&hero=<id>&tab=<0..13> 直接切到对应养成页签（截图/复现用）
+          const qTab = qs.get('tab');
+          if (qTab != null && p && p.then) p.then(() => {
+            const b = sc.querySelector('#hero-dialog [data-tab-idx="' + Number(qTab) + '"]');
+            if (b) b.click();
+          });
+        }
       }
     }).catch((e) => {
       if (seq !== csbSeq) return;
@@ -410,12 +433,14 @@
     if (sc && window.CSBScenes && window.CSBScenes.openHeroDetail) {
       window.CSBScenes.openHeroDetail(sc, {
         state, heroById, power: teamPower(), onHeroDetail: heroDialog,
+        toast, save,
         onLockedButton: (n) => toast('原版「' + n + '」为联网养成玩法')
       }, h);
       return;
     }
     const inTeam = state.team.includes(h.uid);
-    const cost = 300 + h.level * 120;
+    const pv = window.HeroRules ? HeroRules.preview(h, state) : { exp: 0, silver: 0, levels: 0 };
+    const at = window.HeroRules ? HeroRules.attrs(h) : { hp: 0, atk: 0, def: 0 };
     const d = document.createElement('div');
     d.className = 'dialog'; d.id = 'hero-dialog';
     d.innerHTML = `<div class="panel">
@@ -424,13 +449,14 @@
         <div class="card quality-${h.color}" style="width:124px;height:124px;flex:none"><img class="hero-icon" src="${h.icon}" onerror="this.src='assets/icon/knight/1001.png'"></div>
         <div style="font-size:15px;line-height:1.7">
           <div>等级：<b class="gold">Lv.${h.level}</b>　资质：<b class="gold">${h.potential}</b></div>
+          <div>攻击 <b class="gold">${at.atk}</b>　防御 <b class="gold">${at.def}</b>　生命 <b class="gold">${at.hp}</b></div>
           <div>战力：<b class="gold">${heroPower(h)}</b>　技能：<b class="gold">${esc(h.skill)}</b></div>
           <div>定位：${esc(h.job || h.feature || '三界神将')}</div>
           <div style="color:#e8d5b0;font-size:13px;margin-top:4px">${esc(h.desc || h.feature || '')}</div>
         </div>
       </div>
       <div class="row" style="margin-top:6px">
-        <button class="btn" style="flex:1;height:48px" data-act="level-up" data-uid="${h.uid}">升级 (${cost} 银两)</button>
+        <button class="btn" style="flex:1;height:48px" data-act="level-up" data-uid="${h.uid}">${pv.levels > 0 ? '升级 +' + pv.levels + '（经验 ' + pv.exp + ' · 银两 ' + pv.silver + '）' : '升级（经验池 ' + (state.heroExpPool || 0) + '）'}</button>
         <button class="btn ${inTeam ? 'ghost' : 'secondary'}" style="flex:1;height:48px" data-act="toggle-team" data-uid="${h.uid}">${inTeam ? '下阵' : '上阵'}</button>
       </div>
       <button class="btn ghost" style="width:100%;margin-top:12px;height:40px" data-act="close-dialog">返回</button>
@@ -445,6 +471,7 @@
     if (sc && window.CSBScenes && window.CSBScenes.openHeroBag) {
       window.CSBScenes.openHeroBag(sc, {
         state, heroById, power: teamPower(), onHeroDetail: heroDialog,
+        toast, save,
         onLockedButton: (n) => toast('原版「' + n + '」为联网玩法')
       });
       return;
@@ -806,7 +833,7 @@
       state.gold += st.type === 1 ? 50 : 20;
       if (!state.cleared.includes(st.id)) state.cleared.push(st.id);
       state.stars['st_' + st.id] = Math.max(state.stars['st_' + st.id] || 0, 3);
-      state.roster.forEach(h => gainHeroExp(h, exp));
+      gainHeroExp(null, exp); syncMainHeroes(); // 经验入神将经验池（原版吞噬神将取得经验的离线等价），主角卡随主角等级
       const list = chapterStages(st.chapter_id);
       const i = list.findIndex(x => x.id === st.id);
       if (i >= 0 && i + 1 < list.length) state.stageIndex = i + 1;
@@ -818,7 +845,7 @@
       dlg.innerHTML = `<div class="panel center" style="padding:26px">
         <div style="font-size:40px;color:#ffd76a;text-shadow:0 3px 6px #000">战 胜</div>
         <div style="font-size:26px;margin:10px 0;color:#ffe680">★★★</div>
-        <div style="font-size:17px;line-height:2">银两 +${silver}　元宝 +${st.type === 1 ? 50 : 20}<br>主角经验 +${exp}　全神将经验 +${exp}</div>
+        <div style="font-size:17px;line-height:2">银两 +${silver}　元宝 +${st.type === 1 ? 50 : 20}<br>主角经验 +${exp}　神将经验池 +${exp}（可在神将养成中分配）</div>
         <div class="row" style="justify-content:center;margin-top:18px">
           <button class="btn" style="width:180px;height:48px" data-act="result-continue">继续征战</button>
           <button class="btn ghost" style="width:140px;height:48px" data-act="result-city">返回主城</button>
@@ -881,11 +908,16 @@
       else if (act === 'select-hero') heroDialog(Number(el.dataset.uid));
       else if (act === 'level-up') {
         const h = heroById(Number(el.dataset.uid));
-        const cost = 300 + h.level * 120;
-        if (state.silver < cost) { toast('银两不足'); return; }
-        state.silver -= cost; h.level++; save();
+        const res = window.HeroRules ? HeroRules.levelUp(h, state) : { ok: false, reason: 'exp' };
+        if (!res.ok) {
+          toast(res.reason === 'cap' ? '已达等级上限（神将等级不能超过主角等级，最高 260 级）'
+            : res.reason === 'exp' ? '神将经验不足，战斗胜利可积累神将经验' : '银两不足');
+          return;
+        }
+        save();
         const d = $('#hero-dialog'); if (d) d.remove();
-        heroDialog(h.uid); toast(h.name + ' 升至 Lv.' + h.level);
+        heroDialog(h.uid);
+        toast(h.name + ' 升至 Lv.' + h.level + '（经验 -' + res.expUsed + '，银两 -' + res.silver + '）');
       }
       else if (act === 'toggle-team') {
         const uid = Number(el.dataset.uid), i = state.team.indexOf(uid);

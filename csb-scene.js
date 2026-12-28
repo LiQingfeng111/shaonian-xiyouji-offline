@@ -1156,12 +1156,49 @@
     const qp = (q < 10 ? '0' + q : q);
     const qname = ['', '凡', '绿', '蓝', '紫', '橙', '红', '金', '紫金', '赤金', '幻金', '皓金', '天金', '焰金'][q] || '玄';
     const inTeam = ((ctx.state && ctx.state.team) || []).includes(h.uid);
-    const cost = 300 + h.level * 120;
+    const HR = window.HeroRules || null;
+    const ST = ctx.state || {};
+    const at = HR ? HR.attrs(h) : { hp: 0, atk: 0, def: 0 };
+    const row = HR ? HR.rankRow(h) : null;
+    const nx = HR ? HR.nextRow(h) : null;
+    const pv = HR ? HR.preview(h, ST) : { exp: 0, silver: 0, levels: 0, cap: 1 };
+    const mainRole = !!(HR && HR.isMainRole(h));
     const power = ctx.heroById ? heroPowerFromCtx(ctx, h) : 0;
     const perf = (window.GAME_DATA && GAME_DATA.perf && GAME_DATA.perf[String(h.res_id)]) || {};
-    const fullpic = perf.fullpic || '';
+    const fullpic = perf.fullpic || h.fullpic || '';
     const shadow = fullpic
       ? '<div class="csb-cultivate-shadow" style="background-image:url(\'' + R.asset('battle/shadow/shadow.png') + '\')"></div>' : '';
+    // 状态变化（升级/突破/上下阵）后重开面板刷新数值并落盘
+    const render = () => openHeroDetail(scene, ctx, h);
+    const toast = (m) => { if (ctx.toast) ctx.toast(m); };
+    const persist = () => { try { ctx.save && ctx.save(); } catch (_) {} };
+    function doLevelUp() {
+      if (!HR) return;
+      const res = HR.levelUp(h, ST);
+      if (!res.ok) {
+        toast(res.reason === 'cap' ? '已达等级上限（神将等级不能超过主角等级，最高 ' + HR.MAX_LEVEL + ' 级）'
+          : res.reason === 'exp' ? '神将经验不足，战斗胜利可积累神将经验'
+          : res.reason === 'main' ? '主角卡等级随主角等级提升，无需单独升级' : '银两不足');
+        return;
+      }
+      persist();
+      toast(h.name + ' 升至 Lv.' + h.level + '（经验 -' + res.expUsed + '，银两 -' + res.silver + '）');
+      render();
+    }
+    function doTupo() {
+      if (!HR) return;
+      const res = HR.tupo(h, ST);
+      if (!res.ok) {
+        toast(res.reason === 'max' ? '已达最高突破等级' : res.reason === 'level' ? '需神将等级达到 ' + res.need + ' 级才能突破'
+          : res.reason === 'silver' ? '银两不足（需 ' + res.cost + '）' : '当前不可突破');
+        return;
+      }
+      persist();
+      toast(h.name + ' 突破至 ' + res.rank + ' 阶' + (res.next[11] ? '，解锁天赋「' + res.next[11] + '」' : ''));
+      render();
+    }
+    const maxRank = h.max_rank || 0;
+    const curRank = row ? row[0] : 0;
     con.innerHTML =
       '<div class="csb-cultivate-body" style="background-image:url(\'' + R.asset('newui/background/bg_weapon_loft.jpg') + '\')">' +
       '<div class="csb-cultivate-portrait' + (fullpic ? ' has-fullpic' : '') + '" style="background-image:url(\'' + R.asset('newui/common/frame/img_frame_0' + qp + 'bg.png') + '\')">' +
@@ -1173,15 +1210,32 @@
       '<div class="csb-cultivate-title" style="background-image:url(\'' + R.asset('newui/common/img_com_board_tips01.png') + '\')">' +
       esc(h.name) + ' <em>' + qname + '品</em></div>' +
       '<div class="csb-cultivate-stats">' +
-      '<div>等级 <b>Lv.' + h.level + '</b>　资质 <b>' + (h.potential || 100) + '</b>　战力 <b>' + power + '</b></div>' +
-      '<div>技能 <b>' + esc(h.skill || '无双') + '</b></div>' +
-      '<div>定位 ' + esc((h.job && !/^\d+$/.test(String(h.job))) ? h.job : (h.feature || '三界神将')) + '</div>' +
+      '<div>等级 <b>Lv.' + h.level + '</b> / 上限 ' + (HR ? HR.levelCap(ST) : 260) + '　资质 <b>' + (h.potential || 100) + '</b>　突破 <b>' + curRank + '/' + maxRank + '</b>　战力 <b>' + power + '</b></div>' +
+      '<div>攻击 <b>' + at.atk + '</b>　防御 <b>' + at.def + '</b>　生命 <b>' + at.hp + '</b>' +
+      (row && row[11] ? '　天赋 <b>' + esc(row[11]) + '</b>' : '') + '</div>' +
+      '<div>技能 <b>' + esc(h.skill || '无双') + '</b>　神将经验池 <b>' + (Number(ST.heroExpPool) || 0) + '</b>（升级 1 经验 = ' + (HR ? HR.silverFactor() : 1) + ' 银两）</div>' +
       '<div class="desc">' + esc(h.desc || h.feature || '') + '</div></div>' +
       '<div class="csb-cultivate-actions">' +
-      '<button class="btn" data-act="level-up" data-uid="' + h.uid + '">升级 (' + cost + ' 银两)</button>' +
+      '<button class="btn" data-act="level-up" data-uid="' + h.uid + '">' +
+      (mainRole ? '主角卡随主角升级' : (pv.levels > 0 ? '升级 +' + pv.levels + '（经验 ' + pv.exp + ' · 银两 ' + pv.silver + '）' : '升级（需神将经验）')) + '</button>' +
+      '<button class="btn secondary" data-act="open-tupo" data-uid="' + h.uid + '">突破 ' + curRank + '→' + (curRank < maxRank && nx ? curRank + 1 : maxRank) + '</button>' +
       '<button class="btn ' + (inTeam ? 'ghost' : 'secondary') + '" data-act="toggle-team" data-uid="' + h.uid + '">' +
       (inTeam ? '下阵' : '上阵') + '</button>' +
       '<button class="btn ghost" data-act="close-dialog">关闭</button></div></div>';
+    con.querySelector('[data-act="level-up"]').addEventListener('click', (e) => { e.stopPropagation(); doLevelUp(); });
+    con.querySelector('[data-act="open-tupo"]').addEventListener('click', (e) => { e.stopPropagation(); switchCultivateTab(1); });
+    con.querySelector('[data-act="toggle-team"]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const i = ST.team.indexOf(h.uid);
+      if (i >= 0) {
+        if (ST.team.length <= 1) { toast('至少保留一名上阵神将'); return; }
+        ST.team.splice(i, 1);
+      } else {
+        if (ST.team.length >= 5) { toast('上阵已满 5 人，请先下阵'); return; }
+        ST.team.push(h.uid);
+      }
+      persist(); toast('阵容已更新'); render();
+    });
     // 原版 KnightBlessMainLayer.luac:30 赐福背景光效（仅对确有全身立绘的神将播放）
     if (fullpic && window.EffectPlayer) {
       const fx = EffectPlayer.create('effect_knight_bless_bg', { zIndex: 0 });
@@ -1198,13 +1252,108 @@
     tabCsb.className = 'csb-cultivate-tabcsb';
     tabCsb.style.display = 'none';
     con.appendChild(tabCsb);
-    let activeTab = 0;
+    let activeTab = -1; // -1 = 概览（原版 TeamCultivateLayer 立绘 + 真实三围 + 升级/突破/上下阵）
     let tabFx = null;
+    const fmt = (n) => String(Math.round(Number(n) || 0));
+    // 把原版 CSB 的 Cocos Studio 占位文案替换为原包真实数值（knight_rank_info / knight_exp_info）
+    function injectTab(tab, k) {
+      const lv = Math.max(1, Number(h.level) || 1);
+      const nxAt = nx ? { hp: nx[4] + nx[7] * (lv - 1), atk: nx[2] + nx[5] * (lv - 1), def: nx[3] + nx[6] * (lv - 1) } : at;
+      const needExp = HR ? HR.expNeed(h) : 0;
+      tabCsb.querySelectorAll('[data-csb-name]').forEach(n => {
+        const nm = n.dataset.csbName;
+        const t = n.querySelector(':scope > .csb-text');
+        if (!t) return;
+        const inRt = !!n.closest('[data-csb-name="Panel_attr_rt"]');
+        if (/name/i.test(nm) && nm !== 'Text_knight_title_level') { t.textContent = h.name; return; }
+        if (k === 0) {
+          // 原版 TeamShengjiLayer:_updateBaseAttrValue / _levelUpAttrPreview / _updateProgressBar
+          if (nm === 'Text_knight_level') t.textContent = String(lv);
+          else if (nm === 'Text_num_hp') t.textContent = fmt(at.hp);
+          else if (nm === 'Text_num_atk') t.textContent = fmt(at.atk);
+          else if (nm === 'Text_num_def') t.textContent = fmt(at.def);
+          else if (nm === 'Text_add_hp') t.textContent = '+' + fmt((row ? row[7] : 0) * pv.levels);
+          else if (nm === 'Text_add_atk') t.textContent = '+' + fmt((row ? row[5] : 0) * pv.levels);
+          else if (nm === 'Text_add_def') t.textContent = '+' + fmt((row ? row[6] : 0) * pv.levels);
+          else if (nm === 'Text_level_add') t.textContent = pv.levels > 0 ? '+' + pv.levels : '';
+          else if (nm === 'Text_cost_money') t.textContent = fmt(pv.silver);
+          else if (nm === 'Text_progress_exp') t.textContent = '经验 ' + (Number(h.exp) || 0) + '/' + needExp;
+          else if (nm === 'Text_can_not_lvup_tips') n.style.display = mainRole ? '' : 'none';
+        } else if (k === 1) {
+          // 原版 TeamTupoLayer:_updateView：左栏当前三围，右栏下一突破等级三围与差值
+          if (nm === 'Text_num_hp') t.textContent = fmt(inRt ? nxAt.hp : at.hp);
+          else if (nm === 'Text_num_atk') t.textContent = fmt(inRt ? nxAt.atk : at.atk);
+          else if (nm === 'Text_num_def') t.textContent = fmt(inRt ? nxAt.def : at.def);
+          else if (nm === 'Text_num_hp_add') t.textContent = '+' + fmt(nxAt.hp - at.hp);
+          else if (nm === 'Text_num_atk_add') t.textContent = '+' + fmt(nxAt.atk - at.atk);
+          else if (nm === 'Text_num_def_add') t.textContent = '+' + fmt(nxAt.def - at.def);
+          else if (nm === 'Text_cost_money') t.textContent = fmt(row ? row[8] : 0);
+          else if (nm === 'Text_title_need_level') {
+            const show = !!row && lv < row[1] && curRank < maxRank;
+            t.textContent = show ? '需要等级 ' + row[1] : '';
+            n.style.display = show ? '' : 'none';
+          } else if (nm === 'Text_title_need_level_auto') { t.textContent = ''; n.style.display = 'none'; }
+          else if (nm === 'Text_tianfu') t.textContent = nx && nx[11] ? '突破解锁天赋：' + nx[11] : '';
+          else if (nm === 'Text_can_not_tupo' || nm === 'Text_reach_max_level') {
+            n.style.display = (curRank >= maxRank || !nx) ? '' : 'none';
+          }
+        } else {
+          // 其余 12 个联网养成页签：仅注入真实三围/等级，不虚构数值
+          if (nm === 'Text_num_hp') t.textContent = fmt(at.hp);
+          else if (nm === 'Text_num_atk') t.textContent = fmt(at.atk);
+          else if (nm === 'Text_num_def') t.textContent = fmt(at.def);
+          else if (nm === 'Text_knight_level') t.textContent = String(lv);
+        }
+      });
+      tabCsb.querySelectorAll('.csb-text').forEach(t => {
+        if (t.textContent === '大型按钮') t.textContent = k === 0 ? '升 级' : (k === 1 ? '突 破' : tab.label.replace(/\s+/g, ''));
+        else if (t.textContent === 'Text Label') t.textContent = '';
+      });
+      if (k === 1) {
+        const sv = tabCsb.querySelector('[data-csb-name="ScrollView_text"]');
+        if (sv) {
+          const old = sv.querySelector('.csb-tupo-desc'); if (old) old.remove();
+          const div = document.createElement('div');
+          div.className = 'csb-tupo-desc';
+          div.textContent = nx ? (nx[12] || '') : '';
+          sv.appendChild(div);
+        }
+        const bg = tabCsb.querySelector('[data-csb-name="Image_bg_talent"]');
+        if (bg) bg.style.display = (nx && nx[11]) ? '' : 'none';
+        const sig = tabCsb.querySelector('[data-csb-name="Image_signal"]');
+        if (sig) sig.style.display = (nx && nx[10] && row && nx[10] !== row[10]) ? '' : 'none';
+      }
+    }
+    function addBar(k, tab) {
+      const bar = document.createElement('div');
+      bar.className = 'csb-cultivate-tabbar';
+      let inner = '<span>原版 ' + esc(tab.lua) + ' · ' + esc(h.name) + ' Lv.' + h.level + ' · 突破 ' + curRank + '/' + maxRank + '</span>';
+      if (k === 0) {
+        inner += '<button class="btn" data-tab-act="lv">' +
+          (mainRole ? '主角卡随主角升级' : (pv.levels > 0 ? '升级 +' + pv.levels + '（经验 ' + pv.exp + ' · 银两 ' + pv.silver + '）' : '升级（需神将经验 ' + (Number(ST.heroExpPool) || 0) + '）')) + '</button>';
+      } else if (k === 1) {
+        inner += '<button class="btn" data-tab-act="tupo">突破（银两 ' + (row ? row[8] : 0) + '）</button>';
+      } else {
+        inner += '<span class="csb-cultivate-offline">原版为联网服务端玩法，离线单机仅还原原版面板与真实数值</span>';
+      }
+      inner += '<button class="btn ghost" data-tab-act="close">关闭</button>';
+      bar.innerHTML = inner;
+      bar.querySelectorAll('[data-tab-act]').forEach(b => b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const a = b.dataset.tabAct;
+        if (a === 'close') closeIt();
+        else if (a === 'lv') doLevelUp();
+        else if (a === 'tupo') doTupo();
+      }));
+      return bar;
+    }
     async function switchCultivateTab(k) {
       activeTab = k;
       if (tabFx) { tabFx.destroy(); tabFx = null; }
-      const tab = CULTIVATE_TABS[k];
-      if (k === 0) {
+      tabsCon.querySelectorAll('.csb-tab-clone').forEach(b => {
+        b.style.opacity = Number(b.dataset.tabIdx) === k ? '1' : '.7';
+      });
+      if (k < 0) {
         bodyEl.style.display = '';
         tabCsb.style.display = 'none';
         tabCsb.innerHTML = '';
@@ -1214,44 +1363,20 @@
           con.appendChild(fx.el);
           tabFx = fx;
         }
-      } else {
-        bodyEl.style.display = 'none';
-        tabCsb.style.display = '';
-        tabCsb.innerHTML = '';
-        await R.mount(tabCsb, tab.csb, { embed: true });
-        // 注入真实神将名与等级到原版文本节点，替换 Cocos Studio 占位文案
-        const atk = Math.round(1000 + power * 0.6), def = Math.round(600 + power * 0.3), hp = Math.round(6000 + power * 3);
-        const fill = {
-          Text_num_hp: String(hp), Text_num_atk: String(atk), Text_num_def: String(def),
-          Text_num_hp_add: '+' + Math.round(hp * .1), Text_num_atk_add: '+' + Math.round(atk * .1),
-          Text_num_def_add: '+' + Math.round(def * .1), Text_cost_money: '100000',
-          Text_title_need_level: '需要等级 ' + Math.max(1, h.level + 1)
-        };
-        tabCsb.querySelectorAll('[data-csb-name]').forEach(n => {
-          const nm = n.dataset.csbName;
-          const t = n.querySelector(':scope > .csb-text');
-          if (t && /name/i.test(nm)) t.textContent = h.name;
-          if (t && fill[nm] != null) t.textContent = fill[nm];
-        });
-        tabCsb.querySelectorAll('.csb-text').forEach(t => {
-          if (t.textContent === '大型按钮') t.textContent = tab.label.replace(/\s+/g, '');
-          else if (t.textContent === 'Text Label') t.textContent = '';
-        });
-        if (window.EffectPlayer && EffectPlayer.isAvailable(tab.effect)) {
-          tabFx = EffectPlayer.create(tab.effect, { zIndex: 5 });
-          tabFx.el.style.left = '320px'; tabFx.el.style.bottom = '420px';
-          tabCsb.appendChild(tabFx.el);
-        }
-        const bar = document.createElement('div');
-        bar.className = 'csb-cultivate-tabbar';
-        bar.innerHTML = '<span>原版 ' + esc(tab.lua) + ' · Lv.' + h.level + ' · 离线单机模式</span>' +
-          '<button class="btn ghost" data-act="close-dialog">关闭</button>';
-        bar.querySelector('button').addEventListener('click', closeIt);
-        tabCsb.appendChild(bar);
+        return;
       }
-      tabsCon.querySelectorAll('.csb-tab-clone').forEach(b => {
-        b.style.opacity = Number(b.dataset.tabIdx) === k ? '1' : '.7';
-      });
+      const tab = CULTIVATE_TABS[k];
+      bodyEl.style.display = 'none';
+      tabCsb.style.display = '';
+      tabCsb.innerHTML = '';
+      await R.mount(tabCsb, tab.csb, { embed: true });
+      injectTab(tab, k);
+      if (window.EffectPlayer && EffectPlayer.isAvailable(tab.effect)) {
+        tabFx = EffectPlayer.create(tab.effect, { zIndex: 5 });
+        tabFx.el.style.left = '320px'; tabFx.el.style.bottom = '420px';
+        tabCsb.appendChild(tabFx.el);
+      }
+      tabCsb.appendChild(addBar(k, tab));
     }
 
     // 原版 CommonBigTabButtons：14 个养成页签，箭头翻页

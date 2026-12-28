@@ -11,6 +11,12 @@
 - [x] `tools/e2e_csb.html` 扩展至 53/53 通过
 - [x] 法宝养成 / 神将护佑 / 画卷入口的原版 CSB 对接：14 个养成页签按 `TeamCultivateLayer:_switchLayer` 真实场景映射挂载原版 CSB（`TeamShengjiLayer` / `TeamTupoLayer` / `TeamTianmingLayer` / `TeamAwakenLayer` / `TeamFlyUpLayer` / `TeamStarUpLayer` / `TeamSwallowLayer` / `TeamWudaoTree` / `TeamPracticeLayer` / `TeamZhuLingLayer` / `pulse/TeamPulseLayer` / `nirvana/TeamNirvanaLayer` / `sublimity/TeamSublimityLayer` / `refiningGod/TeamRefiningGodPhotoLayer`），并注入真实神将名/等级/属性与替换占位文案
 
+- [x] **原版数值接入（升级 / 突破）**：`gen_full_data.py` 从 `knight_rank_info`（508 神将 × 突破行：level_limit、base/develop 三围、cost_money/cost_card/res_id、天赋 attr_name/attr_description_min）、`knight_exp_info`（9 套 260 级经验曲线）、`parameter_info.lvup_silver` 导出 `knight_ranks / knight_exp / lvup_silver`；新增 `data/hero-rules.js` 按 `TeamUtils.getKnightLevelUpPreview` / `TeamShengjiLayer:_checkKnightLevel` / `TeamTupoLayer:_tupoCheck` 实现等级上限（≤主角等级且 ≤260）、经验曲线、1 经验 = 1 银两、突破等级门槛与消耗
+- [x] **养成详情概览修复**：此前 CSB 版养成详情的「升级 / 上阵」按钮无任何事件绑定（死按钮）；现绑定 升级（扣神将经验池 + 银两）、突破、上下阵，数值变化后落盘并重开刷新；显示原版真实三围 `base + develop*(level-1)`、突破等级、天赋
+- [x] **0 号页签「升级」挂载原版 `TeamShengjiLayer.csb`**（此前被自定义概览覆盖）：注入真实 等级/攻击/防御/生命/经验进度/银两消耗，底部「升级」按原版结算
+- [x] **1 号页签「突破」可执行**：左栏当前三围、右栏下一突破行三围与差值、天赋解锁名称与描述（注入 `ScrollView_text`）、`Level_limit` 门槛提示、`cost_money` 银两；点击后突破等级 +1 并按新突破行刷新三围与形态
+- [x] E2E 扩展至 **127/127**（升级按原版经验曲线扣经验池与银两、突破扣 cost_money 并升阶、页签 0/1 挂载原版 CSB）
+
 ## 截图
 - `screenshots/original-csb-KnightsMainLayer.png`：原版 `KnightsMainLayer` CSB 渲染
 - `screenshots/current-web-heroes.png`：当前网页 `KnightsMainLayer`（含原版滚动位置）
@@ -19,7 +25,9 @@
 - `screenshots/current-web-heroes-handbook-scroll.png`：当前网页神将图鉴滚动区（橙色/蓝色神将）
 - `screenshots/original-csb-TeamKnightListLayer.png`：已纠偏——这是神将背包/出售界面
 - `screenshots/current-web-heroes-bag.png`：当前网页神将阁（原版 `TeamKnightListLayer` + `CommonListCellNode`）
-- `screenshots/current-web-cultivate-tupo.png`：**突破页签原版 TeamTupoLayer.csb + effect_tupo_s_xin 光效**（真实神将名/属性注入，替换 Cocos Studio 占位文案）
+- `screenshots/current-web-cultivate-overview.png`：养成概览（真实三围 `knight_rank_info`、突破 0/18、神将经验池、升级/突破/上下阵）
+- `screenshots/current-web-cultivate-shengji.png`：**升级页签原版 `TeamShengjiLayer.csb`**（等级 1、攻击 1457 / 防御 484 / 生命 12130、经验 0/1000）
+- `screenshots/current-web-cultivate-tupo.png`：**突破页签原版 TeamTupoLayer.csb + effect_tupo_s_xin 光效**（左栏 1457/484/12130 → 右栏 5240/1747/43670，天赋「攻击+1200」，消耗 20000 银两）
 - `screenshots/current-web-heroes-cultivate-fullpic.png`：**养成详情全身立绘 + 赐福光效**（玄霄·羲和 `129101.png`，与 `original-presentation-knight.png` 同角色对照）
 - `screenshots/current-web-heroes-cultivate.png`：旧版头像占位养成详情（历史留存）
 
@@ -41,9 +49,12 @@
 5. `csb-render.js` 新增 `offsetByPath`（用于 `Panel_con` 的滚动位置）与 `clickPaths`（用于 `Panel_bag` 等 Panel 建筑点击）。
 
 ## 已知差距
-- 14 个养成页签中仅「升级」有单机交互，其余为联网玩法提示；`TeamCultivateLayer` 的子养成面板待逐项还原。
+- 14 个养成页签中「升级」「突破」已按原版数值与流程可交互；其余 12 个（天命/觉醒/飞升/元魂/吞噬/悟道/修行/炼魂/经脉/涅槃/化境/炼神）原版为联网服务端玩法，离线仅挂载原版 CSB + 注入真实三围/等级，未实现其玩法逻辑。
 - 法宝/护佑/画卷为联网玩法入口，仅给出原版提示。
 - `NodeAction` / `TimeLine` 动画与 `showFrameEffect` 光效未实现。
+- 神将升级的原版经验来自「吞噬其他神将」，离线单机以 `state.heroExpPool` 神将经验池等价承载（战斗胜利入池，开局赠 2000）；原版吞噬选卡界面与同名卡/突破材料（`material_type_*`、`cost_card`）未校验，突破只结算 `cost_money` 银两。
+- 战力数值仍为简化公式（原版由服务端计算），与 `knight_rank_info` 三围不成正比；战斗数值缩放沿用该公式。
+- 主角卡（`exp_type=0`，22 位）等级跟随主角等级，不参与单独升级。
 
 ## 原版呈现方式取证与待修（2026-12-27 续）
 - 对照截图：`screenshots/original-presentation-knight.png`（左侧：原版 `bg_weapon_loft` + `TeamCultivateLayer` + 250×250 全身立绘 `images/knight/129101.png`；右侧：三层呈现链路与特效证据）

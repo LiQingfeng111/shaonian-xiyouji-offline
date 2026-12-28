@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 04 神将升级 / 突破按原版数值与流程重做（knight_rank_info / knight_exp_info）
+- `rea_work/gen_full_data.py` 新增导出：`knight_ranks`（`knight_rank_info` 508 神将 × 突破行的 level_limit / base+develop 三围 / cost_money / cost_card / res_id / 天赋名与描述）、`knight_exp`（`knight_exp_info` 9 套 260 级经验曲线）、`lvup_silver`（`parameter_info.get(128)` = 1000/1000 → 1 经验 = 1 银两）；`heroes` 补 `exp_type / max_rank / base_rank / re_knight_id / fragment_id`。
+- 新增 `data/hero-rules.js`（`window.HeroRules`）逐条对照 `TeamUtils.getKnightLevelUpPreview`、`TeamShengjiLayer:_checkKnightLevel/_levelUpAttrPreview/_updateBaseAttrValue`、`TeamTupoLayer:_tupoCheck/_updateView`：三围 `base + develop*(level-1)`；等级上限 `min(主角等级, 260)`；升级按原版经验曲线 + 银两 `经验×lvup_silver`；主角卡（`exp_type=0`）随主角等级；突破需 等级 ≥ 当前突破行 `level_limit`，扣该行 `cost_money`，成功后突破等级 +1、切换新突破行三围与形态 `res_id`。
+- `game.js`：战斗胜利经验改为进入「神将经验池」`state.heroExpPool`（原版吞噬神将取得经验的离线等价，开局 2000），不再用 `level*120` 假曲线自动升级；新增 `window.GameDebug` 测试钩子；养成详情 ctx 补 `toast/save`。
+- `csb-scene.js` 养成详情：修复 CSB 版「升级 / 上阵」按钮此前完全无事件绑定的死按钮问题；概览显示真实三围 / 突破 / 天赋 / 经验池，升级与突破后落盘刷新；**0 号页签「升级」改为挂载原版 `TeamShengjiLayer.csb`**（注入真实等级、三围、经验进度、银两与升级按钮）；1 号页签「突破」注入左右栏真实三围与差值、天赋解锁（`Text_tianfu` + `ScrollView_text`）、`level_limit` 门槛、`cost_money`，可实际突破；其余 12 个联网养成页签只注入真实数值不虚构。
+- `tools/e2e_csb.html` 补升级经验曲线/银两结算、突破扣费升阶、页签 0/1 原版 CSB 与真实数值断言，E2E **127/127** 通过；新增 `index.html?scene=heroes&hero=<id>&tab=<0..13>` 深链；归档 `TODO/04-heroes/screenshots/current-web-cultivate-{overview,shengji,tupo}.png`。
+
 ## 2026-12-28 · 09 十四个联网玩法入口升级为可交互离线玩法
 - `modules/pages/entrance.js` 重写：14 个原版联网入口（pet/magic/treasure/rune/soul/adventure/pack/lianhua/moon/guild/title/homeland/threegroup/recharge/task）不再只显示「配置预览」，改为可操作、可存档的离线玩法，进度写入 `state.systems[moduleId]`，统一走 `ctx.save()` / `ctx.toast()`；数据源全部来自原包配置与图鉴（`HANDBOOK_DATA`、`CREATING_GIFTS`、`GAME_DATA`），不臆造条目。
   - 六类收集玩法（神兽/法术/宝物/神符/仙灵/冒险）：品质筛选（白→焰金 13 档）、名称搜索、卡片详情弹窗、激活/升级消耗银两/元宝、上阵（神兽 0/4）、战力汇总。

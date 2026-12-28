@@ -485,7 +485,7 @@
         host.innerHTML = '';
         const box = document.createElement('div');
         box.className = 'csb-team-slot';
-        box.innerHTML = '<img class="csb-team-frame" alt=""><img class="csb-team-avatar" alt="">';
+        box.innerHTML = '<img class="csb-team-frame" alt=""><img class="csb-team-avatar" alt=""><div class="csb-team-plus">+</div>';
         host.appendChild(box);
         slots.push({ pos: i, host, box, frame: $('.csb-team-frame', box), avatar: $('.csb-team-avatar', box) });
         host.addEventListener('click', () => select(i));
@@ -538,7 +538,7 @@
         } else {
           if (img) img.style.display = 'none';
           txt('Text_hp', '0'); txt('Text_atk', '0'); txt('Text_def', '0'); txt('Text_level', '0');
-          info.innerHTML = '<span class="csb-team-figure-name">空阵位 · 点击「换将」上阵</span>';
+          info.innerHTML = '<span class="csb-team-figure-name">空阵位 · 点击「更换」上阵</span>';
           figure.appendChild(info);
           scene.dataset.selectedUid = '';
           scene.dataset.selectedKnightId = '';
@@ -546,9 +546,13 @@
         // 原版 TeamMainLayer:_updateView:1931 换将仅非主角位显示；同坐标按钮互斥
         const show = (n, v) => { const el = nameEl(scene, n); if (el) el.style.display = v ? '' : 'none'; };
         show('Button_change', pos !== 1);
-        show('Button_down', pos !== 1);
+        show('Button_down', pos !== 1 && !!h);
         show('Button_artifact', pos === 1);
         show('Button_heaven_book', true);
+        ['Button_change', 'Button_down', 'Button_heaven_book', 'Button_practice'].forEach(n => {
+          const el = nameEl(scene, n);
+          if (el) { el.classList.add('csb-clickable'); el.style.cursor = 'pointer'; }
+        });
         scene.dataset.selectedPos = String(pos);
         scene.dataset.teamPower = String(teamPower(st));
       }

@@ -1077,7 +1077,9 @@
         [P + 'Node_buttons_progress/Button_challenge_reset/Node/Text_btn_desc']: '扫荡 1 次',
         [P + 'Button_formation/Text_title']: '阵 容',
         [P + 'Label_award_title']: '关卡掉落',
-        [P + 'Label_award_drops_title']: '首通 / 常规掉落'
+        [P + 'Label_award_drops_title']: '首通 / 常规掉落',
+        // 原版 MissionChallengeBubbleNode 的模板假文（“从前有座森林…”）替换为真实关卡名
+        [P + 'Node_bubble/Node/Label_speak_words']: info.name
       },
       onClick: (n) => {
         if (n.name === 'Button_challenge_one_time' || n.name === 'Button_challenge_first_time') {
@@ -1099,21 +1101,54 @@
         }
       }
     });
-    // 原版 _showDrops 动态生成的掉落清单（story_stage_info 10 槽）
+    // 修正原版 Panel_holder 的 layoutComponent.leftMargin=-320 在 CSS 绝对定位下的偏移：
+    // Cocos 以 0.5 锚点居中，CSS 需把 Panel_holder 对齐到 640 宽舞台的左侧 (0px)，否则整屏左移出界
+    const holder = host.querySelector('[data-csb-path="' + P.slice(0, -1) + '"]');
+    if (holder) holder.style.left = '0px';
+    // Cocos Label 初始 size 为 0/小尺寸，按原版行位置给足宽度，杜绝文本换行重叠
+    const LABEL_W = {
+      Label_cost_vit: 120, Label_need_power: 270, Label_challenge_num: 220,
+      Label_award_title: 100, Label_award_money: 112, Label_award_exp: 150,
+      Label_award_drops_title: 155
+    };
+    Object.keys(LABEL_W).forEach(n => {
+      const el = host.querySelector('[data-csb-name="' + n + '"]');
+      if (!el) return;
+      el.style.width = LABEL_W[n] + 'px';
+      if (n === 'Label_award_exp') el.style.left = (parseFloat(el.style.left || '0') + 10) + 'px';
+      const inner = el.querySelector('.csb-text');
+      if (inner) {
+        inner.style.whiteSpace = 'nowrap';
+        inner.style.fontSize = '15px';
+        inner.style.display = 'flex';
+        inner.style.alignItems = 'center';
+        inner.style.justifyContent = 'flex-start';
+      }
+    });
+    // 原版按钮文字与 BOSS 头像占位（避免“扫荡 1 次 / 挑 战”换行与蓝色空块）
+    host.querySelectorAll('[data-csb-name="Text_btn_desc"],[data-csb-name="Text_button_label"]').forEach(el => {
+      const inner = el.querySelector('.csb-text');
+      if (!inner) return;
+      const isDesc = el.dataset.csbName === 'Text_btn_desc';
+      el.style.width = '140px';
+      inner.style.whiteSpace = 'nowrap';
+      inner.style.fontSize = '18px';
+      inner.style.textAlign = 'center';
+      inner.style.justifyContent = 'center';
+      inner.style.transform = 'translateX(' + (isDesc ? -15 : -42) + 'px)';
+    });
+    const avatar = host.querySelector('[data-csb-name="Panel_hero_avatar"]');
+    if (avatar && stageCfg && stageCfg.icon) {
+      avatar.innerHTML = '<img src="' + esc(stageCfg.icon) + '" style="width:100%;height:100%;object-fit:contain">';
+    }
+
+    // 原版 _showDrops 动态生成的掉落清单（story_stage_info 10 槽），置于原版掉落面板内
     const strip = document.createElement('div');
     strip.className = 'csb-challenge-drops';
-    strip.innerHTML = '<div class="t">首通 / 常规掉落（story_stage_info）</div><div class="list">' +
+    strip.innerHTML = '<div class="list">' +
       (drops.length ? drops.map(a => '<span>' + esc(a.name) + ' ×' + a.size + '</span>').join('')
         : '<span>无额外道具掉落</span>') + '</div>';
     host.appendChild(strip);
-    // 增设关闭按钮（原版为 Android 返回键）
-    const back = document.createElement('div');
-    back.className = 'csb-challenge-back';
-    await R.mount(back, 'common/CommonBackNode', {
-      offsetX: 0, offsetY: 0,
-      onClick: (n) => { if (n.name === 'Button_back') overlay.remove(); }
-    });
-    host.appendChild(back);
   }
 
   // ---------- 06 · 三界图鉴（原版 KnightCardHandBookMainLayer / ChapterItem / ListLayer / ListCell） ----------

@@ -2,6 +2,15 @@
 
 > 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
+## 2026-12-28 最新进展（用户视角 1:1 缺陷修复）
+- **验收口径**：新增 `tools/tabs_audit.html` 13/13（全栏目页签选中态与内容同源）；`task_shop_e2e` 48/48；全量回归 13 套全绿。
+- 关键坑（用户截图直接暴露、自动化断言曾漏检）：
+  - `applyTabs` 先改高亮再 `onSelect` 会与异步刷新产生内容与高亮错位；改为先 `onSelect` 再同步高亮，并在 `task-shop.js:draw()` 里强制高亮同源，同时用 CSS 亮度差让选中态可见。原版 `ShopScene:Button_recharge` 是独立按钮，需显式绑定切到充值页签。
+  - 阵容空阵位时「下将」应隐藏、「更换」必须可点；空槽位给可见「+」占位，`.csb-team-figure-info` 若 `white-space:nowrap` 且宽度过大，会横穿「天书」与「更换」按钮造成压字/误点。
+  - 图鉴入口按客户端实际界面统一走魂卡图鉴 `KnightCardHandBookMainLayer`，不再混用 `KnightsHandbookPanel`。
+  - `MissionChallengePopup` 的 `Panel_holder` 在 Cocos 中 `layoutComponent.leftMargin=-320` + 0.5 锚点居中，CSS 绝对定位会左移 275px；挂载后须设 `holder.style.left='0px'`。原版 `MissionChallengeBubbleNode` 的 `Label_speak_words` 与 `Label_*` 初始 size 极小，必须替换模板假文「从前有座森林…」并补宽度/单行，否则整屏文本重叠。
+  - 魂卡图鉴 9 宫格卡面原图 `newui/parade/bg_parade_04a.png` 属停服热更资源，本地基础包与热更池均无，当前以 42 张全身立绘 + 头像补齐，需取得历史补丁包后替换。
+
 ## 2026-12-28 最新进展（93 活动场景运行时数值按原版做实 · 功能 TODO 全部完成）
 - **验收口径延续**：新增 `tools/activity_runtime_e2e.html` **16/16**；全量回归 `e2e_csb` 228/228、`visual_audit` 0、`activity_csb_audit` 93/93 visual=0、`topmenu_audit` 93/93、`team_e2e` 22/22、`knight_pavilion_e2e` 38/38、`pack_e2e` 32/32、`mission_e2e` 30/30、`task_shop_e2e` 46/46、`collect_e2e` 46/46、`social_e2e` 61/61。
 - `tools/gen_activity_runtime_configs.py` → `data/activity-runtime-configs.js`（3.6 MB）：沿 `activity-csb-graph.js` → `app/scenes/<pkg>/*.luac` 的 `<XxxData>` → `app/data/<XxxData>.luac` 的 `app.cfg.<table>` → `app/cfg/*.luac` 抽 110 张表，93/93 场景有专属配置。关键坑：数据类文件大小写与 Lua 调用名不一致（`Days7ActivityData.luac` vs `days7ActivityData`），需大小写无关匹配；`app/data` 递归会引入 244 张通用大表（57 MB），须按活动/商店/抽奖/签到语义白名单 + 单表 400 行上限裁剪；6 个仅引用通用表的活动按 `BeansActivityData` / `DressDrawActivityData` / `ForTreasureData` 显式补齐；字段布局须覆盖 `active_award_type_*`、`pay_award_type_*`、`cost_type_1`、`purchase_price`、`toplimit`、`award_type/value/size`、`weight`。

@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 用户视角 1:1 缺陷修复（页签高亮同步、阵容空阵位、图鉴入口、关卡弹窗偏移与模板假文）
+- **全栏目页签一致性审计**：新增 `tools/tabs_audit.html`，遍历 13 个带页签模块（原版 `Button_template` 页签 8 个 + 内容栏页签 5 个），逐个点击校验选中态唯一且内容签名变化，13/13 通过。`modules/registry.js:applyTabs` 改为先触发 `onSelect` 刷新内容再更新高亮；`style.css` 给 `.csb-tab-btn` 增加未选中压暗 / 选中金光高亮，切换一眼可辨；`modules/pages/task-shop.js` 在 `draw()` 中把页签高亮与当前 `tab` 强制同源，并绑定原版 `ShopScene:Button_recharge` 直达充值页签，`tools/task_shop_e2e.html` 48/48（新增 5 页签同步与原版充值按钮断言）。
+- **阵容空阵位可玩化**：`modules/pages/team.js` 为 6 个头像槽补「+」空位占位，空位时隐藏「下将」、保留「更换」可点并给原版按钮加 `csb-clickable`；空阵位提示文案改为「空阵位 · 点击「更换」上阵」，`style.css` 将 `.csb-team-figure-info` 上移并限宽至天书与更换按钮之间，消除提示压按钮与文字错位；`team_e2e.html` 22/22。
+- **图鉴入口统一到魂卡图鉴**：`game.js` 把 `FUNC_KNIGHT_HANDBOOK` / `FUNC_KNIGHT_CARD_HANDBOOK` / `FUNC_KNIGHT_CARD_STAR` 与 `open-heroes-handbook` 统一路由至 `render('handbook')`（`KnightCardHandBookMainLayer`），避免「神将图鉴」与「魂卡图鉴」两套界面错配。
+- **关卡挑战弹窗归位**：`csb-scene.js:openChallengePopup` 修正原版 `MissionChallengePopup` 的 `Panel_holder`（`layoutComponent.leftMargin=-320` 在 CSS 绝对定位下整屏左移 275px）为 `left:0px`，弹窗回到 640 宽舞台居中；把 `MissionChallengeBubbleNode` 的模板假文「从前有座森林…」替换为真实关卡名；按 Cocos Label 原始尺寸给 `Label_cost_vit` / `Label_need_power` / `Label_challenge_num` / `Label_award_*` 补宽度与单行样式；移除「首通 / 常规掉落（story_stage_info）」调试黑框，掉落清单改置于原版掉落面板内；补 BOSS 头像占位并修正扫荡/挑战按钮文字居中。
+- **验收**：全量回归 `e2e_csb` 228/228、`visual_audit` total=0、`tabs_audit` 13/13、`activity_csb_audit` 93/93 visual=0、`topmenu_audit` 93/93、`team_e2e` 22/22、`knight_pavilion_e2e` 38/38、`pack_e2e` 32/32、`mission_e2e` 30/30、`task_shop_e2e` 48/48、`collect_e2e` 46/46、`social_e2e` 61/61、`activity_runtime_e2e` 16/16。
+
 ## 2026-12-28 · 93 活动场景运行时数值按原版配置做实（110 张 app/cfg 表、原版槽位回填与领奖/购买/抽奖）
 - **原版配置取证**：新增 `tools/gen_activity_runtime_configs.py` → `data/activity-runtime-configs.js`（3.6 MB），沿 `data/activity-csb-graph.js` 的 93 个 functionId → `luaScene` + 子层/Cell/弹窗 Lua → `app/data/<XxxData>.luac` → `app/cfg/*.luac` 权威链抽取 **110 张原版配置表**（单表最多 400 行），93/93 场景均有专属配置；6 个仅引用通用表的活动按 `BeansActivityData` / `DressDrawActivityData` / `ForTreasureData` 等实际 cfg 引用补齐。
 - **统一运行时内核**：新增 `data/activity-runtime.js`，按场景专属表优先级解析 1..5 组奖励/费用三元组、限购（`limit_times` / `toplimit` / `reward_num`）与权重抽奖表；离线单机按每日 05:00 重置窗口给出实时倒计时；`claim` / `purchase` / `draw` 经 `SocialKernel.payTriplets` 校验扣费、`PackKernel.applyAwards` 入包、`TaskShopKernel.bump` 驱动任务，`st.activityRuntime` 持久化领/购/抽次数与账本。

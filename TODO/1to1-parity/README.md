@@ -170,4 +170,7 @@ python -m http.server 8899 --bind 127.0.0.1
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
   --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
   "http://127.0.0.1:8899/tools/activity_runtime_e2e.html" > tools/.art-e2e-out.html
+"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
+  --window-size=1280,960 --virtual-time-budget=180000 --dump-dom \
+  "http://127.0.0.1:8899/tools/tabs_audit.html" > tools/.tabs-audit-out.html
 ```

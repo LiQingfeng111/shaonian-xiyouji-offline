@@ -191,6 +191,16 @@
       function draw() {
         const fq = K().firstRechargeState(st);
         const list = goods();
+        // 选中态与内容同源：任何路径刷新内容都同步页签高亮，杜绝“高亮道具、内容充值”
+        scene.querySelectorAll('[data-csb-tab]').forEach(b =>
+          b.classList.toggle('is-selected', Number(b.dataset.csbTab) === tab));
+        // 原版 ShopScene 右上角 Button_recharge：点击直达充值页签（与页签同坐标互斥）
+        const rcBtn = scene.querySelector('[data-csb-name="Button_recharge"]');
+        if (rcBtn) {
+          rcBtn.classList.add('csb-clickable');
+          rcBtn.style.cursor = 'pointer';
+          rcBtn.onclick = (ev) => { ev.stopPropagation(); tab = 3; query = ''; draw(); };
+        }
         panel.innerHTML = U.headerHtml(ctx, { label: '商 城' },
           '元宝 <b>' + fmt(st.gold) + '</b>　银两 <b>' + fmt(st.silver) + '</b>　VIP <b>' +
           K().vipLevelOf(st.vipExp) + '</b>　首充 <b>' + (fq.paid ? '已开启' : '未开启') + '</b>') +

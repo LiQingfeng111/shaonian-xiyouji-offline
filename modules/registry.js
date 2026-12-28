@@ -78,9 +78,9 @@
       }
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        parent.querySelectorAll('[data-csb-tab]').forEach(b => b.classList.remove('is-selected'));
-        btn.classList.add('is-selected');
+        // 先刷新内容再更新高亮，避免内容与选中态短暂错位（用户视角即“点了没切换”）
         if (onSelect) onSelect(i + 1);
+        parent.querySelectorAll('[data-csb-tab]').forEach(b => b.classList.toggle('is-selected', b === btn));
       });
       parent.appendChild(btn);
     });

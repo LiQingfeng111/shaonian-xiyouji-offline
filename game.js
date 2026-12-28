@@ -261,10 +261,7 @@
           viewChapterId = D.chapters[ni].id; render('chapters');
         }
         else if (act === 'open-chapter-list') openChapterListDialog();
-        else if (act === 'open-heroes-handbook' && CS.openHandbook) {
-          const sc = root.querySelector('.csb-scene');
-          if (sc) CS.openHandbook(sc, ctx);
-        }
+        else if (act === 'open-heroes-handbook') render('handbook');
         else if (act === 'open-heroes-bag') {
           if (CS.openHeroBag) CS.openHeroBag(root, ctx);
           else openHeroBagDialog();
@@ -278,10 +275,12 @@
         else if (ctx.onLockedButton) ctx.onLockedButton(act);
       },
       onTopMenu: (it) => {
-        // 原版 ModuleEntranceHelper.luac:510 FUNC_KNIGHT_HANDBOOK -> KnightsHandbookPanel
-        if (it.fn === 'FUNC_KNIGHT_HANDBOOK') {
-          const sc = root.querySelector('.csb-scene');
-          if (sc && CS.openHandbook) CS.openHandbook(sc, ctx);
+        // 图鉴入口统一到魂卡图鉴（KnightCardHandBookMainLayer）：
+        // FUNC_KNIGHT_CARD_HANDBOOK / FUNC_KNIGHT_CARD_STAR 为原版魂卡图鉴；
+        // 顶部/更多面板的「神将图鉴」入口同样按客户端实际图鉴界面（魂卡图鉴）打开，避免两套图鉴错配。
+        if (it.fn === 'FUNC_KNIGHT_HANDBOOK' || it.fn === 'FUNC_KNIGHT_CARD_HANDBOOK' ||
+            it.fn === 'FUNC_KNIGHT_CARD_STAR') {
+          render('handbook');
           return;
         }
         // 1. 原版 ModuleEntranceHelper + 场景主 CSB 权威映射：每个 functionId 独立场景，禁止合并到别的页面

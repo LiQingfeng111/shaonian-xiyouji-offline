@@ -281,7 +281,10 @@
     el.dataset.heroId = hero.id;
     el.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      if (ctx.onHeroDetail) ctx.onHeroDetail(hero.id);
+      // 原版 UpdateNodeHelper._updateIconNode -> G_Popup.showBaseInfo(TYPE_KNIGHT, knightId)
+      // 即 KnightPopup / KnightBaseInfo（立绘 + 介绍），而非养成面板
+      const sc = el.closest('.csb-scene') || document.querySelector('.csb-scene');
+      openKnightPopup(sc, ctx, hero);
     });
     return el;
   }
@@ -354,7 +357,9 @@
         if (Number(cfg.group) !== tab.group) return;
         const c = Number(cfg.color) || 2;
         if (!groups[c]) groups[c] = [];
-        groups[c].push(rosterMap.get(cfg.id) || cfg);
+        const owned = rosterMap.get(cfg.id);
+        // 保留原版配置字段（id / icon_id / description 等），同时带上已拥有实例的 uid/等级
+        groups[c].push(owned ? Object.assign({}, cfg, owned, { id: cfg.id, uid: owned.uid }) : cfg);
       });
       const colors = Object.keys(groups).map(Number).sort((a, b) => b - a);
       let total = 0, own = 0;
@@ -454,6 +459,205 @@
     }
     const qTab = Number(new URLSearchParams(location.search).get('booktab'));
     renderTab(qTab >= 0 && qTab < BOOK_TABS.length ? qTab : 0);
+    return ov;
+  }
+
+  // ---------- 04b 神将信息弹窗（原版 common/itemPop/KnightPopup + KnightBaseInfo） ----------
+  // 依据 app/scenes/common/itemPop/KnightPopup.luac（_initData / _initPageEnabled）
+  // 与 KnightBaseInfo.luac（_updateOtherInfo / Text_knight_desc）。
+  const KNIGHT_PAGES = ['碎片', '神将', '法宝', '缘分'];
+  const RACE_ICON = { 0: '00', 1: '01', 2: '02', 3: '03', 4: '04' };
+  const KNIGHT_PAGE_CSB = [
+    'common/itemPop/FragmentBaseInfo',
+    'common/itemPop/KnightBaseInfo',
+    'common/itemPop/FabaoBaseInfo',
+    'common/itemPop/KnightBaseInfo'
+  ];
+  // 原包真实存在的 174 张全身立绘（images/knight/<icon_id>.png），取自 handbook-data.js 严格链路
+  const FULLPIC_BY_ICON = new Map();
+  (((window.HANDBOOK_DATA || []).find(c => c.key === 'knight') || { entries: [] }).entries || [])
+    .forEach(e => {
+      if (e.p && e.i) FULLPIC_BY_ICON.set(String(e.i).split('/').pop().replace(/\.png$/i, ''), e.p);
+    });
+
+  async function openKnightPopup(root, ctx, heroCfg, pageIndex) {
+    const scene = root || document.querySelector('.csb-scene');
+    const cfg = heroCfg && HERO_CFG.find(h => Number(h.id) === Number(heroCfg.id)) || heroCfg;
+    if (!scene || !cfg) return;
+    const old = scene.querySelector('.csb-knight-popup');
+    if (old) old.remove();
+
+    const ov = document.createElement('div');
+    ov.className = 'csb-popup-overlay csb-knight-popup';
+    const layer = document.createElement('div');
+    layer.className = 'csb-popup-layer';
+    ov.appendChild(layer);
+    scene.appendChild(ov);
+    ov.addEventListener('click', (e) => { if (e.target === ov) ov.remove(); });
+
+    const tabDoc = await R.load('common/CommonSmallTabButtons');
+    const tabTpl = findNamed(tabDoc.n, 'Button_template');
+    const popup = await R.mount(layer, 'common/itemPop/CommonBaseInfoPopup', {
+      offsetX: 320, offsetY: 480, embed: true
+    });
+    const popTitle = popup.querySelector('[data-csb-name="Text_title"]');
+    setText(popTitle, cfg.name, '#fff2c4');
+    if (popTitle) {
+      const pt = popTitle.querySelector('.csb-text');
+      if (pt) { pt.style.fontSize = '24px'; pt.style.whiteSpace = 'nowrap'; }
+    }
+    const close = popup.querySelector('[data-csb-name="Button_close"]');
+    if (close) {
+      close.classList.add('csb-clickable'); close.style.cursor = 'pointer';
+      close.addEventListener('click', (e) => { e.stopPropagation(); ov.remove(); });
+    }
+
+    const pageHost = popup.querySelector('[data-csb-name="PageView_info"]');
+    const radio = popup.querySelector('[data-csb-name="Panel_radio_button"]');
+    let page = (pageIndex === undefined || pageIndex === null || pageIndex === '' || !isFinite(Number(pageIndex)))
+      ? 1 : Number(pageIndex);
+    if (page < 0 || page >= KNIGHT_PAGES.length) page = 1;
+    const tabButtons = [];
+    if (tabTpl && radio) {
+      radio.innerHTML = '';
+      KNIGHT_PAGES.forEach((label, i) => {
+        const clone = JSON.parse(JSON.stringify(tabTpl));
+        const w = clone.options.widgetOptions;
+        w.name = 'Button_page_' + i;
+        w.position = { x: 68 + i * 136, y: 0 };
+        const nameNode = findNamed(clone, 'Text_Button_text');
+        if (nameNode) nameNode.options.text = label;
+        const b = R.buildNode(clone, {}, 'Node/Panel_radio_button/Button_page_' + i);
+        ['Image_red_dot', 'Image_lock', 'Image_corner', 'Image_corner_left'].forEach(nm => {
+          const x = b.querySelector('[data-csb-name="' + nm + '"]');
+          if (x) x.style.display = 'none';
+        });
+        const t = b.querySelector('[data-csb-name="Text_Button_text"]');
+        if (t) {
+          t.style.left = '0px'; t.style.bottom = '10px';
+          t.style.width = '136px'; t.style.height = '30px';
+          const s = t.querySelector('.csb-text');
+          if (s) { s.style.fontSize = '22px'; s.style.whiteSpace = 'nowrap'; }
+        }
+        b.classList.add('csb-clickable'); b.style.cursor = 'pointer';
+        b.addEventListener('click', (e) => { e.stopPropagation(); showPage(i); });
+        radio.appendChild(b);
+        tabButtons.push(b);
+      });
+    }
+
+    function fillKnightBaseInfo(pageEl) {
+      const q = Math.min(13, Math.max(1, Number(cfg.color) || 2));
+      const qColor = QUALITY_COLORS[q] || '#fff';
+      const iconId = String(cfg.icon_id || '');
+      const icon = cfg.icon || R.asset('icon/knight/' + iconId + '.png');
+      const fullpic = FULLPIC_BY_ICON.get(iconId) || '';
+      const isFull = !!fullpic;
+
+      // 原版 KnightBaseInfo:_updateOtherInfo —— KnightImg(resId) 挂在 Panel_image 上
+      const panelImage = pageEl.querySelector('[data-csb-path$="/Panel_item/Panel_image"]') ||
+        pageEl.querySelector('[data-csb-name="Panel_image"]');
+      if (panelImage) {
+        const art = document.createElement('div');
+        art.className = 'csb-knight-art' + (isFull ? ' has-fullpic' : '');
+        art.dataset.heroId = cfg.id;
+        if (isFull) {
+          art.innerHTML = '<img class="fullpic" src="' + fullpic + '" alt="">';
+        } else {
+          // 基础包无该神将热更 Spine / 全身立绘：展示真实头像 + 原版品质框，不冒充他人立绘
+          art.innerHTML = '<div class="frame" style="background-image:url(\'' + frameUrl(q, true) + '\')">' +
+            '<img class="portrait" src="' + icon + '" alt="">' +
+            '<div class="frame-over" style="background-image:url(\'' + frameUrl(q) + '\')"></div></div>';
+        }
+        panelImage.appendChild(art);
+      }
+      const nameEl = pageEl.querySelector('[data-csb-name="Text_item_name"]');
+      setText(nameEl, cfg.name, qColor);
+      if (nameEl) {
+        nameEl.style.left = '100px'; nameEl.style.bottom = '32px';
+        nameEl.style.width = '380px'; nameEl.style.height = '40px';
+        const nm = nameEl.querySelector('.csb-text');
+        if (nm) { nm.style.fontSize = '30px'; nm.style.whiteSpace = 'nowrap'; nm.style.justifyContent = 'center'; }
+      }
+      const getBtn = pageEl.querySelector('[data-csb-name="Button_get"]');
+      if (getBtn) getBtn.style.display = 'none';
+      const group = pageEl.querySelector('[data-csb-name="Image_group"]');
+      if (group) group.innerHTML = '<img src="' + R.asset('newui/text/system/txt_sys_com_race' +
+        (RACE_ICON[Number(cfg.group)] || '00') + '.png') + '" style="width:100%;height:100%">';
+      const qImg = pageEl.querySelector('[data-csb-name="Image_knight_color"]');
+      if (qImg) qImg.innerHTML = '<img src="' + R.asset('newui/text/system/txt_sys_quality_0' + q +
+        '.png') + '" style="width:100%;height:100%">';
+      const potEl = pageEl.querySelector('[data-csb-name="Text_potential"]');
+      setText(potEl, '资质：' + (cfg.potential || 0), qColor);
+      if (potEl) {
+        potEl.style.left = '415px'; potEl.style.bottom = '65px';
+        potEl.style.width = '120px'; potEl.style.height = '30px';
+        const pot = potEl.querySelector('.csb-text');
+        if (pot) { pot.style.fontSize = '18px'; pot.style.whiteSpace = 'nowrap'; pot.style.justifyContent = 'flex-start'; }
+      }
+      // 原版 Text_knight_desc <- knight_info.description
+      setText(pageEl.querySelector('[data-csb-name="Text_knight_desc"]'),
+        cfg.description || '原版配置表无文字说明', '#b9674a');
+      const desc = pageEl.querySelector('[data-csb-name="Text_knight_desc"] .csb-text');
+      if (desc) {
+        desc.style.fontSize = '18px'; desc.style.lineHeight = '1.45';
+        desc.style.alignItems = 'flex-start'; desc.style.textAlign = 'left';
+      }
+      setText(pageEl.querySelector('[data-csb-name="Text_title_desc"]'), '神将描述', '#ffe7b0');
+      // 技能区：原版从 instrument_info + skill_info 取普通/绝技/合击
+      const skillPanel = pageEl.querySelector('[data-csb-name="Image_scroll_con1"] [data-csb-name="Panel_skill"]');
+      if (skillPanel) {
+        const skills = (window.GAME_DATA && GAME_DATA.skill_info) || {};
+        const skillNames = Object.keys(skills).slice(0, 3)
+          .map(k => skills[k][0]).filter(Boolean);
+        const box = document.createElement('div');
+        box.className = 'csb-knight-skills';
+        box.innerHTML = '<div>技能：' + esc(skillNames.join(' · ') || '原版配置技能') + '</div>' +
+          '<div>定位：' + esc(cfg.feature || cfg.job || '三界神将') + '</div>';
+        skillPanel.appendChild(box);
+      }
+      // 天赋 / 缘分 / 羁绊区：隐藏无数据的空画框，保持原版版面整洁
+      ['Image_scroll_con2', 'Image_scroll_con3', 'Image_scroll_con4', 'Image_scroll_con6', 'Image_scroll_con7']
+        .forEach(nm => {
+          const el = pageEl.querySelector('[data-csb-name="' + nm + '"]');
+          if (el) el.style.display = 'none';
+        });
+      const con5 = pageEl.querySelector('[data-csb-name="Image_scroll_con5"]');
+      if (con5) { con5.style.bottom = '60px'; con5.style.height = '190px'; }
+      // 原版 KnightBlessMainLayer 立绘光效：有严格全身立绘时按原版挂载
+      if (isFull && window.EffectPlayer) {
+        const fx = EffectPlayer.create('effect_knight_bless_bg', { zIndex: 0 });
+        fx.el.style.left = '280px'; fx.el.style.bottom = '520px';
+        pageEl.appendChild(fx.el);
+      }
+    }
+
+    function showPage(i) {
+      page = i;
+      if (pageHost) pageHost.innerHTML = '';
+      tabButtons.forEach((b, k) => {
+        const t = b.querySelector('.csb-text');
+        if (t) { t.style.color = k === i ? '#fff2a0' : '#d8c49a'; t.style.fontSize = k === i ? '24px' : '22px'; }
+      });
+      if (!pageHost) return;
+      const csb = KNIGHT_PAGE_CSB[i];
+      pageHost.dataset.knightPage = String(i);
+      R.mount(pageHost, csb, { embed: true, fontSizeScale: 1 }).then(pageEl => {
+        if (i === 1 || i === 3) fillKnightBaseInfo(pageEl);
+        else {
+          const title = pageEl.querySelector('[data-csb-name="Text_title"]');
+          if (title) setText(title, cfg.name + ' · ' + KNIGHT_PAGES[i], '#ffe7b0');
+          const desc = pageEl.querySelector('[data-csb-name="Text_knight_desc"]') ||
+            pageEl.querySelector('[data-csb-name="Text_desc"]');
+          if (desc) setText(desc, cfg.description || '原版配置表无文字说明', '#e8d5b4');
+        }
+      }).catch(err => { pageHost.dataset.knightPageError = String(err && err.message || err); });
+    }
+    const lf = popup.querySelector('[data-csb-name="Button_lf"]');
+    const rt = popup.querySelector('[data-csb-name="Button_rt"]');
+    if (lf) { lf.classList.add('csb-clickable'); lf.style.cursor = 'pointer'; lf.addEventListener('click', e => { e.stopPropagation(); showPage((page + 3) % 4); }); }
+    if (rt) { rt.classList.add('csb-clickable'); rt.style.cursor = 'pointer'; rt.addEventListener('click', e => { e.stopPropagation(); showPage((page + 1) % 4); }); }
+    showPage(page);
     return ov;
   }
 
@@ -1494,5 +1698,5 @@
     }
   }
 
-  window.CSBScenes = { login, create, city, heroes, openHandbook, chapters, handbook, openHeroBag, openHeroDetail, openCreatingCornerGifts };
+  window.CSBScenes = { login, create, city, heroes, openHandbook, openKnightPopup, chapters, handbook, openHeroBag, openHeroDetail, openCreatingCornerGifts };
 })();

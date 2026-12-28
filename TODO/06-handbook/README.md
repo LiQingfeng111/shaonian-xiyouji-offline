@@ -8,9 +8,13 @@
 - [x] 去重后真实图标覆盖率 **5819/5822 = 99.95%**，断链 0
 - [x] 14 类页签、搜索、排序（配置序/品质↓/名称）、每页 15 条翻页、详情弹窗（原版 `common/CommonFullPop` + 品质框）
 - [x] E2E 验收 **75/75** 通过（含全类 `(名称,图标)` 唯一性、严格 `images/knight/` 全身立绘、无自创头像角标断言）
+- [x] **神将图鉴头像详情复原**：原版入口 `FUNC_KNIGHT_HANDBOOK` → `knights/KnightsHandbookPanel.csb`（人/妖/仙 3 页签 + 品质分组 + 每行 5 头像）；点击头像按 `UpdateNodeHelper._updateIconNode` → `G_Popup.showBaseInfo(TYPE_KNIGHT, knightId)` 打开原版 `common/itemPop/CommonBaseInfoPopup.csb` + `KnightBaseInfo.csb`（全身立绘 + `knight_info.description` 介绍 + 品质/种族/资质 + 碎片/神将/法宝/缘分 4 页签）。基础包内 21/204 图鉴神将有严格全身立绘，其余 183 条为在线热更 Spine，降级真实头像 + 品质框，不冒充他人立绘。深链 `?scene=heroes&popup=handbook&booktab=2&bookhero=1917`。
 
 ## 截图
 - `screenshots/original-presentation-handbook.png`：**原版呈现对照**（包内真实全身立绘 + 品质框 + 立绘光效 + 字段链路）
+- `screenshots/current-web-knight-popup.png`：**神将图鉴头像详情（原版 KnightPopup/KnightBaseInfo）**，玄霄·羲和真实全身立绘 + `knight_info.description` 介绍
+- `screenshots/current-web-knight-popup-portrait.png`：无热更立绘时的降级展示（如来佛祖真实头像 + 红将品质框 + 完整介绍）
+- `screenshots/before-knights-handbook.png`：改造前的原版神将图鉴面板（点击头像误入养成弹窗）
 - `screenshots/current-web-handbook-fullpic.png`：**全身立绘改造后**（星君图鉴 29/30 为真实 250×250 全身立绘，与原版对照图同链路）
 - `screenshots/current-web-handbook.png`：三界图鉴主页面（神将图鉴，原版 CSB 主框架，改造前旧版留存）
 - `screenshots/current-web-handbook-treasure.png`：秘宝图鉴分类（去重后 24/24 真实图标，无重复条目）

@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 神将图鉴头像点击复原为原版立绘 + 介绍弹窗
+- **问题取证**：原版 `ModuleEntranceHelper.luac:510`（`FUNC_KNIGHT_HANDBOOK`）与 `KnightsMainLayer.luac:62` 均打开 `knights/KnightsHandbookPanel.csb` 神将图鉴面板；点击头像触发 `UpdateNodeHelper._updateIconNode` → `G_Popup.showBaseInfo(TYPE_KNIGHT, knightId)` → `KnightPopup` / `KnightBaseInfo`（立绘 + `knight_info.description` 介绍）。此前 `buildKnightIcon` 误接 `ctx.onHeroDetail` 养成面板，且 `rosterMap.get(cfg.id)` 覆盖了配置字段导致 `data-hero-id="undefined"`。
+- `csb-scene.js`：新增 `openKnightPopup`，挂载原版 `common/itemPop/CommonBaseInfoPopup.csb`（内嵌 `CommonNormalBigPop.csb`）+ `common/itemPop/KnightBaseInfo.csb` / `FragmentBaseInfo.csb` / `FabaoBaseInfo.csb`，按 `knight_info` 注入真实全身立绘 `images/knight/<icon_id>.png`（21/204 基础包实有）、品质字 `txt_sys_quality_0X.png`、种族 `txt_sys_com_race0X.png`、资质、定位与 `description` 介绍；缺热更 Spine/立绘时降级真实头像 + 原版品质框（不冒充他人立绘）；4 页签「碎片/神将/法宝/缘分」与左右翻页箭头按原版启用。图鉴头像点击改接 `openKnightPopup`，并修复 `renderTab` 合并实例时保留原版配置字段。
+- `game.js`：`onTopMenu` 补 `FUNC_KNIGHT_HANDBOOK` → `CS.openHandbook`；新增 `?scene=heroes&popup=handbook&booktab=<0..2>&bookhero=<id>` 深链，用于截图复现头像详情。
+- `style.css`：新增 `.csb-knight-popup` / `.csb-knight-art` / `.csb-knight-skills` 原版详情样式。
+- `tools/e2e_csb.html`：新增原版头像点击 → `KnightPopup` / `KnightBaseInfo` 立绘、真实介绍、资质、4 页签与关闭断言，E2E **200/200** 通过；截图归档至 `TODO/06-handbook/screenshots/current-web-knight-popup.png` 与 `current-web-knight-popup-portrait.png`。
+
 ## 2026-12-28 · 联网玩法接入原版配置表真实数据 + 首页 21 格活动入口网格复原
 - **REA 配置取证**：新增 `tools/gen_online_configs.py`，从 `rea_work/extracted/app/cfg/*.luac` 解析原版服务器表生成 `data/online-configs.js`：`treasure_info`(74)、`item_info`(400)、可炼化材料(120)、`daily_reward_info`(60)、`recharge_info`(35)、`artifact_info`(42)、`soul_info`(138)、`title_info`(40)、`guild_info`/`guild_activity_info`、`home_building`/`home_task`、`threegroup_*`、`story_chapter` 宝箱星数，并按 `resource_manage`/`new_resource_info` 解析真实奖励名称与图标。
 - `modules/pages/entrance.js`：15 个入口的列表数据全部换为原版配置真实条目——宝物/仙灵/冒险直接用 `treasure_info`/`soul_info`/`artifact_info`；包裹道具图鉴与炼化回收价用 `item_info.resource_price`；日常任务名/要求值/奖励用 `daily_reward_info`；充值档位/首充赠品/VIP 经验用 `recharge_info`（离线按 ¥1=1000 银两等价兑换，不接支付）；头衔用 `title_info`；帮派等级经验与活跃活动用 `guild_info`/`guild_activity_info`；家园建筑与消耗产出用 `home_building`；三界阵营/口号/排行奖励用 `threegroup_*`；西游真经宝箱星数用 `story_chapter`。仍使用各自原版 Cell CSB 渲染，离线交互与存档保留。

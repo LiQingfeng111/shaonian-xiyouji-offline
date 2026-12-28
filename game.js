@@ -244,6 +244,12 @@
         else if (ctx.onLockedButton) ctx.onLockedButton(act);
       },
       onTopMenu: (it) => {
+        // 原版 ModuleEntranceHelper.luac:510 FUNC_KNIGHT_HANDBOOK -> KnightsHandbookPanel
+        if (it.fn === 'FUNC_KNIGHT_HANDBOOK') {
+          const sc = root.querySelector('.csb-scene');
+          if (sc && CS.openHandbook) CS.openHandbook(sc, ctx);
+          return;
+        }
         const E = window.ENTRANCES || {};
         const hit = Object.keys(E).find(k => E[k].functionId === it.fn);
         if (hit) { render(hit); return; }
@@ -287,7 +293,19 @@
       const qPopup = new URLSearchParams(location.search).get('popup');
       if (qPopup === 'handbook' && scene === 'heroes' && CS.openHandbook) {
         const sc = root.querySelector('.csb-scene');
-        if (sc) CS.openHandbook(sc, ctx);
+        if (sc) {
+          const p = CS.openHandbook(sc, ctx);
+          const qBookHero = Number(new URLSearchParams(location.search).get('bookhero'));
+          if (qBookHero) {
+            let tries = 0;
+            const tryClick = () => {
+              const ic = sc.querySelector('.csb-book-overlay [data-hero-id="' + qBookHero + '"]');
+              if (ic) ic.click();
+              else if (++tries < 40) setTimeout(tryClick, 100);
+            };
+            if (p && p.then) p.then(tryClick); else tryClick();
+          }
+        }
       }
       if (qPopup === 'bag' && scene === 'heroes' && CS.openHeroBag) {
         const sc = root.querySelector('.csb-scene');

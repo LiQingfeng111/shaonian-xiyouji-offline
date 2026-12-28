@@ -560,46 +560,158 @@
     container.innerHTML = '';
     container.appendChild(s.root);
 
-    // 2.5D 地图滚动容器：原版 MissionStageScrollBaseLayer 分段位置（选中 0，前 -500，后 +250/+400...）
-    const scroll = document.createElement('div');
-    scroll.className = 'csb-map-scroll';
-    const content = document.createElement('div');
-    content.className = 'csb-map-content';
-    scroll.appendChild(content);
-    s.root.appendChild(scroll);
+    // 2.5D 分段平滑滚动：原版 MissionStageScrollBaseLayer._mapPos / _determindLayout / _adJustOrder
+    // 与 MissionStageBaseItemNode.onEnterFrame 的 rate 插值（Cocos Y-up -> CSS bottom）
+    const MAP_POS = [[320, -500], [320, 0], [320, 250], [320, 400], [320, 450], [320, 400], [320, 400]];
+    function adjustOrder(i, init, total) {
+      if (init === total) return total - i + 1;
+      const cur = init + i - 1;
+      return (cur <= total && cur > 0) ? cur : (total - i + 1);
+    }
+    const stage = document.createElement('div');
+    stage.className = 'csb-map-stage';
+    stage.dataset.mapPos = JSON.stringify(MAP_POS);
+    s.root.appendChild(stage);
 
     const btnDoc = await R.load('mission/MissionChallengeButton');
     const mapStages = (map && map.stages) || [];
+    const items = [];
     for (let i = 0; i < list.length; i++) {
-      const stage = list[i];
+      const stageCfg = list[i];
       const sec = mapStages[i % Math.max(1, mapStages.length)] || [];
       const heroPos = sec.find(m => String(m.isBoss) === '1') || { x: (i % 2 ? 110 : -110), y: 170 };
       const boxPos = sec.find(m => String(m.isBox) === '1');
-      const left = Math.max(10, Math.min(500, 320 + Number(heroPos.x || 0) * 0.85 - 70));
-      const top = 150 + i * 290;
-      const stars = (st.stars || {})['st_' + stage.id] || 0;
-      const cleared = (st.cleared || []).includes(stage.id);
+      const stars = (st.stars || {})['st_' + stageCfg.id] || 0;
+      const cleared = (st.cleared || []).includes(stageCfg.id);
       const node = document.createElement('div');
       node.className = 'csb-stage-node' + (cleared ? ' cleared' : '');
-      node.style.left = left + 'px';
-      node.style.top = top + 'px';
+      node.dataset.stageIndex = String(i + 1);
+      node.style.left = '320px';
+      node.style.bottom = '0px';
       node.innerHTML = '<div class="csb-stage-frame" style="background-image:url(\'' +
-        frameUrl(stage.color || 5, true) + '\')">' +
-        '<img src="' + stage.icon + '" onerror="this.style.display=\'none\'">' +
-        '<div class="csb-stage-frame-over" style="background-image:url(\'' + frameUrl(stage.color || 5, false) + '\')"></div>' +
-        '</div><div class="csb-stage-name">' + esc(stage.name) + '</div>' +
+        frameUrl(stageCfg.color || 5, true) + '\')">' +
+        '<img src="' + stageCfg.icon + '" onerror="this.style.display=\'none\'">' +
+        '<div class="csb-stage-frame-over" style="background-image:url(\'' + frameUrl(stageCfg.color || 5, false) + '\')"></div>' +
+        '</div><div class="csb-stage-name">' + esc(stageCfg.name) + '</div>' +
         '<div class="csb-stage-stars">' + '★'.repeat(stars) + '☆'.repeat(3 - stars) + '</div>';
-      const btn = await buildChallengeButton(btnDoc, () => ctx.onFightStage && ctx.onFightStage(stage));
+      const btn = await buildChallengeButton(btnDoc, () => {
+        ctx.onFightStage && ctx.onFightStage(stageCfg);
+      });
       if (btn) node.appendChild(btn);
       if (boxPos) {
         const box = document.createElement('img');
         box.className = 'csb-stage-box';
         box.src = R.asset('newui/uiicon/icon/star_box01.png');
-        box.style.left = (Number(boxPos.x || 0) - Number(heroPos.x || 0)) + 'px';
+        box.style.left = (Number(boxPos.x || 0) - Number(heroPos.x || 0) + 70) + 'px';
         node.appendChild(box);
       }
-      content.appendChild(node);
+      stage.appendChild(node);
+      items.push({ el: node, x: 320, y: 0, scale: 1, endX: 320, endY: 0, endScale: 1, rate: 4, delay: 0, inited: false });
     }
+
+    const total = items.length;
+    let selected = 1;
+    let timer = 0;
+    function applyItem(it) {
+      it.el.style.left = it.x + 'px';
+      it.el.style.bottom = it.y + 'px';
+      it.el.style.transform = 'translateX(-50%) scale(' + it.scale.toFixed(4) + ')';
+      it.el.style.display = (it.scale < 0.2 || it.scale > 1.05) ? 'none' : '';
+      it.el.style.zIndex = String(20 - Math.abs(it.y - MAP_POS[1][1]) / 100);
+    }
+    let lastTs = 0;
+    function frame() {
+      const now = Date.now();
+      const dt = lastTs ? Math.max(0, Math.min(1000, now - lastTs)) : 16.67;
+      lastTs = now;
+      // 原版按 60FPS 每帧 cur += (end-cur)/rate；用 setTimeout + 时间补步（离屏 iframe 中 rAF 会被暂停）
+      const steps = Math.max(1, Math.min(60, Math.round(dt / 16.67)));
+      let active = false;
+      for (const it of items) {
+        it.delay = Math.max(0, it.delay - steps);
+        if (it.delay > 0) { active = true; continue; }
+        for (let n = 0; n < steps; n++) {
+          it.x = Math.ceil(it.x + (it.endX - it.x) / it.rate);
+          it.y = Math.ceil(it.y + (it.endY - it.y) / it.rate);
+          it.scale += (it.endScale - it.scale) / it.rate;
+        }
+        if (it.x === it.endX && it.y === it.endY && Math.abs(it.endScale - it.scale) <= 0.003) {
+          it.x = it.endX; it.y = it.endY; it.scale = it.endScale;
+        } else active = true;
+        applyItem(it);
+      }
+      if (!active) { lastTs = 0; timer = 0; }
+      else timer = setTimeout(frame, 16);
+    }
+    function ensureLoop() { if (!timer) { lastTs = 0; timer = setTimeout(frame, 16); } }
+    function determinLayout(index, instant) {
+      for (let i = 1; i <= total; i++) {
+        const j = adjustOrder(i, index, total);
+        const it = items[j - 1];
+        let xpos, ypos, rate, scale, delay, initY;
+        if (j === index) {
+          xpos = MAP_POS[1][0]; ypos = MAP_POS[1][1]; rate = 10; scale = 1; delay = 3; initY = ypos - 50;
+        } else if (j < index) {
+          xpos = MAP_POS[0][0]; ypos = MAP_POS[0][1]; rate = 7; scale = 1.1; delay = 0; initY = ypos;
+        } else {
+          const d = j - index;
+          if (d <= 5) {
+            xpos = MAP_POS[d + 1][0]; ypos = MAP_POS[d + 1][1]; rate = 10 + d * 5;
+            scale = 1 - d / 5 * 0.9; delay = 3 + d * 5; initY = ypos - 100;
+          } else {
+            xpos = MAP_POS[6][0]; ypos = MAP_POS[6][1]; rate = 30; scale = 0.1; delay = 28; initY = ypos - 100;
+          }
+        }
+        it.endX = xpos; it.endY = ypos; it.endScale = scale;
+        it.rate = 4; it.delay = 0; // 原版 _determindLayout 末尾统一覆盖
+        if (instant || !it.inited) {
+          // 首次进入按 showSceneImage 的初始位置起手，再平滑插值到目标
+          it.x = instant ? xpos : xpos;
+          it.y = instant ? ypos : initY;
+          it.scale = instant ? scale : 1;
+          it.inited = true;
+          applyItem(it);
+          if (!instant) ensureLoop();
+        }
+      }
+      stage.dataset.selected = String(index);
+      items[index - 1].el.classList.add('selected');
+      for (let i = 0; i < total; i++) {
+        if (i !== index - 1) items[i].el.classList.remove('selected');
+      }
+    }
+    function setSelected(value) {
+      if (value < 1 || value > total || value === selected) return;
+      selected = value;
+      determinLayout(selected, false);
+    }
+    determinLayout(1, false);
+
+    // 原版 onTouchMove：每 80px 位移切换一段；点击后方 BOSS 滚动到其前一段
+    let startY = null;
+    stage.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      startY = e.clientY;
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (startY == null) return;
+      const dy = e.clientY - startY;
+      const dir = dy > 0 ? -1 : 1;
+      const offsetIndex = dir * Math.floor(Math.abs(dy) / 80);
+      if (offsetIndex !== 0) { setSelected(selected + offsetIndex); startY = e.clientY; }
+    });
+    window.addEventListener('pointerup', () => { startY = null; });
+    stage.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      setSelected(selected + (e.deltaY > 0 ? 1 : -1));
+    }, { passive: false });
+    stage.addEventListener('click', (e) => {
+      const node = e.target.closest('.csb-stage-node');
+      if (node && !e.target.closest('button')) {
+        const idx = Number(node.dataset.stageIndex);
+        if (idx > selected) setSelected(idx - 1); // 原版 _onHeroSelected
+      }
+    });
 
     // 原版 MissionStageGUILayout HUD
     const ownStars = list.reduce((n, x) => n + ((st.stars || {})['st_' + x.id] || 0), 0);
@@ -655,8 +767,7 @@
         });
       })
     ]);
-    // 默认从第一关开始
-    scroll.scrollTop = 0;
+    // 默认从第一关开始（selected=1，由 determinLayout 已定位）
   }
 
   // ---------- 06 · 三界图鉴（原版 knightCard/KnightCardHandBookMainLayer 主框架） ----------

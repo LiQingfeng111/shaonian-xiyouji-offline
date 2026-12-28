@@ -1,5 +1,9 @@
 # 更新记录
 
+## 2026-12-28 · 05 主线 2.5D 分段平滑滚动（_mapPos / _determindLayout）
+- 按 `MissionStageScrollBaseLayer.luac` 与 `MissionStageBaseItemNode.luac` 把原「纵向列表滚动」改为 7 段 2.5D 透视栈：前段 `(320,-500)` scale 1.1、选中 `(320,0)` scale 1、后续 `(320,250/400/450/400/400)` scale `1-d/5*0.9`；`rate=4` 插值并按真实经过时间补步（兼容离屏 iframe 暂停 rAF）；触摸 80px/段、滚轮切段、点击后方 BOSS 回退一段（`_onHeroSelected`）；仅选中段显示 `MissionChallengeButton` 与关卡名，其余段只显示 BOSS 头像与宝箱。
+- `tools/e2e_csb.html` 补 `_mapPos` 坐标、选中段与后续段缩放断言；更新 640×960 截图 `TODO/05-chapters/screenshots/current-web-chapters.png`，E2E **107/107** 通过。
+
 ## 2026-12-28 · 07 战斗按原版 Lua 重做逻辑与界面 UI
 - 逐项对照 `rea_work/extracted/app/scenes/battle/`（完整可读 Lua 源码）：`BattleLayer.luac`、`CardInfoLayer.luac`、`BattleFieldConst.luac`、`Location.luac`、`entry/{BoutEntry,RoundEntry,AttackEntry,DamageEntry,AngerChangeEntry,ComboEntry,SkillNameEntry}.luac`，修正此前自造的近似战斗 UI 与规则。
 - **逻辑**：怒气由 0–100 改为原版 `KNIGHT_ANGER_BOOM_LIMIT=4` 格、满格释放原版 `skill_info`（`skill_type=2/3/6`，2714 条）真实技能名；出手由攻击力固定轮转改为速度排序的回合队列（第 1/20 回合）；跳过改为原版 `_onSkipClick` 直接按战报结算并弹结算窗，不再退回章节。

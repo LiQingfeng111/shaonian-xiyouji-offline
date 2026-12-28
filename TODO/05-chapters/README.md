@@ -10,7 +10,7 @@
 - [x] `tools/e2e_csb.html` 扩展至 33/33 通过
 - [ ] `newui/mission/stageImages/` 分块地图图与 `mission_mirror01/02.png` 在 APK 中缺失（在线热更资源），当前用原版 `bg_dungeon_mainline.jpg` / `bg_mission02.jpg` / `bg_mission03.jpg` 替代
 - [ ] BOSS 为 Spine 动画（`KnightImg`），当前用真实头像 + 品质框静态替代
-- [ ] 2.5D 分段平滑滚动动画（`_mapPos` 缩放/位移）未实现
+- [x] 2.5D 分段平滑滚动动画（`_mapPos` 缩放/位移）：按 `MissionStageScrollBaseLayer._determindLayout` / `_adJustOrder` 与 `MissionStageBaseItemNode.onEnterFrame` 实现 7 段坐标 `(-500/0/250/400/450/400/400)`、`rate=4` 时间补偿插值、80px 手势/滚轮切段、后方 BOSS 点击回退一段；仅当前选中段显示挑战 CTA 与关卡名；E2E **107/107**
 
 ## 截图
 - `screenshots/current-web-chapters.png`：当前网页主线副本（原版 HUD + 真实 BOSS 映射 + 挑战按钮）

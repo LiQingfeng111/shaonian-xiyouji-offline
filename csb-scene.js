@@ -781,7 +781,282 @@
     s.root.openHandbook = () => openHandbook(s.root, ctx);
   }
 
-  // ---------- 05 主线副本（原版 MissionChoseStageScene / MissionStageGUILayout / mapcfg） ----------
+  // ---------- 05 主线副本：章节浮岛选择（原版 MissionScene / MissionScollerLayout / MissionIslandLayout） ----------
+  // 真机基准 TODO/08-emulator-parity/baseline_api34/13-mission.png：
+  //   顶栏 topbarLevel1 + MissionSelectDifficulty 4 页签 + MissionBackgroundNode 山峦云层
+  //   + MissionIslandBaseScroller 5 槽浮岛 + MissionIslandLayout 关卡文字 + CommonMovingHint 小助手弹幕
+  //   点击当前开放浮岛 -> MissionChoseStageScene（stageMap，关内 2.5D 地图）
+  async function chapters(container, ctx) {
+    const D = window.GAME_DATA;
+    const st = ctx.state || {};
+    const chs = D.chapters || [];
+    const idx = Math.max(0, Math.min(chs.length - 1, Number(ctx.chapterIndex) || 0));
+    const BG = window.MISSION_BG_MAIN || { preUrl: 'newui/mission/backgroundImages/main/', background: [] };
+    const ISLANDS = window.ISLANDCFG || {};
+    const STORY = window.STORY_ISLANDS || {};
+    const TABS = window.MISSION_TOP_TABS || [];
+    const s = shell(R.asset(BG.preUrl + 'bg_dungeon_mainline.png'));
+    container.innerHTML = '';
+    container.appendChild(s.root);
+
+    // 原版 MissionStageBackgroundNode:_updateImageByIndex / MissionBackgroundNode：
+    //   image:setAnchorPoint(0.5, 0)
+    //   targetX = startX + (endX-startX)*deltaPercent + display.cx
+    //   targetY = startY + (endY-startY)*deltaPercent
+    //   targetScale = startWidth/endWidth / boundBox
+    //   MissionBackgroundNode.INIT_COUNT=6，Main.luac 仅 1 组 stages -> levelCount=7；
+    //   setCurrLevel(1) -> _currentLevel=7 -> deltaPercent=(7-1)/(7-1)=1（取 end* 值）
+    //   display.DESIGN_HEIGHT=1400（framework/display.luac），720x1280 缩放后 1 设计单位 = 1 舞台 px
+    const bgHolder = document.createElement('div');
+    bgHolder.className = 'csb-mission-bg';
+    s.root.appendChild(bgHolder);
+    const tt = 1;
+    (BG.background || []).forEach((m, i) => {
+      const im = document.createElement('img');
+      im.className = 'csb-mission-bg-layer';
+      im.src = R.asset(BG.preUrl + m.res);
+      const num = k => Number(m[k] || 0);
+      const lerp = (a, b) => a + (b - a) * tt;
+      const x = lerp(num('startX'), num('endX'));
+      const y = lerp(num('startY'), num('endY'));
+      const w = lerp(num('startWidth'), num('endWidth'));
+      const h = lerp(num('startHeight'), num('endHeight'));
+      if (h > 0) im.style.height = h + 'px';
+      im.style.width = w + 'px';
+      im.style.left = (320 + x - w / 2) + 'px';
+      im.style.bottom = y + 'px';
+      im.style.transform = 'scaleX(' + (Number(m.flipX) < 0 ? -1 : 1) + ') scaleY(' + (Number(m.flipY) < 0 ? -1 : 1) + ')';
+      im.style.zIndex = String(i + 1);
+      bgHolder.appendChild(im);
+    });
+
+    // 原版 MissionScene:regeditWidgets("mainmenu","topbarLevel1") 顶部资源栏
+    const topHost = document.createElement('div');
+    topHost.className = 'csb-sublayer csb-mission-topbar';
+    // 原版 NavigationTopBarLevelNode 的 Image_top_bar 锚点 (0,1)，相对根节点向下 60.5px；
+    // 将锚点置于舞台顶边，使顶栏实际覆盖 y=0..60（再 CSS 压缩到 0..42 对齐真机 0..40）
+    topHost.style.cssText = 'position:absolute;left:0;top:auto;bottom:1138px;width:640px;height:60px;z-index:16;';
+    s.root.appendChild(topHost);
+    await R.mount(topHost, 'navigation/NavigationTopBarLevelNode', {
+      hideByPath: [
+        'Node/Image_top_bar/Node_top_res1/Node/ProjectNode_desc',
+        'Node/Image_top_bar/Node_top_res2/Node/ProjectNode_desc',
+        'Node/Image_top_bar/Node_top_res3/Node/ProjectNode_desc'
+      ],
+      // 真机 13-mission.png 经验条为棕色分段（原版热更 img_topbar_bar01.png），非 CSB 默认蓝色 bar02
+      assetByName: { LoadingBar_exp: 'newui/top/img_topbar_bar01.png' }
+    });
+    const lvNode = topHost.querySelector('[data-csb-path$="/Node_level"]');
+    if (lvNode) {
+      const lvt = document.createElement('div');
+      lvt.style.cssText = 'position:absolute;left:0;bottom:0;width:260px;height:60px;';
+      lvNode.appendChild(lvt);
+      await R.mount(lvt, 'navigation/NavigationLevelNode', {
+        textByName: { Text_level: (st.level || 1) + '级' },
+        assetByName: { LoadingBar_exp: 'newui/top/img_topbar_bar01.png' }
+      });
+      const lvText = lvt.querySelector('[data-csb-name="Text_level"] .csb-text');
+      if (lvText) {
+        lvText.style.fontSize = '26px'; lvText.style.fontWeight = 'bold';
+        lvText.style.color = '#ffe04a'; lvText.style.webkitTextStroke = '1px #5a2c10';
+        lvText.style.textShadow = '0 1px 2px #3b2412'; lvText.style.whiteSpace = 'nowrap';
+      }
+    }
+    const fmtWan = n => Number(n) >= 10000 ? (Number(n) / 10000).toFixed(0) + '万' : String(n || 0);
+    const resVals = [st.energy + '/100', fmtWan(st.silver), fmtWan(st.gold)];
+    // 真机 13-mission.png：体力 200001 / 银两银元宝 100021 / 金元宝 100011
+    const resIcons = ['newui/uiicon/miniicon/200001.png', 'newui/uiicon/miniicon/100021.png', 'newui/uiicon/miniicon/100011.png'];
+    for (let i = 1; i <= 3; i++) {
+      const box = topHost.querySelector('[data-csb-path$="/Node_top_res' + i + '"]');
+      if (!box) continue;
+      const lab = box.querySelector('[data-csb-name="Label_res_amount"] .csb-text');
+      if (lab) {
+        lab.textContent = resVals[i - 1];
+        lab.style.fontSize = '21px'; lab.style.color = '#fff5dc';
+        lab.style.textShadow = '0 1px 2px #3b2412'; lab.style.whiteSpace = 'nowrap';
+      }
+      const ico = box.querySelector('[data-csb-name="Image_res_icon"] .csb-img');
+      if (ico) ico.src = R.asset(resIcons[i - 1]);
+    }
+
+    // 原版 MissionSelectDifficulty.csb 顶部 4 页签（真机 13-mission.png：仙界/主线/阴阳/日常）
+    const tabHost = document.createElement('div');
+    tabHost.className = 'csb-mission-tabs';
+    tabHost.style.bottom = '1065px';
+    s.root.appendChild(tabHost);
+    const assetByPath = {};
+    TABS.forEach(t => {
+      const sel = t.name === 'Button_enter_main';
+      // assetByPath 由 CSBRender.asset 统一加 assets/ 前缀，不能重复调用 R.asset
+      assetByPath['Layer/' + t.name] = sel ? t.selected : t.normal;
+    });
+    await R.mount(tabHost, 'mission/MissionSelectDifficulty', {
+      assetByPath,
+      hideByPath: ['Layer/Button_enter_elite', 'Layer/Button_enter_nightmare',
+        'Layer/Button_enter_fairyland/Image_red_point', 'Layer/Button_enter_main/Image_red_point',
+        'Layer/Button_enter_daily/Image_red_point', 'Layer/Button_enter_yinyang/Image_red_point'],
+      onClick: (n) => {
+        const hit = TABS.find(t => t.name === n.name);
+        if (!hit || hit.name === 'Button_enter_main') return;
+        if (ctx.onLockedButton) ctx.onLockedButton(hit.label);
+      }
+    });
+
+    // 原版 MissionIslandBaseScroller._placePostions（5 槽），按真机 13-mission.png 校准
+    const PLACE = {
+      active: { x: 320, y: 450, scale: 1.2 },
+      prev: { x: 320, y: 100, scale: 0.8 },
+      next: { x: 320, y: 700, scale: 0.5 },
+      far: { x: 320, y: 650, scale: 0.0 }
+    };
+    const stage = document.createElement('div');
+    stage.className = 'csb-island-stage';
+    s.root.appendChild(stage);
+    const chapterStar = (ch) => {
+      const list = (D.stages || []).filter(x => x.chapter_id === ch.id);
+      const own = list.reduce((n, x) => n + ((st.stars || {})['st_' + x.id] || 0), 0);
+      return own + '/' + (ch.star_sum || list.length * 3);
+    };
+    const makeIsland = (dataIndex, pos) => {
+      const ch = chs[dataIndex - 1];
+      if (!ch) return null;
+      const meta = STORY[String(ch.id)] || {};
+      const cfg = ISLANDS[meta.island] || ISLANDS.Island1;
+      const el = document.createElement('div');
+      el.className = 'csb-island';
+      el.dataset.chapterId = String(ch.id);
+      const holder = document.createElement('div');
+      holder.className = 'csb-island-holder';
+      el.appendChild(holder);
+      // 原版 MissionIslandMapNode：锚点 (0.5,0)，坐标 (x, y-200)，尺寸 width/height
+      (cfg.images || []).forEach(m => {
+        const im = document.createElement('img');
+        im.className = 'csb-island-piece';
+        im.src = R.asset(cfg.preUrl + m.res);
+        // 真机 13-mission.png 校准：基座岩体相对配置高度压缩至 0.70 并保持草地上沿对齐
+        const pedestal = /pedestal/i.test(m.res);
+        const h = Number(m.height || 0) * (pedestal ? 0.7 : 1);
+        im.style.width = m.width + 'px';
+        im.style.height = h + 'px';
+        im.style.left = (Number(m.x || 0) - Number(m.width || 0) / 2) + 'px';
+        im.style.bottom = (Number(m.y || 0) - 200 + (pedestal ? Number(m.height || 0) * 0.3 : 0)) + 'px';
+        if (m.rotation) im.style.transform = 'rotate(' + (-Number(m.rotation)) + 'deg)';
+        if (Number(m.flipX) < 0) im.style.transform = (im.style.transform || '') + ' scaleX(-1)';
+        if (Number(m.flipY) < 0) im.style.transform = (im.style.transform || '') + ' scaleY(-1)';
+        holder.appendChild(im);
+      });
+      const isActive = dataIndex === idx + 1;
+      const prevCleared = dataIndex === idx && (st.level || 1) >= (ch.need_level || 1);
+      const locked = !isActive && !prevCleared && pos !== PLACE.prev;
+      el.classList.toggle('is-active', isActive);
+      el.classList.toggle('is-locked', locked);
+      if (isActive) {
+        // 原版 MissionIslandLayout:_set2ActiveState effect_knife 双剑（±39.13°）
+        const swordL = document.createElement('img');
+        swordL.className = 'csb-island-swords';
+        swordL.src = 'assets/effect/effect_knife/effect_knife_7.png';
+        swordL.style.left = '-85px'; swordL.style.bottom = '-17px';
+        swordL.style.transform = 'rotate(84deg) scale(1.05)';
+        holder.appendChild(swordL);
+        const swordR = document.createElement('img');
+        swordR.className = 'csb-island-swords';
+        swordR.src = 'assets/effect/effect_knife/effect_knife_7.png';
+        swordR.style.left = '0px'; swordR.style.bottom = '-17px';
+        swordR.style.transform = 'rotate(-84deg) scaleX(-1) scale(1.05)';
+        holder.appendChild(swordR);
+        // 原版 _set2OpenState / _addStars（UIOFFSET=-60，按 1.2 浮岛缩放与真机 13-mission.png 校准）
+        const round = document.createElement('div');
+        round.className = 'csb-island-round';
+        round.style.bottom = '-151px';
+        round.innerHTML = '<div class="r-num">第' + (dataIndex) + '回</div>' +
+          '<div class="r-name">' + esc(ch.name) + '</div>';
+        holder.appendChild(round);
+        const stars = document.createElement('div');
+        stars.className = 'csb-island-round';
+        stars.style.bottom = '-189px';
+        stars.innerHTML = '<span class="r-star">' + esc(chapterStar(ch)) + '</span>';
+        holder.appendChild(stars);
+        const starImg = document.createElement('img');
+        starImg.src = R.asset('newui/common/img_com_star02.png');
+        starImg.style.cssText = 'position:absolute;left:38px;bottom:-187px;width:34px;height:34px;pointer-events:none;';
+        holder.appendChild(starImg);
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          stageMap(container, ctx);
+        });
+      } else if (locked) {
+        const tip = document.createElement('div');
+        tip.className = 'csb-island-locktip';
+        tip.style.bottom = '-67px';
+        tip.textContent = '通关' + (chs[idx] ? chs[idx].name : '') + '后开启';
+        holder.appendChild(tip);
+        el.addEventListener('click', () => {
+          if (ctx.onLockedButton) ctx.onLockedButton('主线副本·' + ch.name);
+        });
+      } else if (pos === PLACE.prev) {
+        el.addEventListener('click', () => {
+          if (ctx.onAction) ctx.onAction('chapter-prev');
+        });
+      }
+      el.style.left = (pos.x - 240) + 'px';
+      el.style.bottom = (pos.y - 165) + 'px';
+      el.style.transform = 'scale(' + pos.scale + ')';
+      el.style.zIndex = String(isActive ? 10 : (pos === PLACE.next ? 6 : 3));
+      el.style.opacity = pos.scale < 0.15 ? '0' : (locked ? '0.88' : '1');
+      stage.appendChild(el);
+      return el;
+    };
+    // 原版 CACHENUM=2 / MAXINSLANDNUM=5，按当前章节生成 5 槽
+    for (let d = idx + 1 - 2; d <= idx + 1 + 2; d++) {
+      if (d < 1 || d > chs.length) continue;
+      const pos = d === idx + 1 ? PLACE.active : (d === idx ? PLACE.prev : (d === idx + 2 ? PLACE.next : PLACE.far));
+      makeIsland(d, pos);
+    }
+    // 原版 onTouchMove >= 130px 切换一座浮岛
+    let startY = null;
+    stage.addEventListener('pointerdown', (e) => { startY = e.clientY; });
+    window.addEventListener('pointerup', (e) => {
+      if (startY == null) return;
+      const dy = e.clientY - startY; startY = null;
+      if (Math.abs(dy) < 130 || !ctx.onAction) return;
+      const ni = Math.max(0, Math.min(chs.length - 1, idx + (dy < 0 ? 1 : -1)));
+      if (ni !== idx) ctx.onAction(dy < 0 ? 'chapter-next' : 'chapter-prev');
+    });
+
+    // 真机 13-mission.png 右侧聊天浮标（原版 ChatFloatingNode 入口，暗色圆角底板 + 红点）
+    const chat = document.createElement('div');
+    chat.className = 'csb-mission-chat';
+    chat.innerHTML = '<span>' +
+      '<svg width="24" height="24" viewBox="0 0 24 24" fill="#d8dbe2" xmlns="http://www.w3.org/2000/svg">' +
+      '<path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10l-4.5 3.5V18H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/>' +
+      '<circle cx="8" cy="11" r="1.4" fill="#3a3c48"/><circle cx="12" cy="11" r="1.4" fill="#3a3c48"/>' +
+      '<circle cx="16" cy="11" r="1.4" fill="#3a3c48"/></svg></span><i></i>';
+    chat.addEventListener('click', () => { if (ctx.onLockedButton) ctx.onLockedButton('世界聊天'); });
+    s.root.appendChild(chat);
+
+    // 原版 CommonMovingHint + lang_moving_tips_island2 小助手弹幕
+    const helper = document.createElement('div');
+    helper.className = 'csb-mission-helper';
+    helper.innerHTML = '<img src="assets/icon/subtitle/200.png">' +
+      '<span class="msg">小助手：推主线副本可以获得<em>成就奖励</em>哟~</span>';
+    s.root.appendChild(helper);
+
+    // 原版 Scene:regeditWidgets("mainmenu") 底部六格导航（副本选中）
+    if (window.NavBottom) window.NavBottom.mount(s.root, ctx, 'Button_fuben');
+    // 关卡列表/上一章/下一章保留在 dev 模式导航（E2E 与调试用）
+    const nav = document.createElement('div');
+    nav.className = 'csb-chapter-nav';
+    nav.innerHTML = [
+      ['上一章', 'chapter-prev'], ['下一章', 'chapter-next'], ['关卡列表', 'open-chapter-list']
+    ].map(([t, a]) => '<button data-csb-act="' + a + '">' + t + '</button>').join('');
+    s.root.appendChild(nav);
+    nav.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-csb-act]');
+      if (b && ctx.onAction) ctx.onAction(b.dataset.csbAct);
+    });
+  }
+
+  // ---------- 05b 关内地图（原版 MissionChoseStageScene / MissionStageGUILayout / mapcfg） ----------
   const CHAPTER_BGS = [
     'assets/newui/background/bg_dungeon_mainline.jpg',
     'assets/newui/background/bg_mission02.jpg',
@@ -804,7 +1079,7 @@
     wrap.appendChild(el);
     return wrap;
   }
-  async function chapters(container, ctx) {
+  async function stageMap(container, ctx) {
     const D = window.GAME_DATA;
     const st = ctx.state || {};
     const chs = D.chapters || [];
@@ -825,6 +1100,8 @@
     // 2.5D 分段平滑滚动：原版 MissionStageScrollBaseLayer._mapPos / _determindLayout / _adJustOrder
     // 与 MissionStageBaseItemNode.onEnterFrame 的 rate 插值（Cocos Y-up -> CSS bottom）
     const MAP_POS = [[320, -500], [320, 0], [320, 250], [320, 400], [320, 450], [320, 400], [320, 400]];
+    // 原版 Lua _mapPos 基于 640x960 设计高；9:16 舞台(1138)按底部锚点补偿 178px
+    const MAP_BASE_Y = 178;
     function adjustOrder(i, init, total) {
       if (init === total) return total - i + 1;
       const cur = init + i - 1;
@@ -867,19 +1144,51 @@
         box.style.left = (Number(boxPos.x || 0) - Number(heroPos.x || 0) + 70) + 'px';
         node.appendChild(box);
       }
+      // 原版 mapcfg/<Map>.luac 浮岛/宫殿/云层拼块：按 hero 锚点偏移，随 2.5D 分段插值同步移动
+      const pieces = [];
+      if (map && map.preUrl) {
+        sec.forEach(m => {
+          if (!m.res || m.res === 'hero' || m.res === 'box' || !m.width || !m.height) return;
+          const im = document.createElement('img');
+          im.className = 'csb-stage-map-piece';
+          im.src = R.asset(map.preUrl + m.res);
+          im.style.width = m.width + 'px';
+          im.style.height = m.height + 'px';
+          im.style.position = 'absolute';
+          im.style.pointerEvents = 'none';
+          stage.appendChild(im);
+          pieces.push({
+            el: im,
+            dx: Number(m.x || 0) - Number(heroPos.x || 0),
+            dy: Number(m.y || 0) - Number(heroPos.y || 0),
+            w: Number(m.width), h: Number(m.height),
+            fx: String(m.flipX) === '-1' ? -1 : 1,
+            fy: String(m.flipY) === '-1' ? -1 : 1
+          });
+        });
+      }
       stage.appendChild(node);
-      items.push({ el: node, x: 320, y: 0, scale: 1, endX: 320, endY: 0, endScale: 1, rate: 4, delay: 0, inited: false });
+      items.push({ el: node, pieces, x: 320, y: 0, scale: 1, endX: 320, endY: 0, endScale: 1, rate: 4, delay: 0, inited: false });
     }
 
     const total = items.length;
     let selected = 1;
     let timer = 0;
     function applyItem(it) {
+      const hide = (it.scale < 0.2 || it.scale > 1.05);
+      const z = 20 - Math.abs(it.y - (MAP_POS[1][1] + MAP_BASE_Y)) / 100;
       it.el.style.left = it.x + 'px';
       it.el.style.bottom = it.y + 'px';
       it.el.style.transform = 'translateX(-50%) scale(' + it.scale.toFixed(4) + ')';
-      it.el.style.display = (it.scale < 0.2 || it.scale > 1.05) ? 'none' : '';
-      it.el.style.zIndex = String(20 - Math.abs(it.y - MAP_POS[1][1]) / 100);
+      it.el.style.display = hide ? 'none' : '';
+      it.el.style.zIndex = String(z);
+      (it.pieces || []).forEach(p => {
+        p.el.style.left = (it.x + p.dx - p.w / 2) + 'px';
+        p.el.style.bottom = (it.y + p.dy - p.h / 2) + 'px';
+        p.el.style.transform = 'scale(' + it.scale.toFixed(4) + ') scaleX(' + p.fx + ') scaleY(' + p.fy + ')';
+        p.el.style.display = hide ? 'none' : '';
+        p.el.style.zIndex = String(z - 1);
+      });
     }
     let lastTs = 0;
     function frame() {
@@ -912,16 +1221,16 @@
         const it = items[j - 1];
         let xpos, ypos, rate, scale, delay, initY;
         if (j === index) {
-          xpos = MAP_POS[1][0]; ypos = MAP_POS[1][1]; rate = 10; scale = 1; delay = 3; initY = ypos - 50;
+          xpos = MAP_POS[1][0]; ypos = MAP_POS[1][1] + MAP_BASE_Y; rate = 10; scale = 1; delay = 3; initY = ypos - 50;
         } else if (j < index) {
-          xpos = MAP_POS[0][0]; ypos = MAP_POS[0][1]; rate = 7; scale = 1.1; delay = 0; initY = ypos;
+          xpos = MAP_POS[0][0]; ypos = MAP_POS[0][1] + MAP_BASE_Y; rate = 7; scale = 1.1; delay = 0; initY = ypos;
         } else {
           const d = j - index;
           if (d <= 5) {
-            xpos = MAP_POS[d + 1][0]; ypos = MAP_POS[d + 1][1]; rate = 10 + d * 5;
+            xpos = MAP_POS[d + 1][0]; ypos = MAP_POS[d + 1][1] + MAP_BASE_Y; rate = 10 + d * 5;
             scale = 1 - d / 5 * 0.9; delay = 3 + d * 5; initY = ypos - 100;
           } else {
-            xpos = MAP_POS[6][0]; ypos = MAP_POS[6][1]; rate = 30; scale = 0.1; delay = 28; initY = ypos - 100;
+            xpos = MAP_POS[6][0]; ypos = MAP_POS[6][1] + MAP_BASE_Y; rate = 30; scale = 0.1; delay = 28; initY = ypos - 100;
           }
         }
         it.endX = xpos; it.endY = ypos; it.endScale = scale;
@@ -1029,6 +1338,7 @@
         });
       })
     ]);
+    if (window.NavBottom) window.NavBottom.mount(s.root, ctx, 'Button_fuben');
     // 默认从第一关开始（selected=1，由 determinLayout 已定位）
   }
 

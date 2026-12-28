@@ -164,8 +164,9 @@
 
   async function mount(container, path, opts) {
     opts = opts || {};
-    container.innerHTML = '';
     const doc = await load(path);
+    // 在异步加载完成后再清空容器，避免并发 mount 时旧调用把新挂载的节点追加成双份
+    container.innerHTML = '';
     const root = buildNode(doc.n, opts, '');
     root.style.position = 'absolute'; root.style.left = (opts.offsetX || 0) + 'px';
     root.style.bottom = (opts.offsetY || 0) + 'px';

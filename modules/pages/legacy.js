@@ -18,7 +18,8 @@
         await window.CSBScenes[sceneKey](root, ctx);
         if (navSel && window.NavBottom) {
           const s = root.querySelector('.csb-scene');
-          if (s) await window.NavBottom.mount(s, ctx, navSel);
+          // create/chapters 等场景已在 CSBScenes 内挂载 NavigationBotMenu，避免重复挂载造成双份节点
+          if (s && !s.querySelector('.csb-navbottom')) await window.NavBottom.mount(s, ctx, navSel);
         }
       }
     });

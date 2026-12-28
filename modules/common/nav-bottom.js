@@ -41,10 +41,7 @@
       b.classList.add('csb-nav-btn');
       if (name === sel) b.classList.add('is-selected');
       b.dataset.navLabel = NAV_LABELS[name] || name;
-      b.addEventListener('click', () => {
-        const act = NAV_MAP[name];
-        if (act && ctx && ctx.onAction) ctx.onAction(act);
-      });
+      // Click 已由 CSBRender.mount 的 onClick 统一绑定，此处不再重复注册（避免一次点击触发两次跳转）
     });
     return host;
   }

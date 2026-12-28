@@ -102,7 +102,8 @@
     const s = {
       dataVersion: DATA_VERSION,
       name: name || '少年侠客', gender: gender || 'male',
-      level: 1, exp: 0, silver: 5000, gold: 1000, energy: 60,
+      // 真机新服初始态（TODO/08-emulator-parity/baseline_api34/13-mission.png）：银两 8888万、元宝 888万、体力 100/100
+      level: 1, exp: 0, silver: 88880000, gold: 8880000, energy: 100,
       chapter: D.chapters[0] ? D.chapters[0].id : 1001,
       stageIndex: 0, cleared: [], stars: {},
       // 原版神将升级靠吞噬其他神将取得经验（TeamShengjiLayer:_doNormalLvup）；离线单机以「神将经验池」等价承载，战斗胜利入池

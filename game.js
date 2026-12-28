@@ -118,7 +118,14 @@
       s.cleared = keep.cleared || []; s.stars = keep.stars || {};
       s.chapter = keep.chapter || s.chapter;
       s.heroExpPool = keep.heroExpPool == null ? s.heroExpPool : keep.heroExpPool;
+      s.cultivate = keep.cultivate || {};
+      s.teamRanks = keep.teamRanks || {};
+      s.teamStars = keep.teamStars || {};
+      s.teamEquips = keep.teamEquips || {};
+      s.fragments = keep.fragments || {};
+      s.materials = keep.materials || {};
     }
+    if (window.KnightCultivate) window.KnightCultivate.ensure(s);
     return s;
   }
   function load() {
@@ -135,6 +142,7 @@
     return { created: false, scene: 'login' };
   }
   let state = load();
+  if (window.KnightCultivate) window.KnightCultivate.ensure(state);
   function save() {
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { toast('存档空间不足'); }
   }
@@ -142,9 +150,13 @@
   // 自动化测试/调试钩子：读取当前存档对象（闭包内 state 会被整体替换，故用 getter）
   window.GameDebug = { state: () => state, save: () => save(), render: (s) => render(s || state.scene) };
   function heroPower(h) {
-    return Math.round((120 + h.level * 48 + h.potential * 1.6 + (h.color || 3) * 90) * (1 + (h.level > 20 ? (h.level - 20) * .03 : 0)));
+    return window.KnightCultivate ? window.KnightCultivate.heroPowerOf(state, h)
+      : Math.round((120 + h.level * 48 + h.potential * 1.6 + (h.color || 3) * 90));
   }
-  function teamPower() { return (state.team || []).reduce((s, uid) => s + (heroById(uid) ? heroPower(heroById(uid)) : 0), 0); }
+  function teamPower() {
+    return window.KnightCultivate ? window.KnightCultivate.teamPowerOf(state)
+      : (state.team || []).reduce((s, uid) => s + (heroById(uid) ? heroPower(heroById(uid)) : 0), 0);
+  }
   function gainHeroExp(h, amt) {
     // 战斗胜利的经验进入「神将经验池」（原版吞噬神将取得经验的离线等价）
     if (!h) { state.heroExpPool = (Number(state.heroExpPool) || 0) + Math.max(0, amt | 0); return; }
@@ -222,6 +234,8 @@
         if (p && p.then) p.then(showGifts); else showGifts();
       },
       onHeroDetail: (uid) => heroDialog(uid),
+      kc: window.KnightCultivate,
+      onCultivate: () => { save(); },
       onFightStage: (stage) => startBattle(stage),
       chapterIndex: viewChapterId != null ? Math.max(0, D.chapters.findIndex(c => c.id === viewChapterId)) : 0,
       bookKey,

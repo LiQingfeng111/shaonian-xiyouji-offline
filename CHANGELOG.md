@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 神将阁 14 页签培养做实并与阵容数值联动
+- **原版配置取证**：新增 `tools/gen_knight_cultivate_configs.py` → `data/knight-cultivate-configs.js`，从 `app/cfg/` 抽取 `knight_halo_info`（天命）、`knight_awaken`（觉醒）、`knight_change_info`（飞升）、`gold_knight_star`（元魂）、`gold_swallow_info`（吞噬）、`wudao_info/wudao_node_info`（悟道）、`practice_buddhism_info`（修行）、`knight_zhuling_info`（炼魂）、`pulse_info/pulse_node_info`（经脉）、`nirvana_task_info`（涅槃）、`sublimity_task_info`（化境）、`refining_god_task_info`（炼神）与 `attribute_info`、`parameter_info`；按 `AttributeConst.luac`（1 生命 / 6 攻击 / 7 防御 / 8 生命% / 13 攻击% / 14 防御%）换算属性。
+- **统一数值内核**：新增 `data/knight-cultivate.js` 作为 `TeamCultivateLayer:_switchLayer` 14 页签的单一真源，统一 `st.cultivate` 存档、`attrsOf` / `heroPowerOf` / `teamPowerOf` 与资源账本（银两 / 元宝 / 神将经验池 / 碎片 / 原版材料，材料不足按 `item_info.resource_price` 银两等价）；`modules/pages/team.js` 与 `game.js` 全部接入，阵容页、神将阁、战力与存档实时同步。
+- **神将阁主场景与列表做实**：`csb-scene.js:heroes` 按 `KnightsMainLayer:_jumpTo*` / `_onShopClick` 把 5 建筑与商店入口挂到各自权威原版 CSB（`TeamFabaoLayer` / `KnightBlessMainLayer` / `KnightDrawnLayer` / `ShopCommonRandomLayer`），不再弹“联网玩法”；`openHeroBag` 增加统一战力/等级/突破/培养进度显示、品质筛选、按战力一键上阵、碎片页签真实升星合成。
+- **14 页签真实培养**：每页签挂载原版 CSB 与对应升阶光效，按原版配置注入真实进度/消耗/本页加成/下一阶属性；k≥2 隐藏 Lua 运行时模板裸字（消除天命等页签字重叠），并在原版底栏呈现可点击培养条；可培养页签点击后真实扣资源、写入 `st.cultivate` 并即时刷新阵容三围与战力。
+- **验收**：新增 `tools/knight_pavilion_e2e.html` **38/38**（5 建筑 CSB 入口、260 将列表、碎片升星、一键上阵、14 页签逐一培养与阵容数值联动、存档持久化、0 断图）；回归 `tools/team_e2e.html` 22/22、`tools/e2e_csb.html` 228/228、`tools/visual_audit.html` 21 屏 0 项、`tools/topmenu_audit.html` 93/93。截图：`TODO/04-heroes/screenshots/current-web-knights-{main,list,tab-tianming,tab-lianshen}.png`。
+
 ## 2026-12-28 · 阵容按原版 Lua 做成真正可玩（切换/更换/上下阵/布阵/培养/立绘/缘分/存档）
 - **问题**：此前仅挂 `TeamMainLayer.csb` 骨架与静态头像，属性用自造公式，点按钮无反应、无立绘、换将/培养/上下阵全部缺失；原有 E2E 只查 DOM 存在，未覆盖交互行为。
 - **原版权威数据**：新增 `tools/gen_team_knights.py` → `data/team-knights.js`（508 神将突破表、9 套升级经验、148 组缘分、1222 形象记录、173 张全身像索引），全部来自 `app/cfg/knight_rank_info / knight_exp_info / association_info / character_performance / knight_info`。

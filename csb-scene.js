@@ -6,6 +6,18 @@
   const R = window.CSBRender;
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // 原版 CSB 文本节点在模板中可能为空（Lua 运行时填充），此处确保运行时文案可见
+  function setCsbLabel(host, text, css) {
+    if (!host) return;
+    let t = host.querySelector(':scope > .csb-text');
+    if (!t) { t = document.createElement('div'); t.className = 'csb-text'; host.appendChild(t); }
+    t.textContent = text;
+    t.style.position = 'absolute'; t.style.inset = '0';
+    t.style.display = 'flex'; t.style.alignItems = 'center'; t.style.justifyContent = 'center';
+    t.style.fontSize = '24px'; t.style.color = '#5a3418'; t.style.textShadow = 'none';
+    t.style.whiteSpace = 'nowrap';
+    if (css) Object.assign(t.style, css);
+  }
   const BOTTOM_LABELS = {
     'Node/Panel_menu/Image_bg_lianhuatai/Button_lianhua/Text_button_title': '炼化台',
     'Node/Panel_menu/Image_bg_knight/Button_knight/Text_button_title': '神将',
@@ -671,6 +683,38 @@
     return ov;
   }
 
+  // 神将阁建筑：按原版 KnightsMainLayer:_jumpTo* / _onShopClick 挂载对应权威原版 CSB
+  async function openBuilding(root, ctx, csb, fn) {
+    const scene = root || document.querySelector('.csb-scene');
+    if (!scene) return;
+    const old = scene.querySelector('.csb-building-overlay');
+    if (old) old.remove();
+    const ov = document.createElement('div');
+    ov.className = 'csb-popup-overlay csb-building-overlay';
+    ov.dataset.csb = csb;
+    const layer = document.createElement('div');
+    layer.className = 'csb-popup-layer';
+    ov.appendChild(layer);
+    scene.appendChild(ov);
+    ov.addEventListener('click', (e) => { if (e.target === ov) ov.remove(); });
+    const main = await R.mount(layer, csb, { embed: true, hideText: true });
+    const close = () => ov.remove();
+    const back = main.querySelector('[data-csb-name="Button_back"]');
+    if (back) {
+      back.classList.add('csb-clickable'); back.style.cursor = 'pointer';
+      back.addEventListener('click', (e) => { e.stopPropagation(); close(); });
+    } else {
+      const backHost = document.createElement('div');
+      backHost.className = 'csb-building-back';
+      layer.appendChild(backHost);
+      await R.mount(backHost, 'common/CommonBackNode', { embed: false }).catch(() => {});
+      const b = backHost.querySelector('[data-csb-name="Button_back"]');
+      if (b) b.addEventListener('click', (e) => { e.stopPropagation(); close(); });
+    }
+    ov.dataset.fn = fn || '';
+    return ov;
+  }
+
   async function heroes(container, ctx) {
     const s = shell('assets/newui/background/bg_shenjiang.jpg');
     container.innerHTML = '';
@@ -717,16 +761,20 @@
       onClick: (n) => {
         if (n.name === 'Button_back') ctx.onAction && ctx.onAction('city');
         else if (n.name === 'Button_handbook') openHandbook(s.root, ctx);
-        else if (n.path.indexOf('Panel_bag') >= 0) ctx.onAction && ctx.onAction('open-heroes-bag');
-        else if (n.path.indexOf('Panel_enhance') >= 0) {
+        else if (n.path.indexOf('Panel_bag') >= 0 || n.name === 'Button_bag') openHeroBag(s.root, ctx);
+        else if (n.path.indexOf('Panel_enhance') >= 0 || n.name === 'Button_enhance') {
           const first = (ctx.state && ctx.state.team || [])[0];
-          if (first && ctx.onHeroDetail) ctx.onHeroDetail(first);
-          else ctx.onAction && ctx.onAction('open-heroes-bag');
-        } else if (ctx.onLockedButton) {
-          if (n.path.indexOf('Panel_fabao') >= 0) ctx.onLockedButton('法宝养成');
-          else if (n.path.indexOf('Panel_nantianmen') >= 0) ctx.onLockedButton('神将护佑');
-          else if (n.path.indexOf('Panel_knight_drawn') >= 0) ctx.onLockedButton('神将画卷');
-          else if (n.name === 'Button_ui') ctx.onLockedButton('神将商店');
+          const h = first && ctx.heroById ? ctx.heroById(first) : null;
+          if (h && ctx.onHeroDetail) ctx.onHeroDetail(h.uid);
+          else openHeroBag(s.root, ctx);
+        } else if (n.path.indexOf('Panel_fabao') >= 0) {
+          openBuilding(s.root, ctx, 'team/TeamFabaoLayer', 'FUNC_FABAO_SHENGJI');
+        } else if (n.path.indexOf('Panel_nantianmen') >= 0) {
+          openBuilding(s.root, ctx, 'knights/KnightBlessMainLayer', 'FUNC_KNIGHT_BLESS');
+        } else if (n.path.indexOf('Panel_knight_drawn') >= 0) {
+          openBuilding(s.root, ctx, 'knightDrawn/KnightDrawnLayer', 'FUNC_KNIGHT_DRAWN');
+        } else if (n.name === 'Button_ui' || n.path.indexOf('ProjectNode_shop') >= 0) {
+          openBuilding(s.root, ctx, 'shopCommon/ShopCommonRandomLayer', 'FUNC_KNIGHT_SHOP');
         }
       }
     });
@@ -1040,11 +1088,7 @@
         if (w) {
           w.style.left = '0px'; w.style.bottom = '24px';
           w.style.width = '160px'; w.style.height = '36px';
-          const t = w.querySelector('.csb-text');
-          if (t) {
-            t.textContent = label; t.style.fontSize = '26px';
-            t.style.whiteSpace = 'nowrap'; t.style.justifyContent = 'center';
-          }
+          setCsbLabel(w, label, { fontSize: '26px', fontWeight: 'bold' });
         }
         ['Image_red_dot', 'Image_lock', 'Image_corner'].forEach(nm => {
           const x = b.querySelector('[data-csb-name="' + nm + '"]');
@@ -1055,7 +1099,8 @@
           e.stopPropagation();
           ownTabs.querySelectorAll('.csb-tab-clone').forEach(x => x.style.opacity = '.65');
           b.style.opacity = '1';
-          if (i === 1 && ctx.onLockedButton) ctx.onLockedButton('神将碎片');
+          curTab = i;
+          render();
         });
         b.classList.add('csb-tab-clone');
         tabsCon.appendChild(b);
@@ -1064,25 +1109,74 @@
 
     const panel = main.querySelector('[data-csb-name="Panel_con"]');
     if (!panel) return;
+    const KC = window.KnightCultivate || {};
+    const st = ctx.state || {};
+    if (KC.ensure) KC.ensure(st);
     panel.innerHTML = '';
+    const resbar = document.createElement('div');
+    resbar.className = 'csb-herobag-resbar';
+    panel.appendChild(resbar);
     const bar = document.createElement('div');
     bar.className = 'csb-herobag-bar';
-    bar.innerHTML = '<input type="text" placeholder="搜索神将姓名…"><span class="cnt"></span>';
+    bar.innerHTML = '<input type="text" placeholder="搜索神将姓名…">' +
+      '<select class="q"><option value="0">全部品质</option>' +
+      [6, 5, 4, 3, 2, 1].map(q => '<option value="' + q + '">' + ['', '白', '绿', '蓝', '紫', '橙', '红'][q] + '品</option>').join('') +
+      '</select><button class="btn auto-team">一键上阵</button><span class="cnt"></span>';
     panel.appendChild(bar);
     const list = document.createElement('div');
     list.className = 'csb-herobag-list';
     panel.appendChild(list);
 
     const cellDoc = await R.load('common/CommonListCellNode');
-    let query = '';
+    let query = '', quality = 0, curTab = 0;
     function render() {
-      const arr = roster.filter(h => !query || h.name.includes(query));
-      bar.querySelector('.cnt').textContent = '显示 ' + arr.length + ' / ' + roster.length + ' 位 · 上阵 ' + team.length + '/5';
+      resbar.innerHTML = '<span>银两 ' + KC.fmt(st.silver) + '</span>' +
+        '<span>元宝 ' + KC.fmt(st.gold) + '</span>' +
+        '<span>神将经验 ' + KC.fmt(st.heroExpPool) + '</span>' +
+        '<span>阵容战力 ' + KC.fmt(KC.teamPowerOf ? KC.teamPowerOf(st) : 0) + '</span>';
+      if (curTab === 1) {
+        bar.querySelector('input').placeholder = '搜索神将碎片…';
+        bar.querySelector('select').style.display = 'none';
+        bar.querySelector('.auto-team').style.display = 'none';
+        const arr = roster.filter(h => !query || h.name.includes(query));
+        bar.querySelector('.cnt').textContent = '神将碎片 · ' + arr.length + ' 位';
+        list.innerHTML = '';
+        arr.forEach(h => {
+          const kid = String(KC.kidOf ? KC.kidOf(h) : h.uid);
+          const frag = Number(st.fragments && st.fragments[kid]) || 0;
+          const row = document.createElement('div');
+          row.className = 'csb-herobag-frag';
+          row.dataset.uid = h.uid;
+          row.innerHTML = '<img src="' + h.icon + '" alt=""><b>' + h.name + '</b>' +
+            '<span>碎片 <em>' + frag + '</em></span>' +
+            '<button class="btn" data-frag-star="' + h.uid + '">升星 / 合成</button>';
+          row.querySelector('[data-frag-star]').addEventListener('click', (e) => {
+            e.stopPropagation();
+            const res = KC.doTab ? KC.doTab(st, h, 5) : { ok: false, reason: '内核未加载' };
+            if (!res.ok) { ctx.toast && ctx.toast(res.reason); return; }
+            ctx.save && ctx.save();
+            ctx.toast && ctx.toast(h.name + ' ' + res.name + '（' + res.costText + '）');
+            render();
+          });
+          list.appendChild(row);
+        });
+        return;
+      }
+      bar.querySelector('input').placeholder = '搜索神将姓名…';
+      bar.querySelector('select').style.display = '';
+      bar.querySelector('.auto-team').style.display = '';
+      const arr = roster.filter(h => (!query || h.name.includes(query)) && (!quality || Number(h.color) === quality));
+      bar.querySelector('.cnt').textContent = '显示 ' + arr.length + ' / ' + roster.length + ' 位 · 上阵 ' + team.filter(Boolean).length + '/5 · 总战力 ' + KC.fmt(KC.teamPowerOf ? KC.teamPowerOf(st) : 0);
       list.innerHTML = '';
       arr.forEach(h => {
         const q = Math.min(13, Math.max(1, Number(h.color) || 1));
         const qp = String(q);
         const inTeam = team.includes(h.uid);
+        const a = KC.attrsOf ? KC.attrsOf(st, h) : null;
+        const power = KC.heroPowerOf ? KC.heroPowerOf(st, h) : heroPowerText(ctx, h);
+        const cr = KC.rec ? KC.rec(st, h) : {};
+        const cells = Object.keys(cr).filter(k => Number(cr[k]) > 0).slice(0, 3)
+          .map(k => (KC.TABS.find(t => t.key === k) || { label: k }).label.replace(/\s+/g, '') + cr[k]).join(' ');
         const cell = R.buildNode(cellDoc.n, { embed: true }, 'Node');
         cell.className += ' csb-herobag-cell';
         cell.style.position = 'relative'; cell.style.left = ''; cell.style.bottom = '';
@@ -1112,8 +1206,10 @@
         }
         const extra = document.createElement('div');
         extra.className = 'csb-herobag-meta';
-        extra.innerHTML = '<span class="lv">Lv.' + h.level + '</span>' +
-          '<span>战力 ' + (ctx.power && ctx.heroById ? heroPowerText(ctx, h) : '') + '</span>' +
+        extra.innerHTML = '<span class="lv">Lv.' + (a ? a.level : h.level) + '</span>' +
+          '<span>突破 ' + (a ? a.rank : h.rank || 0) + '</span>' +
+          '<span>战力 ' + KC.fmt(power) + '</span>' +
+          (cells ? '<span class="cult">' + cells + '</span>' : '') +
           (inTeam ? '<span class="team">已上阵</span>' : '');
         cell.appendChild(extra);
         cell.classList.add('csb-clickable'); cell.style.cursor = 'pointer';
@@ -1125,29 +1221,44 @@
       });
     }
     bar.querySelector('input').addEventListener('input', (e) => { query = e.target.value.trim(); render(); });
+    bar.querySelector('select').addEventListener('change', (e) => { quality = Number(e.target.value) || 0; render(); });
+    bar.querySelector('.auto-team').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const mu = KC.mainUid ? KC.mainUid(st) : null;
+      const picked = roster.filter(h => h.uid !== mu).slice()
+        .sort((x, y) => (KC.heroPowerOf ? KC.heroPowerOf(st, y) : 0) - (KC.heroPowerOf ? KC.heroPowerOf(st, x) : 0))
+        .slice(0, 5).map(h => h.uid);
+      st.team = [mu].concat(picked);
+      while (st.team.length < 6) st.team.push(null);
+      ctx.save && ctx.save();
+      ctx.toast && ctx.toast('已按总战力一键上阵 ' + picked.length + ' 位神将');
+      render();
+    });
     render();
   }
   function heroPowerText(ctx, h) {
-    const p = h.level * 120 + (Number(h.potential) || 0) * 14 + (Number(h.color) || 1) * 160;
-    return String(p);
+    const KC = window.KnightCultivate || {};
+    return KC.heroPowerOf && ctx.state ? String(KC.heroPowerOf(ctx.state, h))
+      : String(h.level * 120 + (Number(h.potential) || 0) * 14 + (Number(h.color) || 1) * 160);
   }
 
   // ---------- 04 补完 · 神将养成详情（原版 team/TeamCultivateLayer） ----------
-  const CULTIVATE_TABS = [
-    { label: '升 级', csb: 'team/TeamShengjiLayer', lua: 'TeamShengjiLayer', effect: 'effect_senji_bz' },
-    { label: '突 破', csb: 'team/TeamTupoLayer', lua: 'TeamTupoLayer', effect: 'effect_tupo_s_xin' },
-    { label: '天 命', csb: 'team/TeamTianmingLayer', lua: 'TeamTianmingLayer', effect: 'effect_choujiang_star_6' },
-    { label: '觉 醒', csb: 'team/TeamAwakenLayer', lua: 'TeamAwakenLayer', effect: 'effect_wake_load' },
-    { label: '飞 升', csb: 'team/TeamFlyUpLayer', lua: 'TeamFlyUpLayer', effect: 'effect_fbqh_zjy' },
-    { label: '元 魂', csb: 'team/TeamStarUpLayer', lua: 'TeamStarUpLayer', effect: 'effect_xuanshen_star' },
-    { label: '吞 噬', csb: 'team/TeamSwallowLayer', lua: 'TeamSwallowLayer', effect: 'effect_wake_eat' },
-    { label: '悟 道', csb: 'team/TeamWudaoTree', lua: 'TeamWudao', effect: 'effect_qhzb_d' },
-    { label: '修 行', csb: 'team/TeamPracticeLayer', lua: 'TeamPracticeLayer', effect: 'effect_zbsx_over' },
-    { label: '炼 魂', csb: 'team/TeamZhuLingLayer', lua: 'TeamZhuLingLayer', effect: 'effect_zhuling_jinjie_2' },
-    { label: '经 脉', csb: 'team/pulse/TeamPulseLayer', lua: 'pulse/TeamPulseLayer', effect: 'effect_pulse_all_lightup' },
-    { label: '涅 槃', csb: 'team/nirvana/TeamNirvanaLayer', lua: 'nirvana/TeamNirvanaLayer', effect: 'effect_jxcg_xx' },
-    { label: '化 境', csb: 'team/sublimity/TeamSublimityLayer', lua: 'sublimity/TeamSublimityLayer', effect: 'effect_bg01_zhujue_1' },
-    { label: '炼 神', csb: 'team/refiningGod/TeamRefiningGodPhotoLayer', lua: 'refiningGod/TeamRefiningGodPhotoLayer', effect: 'effect_lsdz_cj' }
+  // 14 页签与数值内核同源（TeamCultivateLayer:_switchLayer 的真实场景映射）
+  const CULTIVATE_TABS = (window.KnightCultivate && window.KnightCultivate.TABS) || [
+    { label: '升 级', key: 'level', csb: 'team/TeamShengjiLayer', lua: 'TeamShengjiLayer', effect: 'effect_senji_bz' },
+    { label: '突 破', key: 'rank', csb: 'team/TeamTupoLayer', lua: 'TeamTupoLayer', effect: 'effect_tupo_s_xin' },
+    { label: '天 命', key: 'halo', csb: 'team/TeamTianmingLayer', lua: 'TeamTianmingLayer', effect: 'effect_choujiang_star_6' },
+    { label: '觉 醒', key: 'awaken', csb: 'team/TeamAwakenLayer', lua: 'TeamAwakenLayer', effect: 'effect_wake_load' },
+    { label: '飞 升', key: 'fly', csb: 'team/TeamFlyUpLayer', lua: 'TeamFlyUpLayer', effect: 'effect_fbqh_zjy' },
+    { label: '元 魂', key: 'star', csb: 'team/TeamStarUpLayer', lua: 'TeamStarUpLayer', effect: 'effect_xuanshen_star' },
+    { label: '吞 噬', key: 'swallow', csb: 'team/TeamSwallowLayer', lua: 'TeamSwallowLayer', effect: 'effect_wake_eat' },
+    { label: '悟 道', key: 'wudao', csb: 'team/TeamWudaoTree', lua: 'TeamWudao', effect: 'effect_qhzb_d' },
+    { label: '修 行', key: 'practice', csb: 'team/TeamPracticeLayer', lua: 'TeamPracticeLayer', effect: 'effect_zbsx_over' },
+    { label: '炼 魂', key: 'zhuling', csb: 'team/TeamZhuLingLayer', lua: 'TeamZhuLingLayer', effect: 'effect_zhuling_jinjie_2' },
+    { label: '经 脉', key: 'pulse', csb: 'team/pulse/TeamPulseLayer', lua: 'pulse/TeamPulseLayer', effect: 'effect_pulse_all_lightup' },
+    { label: '涅 槃', key: 'nirvana', csb: 'team/nirvana/TeamNirvanaLayer', lua: 'nirvana/TeamNirvanaLayer', effect: 'effect_jxcg_xx' },
+    { label: '化 境', key: 'sublimity', csb: 'team/sublimity/TeamSublimityLayer', lua: 'sublimity/TeamSublimityLayer', effect: 'effect_bg01_zhujue_1' },
+    { label: '炼 神', key: 'refining', csb: 'team/refiningGod/TeamRefiningGodPhotoLayer', lua: 'refiningGod/TeamRefiningGodPhotoLayer', effect: 'effect_lsdz_cj' }
   ];
   async function openHeroDetail(root, ctx, h) {
     if (!h) return;
@@ -1186,12 +1297,16 @@
     const inTeam = ((ctx.state && ctx.state.team) || []).includes(h.uid);
     const HR = window.HeroRules || null;
     const ST = ctx.state || {};
-    const at = HR ? HR.attrs(h) : { hp: 0, atk: 0, def: 0 };
+    const KC = window.KnightCultivate || {};
+    const fmt = (n) => String(Math.round(Number(n) || 0));
+    if (KC.ensure) KC.ensure(ST);
+    const at = KC.attrsOf ? KC.attrsOf(ST, h) : (HR ? HR.attrs(h) : { hp: 0, atk: 0, def: 0 });
     const row = HR ? HR.rankRow(h) : null;
     const nx = HR ? HR.nextRow(h) : null;
     const pv = HR ? HR.preview(h, ST) : { exp: 0, silver: 0, levels: 0, cap: 1 };
     const mainRole = !!(HR && HR.isMainRole(h));
-    const power = ctx.heroById ? heroPowerFromCtx(ctx, h) : 0;
+    const power = KC.heroPowerOf ? KC.heroPowerOf(ST, h) : (ctx.heroById ? heroPowerFromCtx(ctx, h) : 0);
+    const bonus = at.bonus || { atk: 0, def: 0, hp: 0, atkPer: 0, defPer: 0, hpPer: 0 };
     const perf = (window.GAME_DATA && GAME_DATA.perf && GAME_DATA.perf[String(h.res_id)]) || {};
     const fullpic = perf.fullpic || h.fullpic || '';
     const shadow = fullpic
@@ -1200,29 +1315,23 @@
     const render = () => openHeroDetail(scene, ctx, h);
     const toast = (m) => { if (ctx.toast) ctx.toast(m); };
     const persist = () => { try { ctx.save && ctx.save(); } catch (_) {} };
-    function doLevelUp() {
-      if (!HR) return;
-      const res = HR.levelUp(h, ST);
+    function doLevelUp() { return doCultivateTab(0); }
+    function doTupo() { return doCultivateTab(1); }
+    // 所有 14 页签共用统一数值内核，培养结果实时写入阵容数值与存档
+    function doCultivateTab(k) {
+      if (!KC.doTab) return;
+      const res = KC.doTab(ST, h, k);
       if (!res.ok) {
-        toast(res.reason === 'cap' ? '已达等级上限（神将等级不能超过主角等级，最高 ' + HR.MAX_LEVEL + ' 级）'
-          : res.reason === 'exp' ? '神将经验不足，战斗胜利可积累神将经验'
-          : res.reason === 'main' ? '主角卡等级随主角等级提升，无需单独升级' : '银两不足');
+        const r = res.reason || '';
+        toast(r === 'cap' ? '已达等级上限（神将等级不能超过主角等级，最高 ' + HR.MAX_LEVEL + ' 级）'
+          : /经验|exp/.test(r) ? '神将经验不足，战斗胜利可积累神将经验'
+          : /主角/.test(r) ? '主角卡等级随主角等级提升，无需单独升级'
+          : /等级/.test(r) ? r : (/银两/.test(r) ? r : (r || '当前不可培养')));
         return;
       }
       persist();
-      toast(h.name + ' 升至 Lv.' + h.level + '（经验 -' + res.expUsed + '，银两 -' + res.silver + '）');
-      render();
-    }
-    function doTupo() {
-      if (!HR) return;
-      const res = HR.tupo(h, ST);
-      if (!res.ok) {
-        toast(res.reason === 'max' ? '已达最高突破等级' : res.reason === 'level' ? '需神将等级达到 ' + res.need + ' 级才能突破'
-          : res.reason === 'silver' ? '银两不足（需 ' + res.cost + '）' : '当前不可突破');
-        return;
-      }
-      persist();
-      toast(h.name + ' 突破至 ' + res.rank + ' 阶' + (res.next[11] ? '，解锁天赋「' + res.next[11] + '」' : ''));
+      toast(h.name + ' ' + res.name + (res.costText ? '（' + res.costText + '）' : '') +
+        ' · 阵容战力 ' + KC.fmt(KC.teamPowerOf ? KC.teamPowerOf(ST) : 0));
       render();
     }
     const maxRank = h.max_rank || 0;
@@ -1242,6 +1351,8 @@
       '<div>攻击 <b>' + at.atk + '</b>　防御 <b>' + at.def + '</b>　生命 <b>' + at.hp + '</b>' +
       (row && row[11] ? '　天赋 <b>' + esc(row[11]) + '</b>' : '') + '</div>' +
       '<div>技能 <b>' + esc(h.skill || '无双') + '</b>　神将经验池 <b>' + (Number(ST.heroExpPool) || 0) + '</b>（升级 1 经验 = ' + (HR ? HR.silverFactor() : 1) + ' 银两）</div>' +
+      '<div class="cult-bonus">14 页签培养加成：攻击 <b>+' + fmt(bonus.atk) + '</b>　防御 <b>+' + fmt(bonus.def) + '</b>　生命 <b>+' + fmt(bonus.hp) + '</b>' +
+      (bonus.atkPer || bonus.defPer || bonus.hpPer ? '　百分比 <b>攻+' + bonus.atkPer + '% 防+' + bonus.defPer + '% 血+' + bonus.hpPer + '%</b>' : '') + '</div>' +
       '<div class="desc">' + esc(h.desc || h.feature || '') + '</div></div>' +
       '<div class="csb-cultivate-actions">' +
       '<button class="btn" data-act="level-up" data-uid="' + h.uid + '">' +
@@ -1282,7 +1393,6 @@
     con.appendChild(tabCsb);
     let activeTab = -1; // -1 = 概览（原版 TeamCultivateLayer 立绘 + 真实三围 + 升级/突破/上下阵）
     let tabFx = null;
-    const fmt = (n) => String(Math.round(Number(n) || 0));
     // 把原版 CSB 的 Cocos Studio 占位文案替换为原包真实数值（knight_rank_info / knight_exp_info）
     function injectTab(tab, k) {
       const lv = Math.max(1, Number(h.level) || 1);
@@ -1326,11 +1436,16 @@
             n.style.display = (curRank >= maxRank || !nx) ? '' : 'none';
           }
         } else {
-          // 其余 12 个联网养成页签：仅注入真实三围/等级，不虚构数值
+          // 其余 12 个页签：按原版配置表注入最终三围、当前阶段与真实消耗
+          const info = KC.tabInfo ? KC.tabInfo(ST, h, k) : null;
           if (nm === 'Text_num_hp') t.textContent = fmt(at.hp);
           else if (nm === 'Text_num_atk') t.textContent = fmt(at.atk);
           else if (nm === 'Text_num_def') t.textContent = fmt(at.def);
           else if (nm === 'Text_knight_level') t.textContent = String(lv);
+          else if (nm === 'Text_cost_money') t.textContent = info && info.cost.silver ? fmt(info.cost.silver) : '';
+          else if (nm === 'Text_knight_title_level' || nm === 'Text_title_level') {
+            t.textContent = info ? (info.current + ' → ' + info.next) : '';
+          }
         }
       });
       tabCsb.querySelectorAll('.csb-text').forEach(t => {
@@ -1353,18 +1468,40 @@
       }
     }
     function addBar(k, tab) {
+      const info = KC.tabInfo ? KC.tabInfo(ST, h, k) : null;
       const bar = document.createElement('div');
       bar.className = 'csb-cultivate-tabbar';
-      let inner = '<span>原版 ' + esc(tab.lua) + ' · ' + esc(h.name) + ' Lv.' + h.level + ' · 突破 ' + curRank + '/' + maxRank + '</span>';
+      let inner = '<span>原版 ' + esc(tab.lua) + ' · ' + esc(h.name) + ' Lv.' + at.level + ' · 突破 ' + at.rank + '/' + maxRank +
+        (info ? ' · ' + esc(info.current) + '（' + info.level + '/' + info.max + '）' : '') + '</span>';
       if (k === 0) {
-        inner += '<button class="btn" data-tab-act="lv">' +
+        inner += '<button class="btn" data-tab-act="lv"' + (mainRole ? ' disabled' : '') + '>' +
           (mainRole ? '主角卡随主角升级' : (pv.levels > 0 ? '升级 +' + pv.levels + '（经验 ' + pv.exp + ' · 银两 ' + pv.silver + '）' : '升级（需神将经验 ' + (Number(ST.heroExpPool) || 0) + '）')) + '</button>';
       } else if (k === 1) {
-        inner += '<button class="btn" data-tab-act="tupo">突破（银两 ' + (row ? row[8] : 0) + '）</button>';
-      } else {
-        inner += '<span class="csb-cultivate-offline">原版为联网服务端玩法，离线单机仅还原原版面板与真实数值</span>';
+        inner += '<button class="btn" data-tab-act="tupo"' + (info && (info.cost.max || info.cost.locked) ? ' disabled' : '') + '>突破（银两 ' + (row ? row[8] : 0) + '）</button>';
+      } else if (info) {
+        inner += '<button class="btn" data-tab-act="do"' + (info.cost.max || info.cost.locked ? ' disabled' : '') + '>' +
+          (info.cost.max ? '已达最高阶' : (info.cost.locked ? esc(info.cost.text) : '培养 → ' + esc(info.next) + '（' + esc(info.cost.text) + '）')) + '</button>';
+      }
+      if (info && (info.bonus.atk || info.bonus.def || info.bonus.hp)) {
+        inner += '<span class="csb-cultivate-bonus">本页加成 攻+' + fmt(info.bonus.atk) + ' 防+' + fmt(info.bonus.def) + ' 血+' + fmt(info.bonus.hp) + '</span>';
       }
       inner += '<button class="btn ghost" data-tab-act="close">关闭</button>';
+      if (info) {
+        const aname = { 1: '生命', 6: '攻击', 7: '防御', 8: '生命%', 13: '攻击%', 14: '防御%', 15: '伤害%', 16: '免伤%' };
+        const fmtA = (a) => (a || []).map(([t, v]) => (aname[t] || ('属性' + t)) + '+' + KC.fmt(v)).join(' ');
+        const nextStep = KC.stepsFor ? KC.stepsFor(ST, h, k)[info.level] : null;
+        const bonusText = info.bonus.atk || info.bonus.def || info.bonus.hp || info.bonus.atkPer || info.bonus.defPer || info.bonus.hpPer
+          ? '攻+' + fmt(info.bonus.atk) + ' 防+' + fmt(info.bonus.def) + ' 血+' + fmt(info.bonus.hp) +
+            (info.bonus.atkPer || info.bonus.defPer || info.bonus.hpPer
+              ? '（攻+' + info.bonus.atkPer + '% 防+' + info.bonus.defPer + '% 血+' + info.bonus.hpPer + '%）' : '')
+          : '暂无加成';
+        inner += '<div class="csb-cultivate-tabmeta">' +
+          '<span>进度 ' + esc(info.current) + '（' + info.level + '/' + info.max + '）→ ' + esc(info.next || '满阶') +
+          ' · 消耗 ' + esc(info.cost.text) + '</span>' +
+          '<span>累计 ' + bonusText +
+          (nextStep && nextStep.a ? ' · 下一阶 ' + esc(fmtA(nextStep.a)) : '') + '</span>' +
+          '</div>';
+      }
       bar.innerHTML = inner;
       bar.querySelectorAll('[data-tab-act]').forEach(b => b.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1372,6 +1509,7 @@
         if (a === 'close') closeIt();
         else if (a === 'lv') doLevelUp();
         else if (a === 'tupo') doTupo();
+        else if (a === 'do') doCultivateTab(k);
       }));
       return bar;
     }
@@ -1381,6 +1519,10 @@
       tabsCon.querySelectorAll('.csb-tab-clone').forEach(b => {
         b.style.opacity = Number(b.dataset.tabIdx) === k ? '1' : '.7';
       });
+      if (k >= 0) {
+        tabOffset = Math.max(0, Math.min(CULTIVATE_TABS.length - 3, k - 1));
+        tabsCon.scrollLeft = tabOffset * 160;
+      }
       if (k < 0) {
         bodyEl.style.display = '';
         tabCsb.style.display = 'none';
@@ -1397,7 +1539,8 @@
       bodyEl.style.display = 'none';
       tabCsb.style.display = '';
       tabCsb.innerHTML = '';
-      await R.mount(tabCsb, tab.csb, { embed: true });
+      // k>=2 的 12 个页签模板裸字由 Lua 运行时覆盖，离线隐藏模板占位字，数值统一呈现在原版底栏元信息行
+      await R.mount(tabCsb, tab.csb, { embed: true, hideText: k >= 2 });
       injectTab(tab, k);
       if (window.EffectPlayer && EffectPlayer.isAvailable(tab.effect)) {
         tabFx = EffectPlayer.create(tab.effect, { zIndex: 5 });
@@ -1427,33 +1570,47 @@
       arrows.className = 'csb-cultivate-arrows';
       arrows.innerHTML = '<button data-dir="-1">◀</button><button data-dir="1">▶</button>';
       ownTabs.appendChild(arrows);
+      tabsCon.style.overflowX = 'auto';
+      tabsCon.style.overflowY = 'hidden';
+      tabsCon.style.width = '475px';
+      tabsCon.style.height = '124px';
+      tabsCon.style.position = 'relative';
       arrows.addEventListener('click', (e) => {
         const b = e.target.closest('[data-dir]');
         if (!b) return;
-        tabOffset = (tabOffset + Number(b.dataset.dir) + CULTIVATE_TABS.length) % CULTIVATE_TABS.length;
+        tabOffset = Math.max(0, Math.min(CULTIVATE_TABS.length - 3, tabOffset + Number(b.dataset.dir)));
+        tabsCon.scrollLeft = tabOffset * 160;
         drawTabs();
       });
       function drawTabs() {
         tabsCon.querySelectorAll('.csb-tab-clone').forEach(x => x.remove());
-        CULTIVATE_TABS.forEach((tab, i) => {
-          const k = (i - tabOffset + CULTIVATE_TABS.length) % CULTIVATE_TABS.length;
-          if (k > 2) return;
+        tabsCon.querySelectorAll('.csb-tabs-spacer').forEach(x => x.remove());
+        const spacer = document.createElement('div');
+        spacer.className = 'csb-tabs-spacer';
+        spacer.style.cssText = 'width:' + (CULTIVATE_TABS.length * 160 + 20) + 'px;height:1px;';
+        tabsCon.appendChild(spacer);
+        CULTIVATE_TABS.forEach((tab, k) => {
           const b = tpl.cloneNode(true);
           b.style.display = '';
           b.dataset.csbName = 'Button_tab' + (k + 1);
           b.dataset.tabIdx = String(k);
-          b.style.position = 'absolute'; b.style.left = (80 + k * 160) + 'px';
+          b.style.position = 'absolute'; b.style.left = (10 + k * 160) + 'px';
           b.style.bottom = '8px'; b.style.top = '';
           const w = b.querySelector('[data-csb-name="Text_Button_text"]');
           if (w) {
             w.style.left = '0'; w.style.bottom = '24px'; w.style.width = '160px'; w.style.height = '36px';
-            const t = w.querySelector('.csb-text');
-            if (t) { t.textContent = tab.label; t.style.fontSize = '26px'; t.style.whiteSpace = 'nowrap'; t.style.justifyContent = 'center'; }
+            setCsbLabel(w, tab.label, { fontSize: '26px', fontWeight: 'bold' });
           }
           ['Image_red_dot', 'Image_lock', 'Image_corner'].forEach(nm => {
             const x = b.querySelector('[data-csb-name="' + nm + '"]');
             if (x) x.style.display = 'none';
           });
+          // 原版 TabButtonsHelper.updateRedPoint：可培养且可支付时点亮红点
+          const cost = KC.costOf ? KC.costOf(ST, h, k) : null;
+          if (cost && !cost.max && !cost.locked && k >= 2) {
+            const dot = b.querySelector('[data-csb-name="Image_red_dot"]');
+            if (dot) dot.style.display = '';
+          }
           if (k !== activeTab) b.style.opacity = '.7';
           b.classList.add('csb-clickable', 'csb-tab-clone'); b.style.cursor = 'pointer';
           b.addEventListener('click', (e) => {

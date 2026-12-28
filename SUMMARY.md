@@ -2,6 +2,13 @@
 
 > 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
+## 2026-12-28 最新进展（神将阁 14 页签培养与阵容数值联动）
+- **验收口径延续**：DOM 存在 / E2E 通过 ≠ 1:1、≠ 能玩；神将阁按「阵容」样板补真实交互 E2E，新增 `tools/knight_pavilion_e2e.html` **38/38**。
+- `tools/gen_knight_cultivate_configs.py` → `data/knight-cultivate-configs.js`（约 1.75 MB）：从 `app/cfg/` 抽取 14 页签原版培养配置与 `AttributeConst.luac` 属性码；注意 `knight_change_info`/`gold_swallow_info`/`knight_zhuling_info` 用 `attr_1_type/attr_1_size` 或 `atrr_1_type/atrr_1_value`，不是 `attr_type_1`，否则吞噬/炼魂“点了没属性”。
+- `data/knight-cultivate.js`：14 页签统一数值内核（单一真源），`attrsOf`/`heroPowerOf`/`teamPowerOf`/`costOf`/`doTab` 与 `st.cultivate` 存档；`modules/pages/team.js`、`game.js` 全部接入，阵容、神将阁、战力实时同步。
+- `csb-scene.js`：5 建筑按 `KnightsMainLayer:_jumpTo*` 挂权威原版 CSB；`openHeroBag` 补品质筛选/搜索/按战力一键上阵/碎片升星；`openHeroDetail` 14 页签挂原版 CSB + 升阶光效、k≥2 `hideText` 消除模板裸字重叠、底栏真实进度/消耗培养条。
+- 回归：`team_e2e.html` 22/22、`e2e_csb.html` 228/228、`visual_audit.html` 21 屏 0 项、`topmenu_audit.html` 93/93。下一步按同一标准做包裹/炼化（#3）。
+
 ## 2026-12-28 最新进展（阵容功能 1:1 可玩）
 - **验收口径升级**：DOM 存在 ≠ 能玩。新增 `tools/team_e2e.html` 检查真实点击与状态变化（22/22）。
 - `tools/gen_team_knights.py` → `data/team-knights.js`：508 神将突破属性/9 套经验/148 组缘分/173 张全身像索引，全部来自 `app/cfg`。
@@ -73,7 +80,7 @@ modules/entrance-audit.html   入口对应表可视化核对
 1. [x] `TODO/00-framework/README.md` P1→P4：全量导出 `character_performance` 三层字段 + 关联全身立绘；实现 `effect-engine.js` / `effect-player.js` / `moving-player.js`；递归依赖特效入仓。
 2. [x] `TODO/06-handbook/README.md` P1→P5：图鉴列表、详情、背景光效 `effect_hkcj_bg` 与详情 `effect_knight_bless_bg` 已落地。
 3. [x] `TODO/07-battle/README.md` P1→P5：真实怪物队伍、全身立绘、阴影、呼吸动画、技能特效与 `SpookyAppearPanel` 原版 BOSS 现身演出已落地。
-4. [x] `TODO/04-heroes/README.md` P1/P2：养成详情 250×250 全身立绘 + 阴影 + `effect_knight_bless_bg`（P3 14 页签升阶光效待接）。
+4. [x] `TODO/04-heroes/README.md` P1/P2/P3：养成详情 250×250 全身立绘 + 阴影 + `effect_knight_bless_bg`；14 页签升阶光效与 14 页签原版配置培养已全部落地（`knight_pavilion_e2e.html` 38/38）。
 5. [x] `TODO/01-login/README.md`：3 位原版角色真实全身立绘（与模拟器实机图对照），`LoginAdviceLayer` 支持；第 4 位 990004 无立绘、`.skel` 加密未解析。
 6. [x] `TODO/03-main-city/README.md`：主角头像 `img_com_boardteam09` 圆形遮罩 + `icon_character_id` 偏移 + `maincity_bar_new01/02` 进度条；顶部动态菜单 `TOPMENU`（108 项离线可见规则 + 原版坐标/文字/特效）。
 7. [x] `TODO/09-entrance-mapping/README.md`：14 个玩法模块已升级为原版 CSB 壳层 + 可交互离线玩法；后续可继续把其余 11 个入口的列表单元替换为各自原版 Cell CSB（如 `DailyTaskCell` / `PackItemCell` / `CommonListCellNode`）。
@@ -81,7 +88,7 @@ modules/entrance-audit.html   入口对应表可视化核对
 
 ## 当前已知限制
 - 服务端玩法逻辑不可得；14 个联网玩法入口已各自对应原版场景与原版 CSB，但离线内容为真实配置预览而非完整联网玩法。
-- **当前最大差距**：04 的 14 个养成页签升阶光效待逐项接入；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；03 顶部菜单依赖服务器活动的条目离线不可见（仅「每日特惠」显示）；05 主线分块地图热更图与 2.5D 滚动待处理。
+- **当前最大差距**：14 个养成页签已按原版配置做实并联动阵容；其余联网玩法（包裹/炼化道具、副本结算、任务/商城领奖、神兽/法术/神符/宝物、帮派/家园等）与 93 活动运行时数值待逐项做实；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；03 顶部菜单依赖服务器活动的条目离线不可见（仅「每日特惠」显示）；05 主线分块地图热更图与 2.5D 滚动待处理。
 - 基础包 `images/knight/` 174 张全身立绘只覆盖 51 位后期神将（图鉴严格命中 81 条），早期神将（男主角/孙悟空/嫦娥等）与全部 18487 个战斗怪物的立绘/Spine 属在线热更，不可得；这些条目保留原版真实头像 + 品质框 + 阴影，绝不用错误角色立绘冒充。默认上阵选基础包确有真实立绘的 5 位真实神将。
 - 3/5822 条图鉴原包确无图标（去重后 1 条「怪物法宝」占位 + 2 条热更道具「斗战胜符」「争霸宝匣」）。
 - 模拟器已确认登录背景与 Logo；2026-12-28 复核 `avd30` 进入 `LoginErrorScene`，点「开始游戏」→ `require("app.MyApp").new():run()` 的 `pcall` 失败并提示「少年，请重启客户端！」，应用非 debuggable、无 Lua traceback，受停服热更/SDK 阻塞，见 `TODO/08-emulator-parity/README.md`；主流程以原版 CSB + 6223 个可读 Lua 源码为权威依据。

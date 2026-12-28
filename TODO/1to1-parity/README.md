@@ -9,7 +9,8 @@
 >
 > **2026-12-28 补充验收标准（功能性 1:1）**：以上只保证「页面/层级对」，不等于「能玩」。
 > 每个核心系统还必须有**真实交互 E2E**：点击切换、上阵/下阵、培养消耗与数值变化、存档持久化、
-> 原版立绘/缘分/配置表字段，缺一不可。已按此标准重写阵容（`tools/team_e2e.html` 22/22），
+> 原版立绘/缘分/配置表字段，缺一不可。已按此标准重写阵容（`tools/team_e2e.html` 22/22）与
+> 神将阁 14 页签培养（`tools/knight_pavilion_e2e.html` 38/38），
 > 其余系统按下方「功能性逐系统清单」排队。
 
 ## 权威取证规模
@@ -34,7 +35,7 @@
 | 6 | 底栏「冒险」 | `FUNC_ADVENTURE` → `AdventureNewScene` / `adventure/AdventureNewLayer` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `screenshots/before-pet-overlay.png` → `after-pet-overlay.png` |
 | 7 | 底栏「任务」 | `FUNC_DAILY_TASK` → `DailyTaskScene` / `dailyTask/DailyTaskMainLayer` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `visual-audit/README.md` |
 | 8 | 底栏「商城」 | `FUNC_RECHARGE` → `ShopScene` / `shop/ShopScene` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `visual-audit/README.md` |
-| 9 | 底栏「神将」 | `FUNC_KNIGHT_LIST` → `KnightsMainScene` / `knights/KnightsMainLayer` | 原版 CSB + 神将阁 + 14 养成子页签 CSB | 🟡 14 页签待逐项对照 | `04-heroes/` |
+| 9 | 底栏「神将」 | `FUNC_KNIGHT_LIST` → `KnightsMainScene` / `knights/KnightsMainLayer` | 原版 CSB + 5 建筑入口权威 CSB + 260 将列表 + 14 页签原版 CSB 与真实培养（统一数值内核联动阵容）；`tools/knight_pavilion_e2e.html` 38/38 | ✅ 功能可玩 | `04-heroes/screenshots/current-web-knights-{main,list,tab-tianming,tab-lianshen}.png` |
 | 10 | 三界图鉴 | `FUNC_HANDBOOK_AGGREGATE` → `KnightCardHandBookMainLayer` + `ListLayer` + `CommonBaseInfoPopup` | 原版主框架 + 129 魂卡 / 586 组合 + 立绘详情弹窗 | 🟡 待逐分类目视 | `06-handbook/` |
 | 11 | 首页 TOPMENU 108 格活动 | `ModuleEntranceHelper.luac` 479 条 `functionId` → 257 场景；`tools/gen_entrance_map.py` 生成 463 条权威映射 | 108 格中 96 条命中原版场景类、**93 条挂载各自权威原版 CSB**，每个 `functionId` 独立 `top_<fn>` 模块；不再合并到 `recharge`/`task` | ✅ 已纠错 | `screenshots/top_func_*.png` |
 | 12 | 系统玩法入口（pet/magic/rune/treasure/pack/lianhua/guild/homeland/threegroup/moon/soul/title） | `MainCityConfig.BOTMENU` / `BOTMENU_SUB` → 各 `FUNC_*` → 原版 `*MainLayer` | `.csb-entrance-panel` 改为透明无边框容器，自造标题/源码/筛选行隐藏（`?dev=1` 可查），只保留原版 CSB + 原版 Cell | ✅ 已去叠加 | `screenshots/before-pet-overlay.png` / `after-pet-overlay.png` |
@@ -60,12 +61,19 @@
 - **验收**：`tools/activity_csb_audit.html` **0 断图**、`tools/topmenu_audit.html` **0 断图**、`tools/visual_audit.html` 0 项、`tools/e2e_csb.html` 228/228。对照 `screenshots/top_func_*_hotfix.png`。
 - **口径说明**：这些文件是**基于基础包原版同系列贴图的尺寸/语义适配复原**（全部像素来自原版资源），不是停服前热更下发的原始贴图；真实热更原图需另取历史补丁包才能 1:1 替换。
 
+## 神将阁 14 页签培养做实并与阵容数值联动（2026-12-28 晚）
+
+- **原版配置取证**：`tools/gen_knight_cultivate_configs.py` → `data/knight-cultivate-configs.js`（约 1.75 MB），从 `app/cfg/` 抽取 `knight_halo_info`（天命 23）、`knight_awaken`（觉醒 6）、`knight_change_info`（飞升 66）、`gold_knight_star`（元魂 87）、`gold_swallow_info`（吞噬 8）、`wudao_info/wudao_node_info`（悟道 190）、`practice_buddhism_info`（修行 30）、`knight_zhuling_info`（炼魂 40）、`pulse_info/pulse_node_info`（经脉 2）、`nirvana_task_info`（涅槃 14）、`sublimity_task_info`（化境 5）、`refining_god_task_info`（炼神 9）及 `attribute_info`、`parameter_info`；按 `AttributeConst.luac`（1 生命 / 6 攻击 / 7 防御 / 8 生命% / 13 攻击% / 14 防御% / 15 伤害 / 16 免伤）换算。修正 `attr_1_type/attr_1_size` 与 `atrr_1_type/atrr_1_value` 两类字段布局，吞噬/炼魂/飞升不再“点了没属性”。
+- **统一数值内核**：`data/knight-cultivate.js` 按 `TeamCultivateLayer:_switchLayer` 的 14 页签顺序提供 `attrsOf` / `heroPowerOf` / `teamPowerOf` / `costOf` / `doTab` / `tabInfo`，是阵容页、神将阁、战力与 `st.cultivate` 存档的单一真源；资源账本覆盖银两、元宝、神将经验池、碎片与原版材料（材料不足按 `item_info.resource_price` 折银两；元魂碎片不足按经验池等价结算，属性仍取 `gold_knight_star` 原版表）。`modules/pages/team.js`、`game.js` 全部改调内核。
+- **神将阁交互**：`csb-scene.js:heroes` 按 `KnightsMainLayer:_jumpTo*` / `_onShopClick` 把 5 建筑与商店入口挂到各自权威原版 CSB（`TeamFabaoLayer` / `KnightBlessMainLayer` / `KnightDrawnLayer` / `ShopCommonRandomLayer`），不再弹“联网玩法”；`openHeroBag` 补品质筛选、搜索、按战力一键上阵与碎片页签升星合成；`openHeroDetail` 14 页签逐一挂原版 CSB + 对应升阶光效，k≥2 用 `hideText` 消除模板裸字重叠，在底栏呈现真实进度/消耗/本页加成/下一阶属性并绑定真实培养。
+- **验收**：新增 `tools/knight_pavilion_e2e.html` **38/38**（5 建筑 CSB 入口、260 将列表、碎片升星、一键上阵、14 页签培养与阵容数值联动、存档持久化、0 断图）；回归 `tools/team_e2e.html` **22/22**、`tools/e2e_csb.html` **228/228**、`tools/visual_audit.html` **21 屏 0 项**、`tools/topmenu_audit.html` **93/93**。对照截图：`TODO/04-heroes/screenshots/current-web-knights-{main,list,tab-tianming,tab-lianshen}.png`。
+
 ## 功能性逐系统清单（按「阵容」样板逐项做实）
 
 | # | 系统 | 原版 Lua / 配置表依据 | 当前状态 | 待补的真实交互 |
 |---|---|---|---|---|
 | 1 | **阵容** | `TeamMainLayer` / `TeamData:getKnightBaseAttrsByID` / `ChoseKnightLayer` / `knight_rank_info` / `association_info` | ✅ 22/22 功能 E2E | 已含立绘、切换、换将、下阵、布阵、突破/升级/升星、装备、缘分、属性、存档 |
-| 2 | **神将（神将阁）** | `KnightsMainLayer` / `TeamKnightListLayer` / `TeamCultivateScene` | 🟡 仅 CSB + 列表 | 神将详情立绘、招募/碎片合成、一键上阵、14 页签培养联动阵容数值 |
+| 2 | **神将（神将阁）** | `KnightsMainLayer` / `TeamKnightListLayer` / `TeamCultivateLayer:_switchLayer` + 14 页签原版配置表 | ✅ 38/38 功能 E2E | 已含 5 建筑 CSB 入口、260 将列表/筛选/搜索、碎片页签升星合成、按战力一键上阵、14 页签原版配置真实消耗与属性增长、阵容数值联动、存档持久化 |
 | 3 | **包裹 / 炼化台** | `PackViewLayer` / `RecycleLayer` / `item_info` | 🟡 仅 Cell 列表 | 道具使用（经验池/银两/元宝）、批量分解与炼化产出实时入账 |
 | 4 | **副本 / 冒险** | `MissionChoseStageLayer` / `AdventureNewLayer` | 🟡 仅 CSB + 关卡 | 关卡挑战结算、星级、掉落、战力校验与阵容属性联动 |
 | 5 | **任务 / 商城 / 首充** | `DailyTaskMainLayer` / `ShopScene` / `NewFirstRechargePopup` | 🟡 93 活动 CSB 已注入 | 领奖状态机、购买消耗与背包联动、倒计时（按 `app/cfg`） |
@@ -75,7 +83,7 @@
 
 ## 下一批执行顺序
 
-1. **神将阁（#2）与包裹/炼化（#3）**：按「阵容」标准补齐立绘详情、碎片合成、道具使用与资源联动，并产出各自 `tools/*_e2e.html`。
+1. **包裹/炼化（#3）**：按「阵容 / 神将阁」标准补齐道具使用、批量分解与炼化产出实时入账，并产出 `tools/pack_e2e.html`。
 2. **副本/冒险（#4）与任务/商城（#5）**：打通「阵容战力 → 关卡结算 → 奖励入包 → 任务领奖」的闭环。
 3. **配置表数值注入（#8）**：把 93 活动场景隐藏的模板占位替换为 `app/cfg` 真实倒计时/奖励/次数。
 4. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图。
@@ -99,4 +107,7 @@ python -m http.server 8899 --bind 127.0.0.1
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
   --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
   "http://127.0.0.1:8899/tools/team_e2e.html" > tools/.team-e2e-out.html
+"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
+  --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
+  "http://127.0.0.1:8899/tools/knight_pavilion_e2e.html" > tools/.kp-e2e-out.html
 ```

@@ -14,6 +14,7 @@
   const D = window.GAME_DATA || {};
   const TK = window.TEAM_KNIGHTS || {};
   const OC = window.ONLINE_CONFIGS || {};
+  const KC = window.KnightCultivate || {};
   const QNAME = ['', '白', '绿', '蓝', '紫', '橙', '红', '金', '紫金', '赤金', '幻金', '皓金', '天金', '焰金'];
 
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -32,6 +33,7 @@
   function heroByKnightId(st, kid) { return (st.roster || []).find(h => kidOf(h) === kid) || null; }
 
   function ensure(st) {
+    if (KC.ensure) KC.ensure(st);
     st.teamRanks = st.teamRanks || {};
     st.teamStars = st.teamStars || {};
     st.teamEquips = st.teamEquips || {};
@@ -54,49 +56,10 @@
     }
   }
 
-  function rankOf(st, h) {
-    const kid = String(kidOf(h) || 0);
-    const max = num(TK.knights && TK.knights[kid] && TK.knights[kid].max_rank) || 0;
-    const r = Math.max(0, Math.min(max, num(st.teamRanks && st.teamRanks[h.uid])));
-    const byId = TK.ranks && TK.ranks[kid];
-    return (byId && (byId[String(r)] || byId['0'])) || { rk: 0, lv: 1, a: 0, d: 0, h: 0, da: 0, dd: 0, dh: 0 };
-  }
-
-  // 原版 TeamData:getKnightBaseAttrsByID
-  function attrsOf(st, h) {
-    if (!h) return { atk: 0, def: 0, hp: 0, level: 1, limit: 1, rank: 0 };
-    const rk = rankOf(st, h);
-    const isMain = h.uid === mainUid(st);
-    const level = isMain ? Math.max(1, num(st.level) || 1) : Math.max(1, num(h.level) || 1);
-    const limit = isMain ? Math.max(260, level) : Math.max(1, rk.lv || 1);
-    const d = level - 1;
-    // 升星加成（每星 +5% 基础属性，原版 gold_knight_star 星级成长离线等价）
-    const star = num(st.teamStars && st.teamStars[h.uid]);
-    const k = 1 + star * 0.05;
-    const equip = st.teamEquips && st.teamEquips[h.uid] || {};
-    const eb = OC.items || {};
-    let ea = 0, ed = 0, eh = 0;
-    Object.keys(equip).forEach(slot => {
-      const it = equip[slot] && (OC.items.find ? OC.items.find(x => String(x.id) === String(equip[slot])) : eb[equip[slot]]);
-      if (it) {
-        ea += num(it.atk) || 0; ed += num(it.def) || 0; eh += num(it.hp) || 0;
-      }
-    });
-    return {
-      atk: Math.round((rk.a + rk.da * d) * k) + ea,
-      def: Math.round((rk.d + rk.dd * d) * k) + ed,
-      hp: Math.round((rk.h + rk.dh * d) * k) + eh,
-      level, limit, rank: rk.rk || 0, star
-    };
-  }
-
-  function expNeed(st, h) {
-    const kid = String(kidOf(h) || 0);
-    const info = TK.knights && TK.knights[kid];
-    const t = String((info && info.exp_type) || 1);
-    const lv = String(attrsOf(st, h).level);
-    return num(TK.exp && TK.exp[t] && TK.exp[t][lv]) || 500;
-  }
+  // 统一读取 14 页签培养内核，保证阵容属性/战力与神将阁实时同步
+  function rankOf(st, h) { return KC.rankOf ? KC.rankOf(st, h) : { rk: 0, lv: 1, a: 0, d: 0, h: 0, da: 0, dd: 0, dh: 0 }; }
+  function attrsOf(st, h) { return KC.attrsOf ? KC.attrsOf(st, h) : { atk: 0, def: 0, hp: 0, level: 1, limit: 1, rank: 0, star: 0 }; }
+  function expNeed(st, h) { return KC.expNeed ? KC.expNeed(st, h) : 500; }
 
   function portraitOf(h) {
     if (!h) return '';
@@ -121,12 +84,7 @@
   }
 
   function teamPower(st) {
-    return st.team.reduce((sum, uid) => {
-      const h = heroById(st, uid);
-      if (!h) return sum;
-      const a = attrsOf(st, h);
-      return sum + Math.round(a.atk * 3 + a.def * 2 + a.hp * 0.4);
-    }, 0);
+    return KC.teamPowerOf ? KC.teamPowerOf(st) : 0;
   }
 
   // ---------- 弹窗框架（原版通用标题 + 关闭 + 返回） ----------
@@ -211,7 +169,7 @@
         const ass = activeAssociations(st, pos).filter(x => x.on).length;
         row.innerHTML =
           '<span class="csb-team-pick-frame"><img src="assets/newui/common/frame/img_frame_0' + q + '.png" alt=""><img src="' + h.icon + '" alt=""></span>' +
-          '<span class="csb-team-pick-info"><b>' + h.name + '</b><small>' + QNAME[q] + ' · Lv.' + a.level + ' · 战力 ' + fmt(a.atk * 3 + a.def * 2 + a.hp * 0.4) + '</small></span>' +
+          '<span class="csb-team-pick-info"><b>' + h.name + '</b><small>' + QNAME[q] + ' · Lv.' + a.level + ' · 战力 ' + fmt(KC.heroPowerOf ? KC.heroPowerOf(st, h) : (a.atk * 3 + a.def * 2 + a.hp * 0.4)) + '</small></span>' +
           '<span class="csb-team-pick-tag">' + (st.team.includes(h.uid) ? '已上阵' : (ass ? '有缘分' : '可上阵')) + '</span>';
         row.addEventListener('click', () => onPick(h.uid));
         list.appendChild(row);
@@ -225,7 +183,7 @@
     const uid = st.team[pos - 1];
     const h = heroById(st, uid);
     if (!h) { ctx.toast && ctx.toast('该阵位暂无神将，请先上阵'); return; }
-    const tabTitle = ['升 级', '突 破', '升 星'];
+    const tabTitle = ['升 级', '突 破', '元 魂'];
     let tab = 0;
     const pop = popup(scene, '神将培养 · ' + h.name, async (body) => {
       const head = document.createElement('div');
@@ -259,44 +217,31 @@
         const kid = String(kidOf(h) || 0);
         const allRanks = (TK.ranks && TK.ranks[kid]) || {};
         const nextRk = allRanks[String(a.rank + 1)] || null;
+        const kIdx = [0, 1, 5][tab];
+        const cost = KC.costOf ? KC.costOf(st, h, kIdx) : { max: true, text: '' };
         const rankCost = num(nextRank.money) || 20000;
-        const starCost = 200 + a.star * 150;
         let html = '<div class="csb-team-cult-attrs"><span>生命 <b>' + fmt(a.hp) + '</b></span>' +
-          '<span>攻击 <b>' + fmt(a.atk) + '</b></span><span>防御 <b>' + fmt(a.def) + '</b></span></div>';
-        let action = '';
+          '<span>攻击 <b>' + fmt(a.atk) + '</b></span><span>防御 <b>' + fmt(a.def) + '</b></span>' +
+          '<span>战力 <b>' + fmt(KC.heroPowerOf ? KC.heroPowerOf(st, h) : 0) + '</b></span></div>';
         if (tab === 0) {
-          html += '<p class="csb-team-cult-desc">消耗神将经验池与银两提升等级，属性按原版 <code>knight_rank_info</code> 成长值计算。</p>' +
-            '<div class="csb-team-cult-need">升级所需经验 ' + fmt(need) + ' · 银两 ' + fmt(100 * a.level) + '</div>' +
-            '<button class="csb-team-cult-do" data-cult-do="level"' +
-            ((st.heroExpPool < need || st.silver < 100 * a.level || a.level >= a.limit) ? ' disabled' : '') + '>升 级</button>';
-          action = 'level';
+          html += '<p class="csb-team-cult-desc">消耗神将经验池与银两提升等级，属性按原版 <code>knight_rank_info</code> 成长值计算，实时同步阵容。</p>' +
+            '<div class="csb-team-cult-need">' + cost.text + '</div>' +
+            '<button class="csb-team-cult-do" data-cult-do="level"' + (cost.max || cost.locked ? ' disabled' : '') + '>升 级</button>';
         } else if (tab === 1) {
           html += '<p class="csb-team-cult-desc">消耗同名卡（离线以银两等价）突破，解锁更高等级上限与基础属性。</p>' +
-            '<div class="csb-team-cult-need">' + (nextRk ? '下一突破：' + nextRk.n + ' · 银两 ' + fmt(rankCost) + (nextRk.card ? ' · 同名卡 ' + nextRk.card : '') : '已达最高突破') + '</div>' +
-            '<button class="csb-team-cult-do" data-cult-do="rank"' + (!nextRk || st.silver < rankCost ? ' disabled' : '') + '>突 破</button>';
-          action = 'rank';
+            '<div class="csb-team-cult-need">' + (cost.locked ? cost.text : (nextRk ? '下一突破：' + nextRk.n + ' · ' + cost.text + (nextRk.card ? ' · 同名卡 ' + nextRk.card : '') : '已达最高突破')) + '</div>' +
+            '<button class="csb-team-cult-do" data-cult-do="rank"' + (!nextRk || cost.max || cost.locked ? ' disabled' : '') + '>突 破</button>';
         } else {
-          html += '<p class="csb-team-cult-desc">升星提升神将基础属性（每星 +5%），消耗神将经验池。</p>' +
-            '<div class="csb-team-cult-need">当前 ' + a.star + ' 星 · 升星消耗经验 ' + fmt(starCost) + '</div>' +
-            '<button class="csb-team-cult-do" data-cult-do="star"' + (st.heroExpPool < starCost || a.star >= 10 ? ' disabled' : '') + '>升 星</button>';
-          action = 'star';
+          html += '<p class="csb-team-cult-desc">元魂升星：按原版 <code>gold_knight_star</code> 提升固定三围与 5%/星加成。</p>' +
+            '<div class="csb-team-cult-need">当前 ' + a.star + ' 星 · ' + cost.text + '</div>' +
+            '<button class="csb-team-cult-do" data-cult-do="star"' + (cost.max || cost.locked ? ' disabled' : '') + '>升 星</button>';
         }
         content.innerHTML = html;
         const btn = $('[data-cult-do]', content);
         if (btn) btn.addEventListener('click', () => {
-          if (action === 'level') {
-            st.heroExpPool -= need; st.silver -= 100 * a.level;
-            h.level = a.level + 1;
-            ctx.toast && ctx.toast(h.name + ' 升至 Lv.' + h.level);
-          } else if (action === 'rank') {
-            st.silver -= rankCost;
-            st.teamRanks[h.uid] = a.rank + 1;
-            ctx.toast && ctx.toast(h.name + ' 突破成功');
-          } else {
-            st.heroExpPool -= starCost;
-            st.teamStars[h.uid] = a.star + 1;
-            ctx.toast && ctx.toast(h.name + ' 升至 ' + (a.star + 1) + ' 星');
-          }
+          const res = KC.doTab ? KC.doTab(st, h, kIdx) : { ok: false, reason: '培养内核未加载' };
+          if (!res.ok) { ctx.toast && ctx.toast(res.reason); return; }
+          ctx.toast && ctx.toast(h.name + ' ' + res.name + (res.costText ? '（' + res.costText + '）' : ''));
           ctx.save(); refresh(); render();
           const ha = $('.csb-team-cult-head', body);
           if (ha) ha.querySelector('span').textContent = QNAME[Math.max(1, Math.min(13, num(h.color) || 2))] +

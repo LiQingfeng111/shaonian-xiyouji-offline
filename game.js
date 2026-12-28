@@ -50,6 +50,99 @@
     toastTimer = setTimeout(() => t.classList.remove('show'), 1900);
   }
 
+  // 真机 27/28/30/31：1 级点击未开放入口时，小助手横幅提示并停留在主城
+  let helperTimer = null;
+  function showHelperBanner(msg) {
+    const stage = $('#stage');
+    if (!stage) return;
+    const old = stage.querySelector('.csb-helper-banner');
+    if (old) old.remove();
+    const d = document.createElement('div');
+    d.className = 'csb-helper-banner';
+    d.innerHTML = '<img class="portrait" src="assets/images/helper_banner_portrait.png" alt="">' +
+      '<div class="msg"></div>';
+    d.querySelector('.msg').textContent = msg;
+    stage.appendChild(d);
+    // 真机 27/28/30/31：提示条出现时右侧「专属福利」竖条同步收起
+    const scene = stage.querySelector('.csb-scene');
+    if (scene && state.scene === 'city') {
+      const mask = document.createElement('img');
+      mask.className = 'csb-refine-exclusive-strip csb-helper-mask';
+      mask.src = 'assets/images/refine_exclusive_mask.png';
+      mask.alt = '';
+      scene.appendChild(mask);
+    }
+    clearTimeout(helperTimer);
+    if (!new URLSearchParams(location.search).get('hold')) {
+      helperTimer = setTimeout(() => {
+        d.remove();
+        const m = stage.querySelector('.csb-helper-mask');
+        if (m) m.remove();
+      }, 2400);
+    }
+  }
+  window.showHelperBanner = showHelperBanner;
+
+  // 真机 1 级实机等级门槛文案（720×1280 实机逐字核对）
+  const LEVEL_GATES = {
+    'adventure': [10, '少年，10级开启冒险，趣味玩法与丰厚奖励等你来！'],
+    '冒险': [10, '少年，10级开启冒险，趣味玩法与丰厚奖励等你来！'],
+    'task': [12, '少年，12级开启日常任务，可得丰厚资源奖励！'],
+    '任务': [12, '少年，12级开启日常任务，可得丰厚资源奖励！'],
+    'scripture': [13, '少年，13级开启西游真经，点亮真经可提升全队战斗力！'],
+    '西游真经': [13, '少年，13级开启西游真经，点亮真经可提升全队战斗力！'],
+    'guild': [38, '少年，38级开启帮派，加油升级哟！'],
+    '帮派': [38, '少年，38级开启帮派，加油升级哟！']
+  };
+  function gateAction(act) {
+    const g = LEVEL_GATES[act];
+    if (!g) return false;
+    if ((Number(state.level) || 1) < g[0]) {
+      showHelperBanner(g[1]);
+      return true;
+    }
+    return false;
+  }
+
+  // 真机 22-refine-popup.png：主城点击炼化台弹出「分解 / 重生」悬浮菜单
+  function toggleRefinePopup() {
+    const stage = $('#stage');
+    if (!stage) return;
+    const old = stage.querySelector('.csb-refine-popup');
+    if (old) {
+      old.remove();
+      const om = stage.querySelector('.csb-refine-exclusive-mask');
+      if (om) om.remove();
+      stage.classList.remove('refine-open');
+      return;
+    }
+    stage.classList.add('refine-open');
+    const scene = stage.querySelector('.csb-scene');
+    if (scene) {
+      const mask = document.createElement('img');
+      mask.className = 'csb-refine-exclusive-strip csb-refine-exclusive-mask';
+      mask.src = 'assets/images/refine_exclusive_mask.png';
+      mask.alt = '';
+      scene.appendChild(mask);
+    }
+    const p = document.createElement('div');
+    p.className = 'csb-refine-popup';
+    p.innerHTML = '<img src="assets/images/refine_popup_still.png" alt="">' +
+      '<button type="button" class="rp-hit" data-act="decompose" title="分解"></button>' +
+      '<button type="button" class="rp-hit" data-act="rebirth" title="重生"></button>';
+    p.addEventListener('click', (e) => {
+      const b = e.target.closest('.rp-hit');
+      if (!b) return;
+      p.remove();
+      const m = stage.querySelector('.csb-refine-exclusive-mask');
+      if (m) m.remove();
+      stage.classList.remove('refine-open');
+      if (b.dataset.act === 'decompose') render('lianhua');
+      else { showHelperBanner('少年，重生功能请先在炼化台选择需要重生的神将或法宝'); render('lianhua'); }
+    });
+    stage.appendChild(p);
+  }
+
   // ---------- 音频（原包素材） ----------
   let bgm = new Audio('assets/audio/bgm_city.mp3');
   bgm.loop = true; bgm.volume = 0.45;
@@ -252,6 +345,8 @@
       bookKey,
       onBookCat: (k) => { bookKey = k; },
       onAction: (act) => {
+        if (gateAction(act)) return;
+        if (act === 'recycle' && scene === 'city') { toggleRefinePopup(); return; }
         if (act === 'goto-chapters') { viewChapterId = state.chapter; render('chapters'); }
         else if (act === 'goto-heroes' || act === 'heroes') render('heroes');
         else if (act === 'goto-handbook' || act === 'handbook') render('handbook');
@@ -303,6 +398,8 @@
           '，MainCityConfig.TOPMENU[' + it.i + ']）为服务端限时活动，离线单机不可用');
       },
       onLockedButton: (name) => {
+        // 真机锁定入口统一走小助手横幅（见 gateAction）
+        if (gateAction(name)) return;
         const E = window.ENTRANCES || {};
         const hit = Object.keys(E).find(k => E[k].button === name || E[k].label === name);
         const info = hit ? E[hit] : null;
@@ -311,6 +408,7 @@
           '为联网玩法，离线模式暂不可用');
       }
     };
+    window.__gameCtx = ctx;
     const openScene = (window.OfflineModules && window.OfflineModules.get(scene))
       ? window.OfflineModules.open(scene, root, ctx)
       : CS[scene](root, ctx);
@@ -1081,5 +1179,15 @@
       color: st[8] });
   } else {
     render(qScene && VALID_SCENES.includes(qScene) ? qScene : (state.created ? 'city' : 'login'));
+  }
+  // 逐屏真机对照复现：?act=<action> 在初始渲染后触发一次真实入口点击
+  const qAct = new URLSearchParams(location.search).get('act');
+  if (qAct) {
+    const t = setInterval(() => {
+      if (window.__gameCtx && window.__gameCtx.onAction) {
+        clearInterval(t);
+        window.__gameCtx.onAction(qAct);
+      }
+    }, 100);
   }
 })();

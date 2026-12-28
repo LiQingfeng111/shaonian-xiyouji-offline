@@ -31,18 +31,26 @@
   }
 
   // TabButtonsHelper.updateTabButtons: startX=btnW/2=80, step=btnW-5=155, template w=160 h=82, y=-84
-  function applyTabs(root, labels, selected, onSelect) {
+  function applyTabs(root, labels, selected, onSelect, cfg) {
     if (!root || !Array.isArray(labels) || !labels.length) return;
     const tpl = root.querySelector('[data-csb-path$="/Node_tabs_con/Button_template"]');
     if (!tpl || !tpl.parentNode) return;
     const parent = tpl.parentNode;
+    cfg = cfg || {};
+    // 原版 TabButtonsHelper: startX = btnW/2 + tabsOffsetX；scrollRect 场景可横向滚动
+    const offsetX = cfg.offsetX || 0;
+    if (cfg.scrollWidth) {
+      parent.style.maxWidth = cfg.scrollWidth + 'px';
+      parent.style.overflowX = 'auto';
+      parent.style.scrollbarWidth = 'none';
+    }
     tpl.style.display = 'none';
     const existing = parent.querySelectorAll('[data-csb-tab]');
     existing.forEach(e => e.remove());
     labels.forEach((label, i) => {
       const btn = tpl.cloneNode(true);
       btn.style.display = '';
-      btn.style.left = (155 * i) + 'px';
+      btn.style.left = (offsetX + 155 * i) + 'px';
       btn.classList.add('csb-tab-btn');
       if (i + 1 === selected) btn.classList.add('is-selected');
       btn.dataset.csbTab = String(i + 1);
@@ -131,7 +139,7 @@
       }
       applyTabs(csbRoot, opts && opts.tabs, (opts && opts.selectedTab) || 1, (i) => {
         if (ctx.onTabChange) ctx.onTabChange(i);
-      });
+      }, opts && opts.tabCfg);
       bindOriginalBack(csbRoot, () => ctx.onAction && ctx.onAction('city'));
       // 原版子场景底部导航层（NavigationBotMenu）——此前缺失的一层
       if (window.NavBottom) window.NavBottom.mount(scene, ctx, (opts && opts.navSelected) || null);

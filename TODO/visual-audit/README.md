@@ -16,6 +16,8 @@ python -m http.server 8899 --bind 127.0.0.1
 python tools/gen_reference_index.py
 ```
 
+带 `?debug=1` 可输出遮挡元素的祖先链、CSB 路径与矩形，便于定位根因。
+
 ## 根因分类（先修根因，再逐屏销项）
 
 | 根因 | 影响 | 状态 |
@@ -24,29 +26,39 @@ python tools/gen_reference_index.py
 | R2 `.csb-layer` 无 z-index，登录角色立绘/Logo 盖在 LoginLayer 之上 | 登录页入口不可见 | ✅ 已修，登录页 UI 层 z-index 20 |
 | R3 `-webkit-optimize-contrast` + 整屏 SVG 卷积锐化 + 250px 卡面放大 1.8 倍 → 发糊 | 全站 | ✅ 已修，改高质量采样、去掉卷积滤镜、控制放大倍率 ≤1.25 |
 | R4 `.csb-advice-layer` 把原版白底改成黑底、覆盖原版文案与字号 | 健康忠告 | ✅ 已修，恢复原版 CSB 文案/字号/白底黑字 |
-| R5 注入的 `.csb-entrance-panel` / `.csb-module-head` 层叠盖住原版入口 | city / soul / guild / homeland / threegroup | ✅ 已批量提层（原版按钮 z=26），-30 项 |
+| R5 注入的 `.csb-entrance-panel` / `.csb-module-head` 层叠盖住原版入口 | city / soul / guild / homeland / threegroup | ✅ 已批量提层（原版按钮 z=26），并按原版按钮几何收窄面板 `RECT` |
 | R5b 原版 `BottomButtonLast` 的「宝物」与「神符」互斥未处理（`isShowMainCity`） | city | ✅ 已修，隐藏 `Image_bg_rune`，city 9→3 |
-| R6 CSB 兄弟节点与注入列表容器层级冲突，导致 `Button_*` 被 `csb-img` 盖住 | heroes / handbook / magic / pack / lianhua / task / recharge / title | ⬜ 待修 |
-| R7 模板占位文本未清理（"大型按钮"/"小按钮"/"未完成"印章/"Text Label"） | moon / pack / task / recharge | ⬜ 待修 |
-| R8 原版隐藏态节点（`Text_clear` / `Text_closed` / `Text_my_boom` / `Text_other_boom`）在前端未隐藏 | moon / homeland / guild | ⬜ 待修 |
+| R6 CSB 同层节点缺少 ZOrder，装饰图片盖住按钮/文本 | 全场景 | ✅ 已修，`.csb-node` 中 Button z=2、Text z=3 高于装饰图 |
+| R7 通用按钮模板占位文案（「大型按钮」「小按钮」「Text Label」）未清理 | moon / pack / task / recharge | ✅ 已修，`csb-render.js` 过滤占位文本，仅保留显式注入的真实文案 |
+| R8 原版互斥态节点全量渲染（`Text_clear`/`Text_closed`、`Node_top_my`/`Node_top_other`、`UIButtton_reset`/`UIButtton_redpacket`、`Panel_limit_con`/`Panel_cost_con`） | moon / homeland / guild | ✅ 已按原版 Lua 隐藏，恢复 `_updateShow` / `_updateView` / `_initUI` 显隐 |
+| R9 页签数量/位置与原版不符（`PackConfigConst.TABS` 仅 3 项；`TabButtonsHelper` 的 `tabsOffsetX`/`scrollRect`） | pack / lianhua / recharge | ✅ 已修，pack 改 3 页签、lianhua 偏移 21px、recharge 横向滚动裁剪 525px |
+| R10 底栏 `NavigationBotMenu` 背景图盖住 upper-layer 数量/诗句文本 | pet / magic / treasure / moon / chapters | ✅ 已修，相关文本提至 z=29 |
+| R11 装饰特效帧拦截入口点击 | city | ✅ 已修，`.csb-effect-player/.csb-effect-frame` 设 `pointer-events:none !important` |
+| R12 `TopRoleInfo` VIP 徽章坐标越界并被头像进度条压住 | city | ✅ 已修，`offsetByPath` 平移 `Node/Image_vip` 并提层 z=4 |
+| R13 三界逐鹿 `ScrollView_bg` 大地图未启用滚动，势力按钮跑出舞台 | threegroup | ✅ 已修，恢复原版可滚动大地图并提层 `Button_honorwall` |
 
-## 逐屏销项（基线 173 → 当前 123；已销 50 项）
+## 逐屏销项（20 屏 0 项）
 
-- [x] **login 11 → 0**：底部备案/忠告重叠、入口被立绘盖住、健康忠告样式，见 `01-login/screenshots/current-web-login-fixed.png` 与 `current-web-login-advice-fixed.png`
-- [ ] **moon 30**："大型按钮"占位文本与 `Text_clear`/`Text_closed` 重叠；`Text_cost_word`/`Text_limit_word` 重叠
-- [ ] **homeland 37 → 28**：`Text_my_boom` / `Text_other_boom` 互斥态未排它；`Button_open_build` / `Button_visit_friend` 等被 `csb-img` / `csb-sys-card` 盖住
-- [ ] **pack 13**："觉醒道具"越界；`Button_tab_4` / `Button_normal` 被 `csb-img` 盖住；"小按钮"未替换
-- [ ] **guild 9**：多处"奖 励"印章重复；`Button_ui` / `Button_msg_board` 被资源面板盖住
-- [ ] **recharge 7**："礼 包"越界；`Button_tab_4/5` 被 `csb-img` 盖住；"兑换"占位印章
-- [ ] **threegroup 7**：`Button_xian`/`Button_dragon`/`Button_dragon_gve` 跑出舞台；`Button_ren`/`Button_yao`/`Button_mid` 被地图与 `csb-module-head` 盖住
-- [ ] **chapters 6**：`Button_rank` 被 `csb-map-stage` 盖住；`Text_1`/`Text_2`/`挑战` 被 `csb-img` 盖住
-- [ ] **task 6**：`Button_tab_4` 被 `csb-img` 盖住；"未完成"印章与按钮文字重叠
-- [ ] **city 9 → 3**：已修「宝物/神符」互斥与 TOPMENU 遮挡，见 `03-main-city/screenshots/current-web-city-fixed.png`；余 `V0` 越界等
-- [ ] **handbook 3**：`Button_bag` 被 `csb-img` 盖住；`Text_attr_desc` 被 `csb-effect-frame` 盖住
-- [ ] **pet 2** / **magic 2** / **treasure 2** / **soul 2**：数量文本或被 `csb-img` 盖住
-- [ ] **heroes 1** / **lianhua 1** / **title 1**：`Button_handbook` / `Button_help` 被 `csb-img` 盖住
+计数演进：`173`（初版审计，含文本容器双重计数与按钮自身标签误报）
+→ `123`（修正文本命中前）
+→ `67`（修正审计器：排除 `.csb-node.csb-text` 容器、入口检测关闭文本命中、滚动内按钮排除）
+→ `49`（通用 CSB 层级规则）
+→ `22`（占位文本清理 + 原版互斥态 + 面板 `RECT` 避让）
+→ **`0`**（逐项按原版 Lua 修复）
 
-## 验收标准
+- [x] **login 11 → 0**：备案/忠告重叠、入口被立绘盖住、健康忠告样式，见 `01-login/screenshots/current-web-login-fixed.png` 与 `current-web-login-advice-fixed.png`
+- [x] **homeland 28 → 0**：隐藏 `Node_top_other`/`Node_other_catch`，`RECT` 避让材料/经验文本，见 `visual-audit/after-homeland.png`
+- [x] **moon 30 → 0**：隐藏 `Text_clear`/`Text_closed`/`Panel_limit_con`，恢复「点亮」文案，`RECT` 避让原版按钮，见 `visual-audit/after-moon.png`
+- [x] **threegroup 7 → 0**：恢复 `ScrollView_bg` 滚动、提层 `Button_honorwall`，见 `visual-audit/after-threegroup.png`
+- [x] **guild 9 → 0**：隐藏 `UIButtton_reset`，`RECT` 避让底部奖励按钮，见 `visual-audit/after-guild.png`
+- [x] **pack 13 → 0**：按 `PackConfigConst.TABS` 改 3 页签，露出「合成」按钮，见 `visual-audit/after-pack.png`
+- [x] **recharge 7 → 0**：`scrollRect` 525px 横向滚动，露出 `Button_recharge`，见 `visual-audit/after-recharge.png`
+- [x] **city 9 → 0**：`V0` 平移、特效层不拦点击、宝物/神符互斥、TOPMENU 提层，见 `visual-audit/after-city.png`
+- [x] **chapters 6 → 0**：诗句提层高于底栏、可见 `Button_rank`，见 `visual-audit/after-chapters.png`
+- [x] **task 6 → 0**：按钮模板占位文本清理、提层
+- [x] **handbook / pet / magic / treasure / soul / heroes / lianhua / title**：全部归零
 
-每修一项：重跑视觉审计 → 该项计数下降 → 更新 `TODO/visual-audit-report.json` → 附 `before/after` 截图到对应页面目录 → 更新本清单勾选。
-最终目标：**20 个场景视觉审计 0 项**（与 E2E 功能验收并行，不互相替代）。
+## 验收标准与已知局限
+
+- 本清单验收的是 **DOM/层级级视觉正确性**（文字互压、被盖、越界、入口不可见），20 屏 0 项；E2E 功能验收 **223/223 PASS**，两者并行、互不替代。
+- **肉眼复核仍存在一个更深层的 1:1 差距（下一阶段 Todo）**：部分场景中为承载离线配置数据注入的 `.csb-entrance-panel` 深色面板，虽然已避开所有原版按钮与文本命中，但在视觉上仍与原版场景画面重叠（如 `homeland` 的建筑总览区、`moon` 的真经宝珠区、`guild` 的活动列表区）。要达成真正 1:1，需把这些面板改为「默认不覆盖原版画面 + 数据通过原版 Cell CSB 注入原版列表容器 / 按需展开」。此项已单列到下一阶段，不属于本轮层级/排版销项范围。

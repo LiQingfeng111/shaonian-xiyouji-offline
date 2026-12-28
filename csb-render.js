@@ -37,6 +37,9 @@
     if (mapName && mapName[name] != null) return mapName[name];
     return null;
   }
+  // 原版通用按钮模板 CSB 中的占位文案，Lua 会经 UpdateButtonHelper.updateBigButton/updateButton 覆盖。
+  // 前端未注入真实文案时绝不能把模板占位渲染出来（否则出现「大型按钮」「小按钮」与真实文案重叠）。
+  const PLACEHOLDER_TEXT = new Set(['大型按钮', '小按钮', 'Text Label', '按 钮', '按 钮 1', '按钮', 'Label', 'Lable', '文本']);
 
   function buildNode(node, opts, parentPath) {
     const cls = node.class || 'Node';
@@ -95,7 +98,8 @@
     }
 
     const ovText = opts && pick(opts.textByPath, opts.textByName, path, name);
-    const txt = ovText != null ? ovText : (o.text != null ? o.text : (o.stringValue != null ? o.stringValue : ''));
+    let txt = ovText != null ? ovText : (o.text != null ? o.text : (o.stringValue != null ? o.stringValue : ''));
+    if (ovText == null && PLACEHOLDER_TEXT.has(String(txt || '').trim())) txt = '';
     if (txt !== '' && txt != null &&
         (cls === 'Text' || cls === 'Button' || cls === 'TextField' || cls === 'TextBMFont' || cls === 'TextAtlas')) {
       const t = document.createElement('div');

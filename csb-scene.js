@@ -136,6 +136,7 @@
       }),
       subLayer(s.layer, 'mainCity/TopRoleInfo', {
         offsetY: 960,
+        offsetByPath: { 'Node/Image_vip': { x: 62, y: -20 } },
         assetByPath: {
           'Node/res_silver/Node/Image_res_icon': 'newui/uiicon/miniicon/100021.png',
           'Node/res_gold/Node/Image_res_icon': 'newui/uiicon/miniicon/100011.png',

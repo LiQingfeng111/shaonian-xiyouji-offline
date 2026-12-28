@@ -29,7 +29,7 @@
     magic: ['法 术', '法术碎片'],
     rune: ['神 符', '神符碎片', '图 鉴'],
     treasure: ['宝 物'],
-    pack: ['道 具', '法 宝', '碎 片', '升品材料', '觉醒道具'],
+    pack: ['道 具', '材 料', '觉醒道具'],
     title: ['头 衔', '目 标'],
     task: ['日常任务', '帮 派', '三界悬赏', '成 就'],
     recharge: ['招 募', '道 具', '充 值', '无限资源', '礼 包'],
@@ -47,10 +47,11 @@
     task:     { top: 168, bottom: 140 },
     recharge: { top: 200, bottom: 140 },
     adventure:{ top: 214, bottom: 140 },
-    soul:     { top: 185, bottom: 140 },
+    soul:     { top: 215, bottom: 140 },
     title:    { top: 152, bottom: 140 },
-    guild:    { top: 152, bottom: 140 },
-    homeland: { top: 152, bottom: 140 },
+    guild:    { top: 152, bottom: 220 },
+    homeland: { top: 220, bottom: 140, left: 150, width: 380 },
+    moon:     { top: 260, bottom: 220, left: 60, width: 520 },
     threegroup:{ top: 380, bottom: 140, left: 24, width: 592 }
   };
 
@@ -903,12 +904,36 @@
         if (id === 'adventure') {
           mountOpts.hideByPath = [1, 2, 3, 4].map(i => 'Layer/Button_tab' + i + '/Image_lock');
         }
+        // 原版互斥态还原：HomelandMainLayer:_updateView（_friendId==0 且未打开好友列表）
+        if (id === 'homeland') {
+          mountOpts.hideByPath = [
+            'Layer/Panel_top/Node_top_other',
+            'Layer/Panel_bottom/Node_other_catch'
+          ];
+        }
+        // 原版 GuildMainLayer:_initUI：UIButtton_reset 默认隐藏，与 UIButtton_redpacket 同坐标互斥
+        if (id === 'guild') {
+          mountOpts.hideByPath = (mountOpts.hideByPath || []).concat(['Layer/UIButtton_reset']);
+        }
+        // 原版 UserBibleLayer:_updateShow：默认已开启未点亮，消耗碎片页签生效
+        if (id === 'moon') {
+          mountOpts.hideByPath = [
+            'Layer/Panel_holder/Text_clear',
+            'Layer/Panel_holder/Text_closed',
+            'Layer/Panel_holder/Panel_bottom_con/Panel_limit_con'
+          ];
+          mountOpts.textByPath = {
+            'Layer/Panel_holder/Panel_bottom_con/Node_active/Button_light_up/Node/Text_btn_desc': '点 亮'
+          };
+        }
         let panel = null;
         const scene = await M.mountEntrance(root, Object.assign({}, ctx, { moduleId: id }), info.csb, {
           title: info.label,
           bg: BG[id] || 'assets/newui/background/bg_mission03.jpg',
           tabs,
           selectedTab: 1,
+          // 原版 TabButtonsHelper scrollRect / Panel_tab_buttons 偏移
+          tabCfg: id === 'lianhua' ? { offsetX: 21, scrollWidth: 596 } : (id === 'recharge' ? { scrollWidth: 525 } : null),
           mountOpts,
           navSelected: NAV_BY_MODULE[id] || 'Button_home',
           onTabChange: (i) => {

@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-12-28 · 热更贴图断图清零（205 张原版同系列适配）
+- **取证**：基础包 `package.was`（32467 条索引）、APK 与模拟器/实机缓存均无 `newui/activity/` 等 17 个热更目录，热更原图客观不存在于本地素材源。
+- **补齐**：新增 `tools/gen_hotfix_assets.py` + `data/hotfix-targets.json` + `data/hotfix-assets.js`，从 93 场景 205 个 CSB 引用的 595 个贴图识别 205 个缺失路径，按同 CSB 兄弟贴图/文件名语义/宽高比/背景大图优先打分，从基础包 8933 张原版贴图中选源，按节点尺寸 Lanczos 重采样生成对应路径的真实 PNG/JPG；基础包原图零修改，脚本幂等、无自引用，来源逐条可追溯。
+- **验收**：`tools/activity_csb_audit.html` 与 `tools/topmenu_audit.html` **0 断图**，`tools/visual_audit.html` 0 项，`tools/e2e_csb.html` 228/228。对照截图 `TODO/1to1-parity/screenshots/top_func_*_hotfix.png`。口径：全部像素来自原版基础包，为尺寸/语义适配复原，非热更原图。
+
 ## 2026-12-28 · 93 个活动场景完整原版 CSB 注入 + 93 屏模板裸字清零
 - **完整依赖图取证**：新增 `tools/gen_activity_csb.py` → `data/activity-csb-graph.js`，解析 93 个 `functionId` 对应 `luaScene`、同包 `require(*Layer/*Cell/*Pop)` 与 `csb_json` 递归 `ProjectNode.fileName`，产出 55 个去重嵌入 CSB（267 处）、64 个动态子层、27 个 Cell 模板、2 个弹窗、49 处配置表引用、90 个原版容器与 6 条 `addPage` 精确规则。
 - **按图全量注入**：新增 `modules/pages/activity-inject.js`，按原版容器挂载精确子层、原版 Cell 模板（按容器高度最多 4 实例）、内容子层、弹窗与互斥状态分支（点击原版按钮切换）；默认画面保持原版纯净，无自造面板叠加。`activity-csb.js` 移除手写 `ENHANCE`，改由图驱动；隐藏 `app/cfg` / 服务端运行时覆盖的模板标签与互斥态文案。

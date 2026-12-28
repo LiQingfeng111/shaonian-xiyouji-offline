@@ -1,7 +1,7 @@
 # TODO · 页面级复刻任务板
 
 > 工作方法：**先把原版呈现方式完整找出来、留对照截图、写好 Todo，再一个页面一个页面对比、一个一个慢慢修**。
-> 全局取证：`docs/PRESENTATION-FORENSICS.md`；**1:1 逐屏规划：[TODO/1to1-parity/README.md](1to1-parity/README.md)**；**逐屏对照索引：[TODO/reference/index.html](reference/index.html)**（按模拟器实机 / 原版 CSB / 当前实现三类归档）；**视觉自查清单：[TODO/visual-audit/README.md](visual-audit/README.md)**（`tools/visual_audit.html` 21 屏视觉问题已销至 0；E2E 228/228；`tools/topmenu_audit.html` 93/93；`tools/activity_csb_audit.html` 93 活动场景完整 CSB 注入 + 93 屏视觉 0 项）；对照板：`tools/reference-board.html?board=login|knight|handbook|battle`；入口对应表：`modules/entrance-audit.html`。
+> 全局取证：`docs/PRESENTATION-FORENSICS.md`；**1:1 逐屏规划：[TODO/1to1-parity/README.md](1to1-parity/README.md)**；**逐屏对照索引：[TODO/reference/index.html](reference/index.html)**（按模拟器实机 / 原版 CSB / 当前实现三类归档）；**视觉自查清单：[TODO/visual-audit/README.md](visual-audit/README.md)**（`tools/visual_audit.html` 21 屏视觉问题已销至 0；E2E 228/228；`tools/topmenu_audit.html` 93/93；`tools/activity_csb_audit.html` 93 活动场景完整 CSB 注入 + 93 屏视觉 0 项 + 0 断图）；对照板：`tools/reference-board.html?board=login|knight|handbook|battle`；入口对应表：`modules/entrance-audit.html`。
 > 每次开工前先看对应页面任务单、`TODO/reference/index.html` 与 `TODO/visual-audit-report.json`，避免重复排查同一问题；每完成一项就在清单里打勾并附截图/证据。
 
 ## 进度总览

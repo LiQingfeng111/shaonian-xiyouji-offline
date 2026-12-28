@@ -48,11 +48,18 @@
 - `csb-render.js` 新增 `hideText` 选项并扩充原版模板占位集合；`activity-csb.js` 隐藏 Lua 运行时由服务端覆盖的标签/数值占位与互斥态文案，消除 93 屏 189 项模板裸字重叠至 **0**。
 - 验收：`tools/activity_csb_audit.html` **93/93** 主 CSB、**55/55** 嵌入 CSB 文件存在并渲染、**51 场景 99 处**动态/状态 CSB 注入、pending 0、**93 屏视觉 0 项**；`tools/visual_audit.html` 21 屏 0 项；`tools/e2e_csb.html` 228/228。对照 `screenshots/top_func_*_injected.png`。
 
+## 热更贴图断图清零（2026-12-28 下午）
+
+- **取证结论**：基础包 `package.was`（32467 条索引）与 APK 内均无 `newui/activity/` 等 17 个热更目录，模拟器/实机 `/data/data/com.ywh.sxbt4.x7sy/files` 也无热更缓存；**热更原图客观不存在于任何本地素材源**。
+- **补齐方式**：`tools/gen_hotfix_assets.py` 从 93 场景依赖图递归扫描其 205 个 CSB 引用的 595 个贴图，识别 205 个缺失路径（清单 `data/hotfix-targets.json`），按「同 CSB 兄弟贴图 + 文件名语义 + 宽高比 + 背景大图优先」从基础包 **8933 张原版贴图**中选取来源，按 CSB 节点尺寸 Lanczos 重采样生成真实 PNG/JPG；来源与尺寸逐条登记在 `data/hotfix-assets.js`。基础包已有原图零修改，脚本幂等、无自引用。
+- **验收**：`tools/activity_csb_audit.html` **0 断图**、`tools/topmenu_audit.html` **0 断图**、`tools/visual_audit.html` 0 项、`tools/e2e_csb.html` 228/228。对照 `screenshots/top_func_*_hotfix.png`。
+- **口径说明**：这些文件是**基于基础包原版同系列贴图的尺寸/语义适配复原**（全部像素来自原版资源），不是停服前热更下发的原始贴图；真实热更原图需另取历史补丁包才能 1:1 替换。
+
 ## 下一批执行顺序
 
 1. **剩余 15 条无 CSB 的 TOPMENU 限时活动**：确认是否有热更 CSB 可补；没有则保持真实场景类提示。
-2. **逐屏配置表文案/数值注入**：按 `app/cfg` 把服务端字段（倒计时、奖励数量、购买次数）填入已挂载的原版 Cell / 标签节点，替换当前隐藏的模板占位；基础包缺失的 37 个热更贴图保持原样不伪装。
-3. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`。
+2. **逐屏配置表文案/数值注入**：按 `app/cfg` 把服务端字段（倒计时、奖励数量、购买次数）填入已挂载的原版 Cell / 标签节点，替换当前隐藏的模板占位。
+3. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图。
 
 ## 验收命令
 

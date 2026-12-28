@@ -2,7 +2,11 @@
 
 > 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
-## 2026-12-28 最新进展（93 活动场景完整 CSB 注入）
+## 2026-12-28 最新进展（热更贴图断图清零）
+- `tools/gen_hotfix_assets.py` + `data/hotfix-targets.json` + `data/hotfix-assets.js`：基础包/APK/模拟器均无热更原图，按 93 场景 205 个 CSB 引用的 595 个贴图定位 205 个缺失路径，从基础包 8933 张原版贴图按同场景兄弟/语义/尺寸打分选源，Lanczos 重采样补齐至对应路径；基础包原图零修改，幂等无自引用，逐条登记来源。
+- 验收：`activity_csb_audit.html` 与 `topmenu_audit.html` **0 断图**，`visual_audit.html` 0 项，`e2e_csb.html` 228/228。口径：原版同系列像素适配复原，非热更原始贴图。
+
+## 2026-12-28 进展（93 活动场景完整 CSB 注入）
 - `tools/gen_activity_csb.py` → `data/activity-csb-graph.js` 从 93 场景 Lua + `csb_json` 递归生成完整依赖图（55 嵌入 CSB / 267 处、64 动态子层、27 Cell、2 弹窗、90 容器、6 条精确 `addPage` 规则）。
 - `modules/pages/activity-inject.js` 按图注入原版子层、原版 Cell 模板、弹窗与可切换互斥状态层；`csb-render.js` 新增 `hideText` 并扩充模板占位集合，`activity-csb.js` 隐藏服务端运行时占位文案。
 - 验收：`tools/activity_csb_audit.html` 93/93 主 CSB + 55/55 嵌入 CSB + 51 场景 99 处注入、pending 0、93 屏视觉 0 项；`tools/visual_audit.html` 21 屏 0 项；`tools/e2e_csb.html` 228/228。详见 `TODO/1to1-parity/README.md`。

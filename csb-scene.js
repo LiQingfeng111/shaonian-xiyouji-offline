@@ -1318,5 +1318,56 @@
     return Math.round(120 + h.level * 48 + (h.potential || 100) * 1.6 + (h.color || 3) * 90);
   }
 
-  window.CSBScenes = { login, create, city, heroes, openHandbook, chapters, handbook, openHeroBag, openHeroDetail };
+  // ---------- 02 创角即送（原版 createRole/CreatingCornerGifts） ----------
+  async function openCreatingCornerGifts(root, ctx) {
+    const scene = root || document.querySelector('.csb-scene');
+    if (!scene || scene.querySelector('#creating-corner-gifts')) return;
+    const gifts = window.CREATING_GIFTS || [];
+    const d = document.createElement('div');
+    d.id = 'creating-corner-gifts';
+    d.className = 'csb-corner-gifts-overlay';
+    d.style.backgroundImage = 'url("' + R.asset('newui/background/bg_createrole.jpg') + '")';
+    const layer = document.createElement('div');
+    layer.className = 'csb-corner-gifts-csb';
+    d.appendChild(layer);
+    scene.appendChild(d);
+    const close = () => d.remove();
+    const main = await R.mount(layer, 'createRole/CreatingCornerGifts', {
+      embed: true, offsetX: 320, offsetY: 480, // 原版 CreatingCornerGifts:ctor setPosition(display.cx, display.cy)
+      onClick: (n) => { if (n.name === 'Button_close' || n.name === 'Button_exit') close(); }
+    });
+    const text1 = main.querySelector('[data-csb-name="Image_text1"]');
+    if (text1) text1.innerHTML = '<img src="' + R.asset('newui/text/system/txt_sys_activity_gmtext01.png') + '" style="width:100%;height:100%;object-fit:contain">';
+    const npc = main.querySelector('[data-csb-name="Node_npc"]');
+    if (npc) {
+      npc.innerHTML = '<div class="csb-gifts-npc" style="background-image:url(\'' + R.asset('newui/common/frame/img_frame_05bg.png') + '\')">' +
+        '<img src="' + R.asset('icon/knight/136101.png') + '">' +
+        '<div class="frame-over" style="background-image:url(\'' + R.asset('newui/common/frame/img_frame_05.png') + '\')"></div></div>';
+    }
+    const dropCon = main.querySelector('[data-csb-name="Panel_icon_content"]');
+    if (dropCon) {
+      dropCon.innerHTML = '';
+      gifts.forEach((g) => {
+        const cell = document.createElement('div');
+        cell.className = 'csb-gift-item';
+        cell.title = g.name;
+        cell.innerHTML = '<img src="' + g.icon + '" alt="' + esc(g.name) + '"><span>' +
+          (g.count >= 10000 ? (g.count / 10000) + '万' : g.count) + '</span>';
+        dropCon.appendChild(cell);
+      });
+    }
+    const cta = main.querySelector('[data-csb-name="ProjectNode_recharge"]');
+    if (cta) {
+      cta.classList.add('csb-clickable');
+      cta.style.cursor = 'pointer';
+      cta.style.bottom = '-105px'; // 原版按钮中心 (307,-40) 向下移出奖励行，避免遮挡数量
+      cta.innerHTML = '<button class="csb-gift-confirm">确 定</button>';
+      cta.addEventListener('click', () => {
+        if (ctx && ctx.onClaimGifts) ctx.onClaimGifts(gifts);
+        close();
+      });
+    }
+  }
+
+  window.CSBScenes = { login, create, city, heroes, openHandbook, chapters, handbook, openHeroBag, openHeroDetail, openCreatingCornerGifts };
 })();

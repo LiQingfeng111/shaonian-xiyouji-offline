@@ -180,7 +180,19 @@
       onCreate: () => {
         const inp = root.querySelector('.csb-rolename');
         const nm = (inp && inp.value.trim()) || '少年侠客';
-        state = newState(nm, createGender); save(); toast('欢迎来到少年西游记！'); render('city');
+        state = newState(nm, createGender); save(); toast('欢迎来到少年西游记！');
+        const p = render('city');
+        const showGifts = () => {
+          if (!window.CSBScenes || !CSBScenes.openCreatingCornerGifts) return;
+          CSBScenes.openCreatingCornerGifts(null, {
+            onClaimGifts: (gifts) => {
+              state.gold = (state.gold || 0) + gifts.filter(g => g.name === '元宝').reduce((n, g) => n + g.count, 0);
+              state.silver = (state.silver || 0) + gifts.filter(g => g.name === '银两').reduce((n, g) => n + g.count, 0);
+              save(); toast('创角礼包已领取！');
+            }
+          });
+        };
+        if (p && p.then) p.then(showGifts); else showGifts();
       },
       onHeroDetail: (uid) => heroDialog(uid),
       onFightStage: (stage) => startBattle(stage),

@@ -78,11 +78,33 @@
       const privacy = s.querySelector('[data-csb-path="Layer/Node_agree/label_agree_privacy"]');
       if (privacy) { privacy.style.cursor = 'pointer'; privacy.addEventListener('click', () => ctx.onPrivacy && ctx.onPrivacy()); }
 
-      // 原版健康公告 LoginAdviceLayer（仅首次进入且显式启用时展示）
-      if (ctx.showAdvice) {
-        await R.mount(s, 'login/LoginAdviceLayer', {
-          onClick: (n) => { if (n.name === 'Button_close' || n.name === 'Button_agree') s.querySelector('.csb-advice-layer').remove(); }
-        });
+      // 原版 LoginScene:_showAdvice 首次进入健康忠告（0.5s 淡入 + 1s 停留后移除）
+      if (ctx.showAdvice !== false && !localStorage.getItem('shaonian_advice_seen_v1')) {
+        localStorage.setItem('shaonian_advice_seen_v1', '1');
+        const adviceHost = document.createElement('div');
+        s.appendChild(adviceHost);
+        const advice = await R.mount(adviceHost, 'login/LoginAdviceLayer', { embed: false });
+        advice.classList.add('csb-advice-layer');
+        advice.style.zIndex = '100';
+        advice.style.opacity = '0';
+        advice.style.transition = 'opacity .5s';
+        advice.style.cursor = 'pointer';
+        const setText = (nm, txt) => {
+          const t = advice.querySelector('[data-csb-name="' + nm + '"] .csb-text');
+          if (t) t.textContent = txt;
+        };
+        setText('Text_title', '健康忠告');
+        setText('Text_profile_title', '游戏资质信息');
+        setText('Text_profile', '软件名称：驰游《少年西游记》移动网络游戏V2.0\n' +
+          '著作权人：上海驰游信息技术有限公司\n出版服务单位：上海游族信息技术有限公司\n' +
+          '批准文号：新广出审[2016]648号\n出版物号：ISBN978-7-89988-665-6\n' +
+          '登记号：2016SR035468\n著作权证书号：软著登字第1214085号\n' +
+          '备案文号：文网游备字[2016]M-RPG3519号\n文网文号：沪网文[2015]0819-219\n' +
+          'APP备案号：黔ICP备2024032791号-36A');
+        const hide = () => advice.remove();
+        advice.addEventListener('click', hide);
+        requestAnimationFrame(() => { advice.style.opacity = '1'; });
+        setTimeout(hide, 1600);
       }
       return s;
     }

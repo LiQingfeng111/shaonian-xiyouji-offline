@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-12-28 · 01 首次登录健康忠告 + 02 创角即送 CreatingCornerGifts
+- `modules/pages/login.js` 按 `LoginScene:_showAdvice` 接入原版 `login/LoginAdviceLayer.csb`（首次进入 0.5s 淡入 + 1s 停留后自动消失，原版 4 句忠告 + `LangTemplate.login_advice_txt` 资质信息，暗色遮罩与原版一致）。
+- 新增 `data/creating-gifts.js`：`new_charactergift_info → drop_info → item_info / new_resource_info` 链路解析 6 项创角奖励真实名称、数量与图标；`csb-scene.js` 新增 `openCreatingCornerGifts`，按 `CreatingCornerGifts:ctor` 的 `setPosition(display.cx, display.cy)` 挂载原版 CSB，展示 NPC 136001 真实头像、`txt_sys_activity_gmtext01` 文案与 6 项奖励，点「确定」入账元宝/银两。
+- E2E 补健康忠告出现/自动消失与创角礼包 6 项奖励/确认关闭断言；归档 `TODO/01-login/screenshots/current-web-login-advice.png` 与 `TODO/02-create-role/screenshots/current-web-creating-corner-gifts.png`，E2E **113/113** 通过。
+
 ## 2026-12-28 · 04 神将养成 14 页签原版 CSB + 升阶光效
 - 按 `TeamCultivateLayer:_switchLayer` 的 14 个真实场景映射（`TeamShengjiLayer` → `refiningGod/TeamRefiningGodPhotoLayer`），点击页签即在 `Panel_con` 挂载对应原版 CSB，按 HD 提审包差异化铺 `bg_weapon_loft.jpg` 覆盖下层神将阁，注入真实神将名/等级/攻防血/下阶加成并替换 Cocos Studio 占位文案。
 - 从 WAS 补入 14 个原版页签特效及 11 个递归依赖（`effect_senji_bz`、`effect_tupo_s_xin`、`effect_choujiang_star_6`、`effect_wake_load`、`effect_fbqh_zjy`、`effect_xuanshen_star`、`effect_wake_eat`、`effect_qhzb_d`、`effect_zbsx_over`、`effect_zhuling_jinjie_2`、`effect_pulse_all_lightup`、`effect_jxcg_xx`、`effect_bg01_zhujue_1`、`effect_lsdz_cj`），`data/effect-manifest.js` 刷新至 59/59 全部可用；E2E 补页签 CSB + 光效断言，归档 `TODO/04-heroes/screenshots/current-web-cultivate-tupo.png`，E2E **109/109** 通过。

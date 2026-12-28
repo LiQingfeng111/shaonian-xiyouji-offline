@@ -6,13 +6,14 @@
 - [x] 用户名/服务器/开始游戏/协议/17+ 提示均可点击
 - [x] 按 `LoginScene.luac` 补齐 `bg_login11` 居中 640×1400、`login_log` scale 1.1/top 50px、版本 `v8.8.01 - 8.8.01`、APP 备案号、出版物号、红字 `beian.miit.gov.cn`（用 `display.height-10-xx` + anchor(0,1) 换算 `bottom`）
 - [x] 独立模块 `modules/pages/login.js`，不再在 `csb-scene.js` 里零散补丁
-- [ ] 与模拟器逐像素对照（字号、阴影、动态特效）
-- [ ] 补 `LoginAdviceLayer`（健康忠告，框架已支持 `ctx.showAdvice`）与动态公告层
+- [x] 补 `LoginAdviceLayer`（健康忠告，按 `LoginScene:_showAdvice` 首次进入 0.5s 淡入 + 1s 停留后自动消失，原版 4 句忠告 + `LangTemplate.login_advice_txt` 资质信息）；动态公告层依赖联网拉取，离线版无内容
+- [ ] 与模拟器逐像素对照（阻塞于 08：停服渠道 SDK 初始化，无实机创角后截图；已按 `LoginScene.luac` 与 CSB 坐标核对）
 - [x] 补原版登录页 3 个角色真实全身立绘（第 4 个 990004 基础包无立绘，未用错误头像冒充）
 - [x] P2 支持 `LoginAdviceLayer` 健康公告层（`ctx.showAdvice`）
 
 ## 截图
 - `screenshots/original-emulator-login-bg.png`：模拟器实机登录背景 + Logo + 3 位角色
+- `screenshots/current-web-login-advice.png`：**首次登录健康忠告 `LoginAdviceLayer`**（原版 4 句 + 资质信息，淡入后自动消失）
 - `screenshots/current-web-login-cast.png`：**当前网页登录页**（3 位真实全身立绘按模拟器相对站位摆放，与实机图对照）
 - `screenshots/current-web-login.png`：旧版无角色立绘（历史留存）
 

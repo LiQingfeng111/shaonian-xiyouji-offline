@@ -4,11 +4,12 @@
 - [x] `createRole/CreateRoleLayer` 已挂载
 - [x] 原版背景 `bg_createrole.jpg` + 顶部活动 logo 已接入
 - [x] 男女头像切换、原版随机姓名、角色名输入、创建按钮已绑定
-- [ ] 与模拟器创角实机截图逐项对照
-- [ ] 补 `CreatingCornerGifts` 弹窗（可选，原版创角展示）
+- [ ] 与模拟器创角实机截图逐项对照（阻塞于 08：停服渠道 SDK 初始化，已按 `CreateRoleLayer.csb` 坐标与 `CreateRoleScene.luac` 核对）
+- [x] 补 `CreatingCornerGifts` 弹窗（原版 `createRole/CreatingCornerGifts.csb` + `new_charactergift_info → drop_info → item_info` 真实 6 项奖励与图标，原版 `txt_sys_activity_gmtext01` 文案、NPC 136001 真实头像、确认即领取元宝/银两）
 
 ## 截图
 - `screenshots/original-csb-CreateRoleLayer.png`：原版 CSB 渲染图
+- `screenshots/current-web-creating-corner-gifts.png`：**创角即送 `CreatingCornerGifts` 原版 CSB 弹窗**（6 项真实配置奖励 + 原版浮岛与文案）
 - `screenshots/current-web-create.png`：当前网页实现
 
 ## 原版依据

@@ -2,6 +2,13 @@
 
 > 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
+## 2026-12-28 最新进展（包裹 / 炼化台按原版做实）
+- **验收口径延续**：DOM 存在 / E2E 通过 ≠ 能玩；新增 `tools/pack_e2e.html` **32/32**。
+- `tools/gen_pack_recycle_configs.py` → `data/pack-recycle-configs.js`（1.27 MB）：`item_info` 5230、`drop_info` 1340（12 槽、`1000` 嵌套递归展开）、`box_info` 1817、`item_sort_info`、`item_compose_info` 39、`resource_manage`。关键坑：道具 id 用 `record_item_info` 字段中 `id`，不是 `_data` 的 lua 表下标；`item_info.item_value` 对礼包即 `drop_info.id`。
+- `data/pack-kernel.js`：以 `st.bag` 为唯一道具账本，与 `KnightCultivate` 的 `st.materials` / `st.fragments` / `st.silver` / `st.gold` / `st.energy` 互通；礼包按 `drop_info.min_num` 保底结算，3 选 1 按 `box_info.choice_*`，`resource_price`（元宝）按 1 元宝 = 100 银两炼化入账。
+- `modules/pages/pack-recycle.js`：包裹挂 `PackViewLayer` + `PackItemCell` 原版 Cell 行与真实描述、原版类型/品质筛选/合成/搜索；炼化台按 `RecycleLayer:_updateTabView` 挂 `RecycleTabBgDecompose` + 4 个原版分解子层（5/10 槽），回填 LangTemplate「分 解 / 一键分解」。关键坑：`M.mountEntrance` 的 `onTabChange` 取自 `ctx`，不是 `opts`。
+- 断图：`RecycleTabBgDecompose.csb` 的 5 张 `newui/recycle/bg_recycle_*.png` 补入 `hotfix-targets.json`（215 处）；内容面板 `pointer-events:none` 以免挡住原版槽位按钮。回归：`e2e_csb.html` 227/227、`team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`visual_audit.html` 0、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93 visual=0。下一步：副本/冒险（#4）与任务/商城（#5）。
+
 ## 2026-12-28 最新进展（神将阁 14 页签培养与阵容数值联动）
 - **验收口径延续**：DOM 存在 / E2E 通过 ≠ 1:1、≠ 能玩；神将阁按「阵容」样板补真实交互 E2E，新增 `tools/knight_pavilion_e2e.html` **38/38**。
 - `tools/gen_knight_cultivate_configs.py` → `data/knight-cultivate-configs.js`（约 1.75 MB）：从 `app/cfg/` 抽取 14 页签原版培养配置与 `AttributeConst.luac` 属性码；注意 `knight_change_info`/`gold_swallow_info`/`knight_zhuling_info` 用 `attr_1_type/attr_1_size` 或 `atrr_1_type/atrr_1_value`，不是 `attr_type_1`，否则吞噬/炼魂“点了没属性”。
@@ -88,7 +95,7 @@ modules/entrance-audit.html   入口对应表可视化核对
 
 ## 当前已知限制
 - 服务端玩法逻辑不可得；14 个联网玩法入口已各自对应原版场景与原版 CSB，但离线内容为真实配置预览而非完整联网玩法。
-- **当前最大差距**：14 个养成页签已按原版配置做实并联动阵容；其余联网玩法（包裹/炼化道具、副本结算、任务/商城领奖、神兽/法术/神符/宝物、帮派/家园等）与 93 活动运行时数值待逐项做实；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；03 顶部菜单依赖服务器活动的条目离线不可见（仅「每日特惠」显示）；05 主线分块地图热更图与 2.5D 滚动待处理。
+- **当前最大差距**：14 个养成页签已按原版配置做实并联动阵容；其余联网玩法（副本结算、任务/商城领奖、神兽/法术/神符/宝物、帮派/家园等）与 93 活动运行时数值待逐项做实；包裹/炼化已按原版做实；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；03 顶部菜单依赖服务器活动的条目离线不可见（仅「每日特惠」显示）；05 主线分块地图热更图与 2.5D 滚动待处理。
 - 基础包 `images/knight/` 174 张全身立绘只覆盖 51 位后期神将（图鉴严格命中 81 条），早期神将（男主角/孙悟空/嫦娥等）与全部 18487 个战斗怪物的立绘/Spine 属在线热更，不可得；这些条目保留原版真实头像 + 品质框 + 阴影，绝不用错误角色立绘冒充。默认上阵选基础包确有真实立绘的 5 位真实神将。
 - 3/5822 条图鉴原包确无图标（去重后 1 条「怪物法宝」占位 + 2 条热更道具「斗战胜符」「争霸宝匣」）。
 - 模拟器已确认登录背景与 Logo；2026-12-28 复核 `avd30` 进入 `LoginErrorScene`，点「开始游戏」→ `require("app.MyApp").new():run()` 的 `pcall` 失败并提示「少年，请重启客户端！」，应用非 debuggable、无 Lua traceback，受停服热更/SDK 阻塞，见 `TODO/08-emulator-parity/README.md`；主流程以原版 CSB + 6223 个可读 Lua 源码为权威依据。

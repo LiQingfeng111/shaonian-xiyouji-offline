@@ -43,8 +43,8 @@
 | 模块 | 原版场景类 | 离线玩法 |
 |---|---|---|
 | pet / magic / treasure / rune / soul / adventure | PetPackScene / MagicPackScene / TreasureListScene / RunePackScene / SoulMainScene / AdventureScene | 13 档品质筛选 + 名称搜索 + 卡片详情弹窗 + 激活/升级（耗银两/元宝）+ 上阵（神兽 0/4）+ 战力汇总 |
-| pack | PackScene（PackViewLayer） | 读取 `new_charactergift_info` 真实持有道具（6 种），点「使用」入账元宝/银两或折算银两 |
-| lianhua | RecycleScene | 按 `RecycleLayer` 回收折算银两 |
+| pack | PackScene（PackViewLayer） | **已按原版做实**（`modules/pages/pack-recycle.js` + `data/pack-kernel.js`）：5230 条 `item_info` / 1340 个 `drop_info` / 1817 个 `box_info` / 39 条 `item_compose_info`，真实持有道具、礼包保底开启、3 选 1、一键开启、原版类型/品质筛选、合成与统一资源账本 |
+| lianhua | RecycleScene（RecycleLayer） | **已按原版做实**：挂原版 `RecycleTabEquipMaterialLayer` 等 4 个分解子层与 5/10 个 `Node_icon` 槽位，一键选入、单槽选卡、分解确认弹窗；1276 种 `resource_price` 定价材料按 1 元宝=100 银两批量入账，`tools/pack_e2e.html` 32/32 |
 | moon | UserBibleScene | 按主线星数达标的章节宝箱领取真经奖励 |
 | guild | GuildMainScene | 创建离线帮派（1000 银两）、捐献（100/500/1000）、帮派任务领奖 |
 | title | TitleScene | 头衔随主线通关/星级/等级解锁，佩戴后提供战力 |
@@ -55,7 +55,9 @@
 
 ## 截图
 - `screenshots/current-web-pet-panel.png`：神兽离线玩法面板（48 张真实神兽卡片 + 品质筛选 + 搜索 + 存档统计）
-- `screenshots/current-web-pack-panel.png`：包裹离线玩法面板（`new_charactergift_info` 6 种真实持有道具）
+- `screenshots/current-web-pack-panel.png`：包裹离线玩法面板（`new_charactergift_info` 6 种真实持有道具，历史留存）
+- `screenshots/current-web-pack-real.png`：包裹按原版 `item_info/drop_info/box_info` 做实后的当前实现（原版 `PackItemCell` + 真实道具描述/数量/使用按钮）
+- `screenshots/current-web-lianhua-real.png`：炼化台按原版 `RecycleLayer` + `RecycleTabEquipMaterialLayer` 做实后的当前实现（5 分解槽、原版「一键分解/分解」文案）
 - `screenshots/current-web-task-panel.png`：每日任务面板（进度由真实存档计算，可领取）
 - `screenshots/current-web-*-original-cell.png`：15 个入口逐一替换为原版 Cell CSB 后的 640×960 对照截图（12 张新增 + 神兽/法术/神符 3 张）
 - `screenshots/current-web-pet.png`：神兽入口独立模块（FUNC_PET / PetPackScene + NavigationBotMenu）

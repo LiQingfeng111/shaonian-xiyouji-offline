@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-28 · 包裹 / 炼化台按原版 Lua 做实（道具使用、掉落/宝箱、批量分解与入账）
+- **原版配置取证**：新增 `tools/gen_pack_recycle_configs.py` → `data/pack-recycle-configs.js`（1.27 MB），从 `app/cfg/` 抽取 `item_info` 5230 条、`drop_info` 1340 个掉落库（12 槽、1000 嵌套递归展开）、`box_info` 1817 个选择库、`item_sort_info`、`item_compose_info` 39 条配方与 `resource_manage` / `new_resource_info`；按 `ItemConst.luac`、`GlobalFunc.luac:getDropItems` 与 `PropsData.luac` 确定 `item_type/item_value → 掉落/宝箱/资源` 链路。
+- **统一道具内核**：新增 `data/pack-kernel.js`，`st.bag` 为唯一道具账本并与 `KnightCultivate` 的 `st.materials` / `st.fragments` / `st.silver` / `st.gold` / `st.energy` 互通；礼包按 `drop_info.min_num` 保底结算、`3选1` 宝箱按 `box_info.choice_*` 由玩家指定、整将(type=3)折算 10 倍碎片入 `st.fragments`；`resource_price`（元宝定价）按 1 元宝 = 100 银两折算炼化入账。
+- **包裹做实**：新增 `modules/pages/pack-recycle.js` 覆盖 `entrance.js` 占位包；`pack/PackViewLayer` + `pack/PackItemCell` 原版壳层与 Cell 行，3 页签按 `PackConfigConst.TABS` 过滤，原版「选择道具类型 / 选择道具品质 / 合成 / 搜索」按钮均可点；道具详情弹窗预览真实掉落与 3 选 1 分支、使用 1/全部、一键开启礼包、`item_compose_info` 真实配方合成。
+- **炼化台做实**：按 `RecycleLayer:_updateTabView` 挂 `RecycleTabBgDecompose` + 4 个原版分解子层（`RecycleTabKnightLayer` 10 槽 / `RecycleTabEquipMaterialLayer` 等 5 槽），回填原版 LangTemplate「分 解 / 一键分解」文案；单槽选卡、一键选入、分解确认弹窗与 `recycleBatch`（`RecycleConst.MAX_RECYCLE_NUM_TEN=10`）真实扣道具并返还银两，写入 `st.packStats.ledger`。
+- **断图补齐**：`RecycleTabBgDecompose.csb` 引用的 5 张 `newui/recycle/bg_recycle_*.png` 热更贴图加入 `data/hotfix-targets.json`（215 处），按基础包原版同系列适配补齐，`0 断图`。
+- **验收**：新增 `tools/pack_e2e.html` **32/32**（原版配置/掉落解析、礼包使用入账、体力丹、3 选 1、筛选、合成、一键开启、4 页签与 5/10 槽、批量炼化精确入账、存档持久化、0 断图）；更新 `tools/e2e_csb.html` **227/227**；回归 `team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`visual_audit.html` 21 屏 0 项、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93 visual=0。截图：`TODO/09-entrance-mapping/screenshots/current-web-{pack,lianhua}-real.png`。
+
 ## 2026-12-28 · 神将阁 14 页签培养做实并与阵容数值联动
 - **原版配置取证**：新增 `tools/gen_knight_cultivate_configs.py` → `data/knight-cultivate-configs.js`，从 `app/cfg/` 抽取 `knight_halo_info`（天命）、`knight_awaken`（觉醒）、`knight_change_info`（飞升）、`gold_knight_star`（元魂）、`gold_swallow_info`（吞噬）、`wudao_info/wudao_node_info`（悟道）、`practice_buddhism_info`（修行）、`knight_zhuling_info`（炼魂）、`pulse_info/pulse_node_info`（经脉）、`nirvana_task_info`（涅槃）、`sublimity_task_info`（化境）、`refining_god_task_info`（炼神）与 `attribute_info`、`parameter_info`；按 `AttributeConst.luac`（1 生命 / 6 攻击 / 7 防御 / 8 生命% / 13 攻击% / 14 防御%）换算属性。
 - **统一数值内核**：新增 `data/knight-cultivate.js` 作为 `TeamCultivateLayer:_switchLayer` 14 页签的单一真源，统一 `st.cultivate` 存档、`attrsOf` / `heroPowerOf` / `teamPowerOf` 与资源账本（银两 / 元宝 / 神将经验池 / 碎片 / 原版材料，材料不足按 `item_info.resource_price` 银两等价）；`modules/pages/team.js` 与 `game.js` 全部接入，阵容页、神将阁、战力与存档实时同步。

@@ -969,4 +969,10 @@
     build(id, info);
   });
 
+  // 供独立做实的包裹 / 炼化台模块复用原版 Cell 行渲染工具
+  window.EntrancePackUI = {
+    basePanel, headerHtml, cellText, cellHide, cellButton, cellIcon, cellName,
+    mountCellRows, originalRow, persist, say, num, esc, qcolor, qname
+  };
+
 })();

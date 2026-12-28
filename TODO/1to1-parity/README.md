@@ -10,7 +10,7 @@
 > **2026-12-28 补充验收标准（功能性 1:1）**：以上只保证「页面/层级对」，不等于「能玩」。
 > 每个核心系统还必须有**真实交互 E2E**：点击切换、上阵/下阵、培养消耗与数值变化、存档持久化、
 > 原版立绘/缘分/配置表字段，缺一不可。已按此标准重写阵容（`tools/team_e2e.html` 22/22）与
-> 神将阁 14 页签培养（`tools/knight_pavilion_e2e.html` 38/38），
+> 神将阁 14 页签培养（`tools/knight_pavilion_e2e.html` 38/38）与包裹/炼化台（`tools/pack_e2e.html` 32/32），
 > 其余系统按下方「功能性逐系统清单」排队。
 
 ## 权威取证规模
@@ -68,13 +68,20 @@
 - **神将阁交互**：`csb-scene.js:heroes` 按 `KnightsMainLayer:_jumpTo*` / `_onShopClick` 把 5 建筑与商店入口挂到各自权威原版 CSB（`TeamFabaoLayer` / `KnightBlessMainLayer` / `KnightDrawnLayer` / `ShopCommonRandomLayer`），不再弹“联网玩法”；`openHeroBag` 补品质筛选、搜索、按战力一键上阵与碎片页签升星合成；`openHeroDetail` 14 页签逐一挂原版 CSB + 对应升阶光效，k≥2 用 `hideText` 消除模板裸字重叠，在底栏呈现真实进度/消耗/本页加成/下一阶属性并绑定真实培养。
 - **验收**：新增 `tools/knight_pavilion_e2e.html` **38/38**（5 建筑 CSB 入口、260 将列表、碎片升星、一键上阵、14 页签培养与阵容数值联动、存档持久化、0 断图）；回归 `tools/team_e2e.html` **22/22**、`tools/e2e_csb.html` **228/228**、`tools/visual_audit.html` **21 屏 0 项**、`tools/topmenu_audit.html` **93/93**。对照截图：`TODO/04-heroes/screenshots/current-web-knights-{main,list,tab-tianming,tab-lianshen}.png`。
 
+## 包裹 / 炼化台按原版做实（2026-12-28 晚）
+
+- **原版配置**：`tools/gen_pack_recycle_configs.py` → `data/pack-recycle-configs.js`（`item_info` 5230、`drop_info` 1340 个 12 槽掉落库含 1000 嵌套、`box_info` 1817 个 3 选 1 库、`item_sort_info`、`item_compose_info` 39 条配方、`resource_manage` / `new_resource_info`）。
+- **统一内核**：`data/pack-kernel.js` 以 `st.bag` 为唯一道具账本，与 `KnightCultivate` 的 `st.materials` / `st.fragments` / `st.silver` / `st.gold` / `st.energy` 互通；按 `ItemConst.luac` / `GlobalFunc.getDropItems` / `PropsData.luac` 结算礼包、3 选 1、体力丹/精力丹/法宝经验，整奖励折算 10 倍碎片；`resource_price`（元宝定价）按 1 元宝 = 100 银两折算炼化入账。
+- **真实交互**：`modules/pages/pack-recycle.js` 覆盖 `entrance.js` 占位包；包裹挂 `PackViewLayer` + `PackItemCell`，3 页签按 `PackConfigConst.TABS` 过滤，原版类型/品质筛选、合成、搜索与一键开启全部可点；炼化台按 `RecycleLayer:_updateTabView` 挂 `RecycleTabBgDecompose` + 4 个原版分解子层（5/10 槽），回填 LangTemplate「分 解 / 一键分解」，支持单槽选卡、一键选入、分解确认与 `recycleBatch`（`MAX_RECYCLE_NUM_TEN=10`）。
+- **断图与验收**：新增 5 张 `newui/recycle/bg_recycle_*.png` 热更兜底（共 215 处）；`tools/pack_e2e.html` **32/32**，更新 `tools/e2e_csb.html` **227/227**，回归 `team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`visual_audit.html` 21 屏 0 项、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93 visual=0。截图：`TODO/09-entrance-mapping/screenshots/current-web-{pack,lianhua}-real.png`。
+
 ## 功能性逐系统清单（按「阵容」样板逐项做实）
 
 | # | 系统 | 原版 Lua / 配置表依据 | 当前状态 | 待补的真实交互 |
 |---|---|---|---|---|
 | 1 | **阵容** | `TeamMainLayer` / `TeamData:getKnightBaseAttrsByID` / `ChoseKnightLayer` / `knight_rank_info` / `association_info` | ✅ 22/22 功能 E2E | 已含立绘、切换、换将、下阵、布阵、突破/升级/升星、装备、缘分、属性、存档 |
 | 2 | **神将（神将阁）** | `KnightsMainLayer` / `TeamKnightListLayer` / `TeamCultivateLayer:_switchLayer` + 14 页签原版配置表 | ✅ 38/38 功能 E2E | 已含 5 建筑 CSB 入口、260 将列表/筛选/搜索、碎片页签升星合成、按战力一键上阵、14 页签原版配置真实消耗与属性增长、阵容数值联动、存档持久化 |
-| 3 | **包裹 / 炼化台** | `PackViewLayer` / `RecycleLayer` / `item_info` | 🟡 仅 Cell 列表 | 道具使用（经验池/银两/元宝）、批量分解与炼化产出实时入账 |
+| 3 | **包裹 / 炼化台** | `PackLayer` / `PackItemLayer` / `RecycleLayer` / `RecycleTabBaseDecomposeLayer` + `item_info/drop_info/box_info/item_compose_info` | ✅ 32/32 功能 E2E | 已含 5230 道具/1340 掉落库/1817 宝箱、礼包保底与 3 选 1、原版类型/品质筛选、合成、4 分解页签 5/10 槽、批量分解与 `resource_price` 入账、存档持久化 |
 | 4 | **副本 / 冒险** | `MissionChoseStageLayer` / `AdventureNewLayer` | 🟡 仅 CSB + 关卡 | 关卡挑战结算、星级、掉落、战力校验与阵容属性联动 |
 | 5 | **任务 / 商城 / 首充** | `DailyTaskMainLayer` / `ShopScene` / `NewFirstRechargePopup` | 🟡 93 活动 CSB 已注入 | 领奖状态机、购买消耗与背包联动、倒计时（按 `app/cfg`） |
 | 6 | **神兽 / 法术 / 神符 / 宝物** | `PetPackMainLayer` 等 + 各 `*Cell` | 🟡 原版 Cell 列表 | 装备/升级/进阶与阵容属性加成联动 |
@@ -83,8 +90,7 @@
 
 ## 下一批执行顺序
 
-1. **包裹/炼化（#3）**：按「阵容 / 神将阁」标准补齐道具使用、批量分解与炼化产出实时入账，并产出 `tools/pack_e2e.html`。
-2. **副本/冒险（#4）与任务/商城（#5）**：打通「阵容战力 → 关卡结算 → 奖励入包 → 任务领奖」的闭环。
+1. **副本/冒险（#4）与任务/商城（#5）**：打通「阵容战力 → 关卡结算 → 奖励入包 → 任务领奖」的闭环（包裹已按 `PackKernel` 统一入账，战斗/任务奖励可直接调用 `PackKernel.add` / `applyAwards`）。
 3. **配置表数值注入（#8）**：把 93 活动场景隐藏的模板占位替换为 `app/cfg` 真实倒计时/奖励/次数。
 4. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图。
 
@@ -110,4 +116,7 @@ python -m http.server 8899 --bind 127.0.0.1
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
   --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
   "http://127.0.0.1:8899/tools/knight_pavilion_e2e.html" > tools/.kp-e2e-out.html
+"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
+  --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
+  "http://127.0.0.1:8899/tools/pack_e2e.html" > tools/.pack-e2e-out.html
 ```

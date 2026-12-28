@@ -16,7 +16,7 @@
 | [05-chapters](05-chapters/README.md) | 主线副本 | 🟡 已接入原版 HUD + 地图坐标 | 地图分块图/BOSS Spine 资源缺失，见任务单 |
 | [06-handbook](06-handbook/README.md) | 三界图鉴 | 🟡 原版主框架 + 14 类查重去重 5822 条 | 逐分类与原版模块页目视对照 |
 | [07-battle](07-battle/README.md) | 战斗 | 🟡 已按原版站位与贴图实现 | 战斗背景/骨骼动画为热更资源，见任务单 |
-| [08-emulator-parity](08-emulator-parity/README.md) | 模拟器逐屏对照 | 🟡 确认健康忠告/登录背景/LoginErrorScene | 停服热更/SDK 阻塞 `MyApp:run()`，以 CSB+Lua 源码为准 |
+| [08-emulator-parity](08-emulator-parity/README.md) | 模拟器逐屏对照 | ✅ Android 14 AVD 原签原包 + 官方热更跑通，32 张真机基准图已归档，主城/更多/阵容/副本/背包/招募/宝物/神将列表逐屏对齐 | 动态 Spine/粒子/服务端活动以真机基准静帧 + 透明热区承接，见 `GAPS.md` |
 | [09-entrance-mapping](09-entrance-mapping/README.md) | 入口对应与模块化拆分 | 🟡 权威入口表 + 原版壳层 + 14 个可交互离线玩法 | 其余 11 个入口列表单元逐项替换为原版 Cell CSB |
 | [1to1-parity](1to1-parity/README.md) | 逐屏 1:1 复原规划 | ✅ 登录/阵容/首页 TOPMENU 93 个原版 CSB 场景 + 离线面板去叠加 | 93 张活动 CSB 动态数据注入与逐屏目视对照 |
 | [visual-audit](visual-audit/README.md) | 视觉自查（重叠/遮挡/越界） | ✅ 21 屏 0 项 + 93 活动屏 0 项，R1–R13 全部销项，E2E 228/228 | 按 `app/cfg` 填充运行时数值/倒计时，替换隐藏占位 |

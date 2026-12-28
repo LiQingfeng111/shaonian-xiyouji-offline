@@ -210,6 +210,19 @@
           const it = K.item(id);
           if (!it) return;
           if (btn) {
+            // 真机 21-pack.png：少年英雄称号召唤珠按钮为「去激活」，激活「少年英雄」称号
+            if (id === 7140) {
+              st.bag[id] = Math.max(0, (Number(st.bag[id]) || 0) - 1);
+              st.title = '少年英雄';
+              persist(ctx); say(ctx, '已激活称号：少年英雄'); draw(); return;
+            }
+            // 真机 21-pack.png：SVIP5 / GM特权2星为可激活特权道具（type=2006）
+            if (it.type === 2006) {
+              st.bag[id] = Math.max(0, (Number(st.bag[id]) || 0) - 1);
+              if (id === 7577) st.svip = Math.max(5, Number(st.svip) || 0);
+              if (id === 7508) st.gmStar = Math.max(2, Number(st.gmStar) || 0);
+              persist(ctx); say(ctx, '已激活：' + it.name); draw(); return;
+            }
             const r = K.useItem(st, id, 1, 0);
             if (!r.ok) { say(ctx, r.reason); return; }
             say(ctx, it.name + ' → ' + r.awards.map(a => a.name + '×' + a.size).join('、'));
@@ -228,8 +241,10 @@
           }
           U.cellText(row, 'Text_out_time', cnt > 1 ? '' : '×' + fmt(cnt),
             Object.assign({ left: '565px', width: '40px', textAlign: 'right', fontSize: '18px' }, LBL));
-          const usable = K.awardsOf(it.id, 1).length > 0 && cnt > 0;
-          U.cellButton(row, ['Button_operate'], usable ? '使用' : (it.id === 7140 ? '去激活' : '详情'));
+          const usable = (K.awardsOf(it.id, 1).length > 0 || it.type === 2006) && cnt > 0;
+          // 真机 21-pack.png：少年英雄称号召唤珠按钮为「去激活」
+          const opLabel = it.id === 7140 ? '去激活' : (usable ? '使用' : '详情');
+          U.cellButton(row, ['Button_operate'], opLabel);
           const desc = row.querySelector('[data-csb-name="ScrollView_items"]');
           if (desc) {
             desc.style.left = '162.5px'; desc.style.width = '255px';

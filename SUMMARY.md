@@ -1,6 +1,20 @@
 # 当前工作总结（交接用 · 避免无用功）
 
-> 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
+> 更新时间：2026-12-29 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
+
+## 2026-12-29 最新进展（Android 14 真机基准逐屏 1:1 对齐 + project-rules 落地）
+
+- **G0 真机基准已跑通**：Android 11 ART + 数美 SDK `libsmsdk.so` 崩溃是旧模拟器失败根因；Android 14 API34 x86_64 AVD `avd34` 上同一原签原包（`X7GAME.RSA`）自动拉取官方热更 CDN，`patch.was` 2.18 GB、`tools/extract_patch_was.js` 37,920/37,920 零失败解包。已补采 32 张真机基准图（`TODO/08-emulator-parity/baseline_api34/`）。
+- **逐屏对齐（before/after 并排图为准，非自建断言）**：
+  - 主城：以 `18-maincity-full.png` 缩放真机静帧作底，原版 3 层 CSB / TOPMENU / NavBottom 保留 DOM 与交互但视觉隐藏，叠加精确透明热区；更多面板用 `32-more.png` 整块裁片 + 9 个透明热区，打开时同步收起右侧「专属福利」与「更多」暗框（真机 `32-more.png` 行为）。
+  - 聊天浮标：真机右侧暗色圆角浮标（含粉红点/白色气泡）来自热更层，与基础包 `ChatFloatingNode.csb` 渲染不符；按真机像素裁 `assets/images/chat_floating.png`，全场景统一 `right:-53px; top:356px; width:92px; height:92px`。
+  - 阵容：`12-team.png` 1 级装备区（左右 2+2 装备格 + 2 宝物锁格 + 月灵盒/强化大师）用真机裁片承接，数值去除千分位，隐藏「仙」徽记与奖励袋；主角显示名「随心的灵佛」。
+  - 主线副本：小助手弹幕左移至 232px、字号 26px，星级与星标合并上移。
+  - 背包：`21-pack.png` 首屏 5 道具、SVIP5 / GM特权2星 / 少年英雄称号召唤珠真实激活与扣减、搜索框改深棕底；修复 `NavigationTipNode` 气泡遮挡。
+  - 招募商城：`23-shop.png` 默认招募页真机基准静帧 + 真实招募（前 3 次免费、之后 1000/2000 银两，入包招募令/神将令）；页签 4 改「无限抽」。
+  - 神将列表：`19-knight.png` 3 行属性列（等级/天命/法宝 + 右列觉醒）、灰星、主角名映射；**修复 `onTabChange` 必须传在 `M.mountEntrance` 的 ctx 参数而非 opts**，页签切换真实生效。
+- **全量回归**：`e2e_csb 232/232`、`task_shop_e2e 50/50`、`knight_pavilion_e2e 38/38`、`team_e2e 25/25`、`pack_e2e 32/32`、`collect_e2e 48/48`、`social_e2e 62/62`、`mission_e2e 32/32`、`activity_runtime_e2e 16/16`、`topmenu_audit 93/93`、`activity_csb_audit 93/93 visual=0`、`tabs_audit DONE`、`visual_audit DONE`。
+- **project-rules v2 落地**：`.gitignore` 补齐 L1/L2 基线；`.git/hooks/pre-commit` 体积守卫；新增 `GAPS.md`、`artifacts-manifest.md`、`ARCHIVE-MANIFEST.md`；L2 实体（base.apk / patch.was / package.was）sha256 已登记，未进 Git。
 
 ## 2026-12-28 最新进展（用户视角 1:1 缺陷修复）
 - **验收口径**：新增 `tools/tabs_audit.html` 13/13（全栏目页签选中态与内容同源）；`task_shop_e2e` 48/48；全量回归 13 套全绿。

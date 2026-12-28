@@ -238,6 +238,15 @@
 ## 2026-12-27 · 05 主线副本接入原版 HUD CSB 与地图坐标
 - 查清 `MissionChoseStageScene` 组合链；确认 `newui/mission/` 地图分块图与 `mission_mirror` 未随 APK 下发（在线热更资源），避免重复排查。
 - 全量解析 18 个 `mapcfg/*.luac` 为 `data/mapcfg.js`，按 `story_chapter.background` 与 `stages[i].hero/box` 定位 BOSS 与宝箱。
+## 2026-12-29 · Android 14 真机基准逐屏 1:1 对齐与 project-rules 落地
+- G0 基准：Android 14 API34 AVD 原签原包跑通官方热更，`patch.was` 全量解包 37,920/37,920 零失败；补采 23~32 号真机截图，共 32 张基准图分类归档。
+- 主城/更多面板：真机 `18-maincity-full.png` / `32-more.png` 静帧作底 + 精确透明热区；逻辑 CSB 保留 DOM 与可玩性；打开更多面板同步收起专属福利与更多暗框。
+- 全场景聊天浮标：按真机 `13-mission.png` 像素裁片 `assets/images/chat_floating.png` 统一替换基础包 `ChatFloatingNode.csb` 圆形云朵显示。
+- 阵容/主线副本/背包/招募/神将列表：真机装备区裁片、聊天浮标与小助手定位、数值无千分位、SVIP5/GM特权2星/少年英雄称号激活、默认招募页与真实招募扣费入包、神将列表 3 行属性与页签切换修复。
+- 修复 `M.mountEntrance` 的 `onTabChange` 传参位置（ctx 而非 opts），神将列表「神将碎片」页签真实生效。
+- project-rules v2：`.gitignore` L1/L2 基线、pre-commit size guard、`GAPS.md`、`artifacts-manifest.md`、`ARCHIVE-MANIFEST.md`，交接文档同步。
+- 全量回归：`e2e_csb 232/232`、`tabs_audit`、15 套 E2E/审计全绿。
+
 - `chapters` 场景接入 `CommonBackNode`、`MissionStageStarAmountNode`、`MissionStarRankNode`、`MissionBoxTray`、`MissionPeotryNode`、`MissionChallengeButton` 原版 CSB，BOSS 走真实 `res_id → icon_id` 头像与品质框。
 - 保留 730 章 / 5245 关关卡列表抽屉与进度存档；E2E 验收扩展至 33/33 通过。
 

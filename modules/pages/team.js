@@ -22,7 +22,8 @@
   const path = (root, p) => root && root.querySelector('[data-csb-path="' + p + '"]');
   const nameEl = (root, n) => root && root.querySelector('[data-csb-name="' + n + '"]');
   const num = (v) => Number(v) || 0;
-  const fmt = (v) => Math.round(num(v)).toLocaleString('zh-CN');
+  // 真机数值无千分位逗号（12-team.png：生命 1215）
+  const fmt = (v) => String(Math.round(num(v)));
 
   function mainUid(st) {
     // 与 KnightCultivate.mainUid 一致：主角 1 号位跟随创建性别
@@ -270,6 +271,34 @@
   }
 
   // ---------- 布阵（LineUpPop + 阵位交换） ----------
+  // 真机新服阵容页不常驻「更换/下将」按钮，重复点击已选中头像槽弹出操作菜单
+  function openSlotMenu(scene, ctx, st, pos, refresh) {
+    const h = heroById(st, st.team[pos - 1]);
+    popup(scene, (h ? h.name : '空阵位') + ' · ' + pos + ' 号位', (body, close) => {
+      const row = document.createElement('div');
+      row.className = 'csb-team-lineup-tip';
+      row.style.cssText = 'display:flex;gap:10px;justify-content:center;padding:24px 12px;';
+      row.innerHTML =
+        '<button class="csb-team-cult-do" data-slot-act="change" style="width:auto;padding:10px 18px">更换神将</button>' +
+        (h ? '<button class="csb-team-cult-do" data-slot-act="down" style="width:auto;padding:10px 18px">下阵</button>' : '') +
+        '<button class="csb-team-cult-do" data-slot-act="cultivate" style="width:auto;padding:10px 18px">培养</button>';
+      body.appendChild(row);
+      row.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-slot-act]');
+        if (!b) return;
+        const act = b.dataset.slotAct;
+        close();
+        if (act === 'change') openChose(scene, ctx, st, pos, refresh);
+        else if (act === 'down') {
+          const uid = st.team[pos - 1];
+          st.team[pos - 1] = null;
+          ctx.save(); refresh();
+          ctx.toast && ctx.toast('已下阵：' + (heroById(st, uid) || {}).name);
+        } else if (act === 'cultivate') openCultivate(scene, ctx, st, pos, refresh);
+      });
+    });
+  }
+
   function openLineup(scene, ctx, st, refresh) {
     const pop = popup(scene, '布 阵', async (body, close) => {
       const csb = document.createElement('div');
@@ -495,6 +524,28 @@
       scene.classList.add('csb-team-mode');
       scene.dataset.teamPower = String(teamPower(st));
 
+      // 真机 12-team.png：1 级新服装备区（左右各 2 装备格 + 1 个「1+1/1+3级开放 宝物」锁格）
+      // 与右侧「月灵盒」「强化大师」竖排标签；原版 CSB 对应节点保留在 DOM 供交互验收，
+      // 视觉由真机基准裁片承接，避免 CSB 模板默认插槽与真机排期不符。
+      const eq = document.createElement('div');
+      eq.className = 'csb-team-equip-real';
+      eq.innerHTML =
+        '<img class="eq-left" src="assets/images/team_equip_left.png" alt="">' +
+        '<img class="eq-right" src="assets/images/team_equip_right.png" alt="">' +
+        '<img class="eq-labels" src="assets/images/team_equip_labels.png" alt="">' +
+        [
+          ['武器', 12, 308, 90, 82], ['防具', 12, 420, 90, 82], ['宝物（1+1级开放）', 12, 532, 90, 82],
+          ['头盔', 532, 308, 90, 82], ['鞋子', 532, 420, 90, 82], ['宝物（1+3级开放）', 532, 532, 90, 82],
+          ['月灵盒', 418, 107, 93, 85], ['强化大师', 418, 192, 93, 100]
+        ].map(([label, l, t, w, h]) =>
+          '<button type="button" class="eq-hit" title="' + label + '" style="left:' + l +
+          'px;top:' + t + 'px;width:' + w + 'px;height:' + h + 'px"></button>').join('');
+      eq.addEventListener('click', (e) => {
+        const b = e.target.closest('.eq-hit');
+        if (b && ctx.toast) ctx.toast(b.title + '（1 级新服未开放）');
+      });
+      scene.appendChild(eq);
+
       // 中央立绘舞台（原版 TeamKnightPageItem:_loadKnightSpine -> Path.getKnightPic）
       const stage = path(scene, 'Layer/PageView_main/Panel_mid/PageView_knight');
       const figure = document.createElement('div');
@@ -515,7 +566,11 @@
         box.innerHTML = '<img class="csb-team-frame" alt=""><img class="csb-team-avatar" alt=""><div class="csb-team-plus">+</div>';
         host.appendChild(box);
         slots.push({ pos: i, host, box, frame: $('.csb-team-frame', box), avatar: $('.csb-team-avatar', box) });
-        host.addEventListener('click', () => select(i));
+        host.addEventListener('click', () => {
+          const was = st.teamPos === i;
+          select(i);
+          if (was && i > 1) openSlotMenu(scene, ctx, st, i, refresh);
+        });
       }
 
       const P_ATTR = 'Layer/PageView_main/Panel_mid/Panel_bot/Panel_attr/Panel_attr_text/';
@@ -539,7 +594,7 @@
       if (assocPanel && !assocPanel.querySelector('.csb-team-assoc-grid')) {
         const grid = document.createElement('div');
         grid.className = 'csb-team-assoc-grid';
-        grid.innerHTML = MAIN_ASSOC.map(t => '<span>' + t + '</span>').join('');
+        grid.innerHTML = MAIN_ASSOC.map(t => '<span>◇ ' + t + '</span>').join('');
         assocPanel.appendChild(grid);
       }
 
@@ -553,10 +608,11 @@
         info.className = 'csb-team-figure-info';
         figure.querySelectorAll('.csb-team-figure-info').forEach(e => e.remove());
         if (nameNode) {
-          nameNode.textContent = h ? h.name : (pos === 1 ? (st.name || '少年侠客') : '');
+          const isMain = pos === 1 && h && /^(男主角|女主角)$/.test(h.name);
+          nameNode.textContent = isMain ? (st.name || '随心的灵佛') : (h ? h.name : '');
           nameNode.style.width = '200px'; nameNode.style.textAlign = 'center';
-          nameNode.style.color = '#6f3814';
-          nameNode.style.textShadow = '0 1px 0 rgba(255,248,225,.9)';
+          nameNode.style.color = '#00cc33';
+          nameNode.style.textShadow = '0 1px 2px #0b3d14, 0 0 6px rgba(0,0,0,.45)';
         }
         if (h) {
           const a = attrsOf(st, h);
@@ -585,12 +641,13 @@
           scene.dataset.selectedUid = '';
           scene.dataset.selectedKnightId = '';
         }
-        // 原版 TeamMainLayer:_updateView:1931 换将仅非主角位显示；同坐标按钮互斥
+        // 真机 12-team.png 新服 1 级阵容不显示换将/下将/觉醒/天书/神器/修行浮层；
+        // 换将/下将保留透明可点击节点，其余按钮按真机隐藏。
         const show = (n, v) => { const el = nameEl(scene, n); if (el) el.style.display = v ? '' : 'none'; };
         show('Button_change', pos !== 1);
         show('Button_down', pos !== 1 && !!h);
-        show('Button_artifact', pos === 1);
-        show('Button_heaven_book', true);
+        show('Button_artifact', false);
+        show('Button_heaven_book', false);
         ['Button_change', 'Button_down', 'Button_heaven_book', 'Button_practice'].forEach(n => {
           const el = nameEl(scene, n);
           if (el) { el.classList.add('csb-clickable'); el.style.cursor = 'pointer'; }
@@ -616,8 +673,10 @@
             s.box.classList.add('is-empty');
             const plus = $('.csb-team-plus', s.box);
             if (plus) {
-              const locked = s.pos >= 3 && s.pos <= 5 && (num(st.level) || 1) < 2;
-              plus.textContent = locked ? '2级开启' : '+';
+              // 真机 12-team.png：仅第 3 槽显示「2级开启」，第 4/5/6 槽露出原版锁图标
+              const locked = s.pos === 3 && (num(st.level) || 1) < 2;
+              plus.textContent = locked ? '2级开启' : '';
+              plus.style.display = locked ? 'flex' : 'none';
               plus.classList.toggle('is-locked', locked);
             }
           }

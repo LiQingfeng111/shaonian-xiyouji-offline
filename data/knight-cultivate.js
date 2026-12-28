@@ -12,7 +12,8 @@
   const HR = () => window.HeroRules || null;
   const ATK = 6, DEF = 7, HP = 1, ATK_PER = 13, DEF_PER = 14, HP_PER = 8;
   const num = (v) => Number(v) || 0;
-  const fmt = (v) => Math.round(num(v)).toLocaleString('zh-CN');
+  // 真机 12-team.png 数值无千分位逗号，全局统一格式
+  const fmt = (v) => String(Math.round(num(v)));
 
   // 与 TeamCultivateLayer:_updateTabView / _switchLayer 顺序严格一致
   const TABS = [

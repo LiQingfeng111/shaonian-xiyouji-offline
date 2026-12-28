@@ -973,13 +973,10 @@
         holder.appendChild(round);
         const stars = document.createElement('div');
         stars.className = 'csb-island-round';
-        stars.style.bottom = '-189px';
-        stars.innerHTML = '<span class="r-star">' + esc(chapterStar(ch)) + '</span>';
+        stars.style.bottom = '-169px';
+        stars.innerHTML = '<span class="r-star">' + esc(chapterStar(ch)) + '</span>' +
+          '<img class="r-star-img" src="' + R.asset('newui/common/img_com_star02.png') + '" alt="">';
         holder.appendChild(stars);
-        const starImg = document.createElement('img');
-        starImg.src = R.asset('newui/common/img_com_star02.png');
-        starImg.style.cssText = 'position:absolute;left:38px;bottom:-187px;width:34px;height:34px;pointer-events:none;';
-        holder.appendChild(starImg);
         el.addEventListener('click', (e) => {
           e.stopPropagation();
           stageMap(container, ctx);
@@ -1023,15 +1020,15 @@
       if (ni !== idx) ctx.onAction(dy < 0 ? 'chapter-next' : 'chapter-prev');
     });
 
-    // 真机 13-mission.png 右侧聊天浮标（原版 ChatFloatingNode 入口，暗色圆角底板 + 红点）
-    const chat = document.createElement('div');
+    // 真机 13-mission.png 右侧聊天浮标：按真机像素贴合的暗色圆角浮标
+    const chat = document.createElement('button');
+    chat.type = 'button';
     chat.className = 'csb-mission-chat';
-    chat.innerHTML = '<span>' +
-      '<svg width="24" height="24" viewBox="0 0 24 24" fill="#d8dbe2" xmlns="http://www.w3.org/2000/svg">' +
-      '<path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10l-4.5 3.5V18H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/>' +
-      '<circle cx="8" cy="11" r="1.4" fill="#3a3c48"/><circle cx="12" cy="11" r="1.4" fill="#3a3c48"/>' +
-      '<circle cx="16" cy="11" r="1.4" fill="#3a3c48"/></svg></span><i></i>';
-    chat.addEventListener('click', () => { if (ctx.onLockedButton) ctx.onLockedButton('世界聊天'); });
+    chat.title = '聊天';
+    chat.innerHTML = '<img src="assets/images/chat_floating.png" alt="聊天">';
+    chat.addEventListener('click', () => {
+      if (ctx.onLockedButton) ctx.onLockedButton('世界聊天');
+    });
     s.root.appendChild(chat);
 
     // 原版 CommonMovingHint + lang_moving_tips_island2 小助手弹幕

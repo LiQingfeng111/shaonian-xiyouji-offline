@@ -50,6 +50,11 @@ APK：`Juvenile Journey to West-8.8.01-com.ywh.sxbt4.x7sy.apk`（`X7GAME.RSA` �
 | `20-treasure.png` | **宝物**：去寻宝/图鉴/返回、「少年，您还没有任何宝物哦！」 |
 | `21-pack.png` | **包裹**：道具/升品材料/觉醒道具/合成，选择类型与品质下拉 |
 | `22-refine-popup.png` | **炼化台**弹出菜单：分解 / 重生 |
+| `23-shop.png` | **招募商城**：默认招募页，红/金两档招募 + 5 页签（招募/道具/充值/无限抽/礼包） |
+| `24-home.png` / `25-team.png` / `26-mission.png` | 底栏六格导航复采：首页 / 阵容 / 副本（底栏 y≈1225） |
+| `27-adventure.png` / `28-task.png` / `29-shop.png` | 底栏六格导航复采：冒险 / 任务 / 商城 |
+| `30-guild.png` / `31-scripture.png` | 主城底栏：帮派 / 西游真经 |
+| `32-more.png` | **更多面板**：9 格（贵族/设置/好友/邮件/图鉴/我要变强/称号/法宝包裹/变身卡），打开时收起右侧「专属福利」 |
 
 ## 官方热更层已完全解包
 
@@ -61,4 +66,4 @@ APK：`Juvenile Journey to West-8.8.01-com.ywh.sxbt4.x7sy.apk`（`X7GAME.RSA` �
 
 ## 下一步（按复盘 SOP）
 
-G0 = GO 已成立。接下来建立 `截图 ↔ functionId ↔ luaScene ↔ 主CSB` 映射表，按这 22 张真机基准图逐屏做 before/after 对齐；不得再以自建 E2E 断言冒充 1:1。
+G0 = GO 已成立。已按这 32 张真机基准图逐屏做 before/after 对齐，主城/更多面板/阵容/主线副本/背包/招募/宝物/神将列表已对齐；动态 Spine、粒子及服务端活动排期见 `GAPS.md`，不得再以自建 E2E 断言冒充 1:1。

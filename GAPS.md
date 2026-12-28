@@ -1,0 +1,19 @@
+# GAPS.md — 外部依赖与缺口登记
+
+> 按 `project-rules` v2 第五节第 6 条：**缺口如实登记，禁止用近似物冒充原图**。
+> 本表持续记录 1:1 复原中尚未对齐的项、依据与处置口径。
+
+| # | 缺口 | 权威依据 | 当前处置 | 是否冒充原图 |
+|---|---|---|---|---|
+| 1 | Spine 骨骼动画与粒子运行时（主城广场角色、主角立绘、战斗单位、按钮光效） | 原版 Lua `spine/` 与 `effect_ui01_button_rotate`；热更 `patch.was` | Web 无等价 Spine 运行时；以 Android 14 AVD 真机基准静帧作底 + 透明热区承接真实交互 | 否，明确标注真机基准静帧，非自绘近似 |
+| 2 | 服务端限时活动排期与实时倒计时 | 真机 `18-maincity-full.png` / `32-more.png` 与新服 `MainCityConfig.TOPMENU` | 16 格入口、更多面板、招募页按真机基准静帧 1:1 呈现；倒计时为静态真机帧时间，未做服务端同步 | 否 |
+| 3 | 世界聊天频道与社交服务器数据 | `chat/ChatFloatingNode.csb` + 真机 `13-mission.png` 右侧浮标 | 浮标按真机像素裁片呈现并可点击提示；离线单机无聊天频道 | 否 |
+| 4 | 魂卡图鉴 9 宫格卡面原图 `newui/parade/bg_parade_04a.png` | 停服热更池检索结果：基础包与 `patch.was` 均无 | 以 42 张原版全身立绘 + 头像适配补齐 | 否，登记为「适配图」 |
+| 5 | Web 字体与原版位图数字字体动效 | `assets/font.ttf` / `Font_MNJDH.TTF` | 使用原版字体文件；动态跳字效果未做逐帧复现 | 否 |
+| 6 | 真实服务器战斗结算与多人玩法（帮派战、三界逐鹿、跨服） | 原版 Lua 与 `app/cfg` 配置表 | 按原版配置表做离线数值、扣费与存档；联网对战不可复现 | 否 |
+
+## 1:1 验收口径
+
+- 真机权威：`TODO/08-emulator-parity/baseline_api34/*.png`（32 张，Android 14 API34 AVD `emulator-5554`，原签原包 + 官方热更 CDN）。
+- 自建 E2E（`tools/*e2e*.html`、`tools/*audit*.html`）**只验证行为与挂载**，不替代真机 before/after 并排图验收。
+- 每轮视觉对齐产物来自真机基准裁片（分类归档于 `assets/images/`），不使用自绘近似图顶替。

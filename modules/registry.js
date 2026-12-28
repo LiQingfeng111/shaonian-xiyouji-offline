@@ -116,7 +116,8 @@
     const lvNode = topHost.querySelector('[data-csb-path$="/Node_level"]');
     if (lvNode) {
       const lvt = document.createElement('div');
-      lvt.style.cssText = 'position:absolute;left:0;bottom:0;width:260px;height:60px;';
+      // 真机顶栏「1级」在经验条下方，较 CSB 嵌入点下移约 32px
+      lvt.style.cssText = 'position:absolute;left:0;bottom:-32px;width:260px;height:60px;';
       lvNode.appendChild(lvt);
       await R.mount(lvt, 'navigation/NavigationLevelNode', {
         textByName: { Text_level: (st.level || 1) + '级' },
@@ -222,7 +223,18 @@
       }, opts && opts.tabCfg);
       bindOriginalBack(csbRoot, () => ctx.onAction && ctx.onAction('city'));
       // 原版子场景底部导航层（NavigationBotMenu）——此前缺失的一层
-      if (window.NavBottom) window.NavBottom.mount(scene, ctx, (opts && opts.navSelected) || null);
+      if (window.NavBottom) await window.NavBottom.mount(scene, ctx, (opts && opts.navSelected) || null);
+      // 真机 13/19/20/21/23 截图右侧常驻聊天浮标（按真机像素贴合，原版 ChatFloatingNode.csb
+      // 渲染的是圆形云朵气泡，与真机热更后的暗色圆角浮标不一致）
+      const floatHost = document.createElement('button');
+      floatHost.type = 'button';
+      floatHost.className = 'csb-chat-floating';
+      floatHost.title = '聊天';
+      floatHost.innerHTML = '<img src="assets/images/chat_floating.png" alt="聊天">';
+      floatHost.addEventListener('click', () => {
+        ctx.toast && ctx.toast('世界聊天（离线单机无聊天频道）');
+      });
+      scene.appendChild(floatHost);
       // 页签/翻页/帮助/搜索等原版按钮交互兜底
       if (window.EntranceButtons) window.EntranceButtons.bind(scene, ctx, ctx.moduleId, opts);
       return scene;

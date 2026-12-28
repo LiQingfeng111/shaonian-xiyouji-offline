@@ -29,6 +29,9 @@ python -m http.server 8899 --bind 127.0.0.1
 | `CHANGELOG.md` | 每次更新记录 |
 | `docs/REA-findings.md` | 技术取证结论（WAS/XXTEA/资源链路/CSB 坐标） |
 | `docs/REVERSE_ENGINEERING_POSTMORTEM.md` | **复盘与经验**：踩过的坑、为何未达 1:1、下次逆向正确 SOP |
+| `TODO/08-emulator-parity/baseline_api34/` | **1:1 权威基准**：32 张 Android 14 AVD 原签原包 + 官方热更真机截图 |
+| `GAPS.md` | 外部依赖与缺口登记（禁止近似物冒充原图） |
+| `artifacts-manifest.md` / `ARCHIVE-MANIFEST.md` | L2 大文件索引（sha256、拉回命令）与归档交接清单 |
 | `tools/` | 可复现的提取、解析、生成、验收脚本 |
 | `index.html` / `game.js` / `style.css` | 可玩单机版 |
 | `csb-render.js` / `csb-scene.js` / `csb.html` | 原版 CSB 渲染器、场景合成、布局浏览器 |
@@ -44,7 +47,8 @@ python -m http.server 8899 --bind 127.0.0.1
 - 包裹与炼化台按原版 `item_info/drop_info/box_info/item_compose_info` 做实（`data/pack-kernel.js` + `modules/pages/pack-recycle.js`）：5230 道具、1340 掉落库、1817 宝箱、礼包保底与 3 选 1、4 个分解子层与 5/10 槽批量炼化，统一资源账本联动
 - 副本/冒险共用 `data/mission-kernel.js`：5245 关/730 章原版配置、原版挑战弹窗与 10 槽掉落、`role_info` 银两经验、精力/次数/前置校验、评星/首通/章节宝箱/扫荡；冒险 4 页签 43 建筑按 `ENTRANCE_MAP` 权威路由
 - 任务/商城/首充按原版 `daily_reward_info/achievement_info/recharge_info/first_recharge_info/shop_fixed_info/vip_level_info` 做实（`data/task-shop-kernel.js`）；神兽/法术/神符/宝物按原版属性公式、装备槽与全队战力联动做实（`data/collect-kernel.js`）；帮派/家园/仙灵/头衔/西游真经/三界逐鹿按原版六大系统做实并联动全队属性（`data/social-kernel.js`）；93 活动场景按 110 张原版 `app/cfg` 表回填倒计时/奖励/价格/限购并支持真实领奖、购买、权重抽奖（`data/activity-runtime.js`）
-- 端到端验收 228/228 通过；功能 E2E：阵容 22/22、神将阁 38/38、包裹/炼化 32/32、副本/冒险 30/30、任务/商城/首充 48/48、神兽/法术/神符/宝物 46/46、帮派/家园/仙灵/头衔/西游真经/三界逐鹿 61/61、93 活动运行时数值 16/16；全栏目页签一致性 13/13；视觉审计 21 屏 0 项；TOPMENU 原版 CSB 挂载 93/93；93 活动场景完整 CSB 注入（55 个嵌入 CSB + 99 处动态/状态子层）与 93 屏视觉 0 项；热更贴图 240 张适配补齐，0 断图（来源见 `data/hotfix-assets.js`）
+- **真机 1:1 基准**：Android 14 API34 AVD 原签原包自动拉取官方热更 `patch.was`（37,920/37,920 零失败解包），已归档 32 张真机基准截图；主城/更多面板/阵容/主线副本/背包/招募/宝物/神将列表逐屏按真机基准裁片对齐并叠加透明热区，所有按钮真实生效。
+- 端到端验收 232/232 通过；功能 E2E：阵容 25/25、神将阁 38/38、包裹/炼化 32/32、副本/冒险 32/32、任务/商城/招募 50/50、神兽/法术/神符/宝物 48/48、帮派/家园/仙灵/头衔/西游真经/三界逐鹿 62/62、93 活动运行时数值 16/16；全栏目页签一致性 14/14；视觉审计 21 屏 0 项；TOPMENU 原版 CSB 挂载 93/93；93 活动场景完整 CSB 注入（55 个嵌入 CSB + 99 处动态/状态子层）与 93 屏视觉 0 项；热更贴图 240 张适配补齐，0 断图（来源见 `data/hotfix-assets.js`）
 
 ## 许可与声明
 仅用于 REA 功能测试与个人离线研究；原游戏版权归原权利人所有，不用于任何商业用途。

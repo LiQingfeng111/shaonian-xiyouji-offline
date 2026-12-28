@@ -14,8 +14,10 @@
     async render(root, ctx) {
       const st = ctx.state || {};
       let tab = 1;
-      const scene = await M.mountEntrance(root, Object.assign({}, ctx, { moduleId: 'knightlist' }),
-        'team/TeamKnightListLayer', {
+      const scene = await M.mountEntrance(root, Object.assign({}, ctx, {
+        moduleId: 'knightlist',
+        onTabChange: (i) => { tab = i; draw(); }
+      }), 'team/TeamKnightListLayer', {
           title: '神 将',
           bg: 'assets/newui/background/bg_mission03.jpg',
           tabs: ['神 将', '神将碎片'],
@@ -23,14 +25,13 @@
           navSelected: 'Button_team',
           mountOpts: {
             textByPath: { 'Layer/Image_bot_num/Text_knight_num_desc': '神将数量:2/690' }
-          },
-          onTabChange: (i) => { tab = i; draw(); }
+          }
         });
       const power = window.KnightCultivate && window.KnightCultivate.teamPowerOf
         ? window.KnightCultivate.teamPowerOf(st) : 3143;
       await M.mountLevelTopbar(scene, st, power);
       const panel = U.basePanel('knightlist');
-      panel.style.cssText = 'position:absolute;left:18px;right:18px;top:224px;bottom:140px;' +
+      panel.style.cssText = 'position:absolute;left:18px;right:18px;top:180px;bottom:140px;' +
         'overflow:auto;z-index:12;scrollbar-width:none;';
       scene.appendChild(panel);
 
@@ -52,7 +53,10 @@
       }
       async function draw() {
         panel.innerHTML = '';
+        panel.dataset.klTab = String(tab);
         const list = tab === 1 ? heroList() : [];
+        // 同步刷出空态文案，保证页签切换即时可见（不等待异步 Cell CSB 挂载）
+        if (!list.length) panel.textContent = '暂无神将碎片';
         if (!list.length) {
           panel.innerHTML = '<div style="text-align:center;color:#5a341a;font-size:22px;padding-top:60px">' +
             '暂无神将碎片</div>';
@@ -91,7 +95,7 @@
           const nm = card.querySelector('[data-csb-name="Text_item_name"]');
           if (nm) {
             nm.textContent = dispName(h);
-            nm.style.left = '180px'; nm.style.width = '220px'; nm.style.fontSize = '26px';
+            nm.style.left = '110px'; nm.style.width = '200px'; nm.style.fontSize = '22px'; nm.style.bottom = '116px';
             nm.style.color = /^(男主角|女主角|随心的灵佛)$/.test(h.name) ? '#3ecb57' : '#ff9a3c';
             nm.style.webkitTextStroke = '0';
             nm.style.textShadow = '0 1px 0 rgba(255,240,205,.65)';
@@ -102,27 +106,35 @@
           if (corner) corner.style.bottom = (parseFloat(corner.style.bottom || '0') + 17) + 'px';
           const stars = card.querySelector('[data-csb-name="Node_star"]');
           if (stars) {
-            stars.style.left = (parseFloat(stars.style.left || '0') + 70) + 'px';
             for (let s = 1; s <= 7; s++) {
               const im = stars.querySelector('[data-csb-name="Image_star' + s + '"] img.csb-img');
-              if (im) im.src = R.asset('newui/common/img_com_star04.png');
+              if (im) {
+                im.src = R.asset('newui/common/img_com_star05.png');
+                im.style.filter = 'grayscale(1) brightness(.82)';
+              }
             }
           }
-          txt(card, 'Text_desc1', '等级：', Object.assign({ left: '180px', bottom: '90px', width: '60px' }, LBL));
-          txt(card, 'Text_value1', (h.level || 1) + '级', Object.assign({ left: '235px', bottom: '90px', width: '60px' }, LBL));
-          txt(card, 'Text_desc2', '天命：', Object.assign({ left: '180px', bottom: '66px', width: '60px' }, LBL));
-          txt(card, 'Text_value2', '0级', Object.assign({ left: '235px', bottom: '66px', width: '60px' }, LBL));
-          txt(card, 'Text_desc3', '法宝：', Object.assign({ left: '180px', bottom: '41px', width: '60px' }, LBL));
-          txt(card, 'Text_value3', '1级', Object.assign({ left: '235px', bottom: '41px', width: '60px' }, LBL));
-          txt(card, 'Text_desc4', '觉醒：', Object.assign({ left: '330px', bottom: '90px', width: '60px' }, LBL));
-          txt(card, 'Text_value4', '0星0阶', Object.assign({ left: '385px', bottom: '90px', width: '90px' }, LBL));
-          ['Text_desc5', 'Image_fabao_awaking', 'ScrollView_items', 'Image_starup'].forEach(n => {
+          // 真机 19-knight.png：左列三行（等级/天命/法宝），右列一行（觉醒）
+          txt(card, 'Text_desc1', '等级：', Object.assign({ left: '142px', bottom: '90px', width: '60px' }, LBL));
+          txt(card, 'Text_value1', (h.level || 1) + '级', Object.assign({ left: '196px', bottom: '90px', width: '60px' }, LBL));
+          txt(card, 'Text_desc2', '天命：', Object.assign({ left: '142px', bottom: '62px', width: '60px' }, LBL));
+          txt(card, 'Text_value2', '0级', Object.assign({ left: '196px', bottom: '62px', width: '60px' }, LBL));
+          txt(card, 'Text_desc5', '法宝：', Object.assign({ left: '142px', bottom: '34px', width: '60px' }, LBL));
+          txt(card, 'Text_value5', '1级', Object.assign({ left: '196px', bottom: '34px', width: '60px' }, LBL));
+          txt(card, 'Text_desc4', '觉醒：', Object.assign({ left: '305px', bottom: '90px', width: '60px' }, LBL));
+          txt(card, 'Text_value4', '0星0阶', Object.assign({ left: '359px', bottom: '90px', width: '90px' }, LBL));
+          ['Text_desc3', 'Text_value3', 'Image_fabao_awaking', 'ScrollView_items', 'Image_starup'].forEach(n => {
             const e = card.querySelector('[data-csb-name="' + n + '"]');
             if (e) e.style.display = 'none';
           });
           const ext = card.querySelector('[data-csb-name="Button_extend"]');
           if (ext) {
-            ext.style.left = (parseFloat(ext.style.left || '0') + 60) + 'px';
+            ext.style.left = '372px';
+            ext.style.bottom = '20px';
+            const reset = ext.querySelector('[data-csb-name="Image_reset"]');
+            if (reset) reset.style.display = 'none';
+            const arrow = ext.querySelector('[data-csb-name="Image_extend"] img.csb-img');
+            if (arrow) arrow.style.transform = 'rotate(180deg)';
             ext.dataset.klOpen = String(h.uid);
             ext.style.zIndex = '20';
             ext.addEventListener('click', (ev) => {

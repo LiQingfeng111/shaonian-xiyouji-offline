@@ -1069,7 +1069,7 @@
     ...(window.OfflineModules ? window.OfflineModules.list() : [])
   ]));
   if (qScene && VALID_SCENES.includes(qScene) && !state.created && qScene !== 'login') {
-    state = newState('少年侠客', createGender);
+    state = newState('随心的灵佛', createGender);
   }
   if (qScene === 'battle') {
     const qStage = Number(new URLSearchParams(location.search).get('stage'));

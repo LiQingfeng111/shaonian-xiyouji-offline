@@ -15,7 +15,8 @@
   const fmt = (n) => String(Math.round(num(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
   const TASK_TABS = ['日常任务', '帮 派', '三界悬赏', '成 就'];
-  const SHOP_TABS = ['招 募', '道 具', '充 值', '无限资源', '礼 包'];
+  // 真机 23-shop.png：招募 / 道具 / 充值 / 无限抽 / 礼包（第 4 格被返回按钮部分遮挡）
+  const SHOP_TABS = ['招 募', '道 具', '充 值', '无限抽', '礼 包'];
 
   function toast(st, msg) {
     if (st && st.toast) st.toast(msg);
@@ -154,7 +155,7 @@
       ctxToast = ctx.toast;
       const st = ctx.state || {};
       K().ensure(st);
-      let tab = 3, query = '';
+      let tab = 1, query = '';
       const cache = new Map();
       const scene = await M.mountEntrance(root, Object.assign({}, ctx, {
         moduleId: 'recharge',
@@ -162,7 +163,7 @@
       }), 'shop/ShopScene', {
           title: '商 城',
           bg: 'assets/newui/background/bg_mission03.jpg',
-          tabs: SHOP_TABS, selectedTab: 3,
+          tabs: SHOP_TABS, selectedTab: 1,
           tabCfg: { step: 95, width: 95 },
           navSelected: 'Button_shop'
         });
@@ -188,7 +189,53 @@
         if (query) list = list.filter(g => g.name.includes(query));
         return list.slice(0, 60);
       }
+      // 真机 23-shop.png 两张招募横幅点击 → 真实消耗免费次数/银两并入包令牌
+      function doRecruit(kind) {
+        const cost = kind === 'red' ? 1000 : 2000;
+        const token = kind === 'red' ? 100091 : 100092;
+        const tokenName = kind === 'red' ? '招募令' : '神将令';
+        st.taskStats.recruitFree = st.taskStats.recruitFree || {};
+        const used = num(st.taskStats.recruitFree[kind]);
+        if (used < 3) {
+          st.taskStats.recruitFree[kind] = used + 1;
+        } else {
+          if (num(st.silver) < cost) { ctxToast && ctxToast('银两不足，无法招募'); return; }
+          st.silver = num(st.silver) - cost;
+        }
+        st.bag = st.bag || {};
+        st.bag[token] = num(st.bag[token]) + 1;
+        ctx.save();
+        const left = Math.max(0, 3 - Math.min(3, used + 1));
+        ctxToast && ctxToast('招募成功：' + tokenName + ' ×1 · 剩余免费次数 ' + left + '/3 · 银两 ' + fmt(st.silver));
+      }
       function draw() {
+        // 真机 23-shop.png：招募页默认展示两张神将招募横幅（真机基准静帧 + 可点热区）
+        let still = scene.querySelector('.csb-shop-recruit-still');
+        if (tab === 1) {
+          panel.innerHTML = '<div class="ts-bar"><span>' + SHOP_TABS[0] +
+            ' · 真机 23-shop.png 招募横幅</span></div>';
+          if (!still) {
+            still = document.createElement('div');
+            still.className = 'csb-shop-recruit-still';
+            still.innerHTML = '<img src="assets/images/shop_recruit_still.png" alt="">' +
+              '<button type="button" class="csb-recruit-hit" data-recruit="red" style="left:9px;top:142px;width:302px;height:249px" title="红色神将"></button>' +
+              '<button type="button" class="csb-recruit-hit" data-recruit="gold" style="left:9px;top:404px;width:302px;height:258px" title="金色神将"></button>' +
+              '<button type="button" class="csb-recruit-hit" data-recruit-tab="2" style="left:70px;top:62px;width:90px;height:60px" title="道具"></button>' +
+              '<button type="button" class="csb-recruit-hit" data-recruit-tab="3" style="left:165px;top:62px;width:90px;height:60px" title="充值"></button>' +
+              '<button type="button" class="csb-recruit-hit" data-recruit-tab="4" style="left:260px;top:62px;width:90px;height:60px" title="无限抽"></button>' +
+              '<button type="button" class="csb-recruit-hit" data-recruit-back="1" style="left:530px;top:62px;width:100px;height:60px" title="返回主城"></button>';
+            still.addEventListener('click', (e) => {
+              const b = e.target.closest('[data-recruit],[data-recruit-tab],[data-recruit-back]');
+              if (!b) return;
+              if (b.dataset.recruitTab) { tab = Number(b.dataset.recruitTab); query = ''; draw(); return; }
+              if (b.dataset.recruitBack) { ctx.onAction && ctx.onAction('city'); return; }
+              doRecruit(b.dataset.recruit);
+            });
+            scene.appendChild(still);
+          }
+          return;
+        }
+        if (still) { still.remove(); }
         const fq = K().firstRechargeState(st);
         const list = goods();
         // 选中态与内容同源：任何路径刷新内容都同步页签高亮，杜绝“高亮道具、内容充值”

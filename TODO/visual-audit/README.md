@@ -37,7 +37,7 @@ python tools/gen_reference_index.py
 | R12 `TopRoleInfo` VIP 徽章坐标越界并被头像进度条压住 | city | ✅ 已修，`offsetByPath` 平移 `Node/Image_vip` 并提层 z=4 |
 | R13 三界逐鹿 `ScrollView_bg` 大地图未启用滚动，势力按钮跑出舞台 | threegroup | ✅ 已修，恢复原版可滚动大地图并提层 `Button_honorwall` |
 
-## 逐屏销项（20 屏 0 项）
+## 逐屏销项（21 屏 0 项，含本轮新增 team）
 
 计数演进：`173`（初版审计，含文本容器双重计数与按钮自身标签误报）
 → `123`（修正文本命中前）
@@ -60,5 +60,6 @@ python tools/gen_reference_index.py
 
 ## 验收标准与已知局限
 
-- 本清单验收的是 **DOM/层级级视觉正确性**（文字互压、被盖、越界、入口不可见），20 屏 0 项；E2E 功能验收 **223/223 PASS**，两者并行、互不替代。
-- **肉眼复核仍存在一个更深层的 1:1 差距（下一阶段 Todo）**：部分场景中为承载离线配置数据注入的 `.csb-entrance-panel` 深色面板，虽然已避开所有原版按钮与文本命中，但在视觉上仍与原版场景画面重叠（如 `homeland` 的建筑总览区、`moon` 的真经宝珠区、`guild` 的活动列表区）。要达成真正 1:1，需把这些面板改为「默认不覆盖原版画面 + 数据通过原版 Cell CSB 注入原版列表容器 / 按需展开」。此项已单列到下一阶段，不属于本轮层级/排版销项范围。
+- 本清单验收的是 **DOM/层级级视觉正确性**（文字互压、被盖、越界、入口不可见），21 屏 0 项；E2E 功能验收 **224/224 PASS**，两者并行、互不替代。
+- **1:1 像素级对照不等于层级审计归零**，逐屏规划见 [TODO/1to1-parity/README.md](../1to1-parity/README.md)。本轮已按模拟器实机与 `ModuleEntranceHelper.luac` 修掉两处最严重的 1:1 错位：登录页三人 Spine 形象与 Logo（改用实机取证底图 `assets/original/login-scene-backdrop.png`）、底栏「阵容」误跳 `heroes`（改为独立 `team` 模块 + `team/TeamMainLayer` 原版 CSB）。
+- 剩余更深层的 1:1 差距：部分场景中为承载离线配置数据注入的 `.csb-entrance-panel` 深色面板，虽然已避开所有原版按钮与文本命中，但在视觉上仍与原版场景画面重叠（如 `homeland` 的建筑总览区、`moon` 的真经宝珠区、`guild` 的活动列表区）。要达成真正 1:1，需把这些面板改为「默认不覆盖原版画面 + 数据通过原版 Cell CSB 注入原版列表容器 / 按需展开」。

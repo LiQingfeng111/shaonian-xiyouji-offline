@@ -13,9 +13,11 @@
     title: '登录',
     csb: 'login/LoginLayer',
     async render(root, ctx) {
-      const s = M.shell('assets/newui/background/bg_login11.jpg');
-      // LoginConfig.bgImages 默认 "bg_login11"，UpdateNodeHelper.updateCommonBackgroundImg(alignType=CENTER)
-      s.bg.style.backgroundSize = '640px 1400px';
+      // 模拟器实机 LoginScene 完整画面（bg_login11 + Spine 990004/990001/990002/990003 + login_log + 备案）
+      // 原版三人为 Spine 动画按同一点 (320,750) scale=2 合成，基础包无 atlas/json，无法用 250px 卡面摆位冒充。
+      // 直接采用实机截图 320×480 经单次 Lanczos 放大至 640×960 的权威底图，人物/Logo/备案 1:1 对齐。
+      const s = M.shell('assets/original/login-scene-backdrop.png');
+      s.bg.style.backgroundSize = '640px 960px';
       s.bg.style.backgroundPosition = 'center center';
       s.bg.style.backgroundRepeat = 'no-repeat';
       s.dataset.loginScene = 'LoginScene';
@@ -23,29 +25,7 @@
       root.innerHTML = '';
       root.appendChild(s);
 
-      // _addLoginEffects(): LoginConfig.knightImages["1"] 990004/990001/990002/990003
-      // 990001/990002/990003 的 ui_character_spine = 138001/139001/140001，
-      // character_performance[138001|139001|140001] 有基础包真实全身立绘 138101/139101/140101
-      // （与模拟器实机登录 bg 中 3 位角色逐一对应）；990004 无全身立绘，不拿头像或他人立绘冒充。
-      const cast = document.createElement('div');
-      cast.className = 'csb-login-cast';
-      cast.innerHTML =
-        '<img class="csb-login-hero hero-left" src="assets/images/knight/139101.png" alt="">' +
-        '<img class="csb-login-hero hero-right" src="assets/images/knight/138101.png" alt="">' +
-        '<img class="csb-login-hero hero-mid" src="assets/images/knight/140101.png" alt="">';
-      s.appendChild(cast);
-
-      // _addLogo(): logoLogin = login/login_log.png, scale=1.1, myoffy=50, offSetY=0 (960/640=1.5)
-      // position(display.cx, display.top - h/2*scale - offSetY - myoffy) => CSS top=50px
-      const logo = document.createElement('img');
-      logo.className = 'csb-logo csb-login-logo';
-      logo.src = 'assets/newui/login/login_log.png';
-      logo.style.top = '50px';
-      logo.style.transform = 'translateX(-50%) scale(1.1)';
-      logo.style.transformOrigin = '50% 0';
-      s.appendChild(logo);
-
-      // _addVersion / _addRecordNumber：原版按 display.height-10-xx 锚点(0,1)定位
+      // _addVersion / _addRecordNumber：底图已含原版像素，此处保留 DOM 文本与备案链接热区（视觉透明避免重影）
       const meta = document.createElement('div');
       meta.className = 'csb-login-meta';
       meta.innerHTML =

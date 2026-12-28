@@ -112,6 +112,12 @@
   });
 
   // ---------- NavigationBotMenu 子场景底部六格导航 (MainMenuWidget.luac) ----------
+  def('team', {
+    label: '阵容', button: 'Button_team', group: 'nav',
+    functionId: 'FUNC_TEAM', luaScene: 'app.scenes.team.TeamMainScene',
+    csb: 'team/TeamMainLayer',
+    source: 'MainMenuWidget.luac:_funcList[1] -> ModuleEntranceHelper.luac:151 (FUNC_TEAM)'
+  });
   def('adventure', {
     label: '冒险', button: 'Button_adventure', group: 'nav',
     functionId: 'FUNC_ADVENTURE', luaScene: 'app.scenes.adventure.AdventureNewScene',
@@ -151,7 +157,7 @@
   // NavigationBotMenu 六格 -> 模块 ID
   const NAV_MAP = {
     Button_home: 'city',
-    Button_team: 'heroes',
+    Button_team: 'team',
     Button_fuben: 'chapters',
     Button_adventure: 'adventure',
     Button_task: 'task',

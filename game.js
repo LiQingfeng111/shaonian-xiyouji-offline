@@ -261,30 +261,20 @@
           if (sc && CS.openHandbook) CS.openHandbook(sc, ctx);
           return;
         }
+        // 1. 原版 ModuleEntranceHelper + 场景主 CSB 权威映射：每个 functionId 独立场景，禁止合并到别的页面
+        const EM = (window.ENTRANCE_MAP && window.ENTRANCE_MAP.map) || {};
+        const exact = 'top_' + String(it.fn || '').toLowerCase();
+        if (window.OfflineModules && window.OfflineModules.get(exact)) { render(exact); return; }
+        // 2. 权威表有原版场景类但基础包无对应 CSB（热更活动）：如实提示真实场景，不再误跳商城/任务
+        const info = EM[it.fn];
+        if (info && info.luaScene) {
+          toast('原版「' + it.n + '」→ ' + info.luaScene + '（' + it.fn + ' / ' + it.fid +
+            '）为服务端限时活动，离线单机无对应 CSB');
+          return;
+        }
         const E = window.ENTRANCES || {};
         const hit = Object.keys(E).find(k => E[k].functionId === it.fn);
         if (hit) { render(hit); return; }
-        // MainCityConfig.TOPMENU 顶部活动入口 -> 对应离线玩法（原版功能按类别就近还原）
-        const TOP_SCENE = {
-          FUNC_MAIL_AWARD: 'task', FUNC_KNIGHT_SHOP: 'heroes',
-          FUNC_SHOP_DAILY_SALE: 'recharge', FUNC_FIRST_RECHARGE: 'recharge',
-          FUNC_ANNIVERSARY_ACTIVITY: 'recharge', FUNC_01_DISCOUNT_SHOP: 'recharge',
-          FUNC_BEHEADED: 'adventure', FUNC_ACTIVITY_DAYS7: 'task',
-          FUNC_ACTIVITY_DAYS14: 'task', FUNC_NEW_SIGN_IN_7_ACTIVITY: 'task',
-          FUNC_NEW_SIGN_IN_14_ACTIVITY: 'task', FUNC_NEW_HOLIDAY_ACTIVITY: 'recharge',
-          FUNC_NEW_LEVEL_PRIZE: 'task', FUNC_DAY_LOGIN_SIGN: 'task',
-          FUNC_DELUXE_FIRST_RECHARGE: 'recharge', FUNC_DISCOUNT_ACTIVITY: 'recharge',
-          FUNC_BARGAIN_SHOP: 'recharge', FUNC_FORTREASURE: 'recharge',
-          FUNC_DEPOSIT: 'recharge', FUNC_ACTIVITY_UNLIMITED_REWARD: 'recharge',
-          FUNC_ACTIVITY_ONE_EGG: 'recharge', FUNC_ACTIVITY_REWARDS_SHOP: 'recharge',
-          FUNC_STAR_BLESSING: 'task', FUNC_SHOOT_DRAW: 'adventure',
-          ARTIFACT_FORGE: 'adventure', FUNC_MANUAL: 'handbook',
-          FUNC_WORLD_REPORT: 'threegroup', FUNC_BATTLE_PASS: 'task',
-          FUNC_MONTH_LOGIN: 'task', FUNC_ACTIVITY_FUND: 'recharge',
-          FUNC_GAME_HELPER: 'handbook', FUNC_QUESTION: 'handbook'
-        };
-        const act = TOP_SCENE[it.fn];
-        if (act && (window.OfflineModules && window.OfflineModules.get(act))) { render(act); return; }
         toast('原版顶部入口「' + it.n + '」（' + it.fn + ' / ' + it.fid +
           '，MainCityConfig.TOPMENU[' + it.i + ']）为服务端限时活动，离线单机不可用');
       },

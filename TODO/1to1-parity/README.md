@@ -26,19 +26,25 @@
 | 3 | 底栏「阵容」 | `MainMenuWidget.luac` → `FUNC_TEAM` → `TeamMainScene` / `team/TeamMainLayer` | 此前误跳 `heroes`（神将谱），已独立为 `team` 模块：原版 `TeamMainLayer` + 6 格上阵头像/品质框/属性面板 + 底栏高亮「阵容」 | ✅ 1:1 | `04-heroes/screenshots/current-web-team-1to1.png` |
 | 4 | 底栏「主城」 | `FUNC_MAINCITY` → `MainCityLayer` + `TopRoleInfo` + `BottomButtonLast` + `NavigationBotMenu` | 3 层 CSB + TOPMENU 21 格 + 六格底栏，视觉审计 0 项 | ✅ 层级对齐 | `visual-audit/after-city.png` |
 | 5 | 底栏「副本」 | `FUNC_MAIN_MISSION` → `MissionChoseStageScene` / `mission/MissionChoseStageLayer` | 原版地图 + HUD，地图分块/Boss Spine 为热更资源 | 🟡 待目视对照 | `05-chapters/` |
-| 6 | 底栏「冒险」 | `FUNC_ADVENTURE` → `AdventureNewScene` / `adventure/AdventureNewLayer` | 原版 CSB + 离线数据面板（深色面板与原版画面叠加） | 🟡 待去叠加 | `visual-audit/after-*` |
-| 7 | 底栏「任务」 | `FUNC_DAILY_TASK` → `DailyTaskScene` / `dailyTask/DailyTaskMainLayer` | 原版 CSB + 离线数据面板 | 🟡 待去叠加 | `visual-audit/after-*` |
-| 8 | 底栏「商城」 | `FUNC_RECHARGE` → `ShopScene` / `shop/ShopScene` | 原版 CSB + 离线数据面板 | 🟡 待去叠加 | `visual-audit/after-recharge.png` |
+| 6 | 底栏「冒险」 | `FUNC_ADVENTURE` → `AdventureNewScene` / `adventure/AdventureNewLayer` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `screenshots/before-pet-overlay.png` → `after-pet-overlay.png` |
+| 7 | 底栏「任务」 | `FUNC_DAILY_TASK` → `DailyTaskScene` / `dailyTask/DailyTaskMainLayer` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `visual-audit/README.md` |
+| 8 | 底栏「商城」 | `FUNC_RECHARGE` → `ShopScene` / `shop/ShopScene` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `visual-audit/README.md` |
 | 9 | 底栏「神将」 | `FUNC_KNIGHT_LIST` → `KnightsMainScene` / `knights/KnightsMainLayer` | 原版 CSB + 神将阁 + 14 养成子页签 CSB | 🟡 14 页签待逐项对照 | `04-heroes/` |
 | 10 | 三界图鉴 | `FUNC_HANDBOOK_AGGREGATE` → `KnightCardHandBookMainLayer` + `ListLayer` + `CommonBaseInfoPopup` | 原版主框架 + 129 魂卡 / 586 组合 + 立绘详情弹窗 | 🟡 待逐分类目视 | `06-handbook/` |
-| 11 | 首页 TOPMENU 108 格活动 | 每格独立 `functionId`（当前 `game.js:269-284` 把 20+ 活动粗暴并到 `recharge`/`task`） | 21 格显示正常，但**点进去多为错误页面** | ⬜ 重点待修：按 `ModuleEntranceHelper` 逐项建立独立场景 | — |
-| 12 | 系统玩法入口（pet/magic/rune/treasure/pack/lianhua/guild/homeland/threegroup/moon/soul/title） | `MainCityConfig.BOTMENU` / `BOTMENU_SUB` → 各 `FUNC_*` → 原版 `*MainLayer` | 原版 CSB 已挂，离线数据通过 `.csb-entrance-panel` 注入，与原版画面视觉叠加 | 🟡 待改为默认纯净原版画面 + 按需展开 / 原版 Cell 注入 | `visual-audit/README.md` |
+| 11 | 首页 TOPMENU 108 格活动 | `ModuleEntranceHelper.luac` 479 条 `functionId` → 257 场景；`tools/gen_entrance_map.py` 生成 463 条权威映射 | 108 格中 96 条命中原版场景类、**93 条挂载各自权威原版 CSB**，每个 `functionId` 独立 `top_<fn>` 模块；不再合并到 `recharge`/`task` | ✅ 已纠错 | `screenshots/top_func_*.png` |
+| 12 | 系统玩法入口（pet/magic/rune/treasure/pack/lianhua/guild/homeland/threegroup/moon/soul/title） | `MainCityConfig.BOTMENU` / `BOTMENU_SUB` → 各 `FUNC_*` → 原版 `*MainLayer` | `.csb-entrance-panel` 改为透明无边框容器，自造标题/源码/筛选行隐藏（`?dev=1` 可查），只保留原版 CSB + 原版 Cell | ✅ 已去叠加 | `screenshots/before-pet-overlay.png` / `after-pet-overlay.png` |
+
+## 本批落地证据（2026-12-28）
+- `tools/gen_entrance_map.py` → `data/entrance-map.js`：解析 `ModuleEntranceHelper.luac:getEntranceByFuncId`（463 条 functionId / 253 个场景），跟随场景类 `require(*Layer)`、`G_Url:getCSB` 与 `"csb/.../*.csb"` 直引，按 `ShopConst` 精细解析 `ShopCommonScene` 的 shopId，并以 `csb_json/` 校验真实存在性。TOPMENU 108 格：96 条命中原版场景类，93 条挂真实原版 CSB；其余 15 条为基础包无 CSB 的服务端限时活动，点击时如实显示 `luaScene` 而不误跳别的页面。
+- `modules/pages/activity-csb.js`：按原版 `isPop` 区分 `G_Popup.newPopup`（原版背景 + 半透明遮罩 + 居中弹窗 CSB + `CommonBackNode`）与 `Scene:regeditWidgets("mainmenu")`（主 CSB + 六格底栏），93 个独立 `top_<functionId>` 模块；`game.js:onTopMenu` 删除 30 条错误合并路由。
+- `style.css` / `csb-render.js`：离线列表容器透明化、自造头部默认隐藏、原版 Cell 行去自造底板、屏蔽 CSB 模板裸字 `Text`。
+- 验收：`tools/topmenu_audit.html` **93/93** 原版 CSB 挂载通过（37 个热更贴图在基础包缺失，不伪装）；`tools/visual_audit.html` **21 屏 0 项**；`tools/e2e_csb.html` **228/228**。
 
 ## 下一批执行顺序
 
-1. **TOPMENU 108 格入口纠错**：先按 `ModuleEntranceHelper.luac` 生成 `functionId → 原版场景/CSB` 权威表，修掉 `game.js` 里把不同活动合并到 `recharge`/`task` 的错误路由；对包内有原版 CSB 的入口逐个挂真实场景。
-2. **去除 `.csb-entrance-panel` 视觉叠加**：把离线数据改为默认收起（点击原版按钮后按需展开）或注入原版列表容器 Cell，保证默认画面与原版 CSB 纯渲染一致。
-3. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`。
+1. **剩余 15 条无 CSB 的 TOPMENU 限时活动**：确认是否有热更 CSB 可补；没有则保持真实场景类提示。
+2. **逐屏动态数据注入**：对 93 张原版活动 CSB 中由 Lua 运行时填充的列表/文案（如七日活动倒计时、首充三日奖励、商店 Cell）按 `app/cfg` 原版表注入，消除模板占位与重叠。
+3. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；37 个基础包缺失热更贴图保持原样不伪装。
 
 ## 验收命令
 
@@ -50,4 +56,7 @@ python -m http.server 8899 --bind 127.0.0.1
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
   --window-size=1280,960 --virtual-time-budget=180000 --dump-dom \
   "http://127.0.0.1:8899/tools/e2e_csb.html" > tools/.e2e-out.html
+"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
+  --window-size=1280,960 --virtual-time-budget=120000 --dump-dom \
+  "http://127.0.0.1:8899/tools/topmenu_audit.html" > tools/.top-audit-out.html
 ```

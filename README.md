@@ -9,6 +9,7 @@ python -m http.server 8899 --bind 127.0.0.1
 - 可玩单机版：<http://127.0.0.1:8899/index.html>
 - 原版 CSB 布局浏览器（3369 个）：<http://127.0.0.1:8899/csb.html?f=login/LoginLayer>
 - E2E 验收：<http://127.0.0.1:8899/tools/e2e_csb.html>
+- TOPMENU 原版 CSB 逐项验收：<http://127.0.0.1:8899/tools/topmenu_audit.html>
 - 调试直达：<http://127.0.0.1:8899/index.html?scene=city>
 
 ## 目录
@@ -28,7 +29,8 @@ python -m http.server 8899 --bind 127.0.0.1
 ## 还原规模
 - 730 章 / 5245 关 / 260 位独立神将（508 条形态）/ 14 类图鉴 9382 条
 - 登录、创角、主城、神将、主线、图鉴、战斗及 14 个玩法入口均已接入原版 CSB 布局与原版 Lua 背景/页签/返回/列表单元；非原版调试层默认隐藏（`?dev=1` 开启）
-- 端到端验收 218/218 通过
+- 首页 TOPMENU 108 格按 `ModuleEntranceHelper.luac` 逐项纠错：93 个独立原版 CSB 场景，不再误跳商城/任务；离线列表容器透明化，去除自造深色面板叠加
+- 端到端验收 228/228 通过；视觉审计 21 屏 0 项；TOPMENU 原版 CSB 挂载 93/93
 
 ## 许可与声明
 仅用于 REA 功能测试与个人离线研究；原游戏版权归原权利人所有，不用于任何商业用途。

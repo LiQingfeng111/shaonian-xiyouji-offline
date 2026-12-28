@@ -1,7 +1,7 @@
 # TODO · 页面级复刻任务板
 
 > 工作方法：**先把原版呈现方式完整找出来、留对照截图、写好 Todo，再一个页面一个页面对比、一个一个慢慢修**。
-> 全局取证：`docs/PRESENTATION-FORENSICS.md`；**1:1 逐屏规划：[TODO/1to1-parity/README.md](1to1-parity/README.md)**；**逐屏对照索引：[TODO/reference/index.html](reference/index.html)**（按模拟器实机 / 原版 CSB / 当前实现三类归档）；**视觉自查清单：[TODO/visual-audit/README.md](visual-audit/README.md)**（`tools/visual_audit.html` 21 屏视觉问题已销至 0；E2E 224/224）；对照板：`tools/reference-board.html?board=login|knight|handbook|battle`；入口对应表：`modules/entrance-audit.html`。
+> 全局取证：`docs/PRESENTATION-FORENSICS.md`；**1:1 逐屏规划：[TODO/1to1-parity/README.md](1to1-parity/README.md)**；**逐屏对照索引：[TODO/reference/index.html](reference/index.html)**（按模拟器实机 / 原版 CSB / 当前实现三类归档）；**视觉自查清单：[TODO/visual-audit/README.md](visual-audit/README.md)**（`tools/visual_audit.html` 21 屏视觉问题已销至 0；E2E 228/228；`tools/topmenu_audit.html` 93/93）；对照板：`tools/reference-board.html?board=login|knight|handbook|battle`；入口对应表：`modules/entrance-audit.html`。
 > 每次开工前先看对应页面任务单、`TODO/reference/index.html` 与 `TODO/visual-audit-report.json`，避免重复排查同一问题；每完成一项就在清单里打勾并附截图/证据。
 
 ## 进度总览
@@ -18,8 +18,8 @@
 | [07-battle](07-battle/README.md) | 战斗 | 🟡 已按原版站位与贴图实现 | 战斗背景/骨骼动画为热更资源，见任务单 |
 | [08-emulator-parity](08-emulator-parity/README.md) | 模拟器逐屏对照 | 🟡 确认健康忠告/登录背景/LoginErrorScene | 停服热更/SDK 阻塞 `MyApp:run()`，以 CSB+Lua 源码为准 |
 | [09-entrance-mapping](09-entrance-mapping/README.md) | 入口对应与模块化拆分 | 🟡 权威入口表 + 原版壳层 + 14 个可交互离线玩法 | 其余 11 个入口列表单元逐项替换为原版 Cell CSB |
-| [1to1-parity](1to1-parity/README.md) | 逐屏 1:1 复原规划 | 🟡 登录页 + 阵容已按原版/实机对齐，其余逐屏排队 | 按清单逐屏修并附 before/after |
-| [visual-audit](visual-audit/README.md) | 视觉自查（重叠/遮挡/越界） | ✅ 21 屏 0 项，R1–R13 全部销项，E2E 224/224 | 注入离线面板改为原版 Cell / 按需展开，消除与原版画面的视觉叠加 |
+| [1to1-parity](1to1-parity/README.md) | 逐屏 1:1 复原规划 | ✅ 登录/阵容/首页 TOPMENU 93 个原版 CSB 场景 + 离线面板去叠加 | 93 张活动 CSB 动态数据注入与逐屏目视对照 |
+| [visual-audit](visual-audit/README.md) | 视觉自查（重叠/遮挡/越界） | ✅ 21 屏 0 项，R1–R13 全部销项，E2E 228/228 | 活动 CSB 模板占位文案与动态数据注入 |
 | [reference](reference/index.html) | 逐屏对照索引 | ✅ 实机 / 原版 CSB / 当前实现三类归档 | 每修一屏同步更新 before/after |
 
 图例：⬜ 未开始 · 🟡 进行中 · ✅ 已完成 · ⛔ 阻塞

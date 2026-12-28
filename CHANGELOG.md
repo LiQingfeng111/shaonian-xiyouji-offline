@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-28 · 15 个玩法入口列表全部替换为原版 Cell CSB（REA 逐屏对照）
+- **REA 取证**：按各主界面 Lua 的 Cell 类与 `csb_json/` 逐项确定原版行单元：`pet/PetCommonListCell`、`magic/MagicCommonCell`、`rune/RuneCommonCell`、`treasure/TreasureListCell`、`pack/PackItemCell`、`recycle/RecycleChooseCommonCell`、`dailyTask/DailyTaskCell`、`shop/ShopGiftCell`、`artifact/ArtifactPackCell`、`soul/SoulBagCell`、`title/TitleTargetCellNode`、`guild/GuildActivityTaskCell`、`homeland/HomelandAchieveListCell`、`threeGroup/ThreeGroupRankScoreCell`、`userBible/UserBiblePageCell`。
+- `modules/pages/entrance.js`：新增通用 `CELL_CSB` / `CELL_H` 映射与 `cellText` / `cellHide` / `cellButton` / `cellIcon` / `cellName` / `mountCellRows` / `originalRow` 渲染器；并行挂载行单元并按原版节点名注入真实图标、品质框、文案与状态；按 `CommonButtonNormalNode` 原版 `updateButton` 逻辑隐藏默认 `Image_has_done`「已领取」印章与红点，正确显示按钮文字；炼化台页签按 `RecycleLayer.Tabs` + `function_level_info` 恢复「神将分解 / 材料分解 / 法宝分解 / 仙灵分解」；三界逐鹿面板上移以露出原版地图，真经分页显示当前章节前后 4 章。
+- `style.css`：新增 `.csb-sys-grid.page-mode`、`.csb-sys-original-row.page-cell`、`.csb-row-extra-btn` 样式，原版行高与页格尺寸逐一对齐。
+- `tools/e2e_csb.html`：新增 15 个入口的原版 Cell CSB 行与代表节点断言，E2E **164/164** 通过；12 张新对照截图归档至 `TODO/09-entrance-mapping/screenshots/current-web-*-original-cell.png`。
+
 ## 2026-12-28 · 全界面原版壳层复原：14 玩法入口按 Lua+CSB 重做 + 隐藏非原版调试层 + 品质框路径修正
 - **REA 取证**：`rea_work/extracted/` 下 6223/6429 个 `.luac` 为可读 Lua 源码；逐项核对 `UpdateNodeHelper.updateCommonBackgroundImg`（默认 `bg_mission03.jpg`）、`TabButtonsHelper.updateTabButtons`（`btnW=160, step=155`）、`common/CommonBigTabButtons.csb`、`common/CommonBackNode.csb`、`LangTemplate.luac` 页签文案、`common/CommonListCellNode.csb` 行单元链路与 15 个主 CSB 节点坐标。
 - `modules/registry.js`：`mountEntrance` 不再用主城背景 + 0.55 亮度压暗，改为按 Lua 注入原版背景；新增 `applyTabs` 按 `TabButtonsHelper` 克隆 `Button_template` 注入真实页签（隐藏 `Image_lock/Image_red_dot/Image_corner`）、`bindOriginalBack` 绑定 `CommonBackNode/Button_back`；导出 `Modules.applyTabs` / `Modules.bindOriginalBack`。

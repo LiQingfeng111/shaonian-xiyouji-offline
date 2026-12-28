@@ -57,6 +57,7 @@
 - `screenshots/current-web-pet-panel.png`：神兽离线玩法面板（48 张真实神兽卡片 + 品质筛选 + 搜索 + 存档统计）
 - `screenshots/current-web-pack-panel.png`：包裹离线玩法面板（`new_charactergift_info` 6 种真实持有道具）
 - `screenshots/current-web-task-panel.png`：每日任务面板（进度由真实存档计算，可领取）
+- `screenshots/current-web-*-original-cell.png`：15 个入口逐一替换为原版 Cell CSB 后的 640×960 对照截图（12 张新增 + 神兽/法术/神符 3 张）
 - `screenshots/current-web-pet.png`：神兽入口独立模块（FUNC_PET / PetPackScene + NavigationBotMenu）
 - `screenshots/current-web-magic.png`：法术入口独立模块（FUNC_MAGIC / MagicPackScene + NavigationBotMenu）
 - `../03-main-city/screenshots/current-web-city.png`：主城三排底栏
@@ -64,5 +65,5 @@
 
 ## 验收方式
 1. 打开 `modules/entrance-audit.html` 检查每个按钮的 functionId/场景类/CSB 存在性。
-2. 运行 `tools/e2e_csb.html`，确认 `Entrance audit ok`、`No wrong handbook mapping`、四个易错入口逐项跳转、`NavBottom layer present`、`Offline gameplay panel present`、神兽激活入档与包裹真实道具断言全部 PASS（121/121）。
+2. 运行 `tools/e2e_csb.html`，确认 `Entrance audit ok`、`No wrong handbook mapping`、四个易错入口逐项跳转、`NavBottom layer present`、`Offline gameplay panel present`、神兽激活入档与包裹真实道具、15 个入口原版 Cell CSB 行断言全部 PASS（164/164）。
 3. 直接打开 `index.html?scene=pet|pack|task|lianhua|moon|guild|title|homeland|threegroup|recharge|treasure|rune|soul|magic|adventure` 可进入对应离线玩法。

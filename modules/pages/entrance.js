@@ -32,7 +32,8 @@
     title: ['头 衔', '目 标'],
     task: ['日常任务', '帮 派', '三界悬赏', '成 就'],
     recharge: ['招 募', '道 具', '充 值', '无限资源', '礼 包'],
-    adventure: ['冒险', '秘境', '巡山', '斗法']
+    adventure: ['冒险', '秘境', '巡山', '斗法'],
+    lianhua: ['神将分解', '材料分解', '法宝分解', '仙灵分解']
   };
   // 内容区（CSS 640×960 舞台）：让原版顶栏页签、返回按钮与底部数量/搜索栏完全露出
   const RECT = {
@@ -49,7 +50,7 @@
     title:    { top: 152, bottom: 140 },
     guild:    { top: 152, bottom: 140 },
     homeland: { top: 152, bottom: 140 },
-    threegroup:{ top: 580, bottom: 150, left: 24, width: 592 }
+    threegroup:{ top: 380, bottom: 140, left: 24, width: 592 }
   };
 
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -116,12 +117,138 @@
     soul:     { key: 'soul',       verb: '激活', unit: '位', cost: 1000, step: 300, slots: 5, power: 220 },
     adventure:{ key: 'artifact',   verb: '唤醒', unit: '件', cost: 1400, step: 360, slots: 4, power: 320 }
   };
-  // 原版列表单元：PetCommonListCell / MagicCommonCell / RuneCommonCell 均嵌入 CommonListCellNode
+  // 原版列表单元 CSB（逐个按主界面 Lua 的 Cell 类与对应 csb 取证）
   const CELL_CSB = {
     pet: 'pet/PetCommonListCell',
     magic: 'magic/MagicCommonCell',
-    rune: 'rune/RuneCommonCell'
+    rune: 'rune/RuneCommonCell',
+    treasure: 'treasure/TreasureListCell',
+    pack: 'pack/PackItemCell',
+    lianhua: 'recycle/RecycleChooseCommonCell',
+    task: 'dailyTask/DailyTaskCell',
+    recharge: 'shop/ShopGiftCell',
+    adventure: 'artifact/ArtifactPackCell',
+    soul: 'soul/SoulBagCell',
+    title: 'title/TitleTargetCellNode',
+    guild: 'guild/GuildActivityTaskCell',
+    homeland: 'homeland/HomelandAchieveListCell',
+    threegroup: 'threeGroup/ThreeGroupRankScoreCell',
+    moon: 'userBible/UserBiblePageCell'
   };
+  const CELL_H = {
+    pet: 150, magic: 150, rune: 150, treasure: 150, pack: 150, lianhua: 146,
+    task: 150, recharge: 150, adventure: 150, soul: 150, title: 130,
+    guild: 150, homeland: 136, threegroup: 100, moon: 132
+  };
+  const NAME_NODE = {
+    title: 'Text_title', homeland: 'Text_condition', moon: 'Text_name'
+  };
+
+  function cellText(row, name, text, style) {
+    const el = row.querySelector('[data-csb-name="' + name + '"]');
+    if (!el) return;
+    el.textContent = text == null ? '' : String(text);
+    el.style.display = '';
+    if (style) Object.assign(el.style, style);
+  }
+  function cellHide(row, names) {
+    names.forEach(n => {
+      const el = row.querySelector('[data-csb-name="' + n + '"]');
+      if (el) el.style.display = 'none';
+    });
+  }
+  function cellButton(row, names, text) {
+    names.forEach(n => {
+      const el = row.querySelector('[data-csb-name="' + n + '"]');
+      if (!el) return;
+      // CommonButtonNormalNode 默认的 Image_has_done「已领取」印章与红点需按原版 updateButton 逻辑隐藏
+      ['Image_has_done', 'Image_red_point'].forEach(h => {
+        const im = el.querySelector('[data-csb-name="' + h + '"]');
+        if (im) im.style.display = 'none';
+      });
+      const t = el.querySelector('[data-csb-name="Text_btn_desc"]');
+      if (t) {
+        t.textContent = text;
+        t.style.display = 'flex';
+        t.style.left = '-42px'; t.style.top = ''; t.style.bottom = '-17px';
+        t.style.width = '84px'; t.style.height = '34px';
+        t.style.alignItems = 'center'; t.style.justifyContent = 'center';
+        t.style.color = '#fff0b0'; t.style.fontSize = '20px'; t.style.fontWeight = 'bold';
+        t.style.webkitTextStroke = '1px #4a2608'; t.style.zIndex = '2';
+      } else if (el.classList.contains('csb-text')) el.textContent = text;
+    });
+  }
+  function cellIcon(row, src, color) {
+    const host = row.querySelector('[data-csb-name="Node_icon"]') ||
+      row.querySelector('[data-csb-name="Image_icon_icon"]') ||
+      row.querySelector('[data-csb-name="Image_icon"]');
+    if (!host) return;
+    const q = String(Math.max(1, Math.min(13, Number(color) || 1)));
+    // CommonIconNode / UserBiblePageCell 自带的品质底图与解析光圈，避免与品质框叠加
+    const parent = host.parentElement;
+    if (parent) {
+      ['Image_icon_pattern', 'Image_icon_bg', 'Image_light', 'Image_light_bg'].forEach(n => {
+        const im = parent.querySelector(':scope > [data-csb-name="' + n + '"]');
+        if (im) im.style.display = 'none';
+      });
+    }
+    if (src) {
+      host.innerHTML = '<div class="csb-row-icon"' +
+        ' style="background-image:url(\'assets/newui/common/frame/img_frame_0' + q + 'bg.png\')">' +
+        '<img src="' + esc(src) + '" onerror="this.style.display=\'none\'">' +
+        '<div class="frame-over" style="background-image:url(\'assets/newui/common/frame/img_frame_0' + q + '.png\')"></div></div>';
+    }
+  }
+  function cellName(row, id, text, color) {
+    const nm = row.querySelector('[data-csb-name="' + (NAME_NODE[id] || 'Text_item_name') + '"]');
+    if (nm) {
+      nm.textContent = text;
+      if (id === 'moon') {
+        nm.style.left = '0px'; nm.style.width = '132px'; nm.style.textAlign = 'center';
+        nm.style.bottom = '-34px'; nm.style.fontSize = '16px';
+      } else {
+        nm.style.left = (id === 'homeland' ? '20px' : '135px');
+        nm.style.width = (id === 'homeland' ? '380px' : '280px');
+        nm.style.fontSize = id === 'homeland' ? '22px' : '24px';
+      }
+      nm.style.color = color || qcolor(6);
+      nm.style.webkitTextStroke = '1px #4a2608';
+      nm.style.textShadow = '0 1px 2px rgba(0,0,0,.35)';
+    }
+  }
+  async function mountCellRows(panel, id, items, fitter, cache) {
+    const R = window.CSBRender;
+    if (!R || !CELL_CSB[id]) return;
+    const h = CELL_H[id] || 150;
+    const map = new Map(items.map(x => [x.idx, x]));
+    const pairs = [];
+    const tasks = [];
+    for (const card of panel.querySelectorAll('.csb-sys-original-row')) {
+      const idx = Number(card.dataset.sysIdx);
+      const item = map.get(idx);
+      const slot = card.querySelector('.csb-row-slot');
+      if (!slot || !item) continue;
+      card.style.height = h + 'px';
+      slot.style.height = h + 'px';
+      let row = cache.get(idx);
+      if (!row) {
+        row = document.createElement('div');
+        row.className = 'csb-row-csb';
+        row.style.height = h + 'px';
+        cache.set(idx, row);
+        tasks.push(R.mount(row, CELL_CSB[id]).catch(() => {}));
+      }
+      pairs.push({ slot, row, item });
+    }
+    await Promise.all(tasks);
+    pairs.forEach(p => {
+      p.slot.appendChild(p.row);
+      try { fitter(p.row, p.item, id); } catch (_) {}
+    });
+  }
+  function originalRow(idx, attrs, cls) {
+    return '<div class="csb-sys-card csb-sys-original-row ' + (cls || '') + '" data-sys-idx="' + idx + '"' + (attrs || '') + '><div class="csb-row-slot"></div></div>';
+  }
   function renderCollect(panel, ctx, id, cfg, info) {
     const sys = sysOf(ctx, id);
     sys.lv = sys.lv || {}; sys.equip = sys.equip || [];
@@ -131,65 +258,53 @@
     let filter = 'all', query = '';
     const totalPower = () => Object.keys(sys.lv).reduce((s, k) => s + (sys.lv[k] || 0) * cfg.power, 0);
 
-    async function hydrateRows() {
-      const R = window.CSBRender;
-      if (!R) return;
-      for (const card of panel.querySelectorAll('.csb-sys-original-row')) {
-        const idx = Number(card.dataset.sysIdx), e = entries[idx];
-        const slot = card.querySelector('.csb-row-slot');
-        if (!slot) continue;
-        let row = rowCache.get(idx);
-        if (!row) {
-          row = document.createElement('div');
-          row.className = 'csb-row-csb';
-          try { await R.mount(row, CELL_CSB[id]); } catch (_) { continue; }
-          const qp = Math.max(1, Math.min(13, Number(e.c) || 1));
-          const qp2 = String(qp);
-          const iconHost = row.querySelector('[data-csb-name="Node_icon"]');
-          if (iconHost) {
-            iconHost.innerHTML = '<div class="csb-row-icon"' +
-              ' style="background-image:url(\'assets/newui/common/frame/img_frame_0' + qp2 + 'bg.png\')">' +
-              '<img src="' + e.i + '" onerror="this.style.display=\'none\'">' +
-              '<div class="frame-over" style="background-image:url(\'assets/newui/common/frame/img_frame_0' + qp2 + '.png\')"></div></div>';
-          }
-          rowCache.set(idx, row);
-        }
-        slot.appendChild(row);
-        const lv = sys.lv[idx] || 0;
-        const eq = sys.equip.includes(idx);
-        const nm = row.querySelector('[data-csb-name="Text_item_name"]');
-        if (nm) {
-          nm.textContent = e.n;
-          nm.style.left = '135px'; nm.style.width = '280px';
-          nm.style.color = qcolor(e.c); nm.style.fontSize = '24px';
-          nm.style.webkitTextStroke = '1px #4a2608'; nm.style.textShadow = '0 1px 2px rgba(0,0,0,.35)';
-        }
-        const setLbl = (name, text) => {
-          const el = row.querySelector('[data-csb-name="' + name + '"]');
-          if (el) {
-            el.textContent = text;
-            el.style.display = '';
-            el.style.color = '#6d431a';
-            el.style.fontSize = '20px';
-            el.style.webkitTextStroke = '0';
-          }
-        };
-        // LangTemplate: common_text_level="等级：", lang_pet_smelt_title="炼魂："
-        setLbl('Text_title_level', '等级：');
-        setLbl('Text_level', String(lv || 1));
-        if (id === 'rune') setLbl('Text_title_rank', '阶位：');
-        else setLbl('Text_title_addition', id === 'magic' ? '星级：' : '神通：');
-        setLbl('Text_addition', String(lv || 1));
-        setLbl('Text_rank', eq ? '上阵' : qname(e.c));
-        // 无服务端真实字段的高级属性保持隐藏，不臆造数值
-        ['Text_swallow_title', 'Text_swallow_level', 'Text_smelt_title', 'Text_smelt_value',
-         'Image_signet_use', 'Node_rank_flag', 'Text_item_num', 'Image_icon_fragment',
-         'Image_need_icon', 'Image_once_icon', 'Image_soul_refine', 'Image_soul_deity',
-         'Text_refine_level', 'Text_deity_level'].forEach(n => {
-          const el = row.querySelector('[data-csb-name="' + n + '"]');
-          if (el) el.style.display = 'none';
-        });
+    const LBL_STYLE = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
+    function fitCell(row, item) {
+      const e = entries[item.idx], lv = sys.lv[e.idx] || 0, eq = sys.equip.includes(e.idx);
+      cellIcon(row, e.i, e.c);
+      cellName(row, id, e.n, qcolor(e.c));
+      // LangTemplate: common_text_level="等级：", lang_pet_smelt_title="炼魂："
+      cellText(row, 'Text_title_level', '等级：', LBL_STYLE);
+      cellText(row, 'Text_level', String(lv || 1), LBL_STYLE);
+      if (id === 'rune') cellText(row, 'Text_title_rank', '阶位：', LBL_STYLE);
+      else cellText(row, 'Text_title_addition', id === 'magic' ? '星级：' : '神通：', LBL_STYLE);
+      cellText(row, 'Text_addition', String(lv || 1), LBL_STYLE);
+      cellText(row, 'Text_rank', eq ? '上阵' : qname(e.c), LBL_STYLE);
+      // 宝物 / 仙灵 / 冒险法宝：填入原版 Cell 自己的属性标签与状态
+      if (id === 'treasure') {
+        const W = { width: '68px', whiteSpace: 'nowrap' };
+        cellText(row, 'Text_attr_type1', '等级：', Object.assign({ left: '134px' }, W, LBL_STYLE));
+        cellText(row, 'Text_attr_value1', String(lv || 1), Object.assign({ left: '202px', width: '60px' }, LBL_STYLE));
+        cellText(row, 'Text_attr_type2', '强化：', Object.assign({ left: '134px' }, W, LBL_STYLE));
+        cellText(row, 'Text_attr_value2', '+' + (lv || 0), Object.assign({ left: '202px', width: '60px' }, LBL_STYLE));
+        cellText(row, 'Text_upgrade_num', String(lv || 1), LBL_STYLE);
+        cellHide(row, ['Image_awaken_bg', 'Text_attr_type3', 'Text_attr_value3', 'Text_equip_owner',
+          'Node_total_exp', 'Button_extend']);
+      } else if (id === 'soul') {
+        cellText(row, 'Text_title_practice', '等级：', LBL_STYLE);
+        cellText(row, 'Text_level_practice', String(lv || 1), LBL_STYLE);
+        cellText(row, 'Text_title_devour', '神通：', LBL_STYLE);
+        cellText(row, 'Text_level_devour', String(lv || 1), LBL_STYLE);
+        cellText(row, 'Text_equip_state', eq ? '已上阵' : '', LBL_STYLE);
+        cellHide(row, ['Node_base_attr', 'Image_reset', 'Button_extend']);
+      } else if (id === 'adventure') {
+        cellText(row, 'Text_desc1', '等级：', LBL_STYLE);
+        cellText(row, 'Text_value1', String(lv || 1), LBL_STYLE);
+        cellText(row, 'Text_desc2', '战力：', LBL_STYLE);
+        cellText(row, 'Text_value2', String(lv * cfg.power), LBL_STYLE);
+        cellText(row, 'Text_equip_state', eq ? '已上阵' : '', LBL_STYLE);
+        cellHide(row, ['Text_desc3', 'Text_value3', 'Text_desc4', 'Text_value4',
+          'Text_desc5', 'Text_value5', 'Text_desc6', 'Text_value6', 'Button_extend']);
       }
+      // 无服务端真实字段的高级属性保持隐藏，不臆造数值
+      cellHide(row, ['Text_swallow_title', 'Text_swallow_level', 'Text_smelt_title', 'Text_smelt_value',
+        'Image_signet_use', 'Node_rank_flag', 'Text_item_num', 'Image_icon_fragment',
+        'Image_need_icon', 'Image_once_icon', 'Image_soul_refine', 'Image_soul_deity',
+        'Text_refine_level', 'Text_deity_level']);
+    }
+    function hydrateRows() {
+      const items = Array.from(panel.querySelectorAll('.csb-sys-original-row')).map(c => ({ idx: Number(c.dataset.sysIdx) }));
+      return mountCellRows(panel, id, items, fitCell, rowCache);
     }
 
     function draw() {
@@ -202,8 +317,7 @@
         const lv = sys.lv[e.idx] || 0;
         const eq = sys.equip.includes(e.idx);
         if (rowMode) {
-          return '<div class="csb-sys-card csb-sys-original-row' + (eq ? ' equipped' : '') + (lv ? ' owned' : '') +
-            '" data-sys-idx="' + e.idx + '"><div class="csb-row-slot"></div></div>';
+          return originalRow(e.idx, '', (eq ? ' equipped' : '') + (lv ? ' owned' : ''));
         }
         return '<div class="csb-sys-card' + (eq ? ' equipped' : '') + (lv ? ' owned' : '') + '" data-sys-idx="' + e.idx + '" style="border-color:' + qcolor(e.c) + '">' +
           '<img src="' + e.i + '" onerror="this.style.display=\'none\'">' +
@@ -277,23 +391,20 @@
   function renderPack(panel, ctx, info) {
     const sys = sysOf(ctx, 'pack');
     if (!sys.items) sys.items = defaultItems();
+    const rowCache = new Map();
     let tab = 'own', query = '';
     function draw() {
       const total = sys.items.reduce((s, it) => s + it.count, 0);
-      let body;
+      let body, rows = [];
       if (tab === 'own') {
-        const cells = sys.items.filter(it => it.count > 0).map(it =>
-          '<div class="csb-sys-card owned" data-pack-use="' + it.id + '" style="border-color:' + qcolor(it.color) + '">' +
-          '<img src="' + it.icon + '" onerror="this.style.display=\'none\'">' +
-          '<span class="csb-sys-name" style="color:' + qcolor(it.color) + '">' + esc(it.name) + '</span>' +
-          '<span class="csb-sys-lv">×' + num(it.count) + '</span></div>').join('') || '<div class="csb-sys-empty">包裹为空</div>';
-        body = '<div class="csb-sys-grid">' + cells + '</div>' +
+        rows = sys.items.filter(it => it.count > 0).map((it, idx) => ({ idx, item: it }));
+        body = '<div class="csb-sys-grid row-mode">' +
+          (rows.map(r => originalRow(r.idx, ' data-pack-use="' + r.item.id + '"', 'owned')).join('') ||
+            '<div class="csb-sys-empty">包裹为空</div>') + '</div>' +
           '<div class="csb-sys-hint">点击道具使用/出售：元宝 +100，银两 +1000，其他道具出售 +600 银两</div>';
       } else {
-        const all = entriesOf('item').filter(e => !query || String(e.n).includes(query)).slice(0, 48);
-        body = '<div class="csb-sys-grid">' + all.map(e =>
-          '<div class="csb-sys-card" style="border-color:' + qcolor(e.c) + '"><img src="' + e.i + '" onerror="this.style.display=\'none\'">' +
-          '<span class="csb-sys-name" style="color:' + qcolor(e.c) + '">' + esc(e.n) + '</span><span class="csb-sys-lv">' + qname(e.c) + '</span></div>').join('') +
+        rows = entriesOf('item').filter(e => !query || String(e.n).includes(query)).slice(0, 48).map((e, idx) => ({ idx, e }));
+        body = '<div class="csb-sys-grid row-mode">' + rows.map(r => originalRow(r.idx)).join('') +
           '</div><div class="csb-sys-hint">原版道具图鉴共 ' + entriesOf('item').length + ' 条，当前匹配前 48 条</div>';
       }
       panel.innerHTML = headerHtml(ctx, info, '包裹内共 <b>' + sys.items.length + '</b> 种道具 / 合计 <b>' + num(total) + '</b> 件') +
@@ -316,6 +427,20 @@
           persist(ctx); say(ctx, it.name + ' 出售获得 600 银两'); draw();
         }
       }));
+      const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
+      mountCellRows(panel, 'pack', rows, (row, r) => {
+        const it = r.item || r.e;
+        const name = r.item ? r.item.name : r.e.n;
+        const color = r.item ? r.item.color : r.e.c;
+        const src = r.item ? r.item.icon : r.e.i;
+        cellIcon(row, src, color);
+        cellName(row, 'pack', name, qcolor(color));
+        cellText(row, 'Text_out_time', r.item ? '×' + num(r.item.count) : qname(color), LBL);
+        cellButton(row, ['Button_operate', 'Button_get', 'Button_normal'],
+          r.item ? (r.item.kind === 'currency' ? '使用' : '出售') : '图鉴');
+        cellHide(row, ['Button_get', 'Node_multy', 'Image_icon_fragment', 'Image_need_icon', 'Image_once_icon',
+          'Image_soul_refine', 'Image_soul_deity', 'Text_refine_level', 'Text_deity_level']);
+      }, rowCache);
     }
     draw();
   }
@@ -326,22 +451,33 @@
     if (!pack.items) pack.items = defaultItems();
     const sys = sysOf(ctx, 'lianhua');
     sys.done = sys.done || 0;
+    const rowCache = new Map();
     function draw() {
-      const cells = pack.items.filter(it => it.count > 0 && it.kind !== 'currency').map(it =>
-        '<div class="csb-sys-card owned" data-rec="' + it.id + '" style="border-color:' + qcolor(it.color) + '">' +
-        '<img src="' + it.icon + '" onerror="this.style.display=\'none\'">' +
-        '<span class="csb-sys-name" style="color:' + qcolor(it.color) + '">' + esc(it.name) + '</span>' +
-        '<span class="csb-sys-lv">×' + num(it.count) + '</span>' +
-        '<span class="csb-sys-tag">+800 银两</span></div>').join('') || '<div class="csb-sys-empty">没有可炼化的道具</div>';
+      const rows = pack.items.filter(it => it.count > 0 && it.kind !== 'currency').map((it, idx) => ({ idx, item: it }));
       panel.innerHTML = headerHtml(ctx, info, '已炼化 <b>' + sys.done + '</b> 次') +
         '<div class="csb-sys-hint">点击道具即可炼化 1 个，获得 800 银两（原版 RecycleScene 离线还原）</div>' +
-        '<div class="csb-sys-grid">' + cells + '</div>';
+        '<div class="csb-sys-grid row-mode">' +
+        (rows.map(r => originalRow(r.idx, ' data-rec="' + r.item.id + '"', 'owned')).join('') ||
+          '<div class="csb-sys-empty">没有可炼化的道具</div>') + '</div>';
       panel.querySelectorAll('[data-rec]').forEach(c => c.addEventListener('click', () => {
         const it = pack.items.find(x => x.id === Number(c.dataset.rec));
         if (!it || it.count <= 0) return;
         it.count -= 1; ctx.state.silver = (ctx.state.silver || 0) + 800; sys.done += 1;
         persist(ctx); say(ctx, '炼化 ' + it.name + ' 获得 800 银两'); draw();
       }));
+      const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
+      mountCellRows(panel, 'lianhua', rows, (row, r) => {
+        const it = r.item;
+        cellIcon(row, it.icon, it.color);
+        cellName(row, 'lianhua', it.name, qcolor(it.color));
+        cellText(row, 'Label_num_title', '数量：', LBL);
+        cellText(row, 'Label_num_value', '×' + num(it.count), LBL);
+        cellText(row, 'Label_matrial_title', '炼化：', LBL);
+        cellText(row, 'Label_matrial_value', '+800 银两', Object.assign({ left: '445px', width: '120px', whiteSpace: 'nowrap' }, LBL));
+        cellHide(row, ['Label_matrial_title']);
+        cellHide(row, ['CheckBox_check', 'Panel_check_touch', 'Text_item_num', 'Image_icon_fragment',
+          'Image_need_icon', 'Image_once_icon', 'Image_soul_refine', 'Image_soul_deity']);
+      }, rowCache);
     }
     draw();
   }
@@ -353,19 +489,16 @@
     sys.claimed = sys.claimed || {};
     const chs = D.chapters || [];
     const totalStars = Object.keys(st.stars || {}).reduce((s, k) => s + (st.stars[k] || 0), 0);
+    const curIdx = Math.max(0, chs.findIndex(c => c.id === st.chapter));
     const rows = chs.map((c, i) => ({ c, i, need: c.copperbox_star || 9 }))
-      .filter(x => totalStars >= x.need || x.c.id === st.chapter).slice(0, 40);
+      .filter(x => Math.abs(x.i - curIdx) <= 3 || totalStars >= x.need).slice(0, 8);
+    const rowCache = new Map();
     function draw() {
-      const html = rows.map(x => {
-        const claimed = !!sys.claimed[x.c.id];
-        const can = totalStars >= x.need && !claimed;
-        return '<div class="csb-sys-row"><span>第' + (x.i + 1) + '章 ' + esc(x.c.name) + '</span>' +
-          '<span>需 ' + x.need + ' 星</span><button data-moon="' + x.c.id + '" ' + (can ? '' : 'disabled') + '>' +
-          (claimed ? '已领取' : (totalStars >= x.need ? '领取宝箱' : '星数不足')) + '</button></div>';
-      }).join('') || '<div class="csb-sys-empty">暂无可领取章节</div>';
       panel.innerHTML = headerHtml(ctx, info, '累计星数 <b>' + totalStars + '</b>　当前进度 第 ' + (chs.findIndex(c => c.id === st.chapter) + 1) + ' 章') +
-        '<div class="csb-sys-hint">通关主线关卡获得星数，达到章节宝箱要求即可领取（原版 UserBibleScene 真经进度）</div>' +
-        '<div class="csb-sys-rows">' + html + '</div>';
+        '<div class="csb-sys-hint">通关主线关卡获得星数，达到章节宝箱要求即可领取（原版 UserBiblePageCell 真经分页）</div>' +
+        '<div class="csb-sys-grid page-mode">' +
+        (rows.map(x => originalRow(x.i, ' data-moon="' + x.c.id + '"', 'page-cell')).join('') ||
+          '<div class="csb-sys-empty">暂无可领取章节</div>') + '</div>';
       panel.querySelectorAll('[data-moon]').forEach(b => b.addEventListener('click', () => {
         const id = Number(b.dataset.moon), ch = chs.find(c => c.id === id);
         if (!ch || sys.claimed[id]) return;
@@ -374,6 +507,22 @@
         sys.claimed[id] = true; ctx.state.silver = (ctx.state.silver || 0) + 1200; ctx.state.gold = (ctx.state.gold || 0) + 20;
         persist(ctx); say(ctx, '领取第' + (chs.indexOf(ch) + 1) + '章宝箱：1200 银两 + 20 元宝'); draw();
       }));
+      mountCellRows(panel, 'moon', rows.map(x => ({ idx: x.i })), (row, r) => {
+        const x = rows[r.idx], claimed = !!sys.claimed[x.c.id];
+        const can = totalStars >= x.need && !claimed;
+        const ic = row.querySelector('[data-csb-name="Image_icon"]');
+        if (ic) {
+          ic.style.left = '0px'; ic.style.bottom = '4px'; ic.style.width = '125px'; ic.style.height = '128px';
+          const img = ic.querySelector('img.csb-img');
+          if (img) { img.src = 'assets/newui/uiicon/miniicon/100021.png'; img.style.objectFit = 'contain'; }
+        }
+        cellName(row, 'moon', '第' + (x.i + 1) + '章 ' + x.c.name, can ? '#ffe08a' : '#d8c79e');
+        cellHide(row, ['Panel_front', 'Image_light', 'Image_light_bg']);
+        const badge = document.createElement('button');
+        badge.className = 'csb-row-extra-btn moon-btn';
+        badge.textContent = claimed ? '已领取' : (can ? '领取宝箱' : x.need + ' 星');
+        row.appendChild(badge);
+      }, rowCache);
     }
     draw();
   }
@@ -383,6 +532,7 @@
     const sys = sysOf(ctx, 'guild');
     sys.lv = sys.lv || 1; sys.exp = sys.exp || 0; sys.contrib = sys.contrib || 0; sys.donated = sys.donated || 0;
     sys.taskClaimed = sys.taskClaimed || {};
+    const rowCache = new Map();
     function draw() {
       const need = sys.lv * 100;
       const tasks = [
@@ -390,14 +540,13 @@
         { k: 'donate3', name: '帮派捐献 3 次', ok: sys.donated >= 3, reward: '30 元宝' },
         { k: 'clear', name: '通关主线 1 次', ok: (ctx.state.cleared || []).length >= 1, reward: '500 银两' }
       ];
-      const tHtml = tasks.map(t => '<div class="csb-sys-row"><span>' + t.name + '</span><span>奖励 ' + t.reward + '</span>' +
-        '<button data-guild-task="' + t.k + '" ' + (t.ok && !sys.taskClaimed[t.k] ? '' : 'disabled') + '>' +
-        (sys.taskClaimed[t.k] ? '已领取' : (t.ok ? '领取' : '未完成')) + '</button></div>').join('');
+      const rows = tasks.map((t, idx) => ({ idx, t }));
       panel.innerHTML = headerHtml(ctx, info, (sys.name ? '帮派「<b>' + esc(sys.name) + '</b>」' : '尚未加入帮派') +
         '　等级 <b>' + sys.lv + '</b>　经验 <b>' + sys.exp + '/' + need + '</b>　贡献 <b>' + sys.contrib + '</b>') +
         (sys.name ? '' : '<div class="csb-sys-row"><span>创建离线帮派「凌霄阁」</span><button data-guild-create>创建（1000 银两）</button></div>') +
         (sys.name ? '<div class="csb-sys-actions"><button data-guild-donate="100">捐献 100</button><button data-guild-donate="500">捐献 500</button><button data-guild-donate="1000">捐献 1000</button></div>' : '') +
-        '<div class="csb-sys-hint">帮派任务（离线单机版）</div><div class="csb-sys-rows">' + tHtml + '</div>';
+        '<div class="csb-sys-hint">帮派任务 · 原版 GuildActivityTaskCell</div>' +
+        '<div class="csb-sys-grid row-mode">' + rows.map(r => originalRow(r.idx, ' data-guild-task="' + r.t.k + '"')).join('') + '</div>';
       panel.querySelector('[data-guild-create]')?.addEventListener('click', () => {
         if ((ctx.state.silver || 0) < 1000) { say(ctx, '银两不足'); return; }
         ctx.state.silver -= 1000; sys.name = '凌霄阁'; sys.lv = 1; persist(ctx); say(ctx, '帮派「凌霄阁」创建成功'); draw();
@@ -417,6 +566,26 @@
         else ctx.state.silver = (ctx.state.silver || 0) + (k === 'donate' ? 300 : 500);
         persist(ctx); say(ctx, '领取帮派任务奖励：' + t.reward); draw();
       }));
+      const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
+      mountCellRows(panel, 'guild', rows, (row, r) => {
+        const t = r.t, got = !!sys.taskClaimed[t.k];
+        cellIcon(row, 'assets/newui/uiicon/miniicon/100021.png', 6);
+        cellName(row, 'guild', t.name, '#ffe08a');
+        cellText(row, 'Text_award_txt', '奖励：', LBL);
+        cellText(row, 'Text_res1', t.reward, Object.assign({ left: '215px', width: '130px' }, LBL));
+        cellText(row, 'Text_progress', got ? '已领取' : (t.ok ? '可领取' : '未完成'),
+          Object.assign({ left: '495px', width: '100px', whiteSpace: 'nowrap' }, LBL));
+        cellButton(row, ['Button_goto', 'Button_normal'], got ? '已领取' : (t.ok ? '领取' : '未完成'));
+        const complete = row.querySelector('[data-csb-name="Image_complete"]');
+        if (complete) complete.style.display = got ? '' : 'none';
+        const gotoBtn = row.querySelector('[data-csb-name="Button_goto"]');
+        if (gotoBtn) gotoBtn.style.display = got ? 'none' : '';
+        const notOpen = row.querySelector('[data-csb-name="Text_not_open"]');
+        if (notOpen) { notOpen.textContent = (!t.ok && !got) ? '未完成' : ''; notOpen.style.display = (!t.ok && !got) ? '' : 'none'; }
+        cellHide(row, ['Image_icon2', 'Image_icon3', 'Image_icon4', 'Text_res2', 'Text_res3',
+          'Text_res4', 'Text_extra_exp', 'Text_progress_txt', 'Text_item_num', 'Image_icon_fragment',
+          'Image_need_icon', 'Image_once_icon', 'Image_soul_refine', 'Image_soul_deity']);
+      }, rowCache);
     }
     draw();
   }
@@ -435,19 +604,35 @@
       { id: 't5', name: '三界至尊', need: '通关 30 个关卡', ok: cleared >= 30, power: 1200 }
     ];
     if (!sys.current) sys.current = 't1';
+    const rowCache = new Map();
     function draw() {
-      const rowsHtml = titles.map(t => '<div class="csb-sys-row"><span style="color:' + (t.ok ? '#ffe08a' : '#8f7c60') + '">' + t.name +
-        (sys.current === t.id ? ' · 当前' : '') + '</span><span>' + t.need + '（战力 +' + t.power + '）</span>' +
-        '<button data-title="' + t.id + '" ' + (t.ok && sys.current !== t.id ? '' : 'disabled') + '>' +
-        (sys.current === t.id ? '佩戴中' : (t.ok ? '佩戴' : '未解锁')) + '</button></div>').join('');
+      const rows = titles.map((t, idx) => ({ idx, t }));
       panel.innerHTML = headerHtml(ctx, info, '当前头衔 <b>' + esc((titles.find(t => t.id === sys.current) || titles[0]).name) + '</b>') +
-        '<div class="csb-sys-hint">头衔随主线通关、星级与等级解锁，佩戴后提供战力（原版 TitleScene 离线还原）</div>' +
-        '<div class="csb-sys-rows">' + rowsHtml + '</div>';
+        '<div class="csb-sys-hint">头衔随主线通关、星级与等级解锁，佩戴后提供战力（原版 TitleTargetCellNode 离线还原）</div>' +
+        '<div class="csb-sys-grid row-mode">' + rows.map(r => originalRow(r.idx, ' data-title="' + r.t.id + '"')).join('') + '</div>';
       panel.querySelectorAll('[data-title]').forEach(b => b.addEventListener('click', () => {
         const t = titles.find(x => x.id === b.dataset.title);
         if (!t || !t.ok) return;
         sys.current = t.id; persist(ctx); say(ctx, '已佩戴头衔「' + t.name + '」'); draw();
       }));
+      const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
+      mountCellRows(panel, 'title', rows, (row, r) => {
+        const t = r.t, cur = sys.current === t.id;
+        cellIcon(row, 'assets/newui/uiicon/miniicon/6011.png', t.ok ? 6 : 2);
+        cellName(row, 'title', t.name + (cur ? ' · 当前' : ''), t.ok ? '#ffe08a' : '#8f7c60');
+        cellText(row, 'Text_progress_title', '解锁条件：', Object.assign({ left: '120px', width: '110px', whiteSpace: 'nowrap' }, LBL));
+        cellText(row, 'Text_progress', t.need, Object.assign({ left: '230px', width: '235px', whiteSpace: 'nowrap' }, LBL));
+        cellText(row, 'Text_reward_title', '奖励：', Object.assign({ left: '120px', width: '70px', whiteSpace: 'nowrap' }, LBL));
+        cellText(row, 'Text_reward_1', '战力 +' + t.power, Object.assign({ left: '190px', width: '180px', whiteSpace: 'nowrap' }, LBL));
+        const notOpen = row.querySelector('[data-csb-name="Text_not_open"]');
+        if (notOpen) { notOpen.textContent = '未解锁'; notOpen.style.display = t.ok ? 'none' : ''; }
+        const btn = row.querySelector('[data-csb-name="ProjectNode_get"]');
+        if (btn) btn.style.display = t.ok ? '' : 'none';
+        cellHide(row, ['Image_get']);
+        cellButton(row, ['ProjectNode_get', 'Button_normal'], cur ? '佩戴中' : '佩戴');
+        cellHide(row, ['Text_reward_2', 'Image_reward_icon_2', 'Image_reward_icon_1',
+          'Text_week_progress_title', 'Text_week_progress']);
+      }, rowCache);
     }
     draw();
   }
@@ -461,28 +646,46 @@
       { k: 'alchemy', name: '丹房', produce: 240, cost: 600 },
       { k: 'vault', name: '宝库', produce: 360, cost: 900 }
     ];
+    const rowCache = new Map();
+    panel.addEventListener('click', (ev) => {
+      const up = ev.target.closest('[data-hm-up]');
+      if (!up) return;
+      ev.stopPropagation();
+      const d = defs.find(x => x.k === up.dataset.hmUp), b = sys.b[d.k], cost = d.cost * b.lv;
+      if ((ctx.state.silver || 0) < cost) { say(ctx, '银两不足'); return; }
+      ctx.state.silver -= cost; b.lv += 1; persist(ctx); say(ctx, d.name + ' 升至 Lv.' + b.lv); draw();
+    });
     function draw() {
-      const rowsHtml = defs.map(d => {
-        const b = sys.b[d.k], cost = d.cost * b.lv, gain = d.produce * b.lv;
-        const can = b.got < b.lv;
-        return '<div class="csb-sys-row"><span>' + d.name + ' Lv.' + b.lv + '</span><span>产出 ' + gain + ' 银两</span>' +
-          '<button data-hm-claim="' + d.k + '" ' + (can ? '' : 'disabled') + '>' + (can ? '收获' : '已收获') + '</button>' +
-          '<button data-hm-up="' + d.k + '">升级（' + num(cost) + '）</button></div>';
-      }).join('');
+      const rows = defs.map((d, idx) => ({ idx, d }));
       panel.innerHTML = headerHtml(ctx, info, '家园建筑提供离线银两产出') +
-        '<div class="csb-sys-hint">每次升级后可收获一次产出（原版 HomelandScene 离线还原）</div>' +
-        '<div class="csb-sys-rows">' + rowsHtml + '</div>';
+        '<div class="csb-sys-hint">每次升级后可收获一次产出（原版 HomelandAchieveListCell 离线还原）</div>' +
+        '<div class="csb-sys-grid row-mode">' +
+        rows.map(r => originalRow(r.idx, ' data-hm-claim="' + r.d.k + '"')).join('') + '</div>';
       panel.querySelectorAll('[data-hm-claim]').forEach(btn => btn.addEventListener('click', () => {
         const d = defs.find(x => x.k === btn.dataset.hmClaim), b = sys.b[d.k];
         if (b.got >= b.lv) return;
         b.got = b.lv; ctx.state.silver = (ctx.state.silver || 0) + d.produce * b.lv;
         persist(ctx); say(ctx, d.name + ' 收获 ' + (d.produce * b.lv) + ' 银两'); draw();
       }));
-      panel.querySelectorAll('[data-hm-up]').forEach(btn => btn.addEventListener('click', () => {
-        const d = defs.find(x => x.k === btn.dataset.hmUp), b = sys.b[d.k], cost = d.cost * b.lv;
-        if ((ctx.state.silver || 0) < cost) { say(ctx, '银两不足'); return; }
-        ctx.state.silver -= cost; b.lv += 1; persist(ctx); say(ctx, d.name + ' 升至 Lv.' + b.lv); draw();
-      }));
+      const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
+      mountCellRows(panel, 'homeland', rows, (row, r) => {
+        const d = r.d, b = sys.b[d.k], cost = d.cost * b.lv, gain = d.produce * b.lv;
+        const can = b.got < b.lv;
+        cellName(row, 'homeland', d.name + ' Lv.' + b.lv + '　产出 ' + gain + ' 银两', '#ffe08a');
+        cellText(row, 'Text_progress', can ? '可收获' : '已收获',
+          Object.assign({ left: '495px', width: '85px', whiteSpace: 'nowrap' }, LBL));
+        cellButton(row, ['Button_getAward', 'Button_normal'], '收获');
+        const got = row.querySelector('[data-csb-name="Image_gotAward"]');
+        if (got) got.style.display = can ? 'none' : '';
+        const awardBtn = row.querySelector('[data-csb-name="Button_getAward"]');
+        if (awardBtn) awardBtn.style.display = can ? '' : 'none';
+        const up = document.createElement('button');
+        up.className = 'csb-row-extra-btn';
+        up.dataset.hmUp = d.k;
+        up.textContent = '升级 ' + num(cost);
+        row.appendChild(up);
+        cellHide(row, ['Text_progress_txt']);
+      }, rowCache);
     }
     draw();
   }
@@ -496,13 +699,13 @@
       { k: 'demon', name: '妖族阵营', power: 12800, reward: 1000 },
       { k: 'immortal', name: '仙族阵营', power: 22800, reward: 1600 }
     ];
+    const rowCache = new Map();
     function draw() {
       const my = ctx.power || 0;
-      const rowsHtml = factions.map(f => '<div class="csb-sys-row"><span>' + f.name + '</span><span>守军 ' + num(f.power) + '</span>' +
-        '<span>奖励 ' + f.reward + ' 银两</span><button data-tg="' + f.k + '">挑战</button></div>').join('');
+      const rows = factions.map((f, idx) => ({ idx, f }));
       panel.innerHTML = headerHtml(ctx, info, '我方战力 <b>' + num(my) + '</b>　逐鹿积分 <b>' + sys.score + '</b>　胜场 <b>' + sys.wins + '</b>') +
-        '<div class="csb-sys-hint">以当前上阵阵容挑战三界阵营，胜率随战力差变化，胜利获得积分与银两（原版 ThreeGroupMainLayer 离线还原）</div>' +
-        '<div class="csb-sys-rows">' + rowsHtml + '</div>';
+        '<div class="csb-sys-hint">以当前上阵阵容挑战三界阵营，胜率随战力差变化（原版 ThreeGroupRankScoreCell 离线还原）</div>' +
+        '<div class="csb-sys-grid row-mode">' + rows.map(r => originalRow(r.idx, ' data-tg="' + r.f.k + '"')).join('') + '</div>';
       panel.querySelectorAll('[data-tg]').forEach(b => b.addEventListener('click', () => {
         const f = factions.find(x => x.k === b.dataset.tg);
         const win = my * (0.85 + Math.random() * 0.3) >= f.power;
@@ -510,6 +713,21 @@
         else say(ctx, '不敌' + f.name + '，请提升战力后再来');
         persist(ctx); draw();
       }));
+      const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
+      mountCellRows(panel, 'threegroup', rows, (row, r) => {
+        const f = r.f;
+        cellText(row, 'BitmapFontLabel_rank', String(r.idx + 1), { color: '#ffe27a', fontSize: '26px' });
+        cellText(row, 'txt_name', f.name, Object.assign({ left: '100px', width: '180px', color: '#ffe6b0', fontSize: '20px', webkitTextStroke: '0' }, LBL));
+        const TL = { color: '#ffe6b0', fontSize: '19px', webkitTextStroke: '0', whiteSpace: 'nowrap' };
+        cellText(row, 'txt_title_process', '守军战力', Object.assign({ left: '100px', width: '80px' }, TL));
+        cellText(row, 'txt_process', num(f.power), Object.assign({ left: '180px', width: '90px' }, TL));
+        cellText(row, 'txt_title_power', '胜利奖励', Object.assign({ left: '280px', width: '80px' }, TL));
+        cellText(row, 'txt_power', f.reward + ' 银两', Object.assign({ left: '360px', width: '120px' }, TL));
+        const btn = row.querySelector('[data-csb-name="Button_show_formation"]');
+        const bt = btn && btn.querySelector('.csb-text');
+        if (bt) bt.textContent = '挑战';
+        cellHide(row, ['Image_self', 'Image_self_bg', 'Image_empty', 'txt_server']);
+      }, rowCache);
     }
     draw();
   }
@@ -523,17 +741,34 @@
       { k: 'weekly', name: '每周礼包', cost: 800, gold: 420, desc: '每周 1 次' },
       { k: 'monthly', name: '每月礼包', cost: 2000, gold: 1200, desc: '每月 1 次' }
     ];
+    const rowCache = new Map();
     function draw() {
-      const rowsHtml = packs.map(p => '<div class="csb-sys-row"><span>' + p.name + '（' + p.desc + '）</span><span>' + p.gold + ' 元宝</span>' +
-        '<button data-rc="' + p.k + '" ' + (sys.claimed[p.k] ? 'disabled' : '') + '>' + (sys.claimed[p.k] ? '已兑换' : '用 ' + p.cost + ' 银两兑换') + '</button></div>').join('');
+      const rows = packs.map((p, idx) => ({ idx, p }));
       panel.innerHTML = headerHtml(ctx, info, '离线单机版不接入任何真实支付渠道，仅提供银两兑换元宝礼包') +
-        '<div class="csb-sys-hint">原版 ShopScene / VIP 充值入口的离线替代</div><div class="csb-sys-rows">' + rowsHtml + '</div>';
+        '<div class="csb-sys-hint">原版 ShopGiftCell 的离线兑换替代</div>' +
+        '<div class="csb-sys-grid row-mode">' + rows.map(r => originalRow(r.idx, ' data-rc="' + r.p.k + '"')).join('') + '</div>';
       panel.querySelectorAll('[data-rc]').forEach(b => b.addEventListener('click', () => {
         const p = packs.find(x => x.k === b.dataset.rc); if (!p || sys.claimed[p.k]) return;
         if ((ctx.state.silver || 0) < p.cost) { say(ctx, '银两不足'); return; }
         ctx.state.silver -= p.cost; ctx.state.gold = (ctx.state.gold || 0) + p.gold; sys.claimed[p.k] = true;
         persist(ctx); say(ctx, '兑换' + p.name + '：+' + p.gold + ' 元宝'); draw();
       }));
+      const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
+      mountCellRows(panel, 'recharge', rows, (row, r) => {
+        const p = r.p, got = !!sys.claimed[p.k];
+        cellIcon(row, 'assets/newui/uiicon/miniicon/100011.png', 6);
+        cellName(row, 'recharge', p.name, '#ffe08a');
+        cellText(row, 'Label_disc', p.desc, Object.assign({ left: '135px', bottom: '78px', width: '280px', height: '30px' }, LBL));
+        const PRICE = { bottom: '25px', fontSize: '18px', whiteSpace: 'nowrap', color: '#6d431a', webkitTextStroke: '0' };
+        cellText(row, 'Label_title_yj', '消耗', Object.assign({ left: '280px', width: '48px' }, PRICE));
+        cellText(row, 'Label_discount_price', p.cost + ' 银两', Object.assign({ left: '328px', width: '92px' }, PRICE));
+        cellText(row, 'Label_title_xj', '获得', Object.assign({ left: '425px', width: '48px' }, PRICE));
+        cellText(row, 'Label_original_price', p.gold + ' 元宝', Object.assign({ left: '473px', width: '100px' }, PRICE));
+        cellButton(row, ['Button_buy', 'Button_normal'], got ? '已兑换' : '兑换');
+        cellHide(row, ['Image_gold', 'Image_gold_0', 'Image_red_line', 'BitmapFontLabel_discount',
+          'Label_require_vip', 'Label_desc_can_buy', 'Text_item_num',
+          'Image_icon_fragment', 'Image_need_icon', 'Image_once_icon']);
+      }, rowCache);
     }
     draw();
   }
@@ -553,21 +788,38 @@
       { k: 't4', name: '队伍战力达到 5000', ok: (ctx.power || 0) >= 5000, silver: 0, gold: 50 },
       { k: 't5', name: '累计获得 3 颗关卡星', ok: stars >= 3, silver: 600, gold: 0 }
     ];
+    const rowCache = new Map();
     function draw() {
-      const rowsHtml = tasks.map(t => {
-        const got = !!sys.claimed[t.k];
-        const reward = [t.silver ? t.silver + ' 银两' : '', t.gold ? t.gold + ' 元宝' : ''].filter(Boolean).join(' + ');
-        return '<div class="csb-sys-row"><span>' + t.name + '</span><span>' + reward + '</span>' +
-          '<button data-task="' + t.k + '" ' + (t.ok && !got ? '' : 'disabled') + '>' + (got ? '已领取' : (t.ok ? '领取' : '未完成')) + '</button></div>';
-      }).join('');
+      const rows = tasks.map((t, idx) => ({ idx, t }));
       panel.innerHTML = headerHtml(ctx, info, '进度由真实存档计算（通关 ' + cleared + ' · 星数 ' + stars + ' · 最高等级 Lv.' + maxLv + '）') +
-        '<div class="csb-sys-hint">原版 DailyTaskMainLayer 的离线任务进度，达成后可领取奖励</div>' +
-        '<div class="csb-sys-rows">' + rowsHtml + '</div>';
+        '<div class="csb-sys-hint">原版 DailyTaskCell 的离线任务进度，达成后可领取奖励</div>' +
+        '<div class="csb-sys-grid row-mode">' + rows.map(r => originalRow(r.idx, ' data-task="' + r.t.k + '"')).join('') + '</div>';
       panel.querySelectorAll('[data-task]').forEach(b => b.addEventListener('click', () => {
         const t = tasks.find(x => x.k === b.dataset.task); if (!t || !t.ok || sys.claimed[t.k]) return;
         sys.claimed[t.k] = true; st.silver = (st.silver || 0) + t.silver; st.gold = (st.gold || 0) + t.gold;
         persist(ctx); say(ctx, '领取任务奖励'); draw();
       }));
+      const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
+      mountCellRows(panel, 'task', rows, (row, r) => {
+        const t = r.t, got = !!sys.claimed[t.k];
+        const reward = [t.silver ? t.silver + ' 银两' : '', t.gold ? t.gold + ' 元宝' : ''].filter(Boolean).join(' + ');
+        cellIcon(row, 'assets/newui/uiicon/miniicon/100021.png', 6);
+        cellName(row, 'task', t.name, '#ffe08a');
+        cellText(row, 'Text_award_txt', '奖励：', LBL);
+        cellText(row, 'Text_res1', reward, Object.assign({ left: '195px', width: '150px' }, LBL));
+        cellText(row, 'Text_progress', got ? '已领取' : (t.ok ? '可领取' : '未完成'),
+          Object.assign({ left: '495px', width: '100px', whiteSpace: 'nowrap' }, LBL));
+        cellButton(row, ['Button_goto', 'Button_normal'], got ? '已领取' : (t.ok ? '领取' : '未完成'));
+        const complete = row.querySelector('[data-csb-name="Image_complete"]');
+        if (complete) complete.style.display = got ? '' : 'none';
+        const gotoBtn = row.querySelector('[data-csb-name="Button_goto"]');
+        if (gotoBtn) gotoBtn.style.display = got ? 'none' : '';
+        const notOpen = row.querySelector('[data-csb-name="Text_not_open"]');
+        if (notOpen) { notOpen.textContent = (!t.ok && !got) ? '未完成' : ''; notOpen.style.display = (!t.ok && !got) ? '' : 'none'; }
+        cellHide(row, ['Image_icon2', 'Image_icon3', 'Image_icon4', 'Text_res2', 'Text_res3',
+          'Text_res4', 'Text_extra_exp', 'Text_progress_txt', 'Text_item_num', 'Image_icon_fragment',
+          'Image_need_icon', 'Image_once_icon', 'Image_soul_refine', 'Image_soul_deity']);
+      }, rowCache);
     }
     draw();
   }

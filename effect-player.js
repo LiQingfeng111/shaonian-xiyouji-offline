@@ -140,9 +140,18 @@
         if (root.parentNode) root.parentNode.removeChild(root);
         return api;
       },
-      loadPromise: load(name).then(e => { if (!destroyed && e) build(e); return e; }),
+      loadPromise: load(name).then(e => { if (!destroyed && e) build(e); return e; })
+        .catch(() => null),
     };
     return api;
+  }
+
+  // 特效目录及其递归依赖是否已完整入仓（由 tools/gen_effect_manifest.js 从
+  // assets/effect/ 实际文件生成 data/effect-manifest.js，同步判断，避免挂载空特效）
+  const MANIFEST = global.EFFECT_MANIFEST || { available: [], deps: {} };
+  const AVAILABLE = new Set(MANIFEST.available);
+  function isAvailable(name) {
+    return !!name && AVAILABLE.has(name);
   }
 
   async function mount(container, name, opts) {
@@ -152,5 +161,5 @@
     return p;
   }
 
-  global.EffectPlayer = { load, create, mount, cache };
+  global.EffectPlayer = { load, create, mount, cache, isAvailable, deps: MANIFEST.deps };
 })(window);

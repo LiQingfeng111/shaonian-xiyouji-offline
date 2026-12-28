@@ -11,7 +11,7 @@
 | [00-framework](00-framework/README.md) | 主体框架 / 数据 / 渲染器 | ✅ 已完成 | 保持 E2E 69/69 |
 | [01-login](01-login/README.md) | 登录页 | 🟡 已按 `LoginScene.luac` 还原背景/Logo/版本/备案 | 补 4 个加密 Spine 登录形象、健康公告层 |
 | [02-create-role](02-create-role/README.md) | 创角页 | 🟡 已接入原版 CSB | 对照原版头像/输入/创建按钮位置 |
-| [03-main-city](03-main-city/README.md) | 主城 | 🟡 3 层 CSB + Panel_more 展开层 + 13 底栏入口对应 | 补顶部动态菜单、主角 Spine、活动入口 |
+| [03-main-city](03-main-city/README.md) | 主城 | 🟡 3 层 CSB + Panel_more 展开层 + 13 底栏入口对应 + 顶部动态菜单（108 条离线规则还原） | 主角 Spine、活动入口（依赖服务端数据） |
 | [04-heroes](04-heroes/README.md) | 神将谱 / 养成 | 🟡 已接入主入口 + 图鉴 + 神将阁 + 养成详情 CSB | 14 养成页签子面板逐项还原 |
 | [05-chapters](05-chapters/README.md) | 主线副本 | 🟡 已接入原版 HUD + 地图坐标 | 地图分块图/BOSS Spine 资源缺失，见任务单 |
 | [06-handbook](06-handbook/README.md) | 三界图鉴 | 🟡 原版主框架 + 14 类查重去重 5822 条 | 逐分类与原版模块页目视对照 |

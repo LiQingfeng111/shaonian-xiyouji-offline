@@ -1,9 +1,9 @@
 # 当前工作总结（交接用 · 避免无用功）
 
-> 更新时间：2026-12-27 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
+> 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
 ## 一句话状态
-**已完成入口返工、模块化拆分、原版呈现方式取证、真实全身立绘、30FPS EffectNode/MovingNode 特效运行时，以及原版 BOSS 现身演出**：`modules/` 下每个页面/玩法独立成模块，由 `modules/assembler.js` 统一拼装；`modules/entrances.js` 是唯一权威入口表；补齐主城 `Panel_more` 与子场景 `NavigationBotMenu`；登录页按 `LoginScene.luac` 还原；14 类图鉴查重去重（9382 → 5822）。**01 登录、04 养成详情、06 图鉴、07 战斗**均已接入原版真实 250×250 全身立绘主体（严格 `images/knight/<ui_character>.png` 链路，绝不用头像冒充）；战斗敌人接入原版 `monster_team_info → monster_info` 真实队伍（3209 关、18487 敌人），单位配 `battle/shadow/shadow.png` 阴影与呼吸动画，攻击播放原版 30FPS `EffectNode` 特效；养成详情与图鉴详情接入 `effect_knight_bless_bg` 赐福光效；03 主城主角头像按 `TopRoleInfo:_updateHeroImage` 圆形遮罩与进度条还原。新增 `effect-engine.js` / `effect-player.js` / `moving-player.js` / `boss-appear.js` 与原版归属的 `modules/pages/spooky-appear.js`（`SpookyAppearPanel` 的 `moving_boss_caution` + `moving_boss_show` 演出，不误套主线战斗）。角色呈现完整取证见 `docs/PRESENTATION-FORENSICS.md`，4 张原版对照截图与当前实现截图均已归档至各页 `TODO/XX/screenshots/`。E2E **90/90** 通过。
+**已完成入口返工、模块化拆分、原版呈现方式取证、真实全身立绘、30FPS EffectNode/MovingNode 特效运行时，以及原版 BOSS 现身演出**：`modules/` 下每个页面/玩法独立成模块，由 `modules/assembler.js` 统一拼装；`modules/entrances.js` 是唯一权威入口表；补齐主城 `Panel_more` 与子场景 `NavigationBotMenu`；登录页按 `LoginScene.luac` 还原；14 类图鉴查重去重（9382 → 5822）。**01 登录、04 养成详情、06 图鉴、07 战斗**均已接入原版真实 250×250 全身立绘主体（严格 `images/knight/<ui_character>.png` 链路，绝不用头像冒充）；战斗敌人接入原版 `monster_team_info → monster_info` 真实队伍（3209 关、18487 敌人），单位配 `battle/shadow/shadow.png` 阴影与呼吸动画，攻击播放原版 30FPS `EffectNode` 特效；养成详情与图鉴详情接入 `effect_knight_bless_bg` 赐福光效；03 主城主角头像按 `TopRoleInfo:_updateHeroImage` 圆形遮罩与进度条还原。新增 `effect-engine.js` / `effect-player.js` / `moving-player.js` / `boss-appear.js` 与原版归属的 `modules/pages/spooky-appear.js`（`SpookyAppearPanel` 的 `moving_boss_caution` + `moving_boss_show` 演出，不误套主线战斗）。03 主城顶部动态菜单按 `MainCityConfig.TOPMENU`（108 项）/ `function_level_info.show_level` / `MainCityLayer:_checkTopBtnsStatus` 精确还原，离线仅可见「每日特惠」（GM刷充剔除），特效可用性由 `data/effect-manifest.js` 真实文件系统 + 递归依赖清单判定。角色呈现完整取证见 `docs/PRESENTATION-FORENSICS.md`，4 张原版对照截图与当前实现截图均已归档至各页 `TODO/XX/screenshots/`。E2E **98/98** 通过。
 
 ## 已经查明、不要再重复做的事
 1. **APK 身份**：`com.ywh.sxbt4.x7sy`，v8.8.01（version_code 32795），Cocos2d-x Lua + LuaJIT 2.1.0-beta3，启动 `com.mle.splash.SplashActivity` / `org.cocos2dx.lua.AppActivity`。
@@ -24,10 +24,13 @@
     - ③ **Spine 骨骼动画** `spine/<ui_character_spine|fight_character_spine>.skel/.atlas/.png`（`KnightImg.luac:292` / `CardSprite.luac:513`，scale 0.47，`setToSetupPose()`，含 fore/back/法宝/神翼/阴影）；基础包 `spine/` 仅 26 个 `.skel`（登录/UI 用），**登录 4 个角色 138001/139001/140001/990004 确实在包内**，战斗角色 `.skel` 属在线热更。
     - 动画/特效：`effect/<name>/*.json`（8265 文件，30 FPS 图层关键帧 + plist 图集）、`moving/moving_*.json`（197 个）、`face/`（40 个）、`battle/shadow/shadow.png`。已采样拷贝至 `assets/effect/`、`assets/moving/`、`assets/face/`、`assets/battle/shadow/`、`assets/spine/`。
     - 对照板：`tools/reference-board.html?board=login|knight|handbook|battle`；截图归档于各页 `TODO/XX/screenshots/original-presentation-*.png`。
+14. **主城顶部动态菜单语义（勿再猜）**：`MainCityLayer:_checkTopBtnsStatus` 为 `funcIsVisible(fid)`（`userLevel >= function_level_info.show_level`，字段索引 5，不是 `level` 索引 1）且 `data.isFuncVisible()`（缺省 true）；`defaultVisible` 只绕过后者。`_resetTopBtnsPosition`：`x=58+87*((num-1)%7)`、`y=220-90*floor((num-1)/7)`，图标 70px；文字叠在图标底部（`y=10`、19/17px、2px 描边），不是图标下方。`effect` 字段才是真实子特效依赖（`_1/_2` 是帧名后缀）。离线仅「每日特惠」可见，GM刷充剔除。
 
 ## 全量数据规模
 - `data/game-data.js`：730 章、5245 关、508 条神将形态（260 独立神将，204 图鉴神将）、1222 条角色表现、4702 技能名、`stage_enemies` 3209 关 / 18487 个真实敌人。
 - `data/handbook-data.js`：14 类 **5822 条去重后独立实体**（保留 `raw` 原始行数），真实图标覆盖 5819/5822 = 99.95%。
+- `data/maincity-topmenu.js`：108 条 `TOPMENU` 全量配置（`fn` / `fid` / `name` / `icon` / `level` / `show_level` / `isFuncVisible` / `defaultVisible` / `iconEffect`）。
+- `data/effect-manifest.js`：34 个入仓特效及递归依赖闭合清单（由 `tools/gen_effect_manifest.js` 从 `assets/effect/` 生成）。
 - `data/random-names.js`、`data/icon-pos.js`（301 条）、`data/mapcfg.js`（18 个）。
 - `assets/` 199MB；`csb_json/` 59MB。
 
@@ -37,7 +40,7 @@ modules/entrances.js          唯一权威入口表 + BOTTOM_MAP / NAV_MAP
 modules/registry.js           模块注册表 + mountEntrance 通用挂载
 modules/common/nav-bottom.js  缺失的 NavigationBotMenu 底部导航层
 modules/pages/login.js        01 登录（按 LoginScene.luac）
-modules/pages/main-city.js    03 主城（含 Panel_more 展开层）
+modules/pages/main-city.js    03 主城（Panel_more 展开层 + 顶部动态菜单 TOPMENU）
 modules/pages/entrance.js     14 个独立玩法入口模块（各自原版 CSB + 真实配置）
 modules/pages/legacy.js       02/04/05/06 已验收页面桥接
 modules/assembler.js          总装 + audit() 自检
@@ -51,13 +54,13 @@ modules/entrance-audit.html   入口对应表可视化核对
 3. [x] `TODO/07-battle/README.md` P1→P5：真实怪物队伍、全身立绘、阴影、呼吸动画、技能特效与 `SpookyAppearPanel` 原版 BOSS 现身演出已落地。
 4. [x] `TODO/04-heroes/README.md` P1/P2：养成详情 250×250 全身立绘 + 阴影 + `effect_knight_bless_bg`（P3 14 页签升阶光效待接）。
 5. [x] `TODO/01-login/README.md`：3 位原版角色真实全身立绘（与模拟器实机图对照），`LoginAdviceLayer` 支持；第 4 位 990004 无立绘、`.skel` 加密未解析。
-6. [x] `TODO/03-main-city/README.md`：主角头像 `img_com_boardteam09` 圆形遮罩 + `icon_character_id` 偏移 + `maincity_bar_new01/02` 进度条（顶部动态菜单 `TOPMENU` 仍待办）。
+6. [x] `TODO/03-main-city/README.md`：主角头像 `img_com_boardteam09` 圆形遮罩 + `icon_character_id` 偏移 + `maincity_bar_new01/02` 进度条；顶部动态菜单 `TOPMENU`（108 项离线可见规则 + 原版坐标/文字/特效）。
 7. [ ] `TODO/09-entrance-mapping/README.md`：14 个玩法模块从配置预览升级为完整离线玩法。
-8. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 **90/90**），再提交推送。
+8. 每完成一项：更新 `screenshots/current-*.png`、勾选清单、`CHANGELOG.md` 追加记录、重跑 `tools/e2e_csb.html`（当前 **98/98**），再提交推送。
 
 ## 当前已知限制
 - 服务端玩法逻辑不可得；14 个联网玩法入口已各自对应原版场景与原版 CSB，但离线内容为真实配置预览而非完整联网玩法。
-- **当前最大差距**：04 的 14 个养成页签升阶光效待逐项接入；03 主城顶部动态菜单 `TOPMENU` 待还原；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；05 主线分块地图热更图与 2.5D 滚动待处理。
+- **当前最大差距**：04 的 14 个养成页签升阶光效待逐项接入；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；03 顶部菜单依赖服务器活动的条目离线不可见（仅「每日特惠」显示）；05 主线分块地图热更图与 2.5D 滚动待处理。
 - 基础包 `images/knight/` 174 张全身立绘只覆盖 51 位后期神将（图鉴严格命中 81 条），早期神将（男主角/孙悟空/嫦娥等）与全部 18487 个战斗怪物的立绘/Spine 属在线热更，不可得；这些条目保留原版真实头像 + 品质框 + 阴影，绝不用错误角色立绘冒充。默认上阵选基础包确有真实立绘的 5 位真实神将。
 - 3/5822 条图鉴原包确无图标（去重后 1 条「怪物法宝」占位 + 2 条热更道具「斗战胜符」「争霸宝匣」）。
 - 模拟器已确认登录背景与 Logo；停服渠道 SDK 阻塞后续界面，见 `TODO/08-emulator-parity/README.md`。

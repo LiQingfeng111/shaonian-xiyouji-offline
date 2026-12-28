@@ -215,6 +215,13 @@
         }
         else if (ctx.onLockedButton) ctx.onLockedButton(act);
       },
+      onTopMenu: (it) => {
+        const E = window.ENTRANCES || {};
+        const hit = Object.keys(E).find(k => E[k].functionId === it.fn);
+        if (hit) { render(hit); return; }
+        toast('原版顶部入口「' + it.n + '」（' + it.fn + ' / ' + it.fid +
+          '，MainCityConfig.TOPMENU[' + it.i + ']）为服务端限时活动，离线单机不可用');
+      },
       onLockedButton: (name) => {
         const E = window.ENTRANCES || {};
         const hit = Object.keys(E).find(k => E[k].button === name || E[k].label === name);

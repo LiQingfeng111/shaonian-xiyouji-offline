@@ -49,6 +49,78 @@
     return R.mount(d, csb, opts);
   }
 
+  // MainCityLayer:_createTopMenus / _createTopMenu / _resetTopBtnsPosition
+  // Panel_button_top (0,845,640x100, anchor 0,1) -> 底边 845-100-220=525
+  // scrollView (anchor 0,0) +20 -> 底边 545；innerContainer 底边与 scrollView 对齐
+  // 按钮 anchor(0.5,0)，iconScale = 70 / buttonSize.width（原包图标 100x100 -> 70x70）
+  // 可见位置：x = 58 + 87*((num-1)%7), y = 220 - 90*floor((num-1)/7)（≤21 且不滚动）
+  // 背景 maincity_low_bg：scale 0.9 / iconScale，opacity 178；文字 #faeec4 + #553923 描边
+  const TOP_BTN_BASE_Y = 545;
+  const TOP_BTN_SIZE = 70;
+  function topMenuItems(level) {
+    const list = window.TOPMENU || [];
+    // 原版 MainCityLayer:_checkTopBtnsStatus 判定链：
+    //   isFuncShow = G_Responder.funcIsVisible(fid)  -> userLevel >= function_level_info.show_level
+    //   visible    = data.isFuncVisible ? data.isFuncVisible() : true
+    // 离线版：isFuncVisible() 全部依赖服务器活动/运营数据（离线恒 false），
+    // 故只渲染「无 isFuncVisible」的条目 —— 原版对这类默认显示。
+    // show_level 闸门始终生效；defaultVisible 仅绕过 isFuncVisible，不绕过 show_level。
+    // GM刷充（FUNC_GM_BRUSH_PUNCHING）为原版充值 GM 入口，离线单机无意义，剔除。
+    const OFFLINE_EXCLUDE = new Set(['FUNC_GM_BRUSH_PUNCHING']);
+    return list.filter(it => it.ic &&
+      !OFFLINE_EXCLUDE.has(it.fn) &&
+      (it.sl || 1) <= (level || 1) &&
+      !it.vis);
+  }
+
+  function renderTopMenu(container, ctx, level) {
+    const items = topMenuItems(level);
+    const host = document.createElement('div');
+    host.className = 'csb-topmenu';
+    host.dataset.csbPath = 'Layer/Panel_button_top';
+    host.style.cssText = 'position:absolute;left:0;bottom:' + TOP_BTN_BASE_Y + 'px;width:640px;height:0;overflow:visible;z-index:18;';
+    items.forEach((it, idx) => {
+      const num = idx + 1;
+      const x = 58 + 87 * ((num - 1) % 7);
+      const y = 220 - 90 * Math.floor((num - 1) / 7);
+      // 原版：按钮 anchor(0.5,0)，图标缩放到 70px；文字 anchor(0.5,0.5)、y=10+(1/iconScale-1)*11
+      // 字号 19（文本 >13 字用 17），描边 2px
+      const rawLen = (it.n || '').replace(/\s+/g, '').length;
+      const fontSize = rawLen > 13 ? 17 : 19;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'csb-topmenu-btn';
+      b.dataset.topFid = it.fn;
+      b.dataset.topFidNum = it.fid;
+      b.dataset.topName = it.n;
+      b.style.cssText = 'position:absolute;left:' + (x - TOP_BTN_SIZE / 2) + 'px;bottom:' + y +
+        'px;width:' + TOP_BTN_SIZE + 'px;height:' + TOP_BTN_SIZE + 'px;';
+      b.innerHTML =
+        '<img class="csb-topmenu-bg" src="assets/newui/mainCity/maincity_low_bg.png" alt="">' +
+        '<img class="csb-topmenu-icon" src="' + it.ic + '" alt="">' +
+        (it.eff ? '<span class="csb-topmenu-effect" data-effect="' + it.eff + '"></span>' : '') +
+        '<span class="csb-topmenu-label" style="font-size:' + fontSize +
+        'px;bottom:' + (10 + (TOP_BTN_SIZE / 100 - 1) * 11) + 'px;">' + it.n + '</span>' +
+        '<img class="csb-topmenu-reddot" src="assets/newui/common/img_com_btn_tipred01.png" alt="">';
+      b.addEventListener('click', () => {
+        if (ctx.onTopMenu) ctx.onTopMenu(it);
+      });
+      host.appendChild(b);
+    });
+    container.appendChild(host);
+    // 挂载原版 iconEffect（30FPS），仅在入仓的依赖完整时创建
+    items.forEach((it, idx) => {
+      if (!it.eff || !window.EffectPlayer) return;
+      if (!window.EffectPlayer.isAvailable(it.eff)) return;
+      const b = host.children[idx];
+      const fx = window.EffectPlayer.create(it.eff, { zIndex: 1 });
+      fx.el.style.left = '35px';
+      fx.el.style.bottom = '35px';
+      b.appendChild(fx.el);
+    });
+    return host;
+  }
+
   async function render(root, ctx) {
     const st = ctx.state || {};
     const s = M.shell('assets/newui/mainCity/bg_maincity01_world1a.jpg');
@@ -132,6 +204,9 @@
         '<img class="csb-role-bar-bg" src="assets/newui/mainCity/maincity_bar_new01.png" alt="">' +
         '<img class="csb-role-bar" src="assets/newui/mainCity/maincity_bar_new02.png" alt="">';
     }
+
+    // 原版 MainCityLayer:_createTopMenus 顶部动态活动菜单
+    renderTopMenu(s.layers, ctx, st.level || 1);
 
     // 原版 Panel_more 展开层（MainCityLayer.luac:_openMore / MainCityConfig.MOREMENU）
     let moreEl = null;

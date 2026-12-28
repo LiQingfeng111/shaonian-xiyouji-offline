@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-28 · 03 主城顶部动态菜单（MainCityConfig.TOPMENU）+ 特效可用性清单
+- 从原版 `MainCityConfig.luac` `TOPMENU`（108 项）与 `function_level_info.luac` 的 `show_level`（字段索引 5，区别于 `level` 索引 1）生成 `data/maincity-topmenu.js`；按 `MainCityLayer:_createTopMenus` / `_resetTopBtnsPosition` 还原 `Panel_button_top` 内动态图标（`maincity_low_bg` + `function_level_info.icon` + `y=10` 叠底文字 19/17px 2px 描边 + 原版 `iconEffect`）。
+- 精确还原 `_checkTopBtnsStatus` 可见性判定链：`userLevel >= show_level` 且无 `isFuncVisible()`（离线时服务端活动恒 false）；剔除离线的充值 GM 入口「GM刷充」，最终仅显示「每日特惠」，点击弹出原版入口离线提示。左侧快捷入口下移至 `top:215px` 避免遮挡。
+- 新增 `tools/gen_effect_manifest.js`：从 `assets/effect/` 实际 `<name>.json` 与递归 `effect` 依赖生成 `data/effect-manifest.js`（34/34 目录、14 项含嵌套依赖），替换 `EffectPlayer.isAvailable` 的无效 HEAD 占位与 `main-city.js` 手写白名单；`EffectPlayer.create` 的 `loadPromise` 吞掉缺失资源异常，消除 unhandled rejection。补入 `effect_baopen` / `effect_yuanbao` / `effect_godstrive_icon_final` 及依赖。
+- `tools/e2e_csb.html` 补确定性存档清理与 `waitFor`，顶部菜单断言改为精确校验离线可见规则、坐标公式、标签样式、点击提示与特效清单；归档 640×960 截图 `TODO/03-main-city/screenshots/current-web-city-topmenu.png`，E2E **98/98** 通过。
+
 ## 2026-12-27 · 06 详情立绘光效 + 07 P4 原版 BOSS 现身演出（MovingNode）
 - 查清 `moving_boss_caution` / `moving_boss_show` 的真实归属是 `app/scenes/spooky/SpookyAppearPanel.luac:_showBossAppearAni()`（「惊魂现世」活动），不再误套到主线战斗。
 - 新增 `boss-appear.js` 与 `modules/pages/spooky-appear.js`：挂载原版 `spooky/SpookyAppearPanel.csb`，隐藏原版默认隐藏的 `Button_later/Button_goto`，按 `boss_appear / warning_effect1-3 / boss_word / show_dialog / black_bg*` 注入节点，播放 `moving_boss_caution` + 嵌套 `moving_boss_show` + `effect_boss_caution_1/2` + `txt_sys_spooky_01.png`；BOSS 取真实高品质关卡怪物，无立绘时用真实头像 + 品质框 + `battle/shadow/shadow.png`。

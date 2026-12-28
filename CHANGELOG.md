@@ -1,5 +1,9 @@
 # 更新记录
 
+## 2026-12-28 · 04 神将养成 14 页签原版 CSB + 升阶光效
+- 按 `TeamCultivateLayer:_switchLayer` 的 14 个真实场景映射（`TeamShengjiLayer` → `refiningGod/TeamRefiningGodPhotoLayer`），点击页签即在 `Panel_con` 挂载对应原版 CSB，按 HD 提审包差异化铺 `bg_weapon_loft.jpg` 覆盖下层神将阁，注入真实神将名/等级/攻防血/下阶加成并替换 Cocos Studio 占位文案。
+- 从 WAS 补入 14 个原版页签特效及 11 个递归依赖（`effect_senji_bz`、`effect_tupo_s_xin`、`effect_choujiang_star_6`、`effect_wake_load`、`effect_fbqh_zjy`、`effect_xuanshen_star`、`effect_wake_eat`、`effect_qhzb_d`、`effect_zbsx_over`、`effect_zhuling_jinjie_2`、`effect_pulse_all_lightup`、`effect_jxcg_xx`、`effect_bg01_zhujue_1`、`effect_lsdz_cj`），`data/effect-manifest.js` 刷新至 59/59 全部可用；E2E 补页签 CSB + 光效断言，归档 `TODO/04-heroes/screenshots/current-web-cultivate-tupo.png`，E2E **109/109** 通过。
+
 ## 2026-12-28 · 05 主线 2.5D 分段平滑滚动（_mapPos / _determindLayout）
 - 按 `MissionStageScrollBaseLayer.luac` 与 `MissionStageBaseItemNode.luac` 把原「纵向列表滚动」改为 7 段 2.5D 透视栈：前段 `(320,-500)` scale 1.1、选中 `(320,0)` scale 1、后续 `(320,250/400/450/400/400)` scale `1-d/5*0.9`；`rate=4` 插值并按真实经过时间补步（兼容离屏 iframe 暂停 rAF）；触摸 80px/段、滚轮切段、点击后方 BOSS 回退一段（`_onHeroSelected`）；仅选中段显示 `MissionChallengeButton` 与关卡名，其余段只显示 BOSS 头像与宝箱。
 - `tools/e2e_csb.html` 补 `_mapPos` 坐标、选中段与后续段缩放断言；更新 640×960 截图 `TODO/05-chapters/screenshots/current-web-chapters.png`，E2E **107/107** 通过。

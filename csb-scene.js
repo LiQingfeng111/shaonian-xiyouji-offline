@@ -1105,8 +1105,22 @@
   }
 
   // ---------- 04 补完 · 神将养成详情（原版 team/TeamCultivateLayer） ----------
-  const CULTIVATE_TABS = ['升 级', '突 破', '天 命', '觉 醒', '飞 升', '元 魂', '吞 噬',
-    '悟 道', '修 行', '炼 魂', '经 脉', '涅 槃', '化 境', '炼 神'];
+  const CULTIVATE_TABS = [
+    { label: '升 级', csb: 'team/TeamShengjiLayer', lua: 'TeamShengjiLayer', effect: 'effect_senji_bz' },
+    { label: '突 破', csb: 'team/TeamTupoLayer', lua: 'TeamTupoLayer', effect: 'effect_tupo_s_xin' },
+    { label: '天 命', csb: 'team/TeamTianmingLayer', lua: 'TeamTianmingLayer', effect: 'effect_choujiang_star_6' },
+    { label: '觉 醒', csb: 'team/TeamAwakenLayer', lua: 'TeamAwakenLayer', effect: 'effect_wake_load' },
+    { label: '飞 升', csb: 'team/TeamFlyUpLayer', lua: 'TeamFlyUpLayer', effect: 'effect_fbqh_zjy' },
+    { label: '元 魂', csb: 'team/TeamStarUpLayer', lua: 'TeamStarUpLayer', effect: 'effect_xuanshen_star' },
+    { label: '吞 噬', csb: 'team/TeamSwallowLayer', lua: 'TeamSwallowLayer', effect: 'effect_wake_eat' },
+    { label: '悟 道', csb: 'team/TeamWudaoTree', lua: 'TeamWudao', effect: 'effect_qhzb_d' },
+    { label: '修 行', csb: 'team/TeamPracticeLayer', lua: 'TeamPracticeLayer', effect: 'effect_zbsx_over' },
+    { label: '炼 魂', csb: 'team/TeamZhuLingLayer', lua: 'TeamZhuLingLayer', effect: 'effect_zhuling_jinjie_2' },
+    { label: '经 脉', csb: 'team/pulse/TeamPulseLayer', lua: 'pulse/TeamPulseLayer', effect: 'effect_pulse_all_lightup' },
+    { label: '涅 槃', csb: 'team/nirvana/TeamNirvanaLayer', lua: 'nirvana/TeamNirvanaLayer', effect: 'effect_jxcg_xx' },
+    { label: '化 境', csb: 'team/sublimity/TeamSublimityLayer', lua: 'sublimity/TeamSublimityLayer', effect: 'effect_bg01_zhujue_1' },
+    { label: '炼 神', csb: 'team/refiningGod/TeamRefiningGodPhotoLayer', lua: 'refiningGod/TeamRefiningGodPhotoLayer', effect: 'effect_lsdz_cj' }
+  ];
   async function openHeroDetail(root, ctx, h) {
     if (!h) return;
     const scene = root || document.querySelector('.csb-scene');
@@ -1178,6 +1192,68 @@
     const closeBtn = con.querySelector('[data-act="close-dialog"]');
     if (closeBtn) closeBtn.addEventListener('click', closeIt);
 
+    // 原版 14 个养成子页签 CSB（TeamCultivateLayer:_switchLayer 的真实场景映射）
+    const bodyEl = con.querySelector('.csb-cultivate-body');
+    const tabCsb = document.createElement('div');
+    tabCsb.className = 'csb-cultivate-tabcsb';
+    tabCsb.style.display = 'none';
+    con.appendChild(tabCsb);
+    let activeTab = 0;
+    let tabFx = null;
+    async function switchCultivateTab(k) {
+      activeTab = k;
+      if (tabFx) { tabFx.destroy(); tabFx = null; }
+      const tab = CULTIVATE_TABS[k];
+      if (k === 0) {
+        bodyEl.style.display = '';
+        tabCsb.style.display = 'none';
+        tabCsb.innerHTML = '';
+        if (fullpic && window.EffectPlayer) {
+          const fx = EffectPlayer.create('effect_knight_bless_bg', { zIndex: 0 });
+          fx.el.style.left = '150px'; fx.el.style.bottom = '520px';
+          con.appendChild(fx.el);
+          tabFx = fx;
+        }
+      } else {
+        bodyEl.style.display = 'none';
+        tabCsb.style.display = '';
+        tabCsb.innerHTML = '';
+        await R.mount(tabCsb, tab.csb, { embed: true });
+        // 注入真实神将名与等级到原版文本节点，替换 Cocos Studio 占位文案
+        const atk = Math.round(1000 + power * 0.6), def = Math.round(600 + power * 0.3), hp = Math.round(6000 + power * 3);
+        const fill = {
+          Text_num_hp: String(hp), Text_num_atk: String(atk), Text_num_def: String(def),
+          Text_num_hp_add: '+' + Math.round(hp * .1), Text_num_atk_add: '+' + Math.round(atk * .1),
+          Text_num_def_add: '+' + Math.round(def * .1), Text_cost_money: '100000',
+          Text_title_need_level: '需要等级 ' + Math.max(1, h.level + 1)
+        };
+        tabCsb.querySelectorAll('[data-csb-name]').forEach(n => {
+          const nm = n.dataset.csbName;
+          const t = n.querySelector(':scope > .csb-text');
+          if (t && /name/i.test(nm)) t.textContent = h.name;
+          if (t && fill[nm] != null) t.textContent = fill[nm];
+        });
+        tabCsb.querySelectorAll('.csb-text').forEach(t => {
+          if (t.textContent === '大型按钮') t.textContent = tab.label.replace(/\s+/g, '');
+          else if (t.textContent === 'Text Label') t.textContent = '';
+        });
+        if (window.EffectPlayer && EffectPlayer.isAvailable(tab.effect)) {
+          tabFx = EffectPlayer.create(tab.effect, { zIndex: 5 });
+          tabFx.el.style.left = '320px'; tabFx.el.style.bottom = '420px';
+          tabCsb.appendChild(tabFx.el);
+        }
+        const bar = document.createElement('div');
+        bar.className = 'csb-cultivate-tabbar';
+        bar.innerHTML = '<span>原版 ' + esc(tab.lua) + ' · Lv.' + h.level + ' · 离线单机模式</span>' +
+          '<button class="btn ghost" data-act="close-dialog">关闭</button>';
+        bar.querySelector('button').addEventListener('click', closeIt);
+        tabCsb.appendChild(bar);
+      }
+      tabsCon.querySelectorAll('.csb-tab-clone').forEach(b => {
+        b.style.opacity = Number(b.dataset.tabIdx) === k ? '1' : '.7';
+      });
+    }
+
     // 原版 CommonBigTabButtons：14 个养成页签，箭头翻页
     const embeddedTabs = main.querySelector('[data-csb-name="ProjectNode_tab_buttons"]');
     if (embeddedTabs) embeddedTabs.style.display = 'none';
@@ -1206,29 +1282,30 @@
       });
       function drawTabs() {
         tabsCon.querySelectorAll('.csb-tab-clone').forEach(x => x.remove());
-        CULTIVATE_TABS.forEach((label, i) => {
+        CULTIVATE_TABS.forEach((tab, i) => {
           const k = (i - tabOffset + CULTIVATE_TABS.length) % CULTIVATE_TABS.length;
           if (k > 2) return;
           const b = tpl.cloneNode(true);
           b.style.display = '';
           b.dataset.csbName = 'Button_tab' + (k + 1);
+          b.dataset.tabIdx = String(k);
           b.style.position = 'absolute'; b.style.left = (80 + k * 160) + 'px';
           b.style.bottom = '8px'; b.style.top = '';
           const w = b.querySelector('[data-csb-name="Text_Button_text"]');
           if (w) {
             w.style.left = '0'; w.style.bottom = '24px'; w.style.width = '160px'; w.style.height = '36px';
             const t = w.querySelector('.csb-text');
-            if (t) { t.textContent = label; t.style.fontSize = '26px'; t.style.whiteSpace = 'nowrap'; t.style.justifyContent = 'center'; }
+            if (t) { t.textContent = tab.label; t.style.fontSize = '26px'; t.style.whiteSpace = 'nowrap'; t.style.justifyContent = 'center'; }
           }
           ['Image_red_dot', 'Image_lock', 'Image_corner'].forEach(nm => {
             const x = b.querySelector('[data-csb-name="' + nm + '"]');
             if (x) x.style.display = 'none';
           });
-          if (k !== 0) b.style.opacity = '.7';
+          if (k !== activeTab) b.style.opacity = '.7';
           b.classList.add('csb-clickable', 'csb-tab-clone'); b.style.cursor = 'pointer';
           b.addEventListener('click', (e) => {
             e.stopPropagation();
-            if (label !== '升 级' && ctx.onLockedButton) ctx.onLockedButton(label.replace(/\s+/g, ''));
+            switchCultivateTab(k);
           });
           tabsCon.appendChild(b);
         });

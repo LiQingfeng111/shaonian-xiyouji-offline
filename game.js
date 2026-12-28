@@ -709,11 +709,10 @@
     const perf = D.perf[String(h.res_id)] || {};
     const pow = heroPower(h);
     const sk = pickBattleSkill((Number(h.id) || Number(h.uid) || 1) * 7 + (h.color || 1));
-    // 主角战斗立绘沿用 character_performance 中 3333/2222 的原版全身图（voice 1_nanzhu_ui / 2_nvzhu_ui）
-    const mainFullpic = /^男主角$/.test(h.name) ? 'assets/images/knight/3333.png'
-      : /^女主角$/.test(h.name) ? 'assets/images/knight/2222.png' : '';
+    // 男主角默认形象来自真机 12-team.png 同帧静帧（Spine 2 离线不可渲染）
+    const mainStill = /^男主角$/.test(h.name) ? 'assets/images/knight/main_hero_male_still.png' : '';
     return { uid: h.uid, name: h.name, icon: h.icon, color: h.color || 1, side, pos,
-      res_id: h.res_id, fullpic: perf.fullpic || mainFullpic,
+      res_id: h.res_id, fullpic: perf.fullpic || mainStill,
       hp, maxHp: hp, rage: 0, skill: sk.name, skillType: sk.type, skillPrefix: sk.prefix,
       atk: Math.round(pow * .42), speed: Math.round(pow * .3 + (h.potential || 40) * .6),
       dead: false, isBoss: !!h.isBoss };

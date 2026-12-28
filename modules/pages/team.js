@@ -72,8 +72,10 @@
     // game-data.js 的 perf[res].fullpic 仅在文件确实存在时写入，绝不拼出不存在的立绘路径
     const perf = res && window.GAME_DATA && GAME_DATA.perf && GAME_DATA.perf[String(res)];
     if (perf && perf.fullpic) return perf.fullpic;
-    if (/^男主角$/.test(h.name)) return 'assets/images/knight/3333.png';
-    if (/^女主角$/.test(h.name)) return 'assets/images/knight/2222.png';
+    // 主角默认形象由 Spine（spine/2.png）渲染，离线无 Spine 运行时；
+    // 用真机基准 TODO/08-emulator-parity/baseline_api34/12-team.png 同帧静帧对齐蓝袍主角，
+    // 绝不把 3333/2222 节庆时装冒充默认主角
+    if (/^男主角$/.test(h.name)) return 'assets/images/knight/main_hero_male_still.png';
     return h.icon || 'assets/icon/knight/' + (h.icon_id || kidOf(h)) + '.png';
   }
 
@@ -427,11 +429,26 @@
     async render(root, ctx) {
       const st = ctx.state || {};
       ensure(st);
+      // 原版 TeamUIHelper.addSceneEffect：isNight 时 bg_team02，否则 bg_team01，按 1400 高铺满
+      const hr = new Date().getHours();
+      const isNight = hr >= 18 || hr < 6;
+      const teamBg = 'assets/newui/background/bg_team' + (isNight ? '02' : '01') + '.jpg';
       const scene = await M.mountEntrance(root, Object.assign({}, ctx, { moduleId: 'team' }), 'team/TeamMainLayer', {
         title: '阵容',
-        bg: 'assets/newui/background/bg_team.jpg',
+        bg: teamBg,
         navSelected: 'Button_team',
         mountOpts: {
+          assetByPath: {
+            'Layer/Image_bg_all': 'newui/background/bg_team' + (isNight ? '02' : '01') + '.jpg',
+            'Layer/Image_bg_pic': 'newui/background/bg_team' + (isNight ? '02' : '01') + '.jpg'
+          },
+          // 原版 TeamUIHelper.addSceneEffect 背景精灵按 1400 高居中，9:16 舞台需上移 142.5px；
+          // 顶部头像栏抬到真机 12-team.png 顶边
+          offsetByPath: {
+            'Layer/Image_bg_all': { y: 142.5 },
+            'Layer/Image_bg_pic': { y: 142.5 },
+            'Layer/Panel_top': { y: 264 }
+          },
           // 保留原版按钮标题，仅隐藏由 Lua 运行时覆盖的模板占位文本与默认红点
           hideByPath: [
             'Layer/PageView_main/Panel_mid/Panel_decorate/Image_state_change',
@@ -439,6 +456,8 @@
             'Layer/PageView_main/Panel_mid/Panel_decorate/Image_botr',
             'Layer/PageView_main/Panel_mid/Panel_decorate/Image_dec3',
             'Layer/PageView_main/Panel_mid/Panel_decorate/Image_dec4',
+            'Layer/PageView_main/Panel_mid/Panel_decorate_top/Image_dec1',
+            'Layer/PageView_main/Panel_mid/Panel_decorate_top/Image_dec2',
             'Layer/PageView_main/Panel_mid/Panel_decorate/Image_hide',
             'Layer/PageView_main/Panel_mid/Panel_decorate/Image_btnbg',
             'Layer/PageView_main/Panel_mid/Panel_ctrl/Node_awaken/Image_cool/Text_cool',
@@ -546,6 +565,7 @@
             const src = portraitOf(h);
             img.src = src;
             img.classList.toggle('is-icon-only', /^assets\/icon\//.test(src));
+            img.classList.toggle('is-baseline-still', src.includes('main_hero_male_still'));
             img.style.display = '';
           }
           txt('Text_hp', fmt(a.hp)); txt('Text_atk', fmt(a.atk));

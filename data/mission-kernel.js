@@ -222,6 +222,7 @@
       addAwards(st, awards);
       st.heroExpPool = num(st.heroExpPool) + totalExp;
       st.level = Math.max(1, 1 + Math.floor(num(st.exp) / 300));
+      if (window.TaskShopKernel) window.TaskShopKernel.bump(st, 'win_stage', 1);
       all.push({ op: 'sweep', id: Number(id), silver: totalSilver, exp: totalExp,
         drops: dropList.map(a => [a.type, a.value, a.size]) });
       n++;

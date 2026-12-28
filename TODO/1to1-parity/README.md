@@ -11,7 +11,7 @@
 > 每个核心系统还必须有**真实交互 E2E**：点击切换、上阵/下阵、培养消耗与数值变化、存档持久化、
 > 原版立绘/缘分/配置表字段，缺一不可。已按此标准重写阵容（`tools/team_e2e.html` 22/22）与
 > 神将阁 14 页签培养（`tools/knight_pavilion_e2e.html` 38/38）、包裹/炼化台（`tools/pack_e2e.html` 32/32）
-> 与副本/冒险（`tools/mission_e2e.html` 30/30），其余系统按下方「功能性逐系统清单」排队。
+> 与副本/冒险（`tools/mission_e2e.html` 30/30）、任务/商城/首充（`tools/task_shop_e2e.html` 46/46），其余系统按下方「功能性逐系统清单」排队。
 
 ## 权威取证规模
 
@@ -33,8 +33,8 @@
 | 4 | 底栏「主城」 | `FUNC_MAINCITY` → `MainCityLayer` + `TopRoleInfo` + `BottomButtonLast` + `NavigationBotMenu` | 3 层 CSB + TOPMENU 21 格 + 六格底栏，视觉审计 0 项 | ✅ 层级对齐 | `visual-audit/after-city.png` |
 | 5 | 底栏「副本」 | `FUNC_MAIN_MISSION` → `MissionChoseStageScene` / `mission/MissionChoseStageLayer` | 原版 2.5D 地图 + HUD + `MissionChallengePopup` 真实挑战/评星/扫荡/掉落与章节星级宝箱；`tools/mission_e2e.html` 30/30 | ✅ 功能可玩 | `05-chapters/screenshots/current-web-chapters-playable.png` |
 | 6 | 底栏「冒险」 | `FUNC_ADVENTURE` → `AdventureNewScene` / `adventure/AdventureNewLayer` | 原版 CSB + `AdventureNewConfig` 4 页签 43 建筑，按 `ENTRANCE_MAP` 权威路由到各自原版场景；`tools/mission_e2e.html` 30/30 | ✅ 功能可玩 | `09-entrance-mapping/screenshots/current-web-adventure-buildings.png` |
-| 7 | 底栏「任务」 | `FUNC_DAILY_TASK` → `DailyTaskScene` / `dailyTask/DailyTaskMainLayer` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `visual-audit/README.md` |
-| 8 | 底栏「商城」 | `FUNC_RECHARGE` → `ShopScene` / `shop/ShopScene` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `visual-audit/README.md` |
+| 7 | 底栏「任务」 | `FUNC_DAILY_TASK` → `DailyTaskScene` / `dailyTask/DailyTaskMainLayer` | 原版 CSB + `DailyTaskCell` + `daily_reward_info` 127 条/18 积分宝箱/4654 成就，真实进度、领奖、一键领取、倒计时；`tools/task_shop_e2e.html` 46/46 | ✅ 功能可玩 | `09-entrance-mapping/screenshots/current-web-task-playable.png` |
+| 8 | 底栏「商城」 | `FUNC_RECHARGE` → `ShopScene` / `shop/ShopScene` | 原版 CSB + `ShopGiftCell` + `recharge_info` 33 档/`shop_fixed_info` 1462 商品/`first_recharge_info` 3 日首充，真实扣费、入包、VIP 经验；`tools/task_shop_e2e.html` 46/46 | ✅ 功能可玩 | `09-entrance-mapping/screenshots/current-web-recharge-playable.png` |
 | 9 | 底栏「神将」 | `FUNC_KNIGHT_LIST` → `KnightsMainScene` / `knights/KnightsMainLayer` | 原版 CSB + 5 建筑入口权威 CSB + 260 将列表 + 14 页签原版 CSB 与真实培养（统一数值内核联动阵容）；`tools/knight_pavilion_e2e.html` 38/38 | ✅ 功能可玩 | `04-heroes/screenshots/current-web-knights-{main,list,tab-tianming,tab-lianshen}.png` |
 | 10 | 三界图鉴 | `FUNC_HANDBOOK_AGGREGATE` → `KnightCardHandBookMainLayer` + `ListLayer` + `CommonBaseInfoPopup` | 原版主框架 + 129 魂卡 / 586 组合 + 立绘详情弹窗 | 🟡 待逐分类目视 | `06-handbook/` |
 | 11 | 首页 TOPMENU 108 格活动 | `ModuleEntranceHelper.luac` 479 条 `functionId` → 257 场景；`tools/gen_entrance_map.py` 生成 463 条权威映射 | 108 格中 96 条命中原版场景类、**93 条挂载各自权威原版 CSB**，每个 `functionId` 独立 `top_<fn>` 模块；不再合并到 `recharge`/`task` | ✅ 已纠错 | `screenshots/top_func_*.png` |
@@ -82,6 +82,13 @@
 - **真实交互**：`csb-scene.js:chapters` 点击关卡挂原版 `MissionChallengePopup` + `MissionChallengeButton` + `CommonButtonBigNode` 并动态展示掉落；`game.js:startBattle/finishBattle` 接入 `MissionKernel.start/settle`；`modules/pages/adventure.js` 覆盖「法宝收集」占位，挂原版 `AdventureNewLayer` 与 43 建筑，按 `ENTRANCE_MAP` 权威路由。
 - **验收**：新增 `tools/mission_e2e.html` **30/30**；更新 `tools/e2e_csb.html` **228/228**；回归 `team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`visual_audit.html` 21 屏 0 项。对照截图：`TODO/05-chapters/screenshots/current-web-chapters-playable.png`、`TODO/09-entrance-mapping/screenshots/current-web-adventure-buildings.png`。
 
+## 任务 / 商城 / 首充按原版做实（2026-12-28 晚）
+
+- **原版配置**：`tools/gen_task_shop_configs.py` → `data/task-shop-configs.js`（596 KB），从 `app/cfg` 抽取 `daily_reward_info` 127 条等级段日常任务 + 18 积分宝箱、`achievement_info` 4654 条成就、`recharge_info` 33 档充值、`first_recharge_info` 3 日首充、`shop_fixed_info` 1462 商品、`shop_info` 94 商店、`vip_level_info` 31 级与 `function_level_info` 功能开放等级。
+- **统一内核**：`data/task-shop-kernel.js` 以 `st.taskStats` 为唯一任务/商城/首充账本，经 `PackKernel.applyAwards` 统一入包；`EVENT_MAP` 把 `win_stage` / `cultivate` / `use_item` / `recharge` 接到 `game.js`、`mission-kernel.js`、`knight-cultivate.js`、`pack-kernel.js`；按 `TypeConverter.luac` 校验银两/元宝/体力/精力/仙玉/货币道具后再扣费，避免部分扣费；`vipLevelOf` 以原版 `vip_level_info.low_value`（VIP26-30）为锚补齐离线 VIP1-25 经验阶梯；本地日期重置日常任务与 `HH:MM:SS` 倒计时。
+- **真实交互**：`modules/pages/task-shop.js` 覆盖 `entrance.js` 占位实现；任务页挂原版 `DailyTaskMainLayer` + `DailyTaskCell`，按 `DailyTaskData.luac` 等级段筛选，注入任务名/进度/积分/奖励与「前往/领取/已领取/未开放」，支持一键领取、搜索、仅看可领与顶栏积分宝箱；商城页挂原版 `ShopScene` + `ShopGiftCell`，按 `ShopGiftCell.json` 原版节点坐标修正价格/现价/描述排版与元宝/道具图标，5 页签、33 档充值兑换、1462 商品购买、`NewFirstRechargePopup` 三日首充弹窗全部可点。
+- **验收**：新增 `tools/task_shop_e2e.html` **46/46**（原版配置规模、LV1 17 条任务、真实战斗推进任务、领奖入包与积分、一键领取与积分宝箱、充值+VIP 升级、首充三日弹窗、道具购买扣费入包与限购计数、资源不足边界、存档持久化、0 断图）；回归 `e2e_csb.html` 228/228、`visual_audit.html` 21 屏 0 项、`team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`mission_e2e.html` 30/30、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93 visual=0。截图：`TODO/09-entrance-mapping/screenshots/current-web-{task,recharge}-playable.png`。
+
 ## 功能性逐系统清单（按「阵容」样板逐项做实）
 
 | # | 系统 | 原版 Lua / 配置表依据 | 当前状态 | 待补的真实交互 |
@@ -90,16 +97,16 @@
 | 2 | **神将（神将阁）** | `KnightsMainLayer` / `TeamKnightListLayer` / `TeamCultivateLayer:_switchLayer` + 14 页签原版配置表 | ✅ 38/38 功能 E2E | 已含 5 建筑 CSB 入口、260 将列表/筛选/搜索、碎片页签升星合成、按战力一键上阵、14 页签原版配置真实消耗与属性增长、阵容数值联动、存档持久化 |
 | 3 | **包裹 / 炼化台** | `PackLayer` / `PackItemLayer` / `RecycleLayer` / `RecycleTabBaseDecomposeLayer` + `item_info/drop_info/box_info/item_compose_info` | ✅ 32/32 功能 E2E | 已含 5230 道具/1340 掉落库/1817 宝箱、礼包保底与 3 选 1、原版类型/品质筛选、合成、4 分解页签 5/10 槽、批量分解与 `resource_price` 入账、存档持久化 |
 | 4 | **副本 / 冒险** | `MissionChoseStageLayer` / `MissionChallengePopupLayout` / `AdventureNewLayer` + `story_stage_info/story_chapter/role_info` | ✅ 30/30 功能 E2E | 已含 5245 关/730 章、原版挑战弹窗与 10 槽掉落、`role_info` 银两经验、精力/次数/前置校验、1~3 星与首通、章节星级宝箱、扫荡 1/5 次、冒险 4 页签 43 建筑权威路由、存档持久化 |
-| 5 | **任务 / 商城 / 首充** | `DailyTaskMainLayer` / `ShopScene` / `NewFirstRechargePopup` | 🟡 93 活动 CSB 已注入 | 领奖状态机、购买消耗与背包联动、倒计时（按 `app/cfg`） |
+| 5 | **任务 / 商城 / 首充** | `DailyTaskMainLayer` / `DailyTaskCell` / `ShopScene` / `ShopGiftCell` / `NewFirstRechargePopup` + `daily_reward_info/achievement_info/recharge_info/first_recharge_info/shop_fixed_info/shop_info/vip_level_info` | ✅ 46/46 功能 E2E | 已含 127 条日常任务/18 积分宝箱/4654 成就、真实战斗驱动进度、领奖与一键领取、积分宝箱、33 档充值与 VIP 等级、1462 商品扣费入包、首充三日弹窗、每日重置倒计时、存档持久化 |
 | 6 | **神兽 / 法术 / 神符 / 宝物** | `PetPackMainLayer` 等 + 各 `*Cell` | 🟡 原版 Cell 列表 | 装备/升级/进阶与阵容属性加成联动 |
 | 7 | **帮派 / 家园 / 仙灵 / 头衔 / 西游真经 / 三界逐鹿** | 各 `*MainLayer` | 🟡 原版 CSB + Cell | 建筑升级、任务领奖、成员列表等可交互状态机 |
 | 8 | **93 活动场景运行时数据** | `data/activity-csb-graph.js` + `app/cfg` | 🟡 CSB 全注入、模板裸字清零 | 按配置表填充倒计时/奖励数量/购买次数，联动资源与背包 |
 
 ## 下一批执行顺序
 
-1. **任务/商城/首充（#5）** 与 **神兽/法术/神符/宝物（#6）**：打通「关卡奖励入包 → 任务领奖 → 商城购买消耗 → 阵容属性加成」闭环（奖励均可直接调用 `PackKernel.applyAwards`）。
+1. **神兽/法术/神符/宝物（#6）**：打通「关卡奖励入包 → 任务领奖 → 商城购买消耗 → 装备/升级/进阶 → 阵容属性加成」闭环（奖励均可直接调用 `PackKernel.applyAwards`）。
 2. **帮派/家园/仙灵/头衔/西游真经/三界逐鹿（#7）** 与 **配置表数值注入（#8）**：把 93 活动场景隐藏的模板占位替换为 `app/cfg` 真实倒计时/奖励/次数。
-4. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图。
+3. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图。
 
 ## 验收命令
 
@@ -129,4 +136,7 @@ python -m http.server 8899 --bind 127.0.0.1
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
   --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
   "http://127.0.0.1:8899/tools/mission_e2e.html" > tools/.mission-e2e-out.html
+"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
+  --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
+  "http://127.0.0.1:8899/tools/task_shop_e2e.html" > tools/.task-shop-e2e-out.html
 ```

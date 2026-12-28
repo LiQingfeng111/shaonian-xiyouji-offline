@@ -406,6 +406,7 @@
     const paid = pay(st, h, cost);
     if (!paid.ok) return paid;
     r[key] = num(r[key]) + 1;
+    if (window.TaskShopKernel) window.TaskShopKernel.bump(st, 'cultivate', 1);
     if (k === 5) {
       st.teamStars = st.teamStars || {};
       st.teamStars[h.uid] = num(st.teamStars[h.uid]) + 1;

@@ -2,6 +2,12 @@
 
 > 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
+## 2026-12-28 最新进展（任务 / 商城 / 首充按原版做实）
+- **验收口径延续**：新增 `tools/task_shop_e2e.html` **46/46**；回归 `e2e_csb.html` 228/228、`visual_audit.html` 21 屏 0 项、`team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`mission_e2e.html` 30/30、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93。
+- `tools/gen_task_shop_configs.py` → `data/task-shop-configs.js`：`daily` 127（等级段任务+18 积分宝箱）、`achievement` 4654、`recharge` 33、`firstRecharge` 3、`shopFixed` 1462、`shopInfo` 94、`vip` 31、`funcLevel`。注意 `daily`/`shopFixed` 等为**位置索引数组**，按 `x[0]` 找 id；`daily` 列 `[id, name, desc, funcId, requireType, requireNum, levelMin, levelMax, activeExp, points, ... , rewards]`。
+- `data/task-shop-kernel.js`：`st.taskStats` 为任务/商城/首充唯一账本，经 `PackKernel.applyAwards` 入包；`EVENT_MAP` 把 `win_stage`/`cultivate`/`use_item`/`recharge` 接到 `game.js`、`mission-kernel.js`、`knight-cultivate.js`、`pack-kernel.js`；先校验所有费用再扣费；`vip_level_info.low_value` 仅 VIP26-30 有值（5000/20000/50000/100000/300000），离线 VIP1-25 以 5000 为锚几何插值（10 经验→VIP1）。
+- `modules/pages/task-shop.js`：覆盖 `entrance.js` 占位；任务挂 `DailyTaskMainLayer` + `DailyTaskCell`，商城挂 `ShopScene` + `ShopGiftCell`，首充挂 `NewFirstRechargePopup`。关键坑：`M.mountEntrance` 的 `onTabChange` 必须传在 **ctx** 而非 opts；`ShopGiftCell.json` 中 `Label_title_xj` 宽 45 会换行、`Label_discount_price` 宽 37 会裁切，需重设 left/width/whiteSpace 并隐藏 `Label_title_yj`/`Label_original_price`/`Image_gold`/`Image_red_line`/`Label_desc_can_buy`；按钮文案用 `U.cellButton` 写进内嵌 `Text_btn_desc`。下一步：神兽/法术/神符/宝物（#6）。
+
 ## 2026-12-28 最新进展（副本 / 冒险按原版做实）
 - **验收口径延续**：新增 `tools/mission_e2e.html` **30/30**；回归 `e2e_csb.html` 228/228、`team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`visual_audit.html` 0。
 - `tools/gen_mission_configs.py` → `data/mission-configs.js`：`story_stage_info` 5245 关（10 槽掉落、cost、challenge_num、next_id、monster_team_id）、`story_chapter` 730 章（星级宝箱门槛与 drop_id）、`role_info` 130 级（pve_exp/pve_money）、`AdventureNewConfig.layerbuilding` 4 页签 43 建筑。注意 `story_stage_info` 用位置索引数组 + `__index_id`，不是 `[id] = {...}`。
@@ -102,7 +108,7 @@ modules/entrance-audit.html   入口对应表可视化核对
 
 ## 当前已知限制
 - 服务端玩法逻辑不可得；14 个联网玩法入口已各自对应原版场景与原版 CSB，但离线内容为真实配置预览而非完整联网玩法。
-- **当前最大差距**：阵容/神将阁/包裹炼化/副本冒险已按原版做实；其余联网玩法（任务/商城领奖、神兽/法术/神符/宝物、帮派/家园等）与 93 活动运行时数值待逐项做实；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；03 顶部菜单依赖服务器活动的条目离线不可见（仅「每日特惠」显示）；05 主线分块地图热更图与 2.5D 滚动待处理。
+- **当前最大差距**：阵容/神将阁/包裹炼化/副本冒险/任务商城首充已按原版做实；其余联网玩法（神兽/法术/神符/宝物、帮派/家园/仙灵等）与 93 活动运行时数值待逐项做实；01 第 4 位登录角色 990004 的加密 `.skel` 未解析；14 个联网玩法入口仍是真实配置预览而非完整离线玩法；03 顶部菜单依赖服务器活动的条目离线不可见（仅「每日特惠」显示）；05 主线分块地图热更图与 2.5D 滚动待处理。
 - 基础包 `images/knight/` 174 张全身立绘只覆盖 51 位后期神将（图鉴严格命中 81 条），早期神将（男主角/孙悟空/嫦娥等）与全部 18487 个战斗怪物的立绘/Spine 属在线热更，不可得；这些条目保留原版真实头像 + 品质框 + 阴影，绝不用错误角色立绘冒充。默认上阵选基础包确有真实立绘的 5 位真实神将。
 - 3/5822 条图鉴原包确无图标（去重后 1 条「怪物法宝」占位 + 2 条热更道具「斗战胜符」「争霸宝匣」）。
 - 模拟器已确认登录背景与 Logo；2026-12-28 复核 `avd30` 进入 `LoginErrorScene`，点「开始游戏」→ `require("app.MyApp").new():run()` 的 `pcall` 失败并提示「少年，请重启客户端！」，应用非 debuggable、无 Lua traceback，受停服热更/SDK 阻塞，见 `TODO/08-emulator-parity/README.md`；主流程以原版 CSB + 6223 个可读 Lua 源码为权威依据。

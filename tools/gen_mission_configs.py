@@ -88,7 +88,8 @@ def main():
         lv = num(r.get('level'))
         if not lv:
             continue
-        roles[str(lv)] = [num(r.get('pve_exp')), num(r.get('pve_money')), num(r.get('power_recover'))]
+        roles[str(lv)] = [num(r.get('pve_exp')), num(r.get('pve_money')), num(r.get('power_recover')),
+                          num(r.get('daily_reward_lv_para'))]
 
     # 解析 AdventureNewConfig.luac 的 layerbuilding（4 页签 × 6 建筑）
     adv_text = open(os.path.join(APP_DIR, 'scenes', 'adventureNew', 'AdventureNewConfig.luac'),

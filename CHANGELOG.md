@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 任务 / 商城 / 首充按原版 Lua 做实（领奖状态机、购买扣费、首充三日、VIP 经验）
+- **原版配置取证**：新增 `tools/gen_task_shop_configs.py` → `data/task-shop-configs.js`（596 KB），从 `app/cfg` 抽取 `daily_reward_info` 127 条等级段日常任务 + 18 积分宝箱、`achievement_info` 4654 条成就、`recharge_info` 33 档充值、`first_recharge_info` 3 日首充、`shop_fixed_info` 1462 商品、`shop_info` 94 商店、`vip_level_info` 31 级与 `function_level_info` 功能开放等级。
+- **统一任务/商城内核**：新增 `data/task-shop-kernel.js`，以 `st.taskStats` 为唯一账本并经 `PackKernel.applyAwards` 统一入包；`EVENT_MAP` 将战斗胜利、培养、道具使用、充值等真实事件接入 `game.js`、`mission-kernel.js`、`knight-cultivate.js`、`pack-kernel.js`；按 `TypeConverter.luac` 先校验全部费用再扣费（银两/元宝/体力/精力/仙玉/货币道具），避免部分扣费；按本地日期重置日常任务与 `HH:MM:SS` 倒计时；`vipLevelOf` 依据原版 `vip_level_info.low_value`（VIP26-30）补齐离线 VIP1-25 经验阶梯，消除初始误判 VIP25。
+- **任务页做实**：`modules/pages/task-shop.js` 覆盖 `entrance.js` 占位包，挂原版 `DailyTaskMainLayer` + `DailyTaskCell`，按 `DailyTaskData.luac` 筛选当前等级段 LV1 17 条任务，注入任务名、进度、积分、奖励与「前往/领取/已领取/未开放」状态，绑定一键领取、搜索、仅看可领与顶栏积分宝箱；修正 `Text_progress` 与按钮排版重叠。
+- **商城/充值/首充做实**：挂原版 `ShopScene` + `ShopGiftCell`，按 `ShopGiftCell.json` 原版节点坐标修正 `Label_title_xj` / `Label_discount_price` / `Label_disc` 排版与元宝/道具图标，消除模板「原价:/现价:」裸字重叠与数值裁切；5 页签、33 档充值兑换（含首充赠送与 VIP 经验）、1462 商品扣费入包、原版 `NewFirstRechargePopup` 三日首充弹窗全部可点。
+- **验收**：新增 `tools/task_shop_e2e.html` **46/46**（配置规模、战斗驱动任务进度、领奖与一键领取入包、积分宝箱、充值与 VIP 升级、首充三日弹窗、道具购买扣费与限购计数、资源不足边界、存档持久化、0 断图）；更新 `tools/e2e_csb.html` **228/228**；回归 `team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`mission_e2e.html` 30/30、`visual_audit.html` 21 屏 0 项、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93 visual=0。截图：`TODO/09-entrance-mapping/screenshots/current-web-{task,recharge}-playable.png`。
+
 ## 2026-12-28 · 副本 / 冒险按原版 Lua 做实（挑战弹窗、结算评星、扫荡、43 建筑权威路由）
 - **原版配置取证**：新增 `tools/gen_mission_configs.py` → `data/mission-configs.js`，从 `app/cfg/` 抽取 `story_stage_info` 5245 关（10 槽掉落、精力 `cost`、`challenge_num`、`box_id`、`next_id`、`monster_team_id`）、`story_chapter` 730 章（星级宝箱门槛与 `*_drop_id`）、`role_info` 130 级（`pve_exp` / `pve_money` / `power_recover`），并从 `AdventureNewConfig.luac` 抽取冒险 4 页签 × 43 建筑 → `funcId`。
 - **统一副本内核**：新增 `data/mission-kernel.js`，与 `KnightCultivate`、`PackKernel` 共用 `state` 与资源账本；按 `MissionChallengePopupLayout:_setupHeroData` 的 `role_info.pve_money/pve_exp * cost/5` 计算银两与主角经验，按 `AllChapterData:getDropsOfStage` 展开 10 槽掉落并经 `PackKernel.applyAwards` 入包；实现前置关卡/等级/精力/`challenge_num` 校验、1~3 星评定、首通标记、章节星级宝箱自动领取、扫荡 1/5 次与 `st.missionStats.ledger` 持久化。

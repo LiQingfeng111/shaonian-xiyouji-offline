@@ -178,6 +178,7 @@
     if (!awards.length) return { ok: false, reason: it.tips || (it.fn ? '该道具为功能道具，请前往对应玩法使用' : '该道具为养成材料，无需直接使用') };
     if (!take(st, k, want)) return { ok: false, reason: '道具数量不足' };
     applyAwards(st, awards);
+    if (window.TaskShopKernel) window.TaskShopKernel.bump(st, 'use_item', want);
     st.packStats.used[k] = num(st.packStats.used[k]) + want;
     st.packStats.ledger.push({ op: 'use', id: Number(id), n: want, awards: awards.map(a => [a.type, a.value, a.size]) });
     if (st.packStats.ledger.length > 60) st.packStats.ledger.shift();

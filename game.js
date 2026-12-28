@@ -891,6 +891,7 @@
     const MK = window.MissionKernel || {};
     const survivors = alive(battle.allies).length;
     const res = MK.settle ? MK.settle(state, st.id, win, battle.round, survivors) : null;
+    if (win && window.TaskShopKernel) window.TaskShopKernel.bump(state, 'win_stage', 1);
     const dlg = document.createElement('div');
     dlg.className = 'dialog'; dlg.id = 'result-dialog';
     if (win) {

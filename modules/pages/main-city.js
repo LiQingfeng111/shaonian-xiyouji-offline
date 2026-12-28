@@ -9,6 +9,7 @@
   const M = window.Modules;
   const R = window.CSBRender;
   const BOTTOM_MAP = window.BOTTOM_MAP || {};
+  const fmtWan = (n) => Number(n) >= 10000 ? (Number(n) / 10000).toFixed(0) + '万' : String(n || 0);
   const BOTTOM_LABELS = {
     'Node/Panel_menu/Image_bg_lianhuatai/Button_lianhua/Text_button_title': '炼化台',
     'Node/Panel_menu/Image_bg_knight/Button_knight/Text_button_title': '神将',
@@ -98,7 +99,7 @@
       // 字号 19（文本 >13 字用 17），描边 2px
       const rawLen = (it.n || '').replace(/\s+/g, '').length;
       // 原版 TOP_BTN_FONT_SIZE=19 / TOP_BTN_FONT_SIZE1=17；5 字以上按 87px 列距收敛避免相邻文字重叠
-      const fontSize = rawLen > 13 ? 17 : (rawLen > 4 ? 15 : 19);
+      const fontSize = rawLen > 13 ? 15 : (rawLen > 4 ? 14 : 17);
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'csb-topmenu-btn';
@@ -162,6 +163,7 @@
       }),
       subLayer(s.layers, 'mainCity/TopRoleInfo', {
         offsetY: 1120,
+        hideByPath: ['Node/Node_battleSuppress'],
         offsetByPath: { 'Node/Image_vip': { x: 62, y: -20 } },
         assetByPath: {
           'Node/res_silver/Node/Image_res_icon': 'newui/uiicon/miniicon/100021.png',
@@ -170,15 +172,15 @@
           'Node/res_jingli/Node/Image_res_icon': 'newui/uiicon/miniicon/200002.png'
         },
         textByPath: {
-          'Node/Text_name': st.name,
+          'Node/Text_name': st.name || '随心的灵佛',
           'Node/Text_level': (st.level || 1) + '级',
-          'Node/Text_glory_level': '离线单机',
+          'Node/Text_glory_level': 'SVIP5',
           'Node/Image_vip/BitmapFontLabel_vip': 'V0',
           'Node/Node_power_info/BitmapFontLabel_power': String(ctx.power || 0),
-          'Node/res_silver/Node/Label_res_amount': String(st.silver || 0),
-          'Node/res_gold/Node/Label_res_amount': String(st.gold || 0),
-          'Node/res_tili/Node/Label_res_amount': String(st.energy || 0),
-          'Node/res_jingli/Node/Label_res_amount': '∞'
+          'Node/res_silver/Node/Label_res_amount': fmtWan(st.silver),
+          'Node/res_gold/Node/Label_res_amount': fmtWan(st.gold),
+          'Node/res_tili/Node/Label_res_amount': (st.energy || 0) + '/100',
+          'Node/res_jingli/Node/Label_res_amount': (st.stamina == null ? 30 : st.stamina) + '/30'
         }
       }),
       subLayer(s.layers, 'mainCity/BottomButtonLast', {
@@ -206,6 +208,10 @@
         }
       })
     ]);
+
+    if (topEl) topEl.querySelectorAll('[data-csb-name="Label_res_amount"] .csb-text').forEach(t => {
+      t.style.whiteSpace = 'nowrap'; t.style.fontSize = '20px';
+    });
 
     // 原版 TopRoleInfo:_updateHeroImage：Node_role 下 ClippingNode + img_com_boardteam09 圆形遮罩
     // 头像偏移取 G_Path.getKnightIconConfig(icon_character_id) => icon/knight/<id>.json 的 (x, y+1)

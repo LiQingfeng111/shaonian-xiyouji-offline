@@ -101,7 +101,7 @@
     const team = (start.length >= 2 ? start : roster.slice(0, 2)).map(h => h.uid);
     const s = {
       dataVersion: DATA_VERSION,
-      name: name || '少年侠客', gender: gender || 'male',
+      name: name || '随心的灵佛', gender: gender || 'male',
       // 真机新服初始态（TODO/08-emulator-parity/baseline_api34/13-mission.png）：银两 8888万、元宝 888万、体力 100/100
       level: 1, exp: 0, silver: 88880000, gold: 8880000, energy: 100, stamina: 30,
       chapter: D.chapters[0] ? D.chapters[0].id : 1001,

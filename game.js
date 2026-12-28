@@ -94,11 +94,11 @@
   function newState(name, gender, keep) {
     const roster = buildRoster();
     const byName = (n) => roster.find(h => h.name === n);
-    // 基础包 images/knight/ 仅下发 174 张后期神将全身立绘，早期形态（男主角/孙悟空/嫦娥等）属在线热更。
-    // 默认上阵选用基础包确有真实 250x250 全身立绘的真实神将，避免头像占位或拿错角色立绘冒充；
-    // 260 位神将全部保留在名册中，可在神将阁自由替换上阵。
-    const start = ['大圣尊佛', '显圣真君', '哪吒天尊', '道祖鸿钧', '悯世女娲'].map(byName).filter(Boolean);
-    const team = (start.length >= 5 ? start : roster.slice(0, 5)).map(h => h.uid);
+    // 真机基准 TODO/08-emulator-parity/baseline_api34/12-team.png（S422 新服 1 级）：
+    // 初始阵容仅主角 + 少年小紫，3~5 号位显示「2级开启」；其余 260 位神将保留在名册中，
+    // 可在神将阁「更换」真实上阵/下阵。
+    const start = [gender === 'female' ? '女主角' : '男主角', '少年小紫'].map(byName).filter(Boolean);
+    const team = (start.length >= 2 ? start : roster.slice(0, 2)).map(h => h.uid);
     const s = {
       dataVersion: DATA_VERSION,
       name: name || '少年侠客', gender: gender || 'male',
@@ -709,8 +709,11 @@
     const perf = D.perf[String(h.res_id)] || {};
     const pow = heroPower(h);
     const sk = pickBattleSkill((Number(h.id) || Number(h.uid) || 1) * 7 + (h.color || 1));
+    // 主角战斗立绘沿用 character_performance 中 3333/2222 的原版全身图（voice 1_nanzhu_ui / 2_nvzhu_ui）
+    const mainFullpic = /^男主角$/.test(h.name) ? 'assets/images/knight/3333.png'
+      : /^女主角$/.test(h.name) ? 'assets/images/knight/2222.png' : '';
     return { uid: h.uid, name: h.name, icon: h.icon, color: h.color || 1, side, pos,
-      res_id: h.res_id, fullpic: perf.fullpic || '',
+      res_id: h.res_id, fullpic: perf.fullpic || mainFullpic,
       hp, maxHp: hp, rage: 0, skill: sk.name, skillType: sk.type, skillPrefix: sk.prefix,
       atk: Math.round(pow * .42), speed: Math.round(pow * .3 + (h.potential || 40) * .6),
       dead: false, isBoss: !!h.isBoss };

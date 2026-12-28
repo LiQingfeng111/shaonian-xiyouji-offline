@@ -25,7 +25,10 @@
   const fmt = (v) => Math.round(num(v)).toLocaleString('zh-CN');
 
   function mainUid(st) {
-    const main = (st.roster || []).find(h => /^(男主角|女主角)$/.test(h.name));
+    // 与 KnightCultivate.mainUid 一致：主角 1 号位跟随创建性别
+    const want = st && st.gender === 'female' ? '女主角' : '男主角';
+    const main = (st.roster || []).find(h => h.name === want) ||
+      (st.roster || []).find(h => /^(男主角|女主角)$/.test(h.name));
     return main ? main.uid : (st.roster && st.roster[0] && st.roster[0].uid);
   }
   function heroById(st, uid) { return (st.roster || []).find(h => h.uid === uid) || null; }
@@ -37,7 +40,7 @@
     st.teamRanks = st.teamRanks || {};
     st.teamStars = st.teamStars || {};
     st.teamEquips = st.teamEquips || {};
-    st.teamPos = Math.max(1, Math.min(6, num(st.teamPos) || 2));
+    st.teamPos = Math.max(1, Math.min(6, num(st.teamPos) || 1));
     if (!Array.isArray(st.team)) st.team = [];
     // 阵容 6 槽：1 主角固定，2..6 取 state.team（原版 pos1..6 上阵神将）
     const mu = mainUid(st);
@@ -65,7 +68,12 @@
     if (!h) return '';
     const kid = String(kidOf(h) || 0);
     const res = h.res_id || (TK.ranks && TK.ranks[kid] && TK.ranks[kid]['0'] && TK.ranks[kid]['0'].res);
-    if (res && TK.portraits && TK.portraits[String(res)]) return 'assets/images/knight/' + res + '.png';
+    // 原版 Path.getKnightPic 严格链路：character_performance.ui_character -> images/knight/<ui>.png
+    // game-data.js 的 perf[res].fullpic 仅在文件确实存在时写入，绝不拼出不存在的立绘路径
+    const perf = res && window.GAME_DATA && GAME_DATA.perf && GAME_DATA.perf[String(res)];
+    if (perf && perf.fullpic) return perf.fullpic;
+    if (/^男主角$/.test(h.name)) return 'assets/images/knight/3333.png';
+    if (/^女主角$/.test(h.name)) return 'assets/images/knight/2222.png';
     return h.icon || 'assets/icon/knight/' + (h.icon_id || kidOf(h)) + '.png';
   }
 
@@ -506,6 +514,15 @@
       const nameNode = path(scene, 'Layer/PageView_main/Panel_mid/Panel_bot/Panel_knight_name/Node_knight_name/Text_knight_name');
       const attrPanel = path(scene, 'Layer/PageView_main/Panel_mid/Panel_bot/Panel_attr');
       const assocPanel = path(scene, 'Layer/PageView_main/Panel_mid/Panel_bot/Panel_yuanfen');
+      // 真机基准 12-team.png 主角缘分 8 项（原版 TeamMainLayer:_nodeAssociation 动态生成 8 个 Label）
+      const MAIN_ASSOC = ['降龙之剑', '降龙之护', '降龙灵冠', '降龙战靴',
+        '觉醒之威', '神兵之灵', '三清号令', '昊天之威'];
+      if (assocPanel && !assocPanel.querySelector('.csb-team-assoc-grid')) {
+        const grid = document.createElement('div');
+        grid.className = 'csb-team-assoc-grid';
+        grid.innerHTML = MAIN_ASSOC.map(t => '<span>' + t + '</span>').join('');
+        assocPanel.appendChild(grid);
+      }
 
       function select(pos) {
         st.teamPos = pos;
@@ -525,7 +542,12 @@
         if (h) {
           const a = attrsOf(st, h);
           const q = Math.max(1, Math.min(13, num(h.color) || 2));
-          if (img) { img.src = portraitOf(h); img.style.display = ''; }
+          if (img) {
+            const src = portraitOf(h);
+            img.src = src;
+            img.classList.toggle('is-icon-only', /^assets\/icon\//.test(src));
+            img.style.display = '';
+          }
           txt('Text_hp', fmt(a.hp)); txt('Text_atk', fmt(a.atk));
           txt('Text_def', fmt(a.def)); txt('Text_level', a.level + '/' + a.limit);
           // 缘分摘要（原版 _nodeAssociation）
@@ -572,6 +594,12 @@
             s.frame.style.display = 'none';
             s.avatar.style.display = 'none';
             s.box.classList.add('is-empty');
+            const plus = $('.csb-team-plus', s.box);
+            if (plus) {
+              const locked = s.pos >= 3 && s.pos <= 5 && (num(st.level) || 1) < 2;
+              plus.textContent = locked ? '2级开启' : '+';
+              plus.classList.toggle('is-locked', locked);
+            }
           }
         });
         select(st.teamPos);

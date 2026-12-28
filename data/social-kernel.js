@@ -206,7 +206,8 @@
   }
   function homelandStateOf(st, buildingId) {
     const k = String(buildingId);
-    const u = st.social.homeland.buildings[k] || { lv: 1, got: 0 };
+    // 真机新服无已建家园建筑：初始 0 级，升级后才产出资源与全队属性
+    const u = st.social.homeland.buildings[k] || { lv: 0, got: 0 };
     st.social.homeland.buildings[k] = u;
     return u;
   }
@@ -354,7 +355,10 @@
     return { ok: true, title: next };
   }
   function titleAttrs(st) {
-    const cur = titleEntry(st.social.title.level);
+    // 真机新服头衔等级为 0，未授予任何头衔属性
+    const lv = num(st.social.title.level);
+    if (lv <= 0) return [];
+    const cur = titleEntry(lv);
     return cur ? (cur.attrs || []).filter(([t, v]) => t && v) : [];
   }
   function titlePowerOf(st) {

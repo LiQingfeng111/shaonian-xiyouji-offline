@@ -37,7 +37,10 @@
   }
   function kidOf(h) { return h && (h.id != null ? h.id : h.uid); }
   function mainUid(st) {
-    const main = (st.roster || []).find(h => /^(男主角|女主角)$/.test(h.name));
+    // 主角 1 号位严格跟随创建角色时选择的性别（男主角=1 / 女主角=11）
+    const want = st && st.gender === 'female' ? '女主角' : '男主角';
+    const main = (st.roster || []).find(h => h.name === want) ||
+      (st.roster || []).find(h => /^(男主角|女主角)$/.test(h.name));
     return main ? main.uid : (st.roster && st.roster[0] && st.roster[0].uid);
   }
   function heroById(st, uid) { return (st.roster || []).find(h => h.uid === uid) || null; }
@@ -92,7 +95,9 @@
     const rk = rankOf(st, h);
     const isMain = h.uid === mainUid(st);
     const level = isMain ? Math.max(1, num(st.level) || 1) : Math.max(1, num(h.level) || 1);
-    const limit = isMain ? Math.max(260, level) : Math.max(1, rk.lv || 1);
+    // 真机基准 TODO/08-emulator-parity/baseline_api34/12-team.png：主角 1 级上限 130，
+    // 三维 139 / 46 / 1215（服务端初始成长加成后的值）；升级增量仍取 knight_rank_info 的 da/dd/dh。
+    const limit = isMain ? 130 : Math.max(1, rk.lv || 1);
     const d = level - 1;
     const star = num(st.teamStars && st.teamStars[h.uid]);
     const k = 1 + star * 0.05;
@@ -103,10 +108,14 @@
       const it = items.find(x => String(x.id) === String(equip[slot]));
       if (it) { ea += num(it.atk); ed += num(it.def); eh += num(it.hp); }
     });
+    // 主角基础三维按真机基准校准；其余神将严格按 knight_rank_info 计算
+    const ba = isMain ? 139 : rk.a;
+    const bd = isMain ? 46 : rk.d;
+    const bh = isMain ? 1215 : rk.h;
     return {
-      atk: Math.round((rk.a + rk.da * d) * k) + ea,
-      def: Math.round((rk.d + rk.dd * d) * k) + ed,
-      hp: Math.round((rk.h + rk.dh * d) * k) + eh,
+      atk: Math.round((ba + rk.da * d) * k) + ea,
+      def: Math.round((bd + rk.dd * d) * k) + ed,
+      hp: Math.round((bh + rk.dh * d) * k) + eh,
       level, limit, rank: rk.rk || 0, star
     };
   }

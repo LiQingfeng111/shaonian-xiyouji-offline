@@ -2,6 +2,12 @@
 
 > 更新时间：2026-12-28 · 目标：把已停服且获许可的《少年西游记》8.8.01 还原成「一模一样」的离线单机版，用于测试 REA 功能。
 
+## 2026-12-28 最新进展（神兽 / 法术 / 神符 / 宝物按原版做实）
+- **验收口径延续**：新增 `tools/collect_e2e.html` **46/46**；回归 `e2e_csb.html` 228/228、`visual_audit.html` 21 屏 0 项、`team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`mission_e2e.html` 30/30、`task_shop_e2e.html` 46/46、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93 visual=0。
+- `tools/gen_collect_configs.py` → `data/collect-configs.js`（530 KB）：`pet` 288（48×6 阶）、`petExp` 3300、`petAddition` 1373、`petSwallow` 200、`magic` 71、`magicLvup` 3300、`magicStar` 66、`rune` 54、`runeLvup` 2600、`runeAdvance` 228、`treasure` 74、`treasureLvup` 3300、`treasurePurify` 451。关键坑：`assets/images/pet/` 下 48 张原图按 `pet_info.id` 命名，不是 `res_id`，按 id 取图标 0 断图；`pet_info` 按 id 去重后才得到 48 只。
+- `data/collect-kernel.js`：原版属性公式（神兽 `(base+(lv-1)*develop+add)*(1+halo/1000)`，法术/神符 `base+lv*develop`，宝物强化/精炼 `strength_type/value/growth` + `purify_*`），3/3/3/6 装备槽与 `teamBonus` 接入 `knight-cultivate.js:collectAttrs`；`rankUp` 对宝物实为精炼（增加 `refine`）；`silverOfItem` 需给无定价碎片/进阶材料兜底，否则等价银两为 0。
+- `modules/pages/collect.js`：挂 4 个原版主 CSB + 4 个原版 Cell，恢复原版 `TabButtonsHelper` 页签文案（神 兽/神兽碎片/图 鉴 等），筛选改为内容栏 chip；`textByPath` 路径前缀是 `Layer/...` 而非 `Node/...`。`modules/registry.js` 新增 `tabCfg`（step/width/offsetY）避免页签覆盖原版按钮；`csb-scene.js` 章节诗句 `offsetY=740` 消除 `0/15` 重叠。下一步：帮派/家园/仙灵/头衔/西游真经/三界逐鹿（#7）。
+
 ## 2026-12-28 最新进展（任务 / 商城 / 首充按原版做实）
 - **验收口径延续**：新增 `tools/task_shop_e2e.html` **46/46**；回归 `e2e_csb.html` 228/228、`visual_audit.html` 21 屏 0 项、`team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`mission_e2e.html` 30/30、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93。
 - `tools/gen_task_shop_configs.py` → `data/task-shop-configs.js`：`daily` 127（等级段任务+18 积分宝箱）、`achievement` 4654、`recharge` 33、`firstRecharge` 3、`shopFixed` 1462、`shopInfo` 94、`vip` 31、`funcLevel`。注意 `daily`/`shopFixed` 等为**位置索引数组**，按 `x[0]` 找 id；`daily` 列 `[id, name, desc, funcId, requireType, requireNum, levelMin, levelMax, activeExp, points, ... , rewards]`。

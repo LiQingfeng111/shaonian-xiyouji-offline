@@ -1015,7 +1015,7 @@
         textByPath: { 'Layer/Panel_box/Label_star_num': String(ch.copperbox_star || 9) }
       }),
       subLayer(s.layer, 'mission/MissionPeotryNode', {
-        offsetX: 150, offsetY: 690,
+        offsetX: 150, offsetY: 740,
         textByPath: { 'Node/Text_1': ch.poetry1 || '', 'Node/Text_2': ch.poetry2 || '' }
       }).then(root => {
         [['Text_1', '36px'], ['Text_2', '0px']].forEach(([nm, bot]) => {

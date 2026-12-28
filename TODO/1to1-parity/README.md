@@ -11,7 +11,8 @@
 > 每个核心系统还必须有**真实交互 E2E**：点击切换、上阵/下阵、培养消耗与数值变化、存档持久化、
 > 原版立绘/缘分/配置表字段，缺一不可。已按此标准重写阵容（`tools/team_e2e.html` 22/22）与
 > 神将阁 14 页签培养（`tools/knight_pavilion_e2e.html` 38/38）、包裹/炼化台（`tools/pack_e2e.html` 32/32）
-> 与副本/冒险（`tools/mission_e2e.html` 30/30）、任务/商城/首充（`tools/task_shop_e2e.html` 46/46），其余系统按下方「功能性逐系统清单」排队。
+> 与副本/冒险（`tools/mission_e2e.html` 30/30）、任务/商城/首充（`tools/task_shop_e2e.html` 46/46）
+> 与神兽/法术/神符/宝物（`tools/collect_e2e.html` 46/46），其余系统按下方「功能性逐系统清单」排队。
 
 ## 权威取证规模
 
@@ -89,6 +90,13 @@
 - **真实交互**：`modules/pages/task-shop.js` 覆盖 `entrance.js` 占位实现；任务页挂原版 `DailyTaskMainLayer` + `DailyTaskCell`，按 `DailyTaskData.luac` 等级段筛选，注入任务名/进度/积分/奖励与「前往/领取/已领取/未开放」，支持一键领取、搜索、仅看可领与顶栏积分宝箱；商城页挂原版 `ShopScene` + `ShopGiftCell`，按 `ShopGiftCell.json` 原版节点坐标修正价格/现价/描述排版与元宝/道具图标，5 页签、33 档充值兑换、1462 商品购买、`NewFirstRechargePopup` 三日首充弹窗全部可点。
 - **验收**：新增 `tools/task_shop_e2e.html` **46/46**（原版配置规模、LV1 17 条任务、真实战斗推进任务、领奖入包与积分、一键领取与积分宝箱、充值+VIP 升级、首充三日弹窗、道具购买扣费入包与限购计数、资源不足边界、存档持久化、0 断图）；回归 `e2e_csb.html` 228/228、`visual_audit.html` 21 屏 0 项、`team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`mission_e2e.html` 30/30、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93 visual=0。截图：`TODO/09-entrance-mapping/screenshots/current-web-{task,recharge}-playable.png`。
 
+## 神兽 / 法术 / 神符 / 宝物按原版做实（2026-12-28 晚）
+
+- **原版配置**：`tools/gen_collect_configs.py` → `data/collect-configs.js`（530 KB），从 `app/cfg` 抽取 `pet_info` 288（48 只×6 阶）、`pet_exp_info` 3300、`pet_addition` 1373、`pet_swallow_info` 200、`magic_info` 71、`magic_lvup_info` 3300、`magic_star_info` 66、`rune_info` 54、`rune_lvup_info` 2600、`rune_advance_info` 228、`treasure_info` 74、`treasure_lvup_info` 3300、`treasure_purify_info` 451。图标路径按 `Url:getImage_pet` 等原版规则修正为 `assets/images/pet/<pet_info.id>.png`（48 张原图 0 断图）。
+- **统一内核**：`data/collect-kernel.js` 按 `PetData._baseAttrFormula` / `MagicData.baseAttrFormula` / `RuneData.baseAttrFormula` 与 `AttributeConst.luac` 计算属性，管理 3/3/3/6 装备槽、附灵光环与 `pet_addition` 属性、宝物强化/精炼、材料不足按银两等价兜底；`data/knight-cultivate.js:collectAttrs` 接入 `CollectKernel.teamBonus(st)` 使装备属性对全体上阵神将生效，并 `TaskShopKernel.bump(st,'cultivate',1)` 驱动日常任务。
+- **真实交互**：`modules/pages/collect.js` 覆盖 `entrance.js` 占位实现，挂原版 4 个主 CSB + 4 个原版 Cell 行，恢复 `TabButtonsHelper` 原版页签文案（神 兽/神兽碎片/图 鉴 等），升级、进阶、附灵、升星、精炼、装备/卸下、筛选、搜索、图鉴全部真实可点。
+- **验收**：新增 `tools/collect_e2e.html` **46/46**（原版配置规模、原版属性公式、四大主 CSB 与 Cell、0 断图、真实消耗与数值变化、装备槽与阵容战力联动、任务进度联动、资源不足边界、存档持久化）；更新 `tools/e2e_csb.html` **228/228**；回归 `team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`mission_e2e.html` 30/30、`task_shop_e2e.html` 46/46、`visual_audit.html` 21 屏 0 项、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93 visual=0。截图：`TODO/09-entrance-mapping/screenshots/current-web-{pet,magic,rune,treasure}-collect.png`、`current-web-treasure-playable.png`。
+
 ## 功能性逐系统清单（按「阵容」样板逐项做实）
 
 | # | 系统 | 原版 Lua / 配置表依据 | 当前状态 | 待补的真实交互 |
@@ -98,14 +106,14 @@
 | 3 | **包裹 / 炼化台** | `PackLayer` / `PackItemLayer` / `RecycleLayer` / `RecycleTabBaseDecomposeLayer` + `item_info/drop_info/box_info/item_compose_info` | ✅ 32/32 功能 E2E | 已含 5230 道具/1340 掉落库/1817 宝箱、礼包保底与 3 选 1、原版类型/品质筛选、合成、4 分解页签 5/10 槽、批量分解与 `resource_price` 入账、存档持久化 |
 | 4 | **副本 / 冒险** | `MissionChoseStageLayer` / `MissionChallengePopupLayout` / `AdventureNewLayer` + `story_stage_info/story_chapter/role_info` | ✅ 30/30 功能 E2E | 已含 5245 关/730 章、原版挑战弹窗与 10 槽掉落、`role_info` 银两经验、精力/次数/前置校验、1~3 星与首通、章节星级宝箱、扫荡 1/5 次、冒险 4 页签 43 建筑权威路由、存档持久化 |
 | 5 | **任务 / 商城 / 首充** | `DailyTaskMainLayer` / `DailyTaskCell` / `ShopScene` / `ShopGiftCell` / `NewFirstRechargePopup` + `daily_reward_info/achievement_info/recharge_info/first_recharge_info/shop_fixed_info/shop_info/vip_level_info` | ✅ 46/46 功能 E2E | 已含 127 条日常任务/18 积分宝箱/4654 成就、真实战斗驱动进度、领奖与一键领取、积分宝箱、33 档充值与 VIP 等级、1462 商品扣费入包、首充三日弹窗、每日重置倒计时、存档持久化 |
-| 6 | **神兽 / 法术 / 神符 / 宝物** | `PetPackMainLayer` 等 + 各 `*Cell` | 🟡 原版 Cell 列表 | 装备/升级/进阶与阵容属性加成联动 |
+| 6 | **神兽 / 法术 / 神符 / 宝物** | `PetPackMainLayer` / `MagicPackMainLayer` / `RunePackMainLayer` / `TreasureListLayer` + `PetCommonListCell` / `MagicCommonCell` / `RuneCommonCell` / `TreasureListCell` + `pet_info` 等 14 张表 | ✅ 46/46 功能 E2E | 已含 48 神兽×6 阶/71 法术/54 神符/74 宝物、原版属性公式、升级/进阶/附灵/升星/精炼真实消耗、装备槽与全队属性加成联动阵容战力、任务进度联动、存档持久化 |
 | 7 | **帮派 / 家园 / 仙灵 / 头衔 / 西游真经 / 三界逐鹿** | 各 `*MainLayer` | 🟡 原版 CSB + Cell | 建筑升级、任务领奖、成员列表等可交互状态机 |
 | 8 | **93 活动场景运行时数据** | `data/activity-csb-graph.js` + `app/cfg` | 🟡 CSB 全注入、模板裸字清零 | 按配置表填充倒计时/奖励数量/购买次数，联动资源与背包 |
 
 ## 下一批执行顺序
 
-1. **神兽/法术/神符/宝物（#6）**：打通「关卡奖励入包 → 任务领奖 → 商城购买消耗 → 装备/升级/进阶 → 阵容属性加成」闭环（奖励均可直接调用 `PackKernel.applyAwards`）。
-2. **帮派/家园/仙灵/头衔/西游真经/三界逐鹿（#7）** 与 **配置表数值注入（#8）**：把 93 活动场景隐藏的模板占位替换为 `app/cfg` 真实倒计时/奖励/次数。
+1. **帮派/家园/仙灵/头衔/西游真经/三界逐鹿（#7）**：打通「帮派捐献/活动领奖、家园建筑升级收获、仙灵培养、头衔佩戴、西游真经章节宝箱、三界逐鹿挑战」统一数值内核与存档。
+2. **配置表数值注入（#8）**：把 93 活动场景隐藏的模板占位替换为 `app/cfg` 真实倒计时/奖励/次数。
 3. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图。
 
 ## 验收命令
@@ -139,4 +147,7 @@ python -m http.server 8899 --bind 127.0.0.1
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
   --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
   "http://127.0.0.1:8899/tools/task_shop_e2e.html" > tools/.task-shop-e2e-out.html
+"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
+  --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
+  "http://127.0.0.1:8899/tools/collect_e2e.html" > tools/.collect-e2e-out.html
 ```

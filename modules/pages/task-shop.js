@@ -39,6 +39,7 @@
           title: '任 务',
           bg: 'assets/newui/background/bg_mission03.jpg',
           tabs: TASK_TABS, selectedTab: 1,
+          tabCfg: { step: 120, width: 120 },
           navSelected: 'Button_task'
         });
       const panel = U.basePanel('task');
@@ -162,6 +163,7 @@
           title: '商 城',
           bg: 'assets/newui/background/bg_mission03.jpg',
           tabs: SHOP_TABS, selectedTab: 3,
+          tabCfg: { step: 95, width: 95 },
           navSelected: 'Button_shop'
         });
       const panel = U.basePanel('recharge');

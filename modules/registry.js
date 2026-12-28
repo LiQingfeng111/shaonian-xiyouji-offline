@@ -39,6 +39,8 @@
     cfg = cfg || {};
     // 原版 TabButtonsHelper: startX = btnW/2 + tabsOffsetX；scrollRect 场景可横向滚动
     const offsetX = cfg.offsetX || 0;
+    const step = cfg.step || 155;
+    const btnW = cfg.width || 160;
     if (cfg.scrollWidth) {
       parent.style.maxWidth = cfg.scrollWidth + 'px';
       parent.style.overflowX = 'auto';
@@ -50,7 +52,9 @@
     labels.forEach((label, i) => {
       const btn = tpl.cloneNode(true);
       btn.style.display = '';
-      btn.style.left = (offsetX + 155 * i) + 'px';
+      btn.style.left = (offsetX + step * i) + 'px';
+      if (btnW !== 160) btn.style.width = btnW + 'px';
+      if (cfg.offsetY) btn.style.bottom = (parseFloat(btn.style.bottom || '0') + cfg.offsetY) + 'px';
       btn.classList.add('csb-tab-btn');
       if (i + 1 === selected) btn.classList.add('is-selected');
       btn.dataset.csbTab = String(i + 1);
@@ -65,7 +69,8 @@
       if (txt) {
         txt.textContent = label;
         txt.style.left = '0px';
-        txt.style.width = '160px';
+        txt.style.width = btnW + 'px';
+        if (btnW < 160) { txt.style.fontSize = '16px'; txt.style.whiteSpace = 'nowrap'; }
         txt.style.textAlign = 'center';
         txt.style.display = 'flex';
         txt.style.alignItems = 'center';

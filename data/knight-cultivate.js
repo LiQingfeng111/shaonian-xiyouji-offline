@@ -248,6 +248,13 @@
       const lv = num((rec(st, h))[TABS[k].key]);
       for (let i = 0; i < Math.min(lv, steps.length); i++) add(steps[i].a);
     }
+    // 已装备的神兽/法术/神符/宝物属性对全体上阵神将生效（原版 PetData/MagicData/RuneData/TreasureData 全队光环）
+    if (window.CollectKernel && window.CollectKernel.teamBonus) {
+      const b = window.CollectKernel.teamBonus(st);
+      flat.atk += b.atk; flat.def += b.def; flat.hp += b.hp;
+      flat.atkPer += b.atkPer; flat.defPer += b.defPer; flat.hpPer += b.hpPer;
+      (b.other || []).forEach(x => other.push(x));
+    }
     // 元魂同步 st.teamStars 时，baseAttrs 已含 5%/星，这里去重只保留固定三围
     return { flat, other };
   }

@@ -23,7 +23,7 @@ APK：`Juvenile Journey to West-8.8.01-com.ywh.sxbt4.x7sy.apk`（`X7GAME.RSA` �
 4. 启动游戏，依次关闭「全屏提示」「公告」「用户协议与隐私政策」，点「马上更新」，等 5 组分片与资源合并完成；
 5. 登录页点「登录」→ 选服（如 S422-三界422服）→「开始游戏」→ 同意隐私 → 跳过剧情 → 创建角色 → 进入主城。
 
-注意：界面设计分辨率 720×1280（`wm size` 显示 override 720x1280），`screencap` 输出 320×480，触摸坐标须乘 2.25。
+注意：`wm size` 与 `screencap` 均为 **720×1280**，触摸坐标直接用 720×1280；新手引导遮罩会拦截所有点击，须先点右上角「跳过引导」(615,48) 再确认 (500,815)。系统「返回」键在主城会弹「退出游戏」确认框，需点 (220,830) 取消。
 
 ## 基准图清单
 
@@ -41,9 +41,24 @@ APK：`Juvenile Journey to West-8.8.01-com.ywh.sxbt4.x7sy.apk`（`X7GAME.RSA` �
 | `11-maincity-clean.png` | 跳过引导后的主城 |
 | `12-team.png` | **阵容页**：等级 1/130、攻击 139、防御 46、生命 1215、缘分列表、6 槽解锁状态 |
 | `13-mission.png` | **副本页**：仙界/主线/阴阳/日常四页签，第1回「南天门试炼」0/15★ |
+| `14-shop-recruit.png` | **商城/招募**：红色神将、金色神将两档，SVIP5 标识 |
+| `15-maincity-clean.png` | 跳过引导后的主城（无 TOPMENU 展开） |
+| `16-7day-gift.png` | **开服七日礼**真实活动界面（7 日宝箱） |
+| `17-newserver-race.png` | **新服竞赛**弹窗（结束时间 2027-01-03 22时） |
+| `18-maincity-full.png` | **主城完整入口**：TOPMENU 16 格 + 右侧 6 格 + 底部 帮派/神将/宝物/西游真经/包裹/炼化台/更多 |
+| `19-knight.png` | **神将**：神将/神将碎片页签、出售/返回、上阵中标记、神将数量 2/690 |
+| `20-treasure.png` | **宝物**：去寻宝/图鉴/返回、「少年，您还没有任何宝物哦！」 |
+| `21-pack.png` | **包裹**：道具/升品材料/觉醒道具/合成，选择类型与品质下拉 |
+| `22-refine-popup.png` | **炼化台**弹出菜单：分解 / 重生 |
 
-热更包已导出留档：`E:/桌面/少年西游记/rea_work/patch.was`（2,178,338,909 B，sha256 `124dd99e52d9e05859c9f0cb3b974c250b45495e209b1d1f24b1885ac907591d`，37,920 条 WAS 条目，其中 `newui/activity` 708、`battle/sp` 21,646、`app/cfg` 295、`app/scenes` 245，包含此前缺失的全部热更原图；载荷为 XXTEA 加密，密钥与基础包不同，待由重合条目推导）。
+## 官方热更层已完全解包
+
+`E:/桌面/少年西游记/rea_work/patch.was`（2,178,338,909 B，sha256 `124dd99e52d9e05859c9f0cb3b974c250b45495e209b1d1f24b1885ac907591d`，37,920 条 WAS 索引）。**载荷密钥与基础包相同**（`27efb289-bc7f-36`），沿用 Cocos ARM XXTEA 变体（`rounds=6+52/n`、末轮 key 索引 `(sum>>2)&3`）即可 37,920/37,920 零失败解包，工具见 `tools/extract_patch_was.js`，输出 2,439,005,659 字节 / 14,121 PNG、13,405 JSON、6,308 plist、672 luac、43 csb。
+
+已据此落地到项目：
+- `assets/newui/` 全量导入 4,118 张官方 UI 原图（106.4MB），其中 236 张直接替换此前重采样适配图；`data/hotfix-assets.js` 逐条标注 `official:patch.was` 或 `adapted:`；
+- `csb_json/` 新增 43 个官方热更 CSB（含 `team/TeamMainLayer.csb` 等）并更新 21 个与基础包同名的 CSB；`tools/csb_parser.py` 改用随项目保存的 `tools/CSParseBinary.fbs`，已用 `TeamMainLayer.csb` 验证解析结果与旧版逐字段完全一致。
 
 ## 下一步（按复盘 SOP）
 
-G0 = GO 已成立。接下来建立 `截图 ↔ functionId ↔ luaScene ↔ 主CSB` 映射表，以 `patch.was` 中的真实热更资源替换此前 240 张适配图，逐屏做 before/after 对齐；不得再以自建 E2E 断言冒充 1:1。
+G0 = GO 已成立。接下来建立 `截图 ↔ functionId ↔ luaScene ↔ 主CSB` 映射表，按这 22 张真机基准图逐屏做 before/after 对齐；不得再以自建 E2E 断言冒充 1:1。

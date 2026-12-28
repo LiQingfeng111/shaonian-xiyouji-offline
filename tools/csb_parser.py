@@ -2,7 +2,7 @@
 """Cocos Studio 2.x .csb (FlatBuffers / CSParseBinary.fbs) 解析器。"""
 import re, struct, json, os, sys
 
-FBS = r'E:/Temp/rea_xiyou/csb/CSParseBinary.fbs'
+FBS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'CSParseBinary.fbs')
 
 SCALARS = {
     'bool': ('?', 1), 'ubyte': ('B', 1), 'byte': ('b', 1),

@@ -2,16 +2,17 @@
 # -*- coding: utf-8 -*-
 """补齐原包缺失的活动热更贴图（0 断图）。
 
-取证事实：基础包 package.was（32467 条索引）与 APK 内均无 `newui/activity/` 等
-热更目录，模拟器和实机也无热更缓存。为避免浏览器出现破图，本脚本仅使用
-**基础包内真实原版贴图**作为来源：按 CSB 同场景兄弟贴图 + 文件名语义 + 宽高比
-打分选取最接近的原版素材，按 CSB 节点尺寸 Lanczos 重采样生成对应路径的图片。
-生成结果登记在 data/hotfix-assets.js（含来源与尺寸），不冒充热更原图。
+G0 突破后已从 Android 14 实机自动热更导出官方 `patch.was`（2,178,338,909 B /
+37,920 条，用 tools/extract_patch_was.js 全量解包到 rea_work/patch_extracted）。
+本脚本优先从官方热更原图直接落盘；仅对官方热更中也不存在的个别路径，才用
+**基础包内真实原版贴图**按 CSB 节点尺寸 Lanczos 重采样兜底，并在清单中如实标注来源。
+生成结果登记在 data/hotfix-assets.js（含来源与尺寸），不把适配图冒充热更原图。
 """
 import glob
 import json
 import os
 import re
+import shutil
 import sys
 from collections import Counter, defaultdict
 from PIL import Image, ImageOps
@@ -22,6 +23,7 @@ CSB = os.path.join(ROOT, 'csb_json')
 TARGETS = os.path.join(ROOT, 'data', 'hotfix-targets.json')
 GRAPH = os.path.join(ROOT, 'data', 'activity-csb-graph.js')
 OUT = os.path.join(ROOT, 'data', 'hotfix-assets.js')
+PATCH_EXTRACTED = os.path.abspath(os.path.join(ROOT, '..', 'rea_work', 'patch_extracted'))
 
 RES_KEYS = ['fileNameData', 'normalData', 'backGroundImageData', 'textureData', 'pressedData']
 TOKEN_RE = re.compile(r'[a-z0-9]+')
@@ -185,10 +187,20 @@ def main():
     print('pool=%d targets=%d' % (len(pool), len(targets)))
     manifest = {}
     used = Counter()
+    official = 0
     for rel in targets:
         ext = os.path.splitext(rel)[1].lower()
         dst = os.path.join(ASSETS, *rel.split('/'))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
+        # 优先落盘官方 patch.was 原图，绝不重采样覆盖
+        src_official = os.path.join(PATCH_EXTRACTED, *rel.split('/'))
+        if os.path.isfile(src_official):
+            shutil.copy2(src_official, dst)
+            with Image.open(dst) as im:
+                size = list(im.size)
+            manifest[rel] = {'size': size, 'source': 'official:patch.was', 'score': None}
+            official += 1
+            continue
         tw, th = target_size(refs.get(rel, []))
         tcat, ttok = cat(rel), tokens(rel)
         # 同场景兄弟已存在贴图
@@ -219,11 +231,11 @@ def main():
                 out.save(dst, 'JPEG', quality=92)
             else:
                 out.save(dst, 'PNG', optimize=True)
-        manifest[rel] = {'size': [tw, th], 'source': best['rel'], 'score': round(score(best, (tw, th), tcat, ttok, sibs), 1)}
+        manifest[rel] = {'size': [tw, th], 'source': 'adapted:' + best['rel'], 'score': round(score(best, (tw, th), tcat, ttok, sibs), 1)}
     with open(OUT, 'w', encoding='utf-8') as f:
-        f.write('/* 由 tools/gen_hotfix_assets.py 生成：基础包原版贴图按 CSB 节点尺寸适配，非热更原图 */\n')
+        f.write('/* 由 tools/gen_hotfix_assets.py 生成：official:patch.was 为官方热更原图，adapted: 为基础包适配兜底 */\n')
         f.write('window.HOTFIX_ASSETS = ' + json.dumps(manifest, ensure_ascii=False, separators=(',', ':')) + ';\n')
-    print('generated=%d manifest=%s' % (len(manifest), OUT))
+    print('generated=%d official_patch=%d adapted=%d manifest=%s' % (len(manifest), official, len(manifest) - official, OUT))
     for k in list(manifest)[:10]:
         print(' ', k, manifest[k]['size'], '<-', manifest[k]['source'])
 

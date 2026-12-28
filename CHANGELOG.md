@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 07 战斗按原版 Lua 重做逻辑与界面 UI
+- 逐项对照 `rea_work/extracted/app/scenes/battle/`（完整可读 Lua 源码）：`BattleLayer.luac`、`CardInfoLayer.luac`、`BattleFieldConst.luac`、`Location.luac`、`entry/{BoutEntry,RoundEntry,AttackEntry,DamageEntry,AngerChangeEntry,ComboEntry,SkillNameEntry}.luac`，修正此前自造的近似战斗 UI 与规则。
+- **逻辑**：怒气由 0–100 改为原版 `KNIGHT_ANGER_BOOM_LIMIT=4` 格、满格释放原版 `skill_info`（`skill_type=2/3/6`，2714 条）真实技能名；出手由攻击力固定轮转改为速度排序的回合队列（第 1/20 回合）；跳过改为原版 `_onSkipClick` 直接按战报结算并弹结算窗，不再退回章节。
+- **UI**：删掉自造 `.csb-battle-title`（`img_com_title08` 属关卡选择界面）与 `.panel.battle-log`（原版战斗均无）；按 `CardInfoLayer` 把名字（品质色）、`skewX(39)` `battle_bar_red.png`+`battle_bar_green_01.png` 血条、4 格怒气豆移到角色头顶；跳过贴图改原版 `battle_tiaoguo_01.png`；右上角补 `BoutEntry` 回合标签。
+- 新增 `battle-vfx.js`：用 `EffectEngine.parsePlist/cropFrame` 从原版 `num_battle_hit/crit/heal/magic/carom.plist` 裁切位图数字，按 `DamageEntry`/`AngerChangeEntry`/`ComboEntry`/`SkillNameEntry` 坐标渲染伤害、怒气飘字、连击（`battle_lianji.png`）与技能名（`90000.png` 法宝· / `91000.png` 无双·）。`gen_full_data.py` 增导 `skill_info`。
+- 归档 640×960 截图 `TODO/07-battle/screenshots/current-web-battle-fullpic.png`，E2E **104/104** 通过。
+
 ## 2026-12-28 · 03 主城顶部动态菜单（MainCityConfig.TOPMENU）+ 特效可用性清单
 - 从原版 `MainCityConfig.luac` `TOPMENU`（108 项）与 `function_level_info.luac` 的 `show_level`（字段索引 5，区别于 `level` 索引 1）生成 `data/maincity-topmenu.js`；按 `MainCityLayer:_createTopMenus` / `_resetTopBtnsPosition` 还原 `Panel_button_top` 内动态图标（`maincity_low_bg` + `function_level_info.icon` + `y=10` 叠底文字 19/17px 2px 描边 + 原版 `iconEffect`）。
 - 精确还原 `_checkTopBtnsStatus` 可见性判定链：`userLevel >= show_level` 且无 `isFuncVisible()`（离线时服务端活动恒 false）；剔除离线的充值 GM 入口「GM刷充」，最终仅显示「每日特惠」，点击弹出原版入口离线提示。左侧快捷入口下移至 `top:215px` 避免遮挡。

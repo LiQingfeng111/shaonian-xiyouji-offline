@@ -6,7 +6,7 @@
 - [x] 按原版 `app/scenes/battle/Location.luac` 透视公式计算 640×960 的 6 个站位坐标与缩放
 - [x] 接入原版战斗贴图：`img_com_title08.png` 标题、`img_bar_battle01.png` / `img_bar_monster01.png` + `battle_bar_green_01.png` / `battle_bar_red.png` 血条、`battle_tiaoguo_02.png` 跳过按钮、品质框
 - [x] 原版 `battle/background/sc*.jpg` 与 `newui/ui_battle/*` 缺失，使用同包 `bg_boss01.jpg` / `bg_fightthreerealms.jpg` / `bg_mission03.jpg` 按章节轮换
-- [x] E2E 验收 **81/81** 通过
+- [x] **P6 按原版 Lua 重做战斗逻辑与 UI**（2026-12-28）：怒气改为 `KNIGHT_ANGER_BOOM_LIMIT=4` 格、满 4 格释放原版 `skill_info` 真实技能名并展示 `法宝·/无双·` 前缀；出手顺序按速度排序（不再按攻击力固定轮转）；右上角 `第 X/20 回合`；移除自造标题横幅与战斗日志（原版 `BattleLayer`/`MissionBattleScene` 均无）；血条按 `CardInfoLayer` 置于角色头顶、`skewX(39)`、`battle_bar_red.png` 红底 + `battle_bar_green_01.png` 绿条、24px 品质色名字与 4 格怒气豆；跳过按钮改原版 `battle_tiaoguo_01.png` 且按 `_onSkipClick` 直接结算而非退回章节；新增 `battle-vfx.js` 用 `num_battle_*.plist` 原版位图数字渲染伤害/治疗/暴击/怒气飘字与 `battle_lianji.png` 连击；E2E **104/104**
 
 ## 截图
 - `screenshots/original-presentation-battle.png`：**原版呈现对照**（真实全身立绘 + `battle/shadow/shadow.png` + Location 12 站位 + 特效证据）
@@ -34,7 +34,8 @@
 - 技能名来自 `app/cfg/skill_info.luac`（4702 条）
 
 ## 已知差距 / 不要重复踩的坑
-- 服务端战斗数值/技能效果不可得，当前为按战力缩放的近似回合制。
+- 服务端战报与数值公式不可得：原版 `BattleLayer` 是纯战报回放（`BattleLayer:reset(pack.msg)` → `BoutEntry/RoundEntry/AttackEntry` 逐帧播放），本版用速度排序 + 4 格怒气 + 真实技能名的离线模拟替代，演出骨架与 UI 按原版对齐。
+- `newui/battle/battle_ui_pack.plist/.png` 与 `battle/action/`、`battle/effect/`、`battle/tween/`、`newui/ui_battle/`、`battle/background/` 均属在线热更，WAS 32,468 条中确实不存在（已复核 `rea_work/extracted/`）；怒气豆与倍速按钮用原版位置/格数的 CSS/贴图近似，不虚构素材。
 - `battle/background/`、`newui/ui_battle/`、`spine/*.skel` 均未在 `package.was` 32,468 条中下发（在线热更资源），不要再耗时搜索。
 - 战斗角色 Spine 骨骼动画（`CardSprite.luac:513` → `SpineCache:addSpine(path, 0.47)` → `setToSetupPose()`）的 `.skel` 属在线热更资源，基础包 `spine/` 仅 26 个 `.skel`（登录/UI 用）；`wing/` 另有 105 个 `.skel`。**可用替代是包内 174 张 `images/knight/<ui_character>.png` 250×250 全身立绘 + 8265 个 `effect/` 特效文件 + `battle/shadow/shadow.png` 阴影**，不要再退回头像格子。
 - 基础包 174 张全身立绘对应 51 位后期神将（如大圣尊佛/显圣真君/哪吒天尊/道祖鸿钧/悯世女娲），早期形态（男主角/孙悟空/嫦娥/托塔天王/二郎神）与全部 18487 个怪物的立绘/Spine 属在线热更；因此默认上阵选基础包确有真实立绘的 5 位真实神将，怪物保留 `monster_info` 真实头像 + 品质框 + 阴影，不冒充。玩家可在神将阁自由换人。

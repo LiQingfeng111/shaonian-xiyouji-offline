@@ -571,7 +571,7 @@
     bind(d);
   }
 
-  // ---------- 07 回合制战斗（按原版 Location.luac 透视站位 + 原版血条贴图） ----------
+  // ---------- 07 战斗（按原版 BattleLayer.luac / CardInfoLayer.luac / Location.luac） ----------
   // 640x960 下按 app/scenes/battle/Location.luac 计算：前 3 位后排、后 3 位前排
   const BATTLE_SLOTS = {
     ally: [
@@ -588,27 +588,41 @@
     'assets/newui/background/bg_fightthreerealms.jpg',
     'assets/newui/background/bg_mission03.jpg'
   ];
+  // BattleFieldConst.cfg.KNIGHT_ANGER_BOOM_LIMIT = 4（4 格怒气满放技能，不是 0~100）
+  const ANGER_BOOM = 4;
+  const BATTLE_ROUND_LIMIT = 20;
+  // app/setting/Colors.luac: Colors.COLOR_QUALITY（名字颜色）
+  const QUALITY_COLORS = ['#ffffff', '#00c744', '#00b4ff', '#f242df', '#ff902e', '#ff4c34',
+    '#fef248', '#f58dae', '#ffc6aa', '#5cffee', '#45ffc8', '#e2e4ff', '#ffe9e9'];
+  // 原版 skill_info 中 skill_type=2/3/6（怒气/合击/法宝）真实技能名
+  const RAGE_SKILLS = Object.entries(D.skill_info || {}).map(([id, v]) => ({ id, name: v[0], type: v[1], prefix: v[2] }));
   let battle = null;
+  function pickBattleSkill(seed) {
+    if (!RAGE_SKILLS.length) return { name: '无双', type: 2, prefix: '' };
+    return RAGE_SKILLS[Math.abs(Number(seed) || 1) % RAGE_SKILLS.length];
+  }
   function makeFighter(h, side, pos) {
     const hp = Math.round(450 + heroPower(h) * 2.1);
     const perf = D.perf[String(h.res_id)] || {};
+    const pow = heroPower(h);
+    const sk = pickBattleSkill((Number(h.id) || Number(h.uid) || 1) * 7 + (h.color || 1));
     return { uid: h.uid, name: h.name, icon: h.icon, color: h.color || 1, side, pos,
       res_id: h.res_id, fullpic: perf.fullpic || '',
-      hp, maxHp: hp, rage: 20, skill: h.skill, atk: Math.round(heroPower(h) * .42), dead: false };
+      hp, maxHp: hp, rage: 0, skill: sk.name, skillType: sk.type, skillPrefix: sk.prefix,
+      atk: Math.round(pow * .42), speed: Math.round(pow * .3 + (h.potential || 40) * .6),
+      dead: false, isBoss: !!h.isBoss };
   }
   function viewBattle() {
     const st = battle.stage;
     const ci = Math.max(0, D.chapters.findIndex(c => c.id === st.chapter_id));
     const bg = BATTLE_BGS[ci % BATTLE_BGS.length];
+    // 原版 BattleLayer:_createSkip / BoutEntry 回合标签：战斗中无自造标题横幅与日志面板
     return `<div class="bg" style="background-image:url('${bg}')"></div>
       <div class="layer csb-battle-layer">
-        <div class="csb-battle-title" style="background-image:url('assets/newui/common/img_com_title08.png')">
-          ${esc((currentChapter() || {}).name || '')} · ${esc(st.name)}
-        </div>
         <div id="units"></div>
-        <div class="panel battle-log" id="battle-log"></div>
+        <div class="csb-battle-round" id="battle-round">第 0/${BATTLE_ROUND_LIMIT} 回合</div>
         <button class="csb-battle-skip" data-act="flee-battle">
-          <img src="assets/newui/text/battle/battle_tiaoguo_02.png" alt="撤离副本">
+          <img src="assets/newui/text/battle/battle_tiaoguo_01.png" alt="跳过战斗">
         </button>
       </div>`;
   }
@@ -627,36 +641,25 @@
         : '<div class="portrait" style="background-image:url(\'assets/newui/common/frame/img_frame_0' + qp + 'bg.png\')">' +
           '<img class="hero-icon" src="' + u.icon + '" onerror="this.src=\'assets/icon/knight/1001.png\'">' +
           '<div class="frame-over" style="background-image:url(\'assets/newui/common/frame/img_frame_0' + qp + '.png\')"></div></div>';
+      // CardInfoLayer:addCardInfo：名字(0,250) 24px 品质色；血条(0,229) skewX(39) 红底绿条；怒气(-8,214) 4 格
+      const color = QUALITY_COLORS[q - 1] || QUALITY_COLORS[0];
+      const pips = Array.from({ length: ANGER_BOOM }, (_, i) =>
+        '<span class="battle-rage-pip' + (i < u.rage ? ' on' : '') + '"></span>').join('');
       return `<div class="battle-unit ${enemy ? 'enemy' : ''} ${u.dead ? 'dead' : ''} ${battle.actor === u ? 'act' : ''}"
-        id="u-${u.side}-${u.pos}" style="left:${slot.x}px;bottom:${slot.y}px;transform:translateX(-50%) scale(${slot.s})">
+        id="u-${u.side}-${u.pos}" style="left:${slot.x}px;bottom:${slot.y}px;transform:scale(${slot.s})">
         <div class="battle-shadow" style="background-image:url('assets/battle/shadow/shadow.png')"></div>
         <div class="battle-figure">${figure}</div>
-        <div class="uname">${esc(u.name)}</div>
-        <div class="bar" style="background-image:url('assets/newui/common/${enemy ? 'img_bar_monster01.png' : 'img_bar_battle01.png'}')">
-          <i style="width:${hpPct}%;background-image:url('assets/newui/common/${enemy ? 'battle_bar_red.png' : 'battle_bar_green_01.png'}')"></i>
+        <div class="uname" style="color:${color}">${esc(u.name)}</div>
+        <div class="bar" style="background-image:url('assets/newui/common/battle_bar_red.png')">
+          <i style="width:${hpPct}%;background-image:url('assets/newui/common/battle_bar_green_01.png')"></i>
         </div>
-        <div class="bar rage"><i style="width:${Math.min(100, u.rage)}%"></i></div>
+        <div class="battle-rage ${u.rage >= ANGER_BOOM ? 'full' : ''}">${pips}</div>
       </div>`;
     }).join('');
   }
-  function blog(msg) {
-    const el = $('#battle-log'); if (!el) return;
-    const lines = Array.from(el.children).map(c => c.textContent);
-    lines.push(msg);
-    el.innerHTML = lines.slice(-4).map(l => '<div>' + esc(l) + '</div>').join('');
-  }
-  function floater(u, text, cls) {
-    const host = $('.csb-battle-layer');
-    if (!host) return;
+  function unitSlot(u) {
     const slots = BATTLE_SLOTS[u.side === 'enemy' ? 'enemy' : 'ally'];
-    const slot = slots[u.pos % 6] || slots[0];
-    const f = document.createElement('div');
-    f.className = 'float-num ' + (cls || '');
-    f.textContent = text;
-    f.style.left = (slot.x - 20) + 'px';
-    f.style.bottom = (slot.y + 130 * slot.s) + 'px';
-    host.appendChild(f);
-    setTimeout(() => f.remove(), 950);
+    return slots[u.pos % 6] || slots[0];
   }
   // 原版 EffectNode 技能/受击特效，按 30FPS plist 图集关键帧播放
   // 挂在战斗图层而非单个 .battle-unit 上，避免 renderUnits() 重建单位时清掉特效
@@ -664,18 +667,19 @@
     if (!window.EffectPlayer) return;
     const host = $('.csb-battle-layer');
     if (!host) return;
-    const slots = BATTLE_SLOTS[u.side === 'enemy' ? 'enemy' : 'ally'];
-    const slot = slots[u.pos % 6] || slots[0];
+    const slot = unitSlot(u);
     const fx = EffectPlayer.create(useSkill ? 'effect_dsdc_a2' : 'effect_1', { zIndex: 40 });
     fx.el.style.left = slot.x + 'px';
     fx.el.style.bottom = (slot.y + 60 * slot.s) + 'px';
     host.appendChild(fx.el);
     setTimeout(() => fx.destroy(), 1800);
   }
-  function startBattle(stage) {
+  async function startBattle(stage) {
     if (state.energy < stage.cost) { toast('精力不足，稍后再来！'); return; }
     state.energy -= stage.cost; save();
     playBgm('assets/audio/bgm_fight.mp3');
+    // 等待原版位图数字字体（num_battle_*.plist）就绪，保证首击即有原版飘字
+    if (window.BattleVFX) await BattleVFX.ready();
     const allies = state.team.map(uid => heroById(uid)).filter(Boolean).map((h, i) => makeFighter(h, 'ally', i));
     const chStages = chapterStages(stage.chapter_id);
     const idx = chStages.findIndex(s => s.id === stage.id);
@@ -683,64 +687,97 @@
     const scale = 0.72 + diff * 0.055;
     // 原版真实敌人链路：story_stage_info.monster_team_id -> monster_team -> monster_info
     const rawEnemies = (D.stage_enemies && D.stage_enemies[String(stage.id)]) || [];
-    const pick = rawEnemies.slice(0, 6).map((e, i) => ({
+    const pick = rawEnemies.slice(0, 6).map(e => ({
       uid: e.id, name: e.n, icon: e.i || stage.icon, color: e.c,
       res_id: e.res, fullpic: e.p || '', isBoss: !!e.b,
-      level: 1, potential: 90 + diff * 4,
-      skill: SKILL_NAMES.length ? SKILL_NAMES[(diff + i * 17) % SKILL_NAMES.length] : '无双'
+      level: 1, potential: 90 + diff * 4
     }));
     if (!pick.length) pick.push({
       uid: stage.res_id, name: stage.name, icon: stage.icon, color: stage.color,
       res_id: stage.res_id, fullpic: stage.fullpic || '', isBoss: true,
-      level: 1, potential: 90 + diff * 4, skill: '无双'
+      level: 1, potential: 90 + diff * 4
     });
     const enemies = pick.map((base, i) => {
       const f = makeFighter(base, 'enemy', i);
       f.maxHp = Math.round(f.maxHp * scale * (base.isBoss ? 1.35 : .85));
       f.hp = f.maxHp; f.atk = Math.round(f.atk * scale * (base.isBoss ? 1.2 : .85));
+      f.speed = Math.round(f.speed * scale * (base.isBoss ? 1.15 : 1));
       return f;
     });
-    battle = { stage, all: allies.concat(enemies), allies, enemies, turn: 0, actor: null, ended: false };
+    battle = { stage, all: allies.concat(enemies), allies, enemies, round: 0, queue: [],
+      combo: 0, actor: null, ended: false };
     render('battle');
     renderUnits();
-    blog('战斗开始！' + stage.name + ' 率众来袭！');
-    setTimeout(battleStep, 550);
+    setTimeout(() => battleStep(false), 550);
   }
   function alive(list) { return list.filter(u => !u.dead); }
-  function battleStep() {
+  function battleStep(instant) {
     if (!battle || battle.ended) return;
-    const A = alive(battle.allies), E = alive(battle.enemies);
-    if (!A.length || !E.length) { finishBattle(A.length > 0); return; }
-    const order = battle.all.concat().sort((a, b) => b.atk - a.atk);
-    const actor = order[battle.turn % order.length];
-    if (actor.dead) { battle.turn++; return setTimeout(battleStep, 120); }
-    battle.actor = actor; renderUnits();
-    const foes = alive(actor.side === 'ally' ? battle.enemies : battle.allies);
-    if (!foes.length) { finishBattle(actor.side === 'ally'); return; }
-    const useSkill = actor.rage >= 100;
-    const target = foes[Math.floor(Math.random() * foes.length)];
-    const crit = Math.random() < .18;
-    const dmg = Math.round(actor.atk * (useSkill ? 1.95 : 1) * (crit ? 1.6 : 1) * (0.88 + Math.random() * .24));
-    if (useSkill && actor.skill === '普惠众生') {
-      const heal = Math.round(actor.atk * .9);
-      alive(actor.side === 'ally' ? battle.allies : battle.enemies).forEach(u => {
-        u.hp = Math.min(u.maxHp, u.hp + heal); floater(u, '+' + heal, 'heal');
-      });
-      blog(actor.name + ' 施展【' + actor.skill + '】，全军回复 ' + heal + ' 点气血！');
-    } else {
-      target.hp = Math.max(0, target.hp - dmg);
-      blog(actor.name + (useSkill ? ' 释放【' + actor.skill + '】' : ' 普攻') +
-        ' ' + target.name + '，造成 ' + dmg + ' 点伤害' + (crit ? '（暴击！）' : '') + '。');
-      floater(target, '-' + dmg, crit ? 'crit' : '');
-      playHitFx(target, useSkill);
-      if (target.hp <= 0) { target.dead = true; blog(target.name + ' 倒下了！'); }
+    let steps = 0;
+    while (!battle.ended && steps++ < 400) {
+      const A = alive(battle.allies), E = alive(battle.enemies);
+      if (!A.length || !E.length) { finishBattle(A.length > 0); return; }
+      // 原版 BoutEntry/RoundEntry：每回合按速度排序依次出手（非按攻击力固定轮转）
+      if (!battle.queue.length) {
+        battle.round++;
+        if (battle.round > BATTLE_ROUND_LIMIT) { finishBattle(false); return; }
+        const lbl = $('#battle-round');
+        if (lbl) lbl.textContent = '第 ' + battle.round + '/' + BATTLE_ROUND_LIMIT + ' 回合';
+        battle.queue = battle.all.filter(u => !u.dead)
+          .sort((a, b) => b.speed - a.speed || a.pos - b.pos);
+      }
+      const actor = battle.queue.shift();
+      if (actor.dead) continue;
+      const foes = alive(actor.side === 'ally' ? battle.enemies : battle.allies);
+      if (!foes.length) { finishBattle(actor.side === 'ally'); return; }
+      const useSkill = actor.rage >= ANGER_BOOM;
+      const target = foes[Math.floor(Math.random() * foes.length)];
+      const crit = Math.random() < .18;
+      const dmg = Math.round(actor.atk * (useSkill ? 1.85 : 1) * (crit ? 1.6 : 1) * (.9 + Math.random() * .2));
+      const host = $('.csb-battle-layer');
+      if (!instant) {
+        battle.actor = actor;
+        renderUnits();
+        // 原版 SkillNameEntry：满怒气在屏幕中央展示技能名与前缀（法宝·/无双·）
+        if (useSkill && window.BattleVFX && host) {
+          BattleVFX.showSkillName(host, actor.skill, actor.skillType === 6 ? '91000' : '90000');
+        }
+      }
+      const aSlot = unitSlot(actor), tSlot = unitSlot(target);
+      const healSkill = useSkill && /普惠众生|回血|治愈|回复/.test(actor.skill);
+      if (healSkill) {
+        const heal = Math.round(actor.atk * .9);
+        alive(actor.side === 'ally' ? battle.allies : battle.enemies).forEach(u => {
+          u.hp = Math.min(u.maxHp, u.hp + heal);
+          if (!instant && window.BattleVFX && host) {
+            const s = unitSlot(u);
+            BattleVFX.floatDamage(host, s.x, s.y + 230 * s.s, heal, { font: 'num_battle_heal' });
+          }
+        });
+      } else {
+        target.hp = Math.max(0, target.hp - dmg);
+        if (!instant && window.BattleVFX && host) {
+          // 原版 DamageEntry / AngerChangeEntry 位于角色世界坐标 (0,230)
+          BattleVFX.floatDamage(host, tSlot.x, tSlot.y + 230 * tSlot.s, -dmg,
+            { crit, magic: useSkill, font: useSkill ? 'num_battle_magic' : undefined });
+          BattleVFX.floatAnger(host, aSlot.x, aSlot.y + 230 * aSlot.s, 1);
+          if (actor.side === 'ally') {
+            battle.combo++;
+            BattleVFX.showCombo(host, battle.combo);
+          } else battle.combo = 0;
+          playHitFx(target, useSkill);
+          sfx(useSkill ? 740 : 480, useSkill ? .22 : .1);
+        }
+        if (target.hp <= 0) target.dead = true;
+      }
+      actor.rage = useSkill ? 0 : Math.min(ANGER_BOOM, actor.rage + 1);
+      target.rage = Math.min(ANGER_BOOM, target.rage + 1);
+      if (instant) continue;
+      renderUnits();
+      setTimeout(() => battleStep(false), useSkill ? 980 : 620);
+      return;
     }
-    actor.rage = useSkill ? 20 : Math.min(100, actor.rage + 34);
-    target.rage = Math.min(100, target.rage + 12);
-    sfx(useSkill ? 740 : 480, useSkill ? .22 : .1);
-    renderUnits();
-    battle.turn++;
-    setTimeout(battleStep, useSkill ? 720 : 520);
+    if (!instant) renderUnits();
   }
   function finishBattle(win) {
     battle.ended = true;
@@ -852,7 +889,13 @@
         const st = stageObj(D.stages.find(r => r[0] === Number(el.dataset.id)));
         if (st.id) startBattle(st);
       }
-      else if (act === 'flee-battle') { if (battle) battle.ended = true; render('chapters'); }
+      // 原版 BattleLayer:_onSkipClick：按战报结果直接结算，不退回章节
+      else if (act === 'flee-battle') {
+        if (battle && !battle.ended) {
+          battleStep(true);
+          if (!battle.ended) finishBattle(alive(battle.allies).length > 0);
+        }
+      }
       else if (act === 'result-continue' || act === 'result-city') {
         const d = $('#result-dialog'); if (d) d.remove();
         render(act === 'result-city' ? 'city' : 'chapters');

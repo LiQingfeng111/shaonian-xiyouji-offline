@@ -13,7 +13,8 @@
 > 神将阁 14 页签培养（`tools/knight_pavilion_e2e.html` 38/38）、包裹/炼化台（`tools/pack_e2e.html` 32/32）
 > 与副本/冒险（`tools/mission_e2e.html` 30/30）、任务/商城/首充（`tools/task_shop_e2e.html` 46/46）
 > 与神兽/法术/神符/宝物（`tools/collect_e2e.html` 46/46）、帮派/家园/仙灵/头衔/西游真经/三界逐鹿
-> （`tools/social_e2e.html` 61/61），其余系统按下方「功能性逐系统清单」排队。
+> （`tools/social_e2e.html` 61/61）、93 活动场景运行时数值（`tools/activity_runtime_e2e.html` 16/16），
+> 功能性逐系统清单已全部完成。
 
 ## 权威取证规模
 
@@ -109,7 +110,7 @@
 | 5 | **任务 / 商城 / 首充** | `DailyTaskMainLayer` / `DailyTaskCell` / `ShopScene` / `ShopGiftCell` / `NewFirstRechargePopup` + `daily_reward_info/achievement_info/recharge_info/first_recharge_info/shop_fixed_info/shop_info/vip_level_info` | ✅ 46/46 功能 E2E | 已含 127 条日常任务/18 积分宝箱/4654 成就、真实战斗驱动进度、领奖与一键领取、积分宝箱、33 档充值与 VIP 等级、1462 商品扣费入包、首充三日弹窗、每日重置倒计时、存档持久化 |
 | 6 | **神兽 / 法术 / 神符 / 宝物** | `PetPackMainLayer` / `MagicPackMainLayer` / `RunePackMainLayer` / `TreasureListLayer` + `PetCommonListCell` / `MagicCommonCell` / `RuneCommonCell` / `TreasureListCell` + `pet_info` 等 14 张表 | ✅ 46/46 功能 E2E | 已含 48 神兽×6 阶/71 法术/54 神符/74 宝物、原版属性公式、升级/进阶/附灵/升星/精炼真实消耗、装备槽与全队属性加成联动阵容战力、任务进度联动、存档持久化 |
 | 7 | **帮派 / 家园 / 仙灵 / 头衔 / 西游真经 / 三界逐鹿** | `GuildMainLayer` / `HomelandMainLayer` / `SoulMainLayer` / `TitleMainLayer` / `UserBibleScene` / `ThreeGroupMainLayer` + 6 个原版 Cell + `guild_info/guild_fete_info/guild_activity_info/guild_skill/home_building/home_task/soul_info/soul_lvup_info/soul_rank_info/title_info/title_task_info/story_chapter/threegroup_*` | ✅ 61/61 功能 E2E | 已含建帮/祭祀暴击/活动祭祀领奖/帮派技能、家园收获升级与一键收获、仙灵升级突破与 5 槽上阵、头衔战力+目标点进阶、西游真经铜银金宝箱、三界逐鹿阵营挑战/任务/排名、全队属性联动与统一存档 |
-| 8 | **93 活动场景运行时数据** | `data/activity-csb-graph.js` + `app/cfg` | 🟡 CSB 全注入、模板裸字清零 | 按配置表填充倒计时/奖励数量/购买次数，联动资源与背包 |
+| 8 | **93 活动场景运行时数据** | `data/activity-csb-graph.js` + `app/data/*.luac` → `app/cfg/*.luac`（110 张表） | ✅ 16/16 功能 E2E | 已含 93 屏原版配置专属绑定、实时倒计时、奖励/价格/限购/免费次数回填原版槽位、领取/购买/权重抽奖真实入包与领购次数限制、存档持久化 |
 
 ## 帮派 / 家园 / 仙灵 / 头衔 / 西游真经 / 三界逐鹿按原版做实（2026-12-28 晚）
 
@@ -118,10 +119,16 @@
 - **真实交互**：`modules/pages/social.js` 覆盖 `entrance.js` 占位实现，挂 6 个原版主 CSB + 6 个原版 Cell；因六大主 CSB 无 `TabButtonsHelper` 模板，内容栏增加独立页签；按各 `*MainLayer.luac` 隐藏互斥态按钮，家园顶栏注入真实繁荣度与木/石/甘露。帮派建帮/祭祀（含暴击）/活动与祭祀领奖/技能学习、家园收获/升级/一键收获/任务、仙灵升级/突破/上阵/搜索、头衔进阶、西游真经铜银金宝箱、三界逐鹿挑战/任务/排名全部可点且持久化。
 - **断图与验收**：新增 25 张热更兜底贴图（帮派 7、仙灵 7、西游真经 1、三界逐鹿 10），`data/hotfix-targets.json` 215 → **240**，六屏 0 断图；新增 `tools/social_e2e.html` **61/61**；更新 `tools/e2e_csb.html` **228/228**、`tools/team_e2e.html` **22/22**（按 `KnightCultivate.attrsOf` 统一内核口径校验三围）；回归 `knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`mission_e2e.html` 30/30、`task_shop_e2e.html` 46/46、`collect_e2e.html` 46/46、`visual_audit.html` 21 屏 0 项、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93 visual=0。
 
+## 93 活动场景运行时数值按原版配置做实（2026-12-28 晚）
+
+- **原版配置取证**：`tools/gen_activity_runtime_configs.py` → `data/activity-runtime-configs.js`（3.6 MB），沿 `activity-csb-graph.js` 的 93 个 functionId → `luaScene` + 子层/Cell/弹窗 Lua → `app/data/<XxxData>.luac` → `app/cfg/*.luac` 权威链抽取 **110 张原版配置表**（单表最多 400 行），93/93 场景均有专属配置，6 个仅引用通用表的活动按 `BeansActivityData` / `DressDrawActivityData` / `ForTreasureData` 等补齐。
+- **统一运行时内核**：`data/activity-runtime.js` 按场景专属表优先级解析 1..5 组奖励/费用三元组（`type1/value1/size1`、`active_award_type_*`、`pay_award_type_*`、`cost_type_1`、`purchase_price`、`award_type/value/size`、`weight` 等原版布局）、限购（`limit_times`/`toplimit`/`reward_num`）与权重抽奖表；离线单机按每日 05:00 重置窗口给出实时 `HH:MM:SS` 倒计时；`claim` / `purchase` / `draw` 经 `SocialKernel.payTriplets` 校验扣费、`PackKernel.applyAwards` 入包、`TaskShopKernel.bump` 驱动任务，`st.activityRuntime` 持久化领购抽次数与账本。
+- **原版槽位回填**：`modules/pages/activity-runtime.js` 在 `activity-csb.js` 的 `hideTemplateText` 与 `ActivityInject.apply` 之后执行，只回填原版 CSB 命名槽位与不越界/不重叠的占位裸字（倒计时 / 奖励数量 / 价格 / 限购 / 剩余次数 / 图标名），并绑定原版 `Button_get/award/exchange/buy/draw/...` 动作按钮触发真实领奖、购买或抽奖与场景内提示；不叠加自造面板。新增 `标题四字 / 活动开始时间 / 活动结束时间 / 剩余时间 / 111111111` 等服务端模板裸字隐藏规则。
+- **验收**：新增 `tools/activity_runtime_e2e.html` **16/16**（93 屏配置与倒计时、场景专属表数值、签到真实领奖入包与防重复、限时特惠扣材料/限购 5 次、抽免单按权重 650 档入包、DayLoginSignPop 原版 CSB 槽位回填与 0 断图、抽样 12 屏 11 屏回填且 0 断图、存档持久化）；回归 `e2e_csb.html` 228/228、`visual_audit.html` 0、`activity_csb_audit.html` 93/93 visual=0、`topmenu_audit.html` 93/93、`team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`mission_e2e.html` 30/30、`task_shop_e2e.html` 46/46、`collect_e2e.html` 46/46、`social_e2e.html` 61/61。对照截图：`TODO/1to1-parity/screenshots/top-func-{day-login,slot-machine}-runtime.png`。
+
 ## 下一批执行顺序
 
-1. **配置表数值注入（#8）**：把 93 活动场景隐藏的模板占位替换为 `app/cfg` 真实倒计时/奖励/次数。
-2. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图。
+1. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图（需外部补丁包，本地素材源已取证确认客观不存在）。
 
 ## 验收命令
 
@@ -160,4 +167,7 @@ python -m http.server 8899 --bind 127.0.0.1
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
   --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
   "http://127.0.0.1:8899/tools/social_e2e.html" > tools/.social-e2e-out.html
+"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
+  --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
+  "http://127.0.0.1:8899/tools/activity_runtime_e2e.html" > tools/.art-e2e-out.html
 ```

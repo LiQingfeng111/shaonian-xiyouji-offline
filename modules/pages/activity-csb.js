@@ -23,6 +23,27 @@
       });
   }
 
+  // 原版 Lua 运行时填充的子层/文案：按原版场景类做精确补挂，禁止臆造
+  const ENHANCE = {
+    'gameHelper/GameHelperMainLayer': async (csbRoot) => {
+      const holder = csbRoot.querySelector('[data-csb-name="Panel_holder"]');
+      if (!holder) return;
+      holder.style.overflow = 'hidden';
+      // GameHelperMainLayer.luac:406  _pageContent:addPage(GameHelperDailyLayer.new())
+      const sub = document.createElement('div');
+      sub.className = 'csb-activity-sublayer';
+      holder.appendChild(sub);
+      await window.CSBRender.mount(sub, 'gameHelper/GameHelperDailyLayer', { offsetY: -107 });
+    },
+    'days7Activity/Days7ActivityMainLayer': async (csbRoot) => {
+      // 无服务端活动时间/进度，隐藏 CSB 模板占位（原版由 Lua 动态覆盖）
+      ['Text_box_info', 'Text_box_progress', 'Text_endTitle', 'Text_endTime'].forEach(n => {
+        const el = csbRoot.querySelector('[data-csb-name="' + n + '"]');
+        if (el) el.style.display = 'none';
+      });
+    }
+  };
+
   function registerTop(it) {
     const m = (EM.map || {})[it.fn];
     if (!m || !m.csb || !CSB_LIST.includes(m.csb)) return;
@@ -76,6 +97,9 @@
           if (window.NavBottom) await window.NavBottom.mount(scene, ctx, 'Button_home');
         }
         M.bindOriginalBack(csbRoot, back);
+        if (ENHANCE[m.csb]) {
+          try { await ENHANCE[m.csb](csbRoot, scene); } catch (_) {}
+        }
         bindExit(scene, back);
         return scene;
       }

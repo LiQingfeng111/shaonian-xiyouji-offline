@@ -38,6 +38,7 @@
 - `tools/gen_entrance_map.py` → `data/entrance-map.js`：解析 `ModuleEntranceHelper.luac:getEntranceByFuncId`（463 条 functionId / 253 个场景），跟随场景类 `require(*Layer)`、`G_Url:getCSB` 与 `"csb/.../*.csb"` 直引，按 `ShopConst` 精细解析 `ShopCommonScene` 的 shopId，并以 `csb_json/` 校验真实存在性。TOPMENU 108 格：96 条命中原版场景类，93 条挂真实原版 CSB；其余 15 条为基础包无 CSB 的服务端限时活动，点击时如实显示 `luaScene` 而不误跳别的页面。
 - `modules/pages/activity-csb.js`：按原版 `isPop` 区分 `G_Popup.newPopup`（原版背景 + 半透明遮罩 + 居中弹窗 CSB + `CommonBackNode`）与 `Scene:regeditWidgets("mainmenu")`（主 CSB + 六格底栏），93 个独立 `top_<functionId>` 模块；`game.js:onTopMenu` 删除 30 条错误合并路由。
 - `style.css` / `csb-render.js`：离线列表容器透明化、自造头部默认隐藏、原版 Cell 行去自造底板、屏蔽 CSB 模板裸字 `Text`。
+- **首批动态子层补齐**：`activity-csb.js:ENHANCE` 按原版 Lua 为 `GameHelperMainLayer` 补挂 `GameHelperDailyLayer`（`GameHelperMainLayer.luac:406 _pageContent:addPage`），为 `Days7ActivityMainLayer` 隐藏无服务端数据时的模板占位文案（倒计时/进度）；对照 `screenshots/top_func_activity_days7-enhanced.png`、`top_func_game_helper-enhanced.png`。
 - 验收：`tools/topmenu_audit.html` **93/93** 原版 CSB 挂载通过（37 个热更贴图在基础包缺失，不伪装）；`tools/visual_audit.html` **21 屏 0 项**；`tools/e2e_csb.html` **228/228**。
 
 ## 下一批执行顺序

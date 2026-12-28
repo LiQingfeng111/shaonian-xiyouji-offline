@@ -1,5 +1,14 @@
 # 更新记录
 
+## 2026-12-28 · 09 十四个联网玩法入口升级为可交互离线玩法
+- `modules/pages/entrance.js` 重写：14 个原版联网入口（pet/magic/treasure/rune/soul/adventure/pack/lianhua/moon/guild/title/homeland/threegroup/recharge/task）不再只显示「配置预览」，改为可操作、可存档的离线玩法，进度写入 `state.systems[moduleId]`，统一走 `ctx.save()` / `ctx.toast()`；数据源全部来自原包配置与图鉴（`HANDBOOK_DATA`、`CREATING_GIFTS`、`GAME_DATA`），不臆造条目。
+  - 六类收集玩法（神兽/法术/宝物/神符/仙灵/冒险）：品质筛选（白→焰金 13 档）、名称搜索、卡片详情弹窗、激活/升级消耗银两/元宝、上阵（神兽 0/4）、战力汇总。
+  - 包裹：读取 `new_charactergift_info` 真实持有道具（6 种 9776 万件），点「使用」按道具类型入账元宝/银两或折算银两；炼化台按原版 `RecycleLayer` 回收折算。
+  - 西游真经 / 帮派 / 头衔 / 家园 / 三界逐鹿 / 充值（仅银两换元宝，不涉真实支付）/ 每日任务（进度由真实通关数、星数、最高等级计算，可领取奖励）。
+- `game.js` 的模块上下文补 `toast` 与 `save`；`style.css` 新增 `.csb-sys-*` 面板/卡片/弹窗样式。
+- `tools/e2e_csb.html` 在 14 个入口循环内补断言：离线玩法面板存在、神兽 48 张卡片→点击激活→`.csb-sys-card.owned` 为 1 且写入离线存档、包裹真实持有道具 ≥6 种；E2E **121/121** 通过。
+- 归档 `TODO/09-entrance-mapping/screenshots/current-web-{pet-panel,pack-panel,task-panel}.png`。
+
 ## 2026-12-28 · 01 首次登录健康忠告 + 02 创角即送 CreatingCornerGifts
 - `modules/pages/login.js` 按 `LoginScene:_showAdvice` 接入原版 `login/LoginAdviceLayer.csb`（首次进入 0.5s 淡入 + 1s 停留后自动消失，原版 4 句忠告 + `LangTemplate.login_advice_txt` 资质信息，暗色遮罩与原版一致）。
 - 新增 `data/creating-gifts.js`：`new_charactergift_info → drop_info → item_info / new_resource_info` 链路解析 6 项创角奖励真实名称、数量与图标；`csb-scene.js` 新增 `openCreatingCornerGifts`，按 `CreatingCornerGifts:ctor` 的 `setPosition(display.cx, display.cy)` 挂载原版 CSB，展示 NPC 136001 真实头像、`txt_sys_activity_gmtext01` 文案与 6 项奖励，点「确定」入账元宝/银两。

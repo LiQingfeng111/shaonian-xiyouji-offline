@@ -9,7 +9,7 @@
 - [x] 补齐子场景 `NavigationBotMenu.csb` 底部导航层（原版 `Scene:regeditWidgets("mainmenu")`）
 - [x] `modules/assembler.js` 统一总装与 `audit()` 自检；`modules/entrance-audit.html` 可视化核对
 - [x] E2E 逐入口点击验收通过（69/69）
-- [ ] 14 个联网玩法模块从「原版 CSB + 真实配置预览」升级为完整离线玩法
+- [x] 14 个联网玩法模块从「原版 CSB + 真实配置预览」升级为完整离线玩法（`state.systems[id]` 存档，见下「离线玩法」）
 
 ## 原版入口对照（按钮 → functionId → 原版场景类 → 离线模块）
 
@@ -37,7 +37,26 @@
 - `Panel_more` 初始 scale=0 隐藏，点「更多」后按 `MainCityConfig.MOREMENU` 展开。
 - 所有子场景通过 `regeditWidgets("mainmenu")` 额外挂载 `navigation/NavigationBotMenu.csb` 六格底栏（此前缺失的一层）。
 
+## 离线玩法（`modules/pages/entrance.js`）
+原版这 14 个入口均为联网服务端玩法，离线版按原包配置/图鉴重建可交互闭环，进度存 `state.systems[moduleId]`：
+
+| 模块 | 原版场景类 | 离线玩法 |
+|---|---|---|
+| pet / magic / treasure / rune / soul / adventure | PetPackScene / MagicPackScene / TreasureListScene / RunePackScene / SoulMainScene / AdventureScene | 13 档品质筛选 + 名称搜索 + 卡片详情弹窗 + 激活/升级（耗银两/元宝）+ 上阵（神兽 0/4）+ 战力汇总 |
+| pack | PackScene（PackViewLayer） | 读取 `new_charactergift_info` 真实持有道具（6 种），点「使用」入账元宝/银两或折算银两 |
+| lianhua | RecycleScene | 按 `RecycleLayer` 回收折算银两 |
+| moon | UserBibleScene | 按主线星数达标的章节宝箱领取真经奖励 |
+| guild | GuildMainScene | 创建离线帮派（1000 银两）、捐献（100/500/1000）、帮派任务领奖 |
+| title | TitleScene | 头衔随主线通关/星级/等级解锁，佩戴后提供战力 |
+| homeland | HomelandScene | 家园建筑升级消耗银两，升级后可收获一次产出 |
+| threegroup | ThreeGroupLoadingHelper | 以当前上阵阵容挑战三界阵营，胜率随战力差变化，胜得积分与银两 |
+| recharge | ShopScene（VIP_TAG） | 仅银两换元宝的离线兑换，不涉真实支付 |
+| task | DailyTaskScene | 进度由真实存档（通关/星数/最高等级）计算，可领取奖励 |
+
 ## 截图
+- `screenshots/current-web-pet-panel.png`：神兽离线玩法面板（48 张真实神兽卡片 + 品质筛选 + 搜索 + 存档统计）
+- `screenshots/current-web-pack-panel.png`：包裹离线玩法面板（`new_charactergift_info` 6 种真实持有道具）
+- `screenshots/current-web-task-panel.png`：每日任务面板（进度由真实存档计算，可领取）
 - `screenshots/current-web-pet.png`：神兽入口独立模块（FUNC_PET / PetPackScene + NavigationBotMenu）
 - `screenshots/current-web-magic.png`：法术入口独立模块（FUNC_MAGIC / MagicPackScene + NavigationBotMenu）
 - `../03-main-city/screenshots/current-web-city.png`：主城三排底栏
@@ -45,4 +64,5 @@
 
 ## 验收方式
 1. 打开 `modules/entrance-audit.html` 检查每个按钮的 functionId/场景类/CSB 存在性。
-2. 运行 `tools/e2e_csb.html`，确认 `Entrance audit ok`、`No wrong handbook mapping`、四个易错入口逐项跳转与 `NavBottom layer present` 全部 PASS。
+2. 运行 `tools/e2e_csb.html`，确认 `Entrance audit ok`、`No wrong handbook mapping`、四个易错入口逐项跳转、`NavBottom layer present`、`Offline gameplay panel present`、神兽激活入档与包裹真实道具断言全部 PASS（121/121）。
+3. 直接打开 `index.html?scene=pet|pack|task|lianhua|moon|guild|title|homeland|threegroup|recharge|treasure|rune|soul|magic|adventure` 可进入对应离线玩法。

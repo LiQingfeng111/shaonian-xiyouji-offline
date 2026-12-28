@@ -155,6 +155,8 @@
     const ctx = {
       state,
       heroById,
+      toast,
+      save,
       power: teamPower(),
       gender: createGender,
       name: (prevName && prevName.value.trim()) || '少年侠客',

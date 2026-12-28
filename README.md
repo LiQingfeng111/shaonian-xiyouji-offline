@@ -28,6 +28,7 @@ python -m http.server 8899 --bind 127.0.0.1
 | `TODO/` | 页面级任务板，每页含原版/当前截图、方案、验收清单与勾选 |
 | `CHANGELOG.md` | 每次更新记录 |
 | `docs/REA-findings.md` | 技术取证结论（WAS/XXTEA/资源链路/CSB 坐标） |
+| `docs/REVERSE_ENGINEERING_POSTMORTEM.md` | **复盘与经验**：踩过的坑、为何未达 1:1、下次逆向正确 SOP |
 | `tools/` | 可复现的提取、解析、生成、验收脚本 |
 | `index.html` / `game.js` / `style.css` | 可玩单机版 |
 | `csb-render.js` / `csb-scene.js` / `csb.html` | 原版 CSB 渲染器、场景合成、布局浏览器 |

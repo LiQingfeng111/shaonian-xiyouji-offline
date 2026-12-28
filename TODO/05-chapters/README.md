@@ -14,6 +14,8 @@
 
 ## 截图
 - `screenshots/current-web-chapters.png`：当前网页主线副本（原版 HUD + 真实 BOSS 映射 + 挑战按钮）
+- `screenshots/current-web-chapters-playable.png`：原版地图 + 挑战弹窗链路做实后画面
+- `../09-entrance-mapping/screenshots/current-web-adventure-buildings.png`：冒险 4 页签建筑做实后画面
 
 ## 原版依据
 - `app/scenes/mission/MissionChoseStageScene.luac`、`MissionChoseStageLayer.luac`、`MissionStageScrollLayer.luac`
@@ -28,6 +30,10 @@
 - `MissionStageScrollBaseLayer._mapPos` 分段坐标：前一段 `(cx,-500)`，选中 `(cx,0)`，后续 `(cx,250)`、`(cx,400)`、`(cx,450)`、`(cx,400)`；每段 `hero` 坐标相对段原点 `(cx, ypos)`。
 - `MissionStageItemNode:getHeroPerformace(resId)` 使用 `KnightImg` Spine 动画，不是静态 PNG；因此 BOSS 用 `icon/knight/<icon_id>.png` 作为离线静态替代。
 
+- [x] 按 `MissionChallengePopupLayout.luac` 做实挑战弹窗（原版 `MissionChallengePopup` + `MissionChallengeButton` + `CommonButtonBigNode`）：真实精力消耗、推荐/我方战力、`role_info.pve_money/pve_exp * cost/5` 银两与经验、`story_stage_info` 10 槽掉落与次数、挑战 / 扫荡 1 次 / 扫荡 5 次 / 阵容入口
+- [x] 战斗结算与 `PackKernel` 统一账本联动：按存活人数与回合评 1~3 星、首通标记、章节星级宝箱自动领取、`st.missionStats.ledger` 持久化；新增 `tools/mission_e2e.html` **30/30**
+- [x] 冒险按 `AdventureNewConfig.layerbuilding` 做实 4 页签 × 43 建筑，点击建筑按 `ENTRANCE_MAP` 权威路由到对应原版场景（`modules/pages/adventure.js`），不再用「法宝收集」列表顶替
+
 ## 已知差距
 - 地图分块美术与 Spine 动态 BOSS 缺失，属于资源层面不可得。
-- 宝箱星级奖励、扫荡、星数排行等联网逻辑未实现。
+- 星数排行（跨服联网）未实现；挑战次数重置按本地日期口径未做自动刷新。

@@ -237,6 +237,15 @@
       kc: window.KnightCultivate,
       onCultivate: () => { save(); },
       onFightStage: (stage) => startBattle(stage),
+      onSweepDone: (r, stage) => {
+        save();
+        toast('扫荡 ' + r.count + ' 次：银两 +' + r.silver + '　经验 +' + r.exp +
+          (r.awards.length ? '　掉落 ' + r.awards.filter(a => a.type !== 1 && a.type !== 16).map(a => a.name + '×' + a.size).join('、') : ''));
+        if (window.CSBScenes && window.CSBScenes.chapters) {
+          const sc = root.querySelector('.csb-scene');
+          if (sc) render('chapters');
+        }
+      },
       chapterIndex: viewChapterId != null ? Math.max(0, D.chapters.findIndex(c => c.id === viewChapterId)) : 0,
       bookKey,
       onBookCat: (k) => { bookKey = k; },
@@ -770,8 +779,10 @@
     setTimeout(() => fx.destroy(), 1800);
   }
   async function startBattle(stage) {
-    if (state.energy < stage.cost) { toast('精力不足，稍后再来！'); return; }
-    state.energy -= stage.cost; save();
+    const MK = window.MissionKernel || {};
+    const run = MK.start ? MK.start(state, stage.id) : null;
+    if (run && !run.ok) { toast(run.reason || '暂不可挑战'); return; }
+    save();
     playBgm('assets/audio/bgm_fight.mp3');
     // 等待原版位图数字字体（num_battle_*.plist）就绪，保证首击即有原版飘字
     if (window.BattleVFX) await BattleVFX.ready();
@@ -800,7 +811,7 @@
       return f;
     });
     battle = { stage, all: allies.concat(enemies), allies, enemies, round: 0, queue: [],
-      combo: 0, actor: null, ended: false };
+      combo: 0, actor: null, ended: false, run };
     render('battle');
     renderUnits();
     setTimeout(() => battleStep(false), 550);
@@ -877,17 +888,17 @@
   function finishBattle(win) {
     battle.ended = true;
     const st = battle.stage;
+    const MK = window.MissionKernel || {};
+    const survivors = alive(battle.allies).length;
+    const res = MK.settle ? MK.settle(state, st.id, win, battle.round, survivors) : null;
     const dlg = document.createElement('div');
     dlg.className = 'dialog'; dlg.id = 'result-dialog';
     if (win) {
-      const silver = 500 + st.id % 97 * 8;
-      const exp = 60 + st.id % 43 * 3;
-      state.silver += silver; state.exp += exp;
-      state.level = Math.max(state.level, 1 + Math.floor(state.exp / 300));
-      state.gold += st.type === 1 ? 50 : 20;
-      if (!state.cleared.includes(st.id)) state.cleared.push(st.id);
-      state.stars['st_' + st.id] = Math.max(state.stars['st_' + st.id] || 0, 3);
-      gainHeroExp(null, exp); syncMainHeroes(); // 经验入神将经验池（原版吞噬神将取得经验的离线等价），主角卡随主角等级
+      const silver = res ? res.silver : 0;
+      const exp = res ? res.exp : 0;
+      const stars = res ? res.stars : 3;
+      const drops = res ? (res.awards || []).filter(a => a.type !== 1 && a.type !== 16) : [];
+      syncMainHeroes();
       const list = chapterStages(st.chapter_id);
       const i = list.findIndex(x => x.id === st.id);
       if (i >= 0 && i + 1 < list.length) state.stageIndex = i + 1;
@@ -898,8 +909,10 @@
       save();
       dlg.innerHTML = `<div class="panel center" style="padding:26px">
         <div style="font-size:40px;color:#ffd76a;text-shadow:0 3px 6px #000">战 胜</div>
-        <div style="font-size:26px;margin:10px 0;color:#ffe680">★★★</div>
-        <div style="font-size:17px;line-height:2">银两 +${silver}　元宝 +${st.type === 1 ? 50 : 20}<br>主角经验 +${exp}　神将经验池 +${exp}（可在神将养成中分配）</div>
+        <div style="font-size:26px;margin:10px 0;color:#ffe680">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}${res && res.first ? ' <span style="font-size:14px;color:#ffb2a6">首通</span>' : ''}</div>
+        <div style="font-size:17px;line-height:2">银两 +${silver}　主角经验 +${exp}　神将经验池 +${exp}<br>精力 -${st.cost}　今日次数 ${MK.runsOf ? MK.runsOf(state, st.id) : 1}/${MK.stageOf ? MK.stageOf(st.id)[4] : 99}</div>
+        <div style="font-size:14px;color:#ffdca0;margin:6px 0;line-height:1.7">${drops.length ? '掉落：' + drops.map(a => esc(a.name || ('资源#' + a.value)) + ' ×' + a.size).join('　') : '无额外道具掉落'}</div>
+        ${res && res.boxes && res.boxes.length ? '<div style="font-size:14px;color:#9ff0ff">章节星级宝箱：' + res.boxes.map(b => b.name).join('、') + '</div>' : ''}
         <div class="row" style="justify-content:center;margin-top:18px">
           <button class="btn" style="width:180px;height:48px" data-act="result-continue">继续征战</button>
           <button class="btn ghost" style="width:140px;height:48px" data-act="result-city">返回主城</button>

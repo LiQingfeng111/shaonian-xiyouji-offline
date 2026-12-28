@@ -857,7 +857,7 @@
         '</div><div class="csb-stage-name">' + esc(stageCfg.name) + '</div>' +
         '<div class="csb-stage-stars">' + '★'.repeat(stars) + '☆'.repeat(3 - stars) + '</div>';
       const btn = await buildChallengeButton(btnDoc, () => {
-        ctx.onFightStage && ctx.onFightStage(stageCfg);
+        openChallengePopup(s.root, ctx, stageCfg);
       });
       if (btn) node.appendChild(btn);
       if (boxPos) {
@@ -1015,7 +1015,7 @@
         textByPath: { 'Layer/Panel_box/Label_star_num': String(ch.copperbox_star || 9) }
       }),
       subLayer(s.layer, 'mission/MissionPeotryNode', {
-        offsetX: 150, offsetY: 10,
+        offsetX: 150, offsetY: 690,
         textByPath: { 'Node/Text_1': ch.poetry1 || '', 'Node/Text_2': ch.poetry2 || '' }
       }).then(root => {
         [['Text_1', '36px'], ['Text_2', '0px']].forEach(([nm, bot]) => {
@@ -1030,6 +1030,90 @@
       })
     ]);
     // 默认从第一关开始（selected=1，由 determinLayout 已定位）
+  }
+
+  // 原版 MissionChallengePopupLayout：关卡挑战弹窗（真实战力/精力/银两经验/10 槽掉落/次数与扫荡）
+  async function openChallengePopup(root, ctx, stageCfg) {
+    const scene = root || document.querySelector('.csb-scene');
+    if (!scene) return;
+    const old = scene.querySelector('.csb-challenge-overlay');
+    if (old) old.remove();
+    const MK = window.MissionKernel || {};
+    const st = ctx.state || {};
+    const info = MK.stageOf ? MK.stageOf(stageCfg.id) : null;
+    if (!info) return;
+    const chk = MK.canChallenge ? MK.canChallenge(st, info.id) : { ok: true, cost: info.cost, runs: 0, maxRuns: 99 };
+    const silver = MK.silverOf ? MK.silverOf(st, info.id) : 0;
+    const exp = MK.expOf ? MK.expOf(st, info.id) : 0;
+    const drops = MK.dropsOf ? MK.dropsOf(st, info.id) : [];
+    const power = MK.teamPower ? MK.teamPower(st) : 0;
+    const rec = MK.recommendPower ? MK.recommendPower(info.id) : 0;
+    const stars = MK.starsOf ? MK.starsOf(st, info.id) : 0;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'csb-challenge-overlay';
+    overlay.innerHTML = '<div class="csb-challenge-pop"></div>' +
+      '<button class="csb-challenge-close" data-challenge-close>✕</button>';
+    scene.appendChild(overlay);
+    const host = overlay.querySelector('.csb-challenge-pop');
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay || e.target.closest('[data-challenge-close]')) overlay.remove();
+    });
+    const P = 'Node/Panel_holder/';
+    await R.mount(host, 'mission/MissionChallengePopup', {
+      hideByPath: [
+        P + 'Button_first_down', P + 'Button_setting', P + 'Node_buttons_firstTime',
+        P + 'Label_challenge_title', P + 'Node_stars'
+      ],
+      textByPath: {
+        [P + 'Label_boss_name']: info.name,
+        [P + 'Label_cost_vit']: '消耗精力 ' + info.cost,
+        [P + 'Label_need_power']: '推荐战力 ' + rec + '（我方 ' + power + '）',
+        [P + 'Label_award_money']: '银两 +' + silver,
+        [P + 'Label_award_exp']: '主角经验 +' + exp,
+        [P + 'Label_challenge_num']: '今日 ' + chk.runs + '/' + chk.maxRuns + ' 次 · ' + '★'.repeat(stars) + '☆'.repeat(3 - stars),
+        [P + 'Node_buttons_progress/Button_challenge_one_time/Node/Text_button_label']: '挑 战',
+        [P + 'Node_buttons_progress/Button_challenge_some_time/Node/Text_btn_desc']: '扫荡 5 次',
+        [P + 'Node_buttons_progress/Button_challenge_reset/Node/Text_btn_desc']: '扫荡 1 次',
+        [P + 'Button_formation/Text_title']: '阵 容',
+        [P + 'Label_award_title']: '关卡掉落',
+        [P + 'Label_award_drops_title']: '首通 / 常规掉落'
+      },
+      onClick: (n) => {
+        if (n.name === 'Button_challenge_one_time' || n.name === 'Button_challenge_first_time') {
+          overlay.remove();
+          ctx.onFightStage && ctx.onFightStage(stageCfg);
+        } else if (n.name === 'Button_challenge_some_time') {
+          const r = MK.sweep ? MK.sweep(st, info.id, 5) : null;
+          overlay.remove();
+          if (r && r.ok && ctx.onSweepDone) ctx.onSweepDone(r, stageCfg);
+          else if (ctx.onLockedButton) ctx.onLockedButton(r ? r.reason : '暂不可扫荡');
+        } else if (n.name === 'Button_challenge_reset') {
+          const r = MK.sweep ? MK.sweep(st, info.id, 1) : null;
+          overlay.remove();
+          if (r && r.ok && ctx.onSweepDone) ctx.onSweepDone(r, stageCfg);
+          else if (ctx.onLockedButton) ctx.onLockedButton(r ? r.reason : '暂不可扫荡');
+        } else if (n.name === 'Button_formation') {
+          overlay.remove();
+          ctx.onAction && ctx.onAction('team');
+        }
+      }
+    });
+    // 原版 _showDrops 动态生成的掉落清单（story_stage_info 10 槽）
+    const strip = document.createElement('div');
+    strip.className = 'csb-challenge-drops';
+    strip.innerHTML = '<div class="t">首通 / 常规掉落（story_stage_info）</div><div class="list">' +
+      (drops.length ? drops.map(a => '<span>' + esc(a.name) + ' ×' + a.size + '</span>').join('')
+        : '<span>无额外道具掉落</span>') + '</div>';
+    host.appendChild(strip);
+    // 增设关闭按钮（原版为 Android 返回键）
+    const back = document.createElement('div');
+    back.className = 'csb-challenge-back';
+    await R.mount(back, 'common/CommonBackNode', {
+      offsetX: 0, offsetY: 0,
+      onClick: (n) => { if (n.name === 'Button_back') overlay.remove(); }
+    });
+    host.appendChild(back);
   }
 
   // ---------- 06 · 三界图鉴（原版 KnightCardHandBookMainLayer / ChapterItem / ListLayer / ListCell） ----------

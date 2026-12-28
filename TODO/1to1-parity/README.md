@@ -10,8 +10,8 @@
 > **2026-12-28 补充验收标准（功能性 1:1）**：以上只保证「页面/层级对」，不等于「能玩」。
 > 每个核心系统还必须有**真实交互 E2E**：点击切换、上阵/下阵、培养消耗与数值变化、存档持久化、
 > 原版立绘/缘分/配置表字段，缺一不可。已按此标准重写阵容（`tools/team_e2e.html` 22/22）与
-> 神将阁 14 页签培养（`tools/knight_pavilion_e2e.html` 38/38）与包裹/炼化台（`tools/pack_e2e.html` 32/32），
-> 其余系统按下方「功能性逐系统清单」排队。
+> 神将阁 14 页签培养（`tools/knight_pavilion_e2e.html` 38/38）、包裹/炼化台（`tools/pack_e2e.html` 32/32）
+> 与副本/冒险（`tools/mission_e2e.html` 30/30），其余系统按下方「功能性逐系统清单」排队。
 
 ## 权威取证规模
 
@@ -31,8 +31,8 @@
 | 2 | 登录页（人物 / Logo / 备案 / 按钮） | `LoginScene:_addBgImage/_addLoginEffects/_addLogo/_addVersion` + `login/LoginLayer` | 改用模拟器实机取证底图 `assets/original/login-scene-backdrop.png`（三人 Spine + Logo + 备案 1:1），叠 `LoginLayer.csb` 原版按钮；备案链接热区 | ✅ 1:1 | `01-login/screenshots/current-web-login-1to1.png` |
 | 3 | 底栏「阵容」 | `MainMenuWidget.luac` → `FUNC_TEAM` → `TeamMainScene` / `team/TeamMainLayer` | 独立 `modules/pages/team.js`：原版主 CSB + `images/knight/<res_id>.png` 立绘 + `knight_rank_info` 攻防血公式 + 6 槽切换/更换/下阵/布阵交换 + 培养（突破/升级/升星真实消耗与属性变化）+ 缘分/属性/装备弹窗 + 存档持久化；`tools/team_e2e.html` 22/22 | ✅ 功能可玩 | `screenshots/team-playable.png` |
 | 4 | 底栏「主城」 | `FUNC_MAINCITY` → `MainCityLayer` + `TopRoleInfo` + `BottomButtonLast` + `NavigationBotMenu` | 3 层 CSB + TOPMENU 21 格 + 六格底栏，视觉审计 0 项 | ✅ 层级对齐 | `visual-audit/after-city.png` |
-| 5 | 底栏「副本」 | `FUNC_MAIN_MISSION` → `MissionChoseStageScene` / `mission/MissionChoseStageLayer` | 原版地图 + HUD，地图分块/Boss Spine 为热更资源 | 🟡 待目视对照 | `05-chapters/` |
-| 6 | 底栏「冒险」 | `FUNC_ADVENTURE` → `AdventureNewScene` / `adventure/AdventureNewLayer` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `screenshots/before-pet-overlay.png` → `after-pet-overlay.png` |
+| 5 | 底栏「副本」 | `FUNC_MAIN_MISSION` → `MissionChoseStageScene` / `mission/MissionChoseStageLayer` | 原版 2.5D 地图 + HUD + `MissionChallengePopup` 真实挑战/评星/扫荡/掉落与章节星级宝箱；`tools/mission_e2e.html` 30/30 | ✅ 功能可玩 | `05-chapters/screenshots/current-web-chapters-playable.png` |
+| 6 | 底栏「冒险」 | `FUNC_ADVENTURE` → `AdventureNewScene` / `adventure/AdventureNewLayer` | 原版 CSB + `AdventureNewConfig` 4 页签 43 建筑，按 `ENTRANCE_MAP` 权威路由到各自原版场景；`tools/mission_e2e.html` 30/30 | ✅ 功能可玩 | `09-entrance-mapping/screenshots/current-web-adventure-buildings.png` |
 | 7 | 底栏「任务」 | `FUNC_DAILY_TASK` → `DailyTaskScene` / `dailyTask/DailyTaskMainLayer` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `visual-audit/README.md` |
 | 8 | 底栏「商城」 | `FUNC_RECHARGE` → `ShopScene` / `shop/ShopScene` | 原版 CSB + 透明离线列表容器（原版 Cell 注入） | ✅ 已去叠加 | `visual-audit/README.md` |
 | 9 | 底栏「神将」 | `FUNC_KNIGHT_LIST` → `KnightsMainScene` / `knights/KnightsMainLayer` | 原版 CSB + 5 建筑入口权威 CSB + 260 将列表 + 14 页签原版 CSB 与真实培养（统一数值内核联动阵容）；`tools/knight_pavilion_e2e.html` 38/38 | ✅ 功能可玩 | `04-heroes/screenshots/current-web-knights-{main,list,tab-tianming,tab-lianshen}.png` |
@@ -75,6 +75,13 @@
 - **真实交互**：`modules/pages/pack-recycle.js` 覆盖 `entrance.js` 占位包；包裹挂 `PackViewLayer` + `PackItemCell`，3 页签按 `PackConfigConst.TABS` 过滤，原版类型/品质筛选、合成、搜索与一键开启全部可点；炼化台按 `RecycleLayer:_updateTabView` 挂 `RecycleTabBgDecompose` + 4 个原版分解子层（5/10 槽），回填 LangTemplate「分 解 / 一键分解」，支持单槽选卡、一键选入、分解确认与 `recycleBatch`（`MAX_RECYCLE_NUM_TEN=10`）。
 - **断图与验收**：新增 5 张 `newui/recycle/bg_recycle_*.png` 热更兜底（共 215 处）；`tools/pack_e2e.html` **32/32**，更新 `tools/e2e_csb.html` **227/227**，回归 `team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`visual_audit.html` 21 屏 0 项、`topmenu_audit.html` 93/93、`activity_csb_audit.html` 93/93 visual=0。截图：`TODO/09-entrance-mapping/screenshots/current-web-{pack,lianhua}-real.png`。
 
+## 副本 / 冒险按原版做实（2026-12-28 晚）
+
+- **原版配置**：`tools/gen_mission_configs.py` → `data/mission-configs.js`（`story_stage_info` 5245 关 10 槽掉落、`story_chapter` 730 章星级宝箱、`role_info` 130 级 `pve_exp/pve_money`、`AdventureNewConfig.layerbuilding` 4 页签 43 建筑）。
+- **统一内核**：`data/mission-kernel.js` 与 `KnightCultivate` / `PackKernel` 共用 state；按 `MissionChallengePopupLayout` 的 `cost/5` 结算银两与经验，按 `AllChapterData:getDropsOfStage` 展开 10 槽掉落入包；实现前置关卡/等级/精力/`challenge_num` 校验、1~3 星、首通、章节星级宝箱、扫荡 1/5 次与 `st.missionStats.ledger`。
+- **真实交互**：`csb-scene.js:chapters` 点击关卡挂原版 `MissionChallengePopup` + `MissionChallengeButton` + `CommonButtonBigNode` 并动态展示掉落；`game.js:startBattle/finishBattle` 接入 `MissionKernel.start/settle`；`modules/pages/adventure.js` 覆盖「法宝收集」占位，挂原版 `AdventureNewLayer` 与 43 建筑，按 `ENTRANCE_MAP` 权威路由。
+- **验收**：新增 `tools/mission_e2e.html` **30/30**；更新 `tools/e2e_csb.html` **228/228**；回归 `team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`visual_audit.html` 21 屏 0 项。对照截图：`TODO/05-chapters/screenshots/current-web-chapters-playable.png`、`TODO/09-entrance-mapping/screenshots/current-web-adventure-buildings.png`。
+
 ## 功能性逐系统清单（按「阵容」样板逐项做实）
 
 | # | 系统 | 原版 Lua / 配置表依据 | 当前状态 | 待补的真实交互 |
@@ -82,7 +89,7 @@
 | 1 | **阵容** | `TeamMainLayer` / `TeamData:getKnightBaseAttrsByID` / `ChoseKnightLayer` / `knight_rank_info` / `association_info` | ✅ 22/22 功能 E2E | 已含立绘、切换、换将、下阵、布阵、突破/升级/升星、装备、缘分、属性、存档 |
 | 2 | **神将（神将阁）** | `KnightsMainLayer` / `TeamKnightListLayer` / `TeamCultivateLayer:_switchLayer` + 14 页签原版配置表 | ✅ 38/38 功能 E2E | 已含 5 建筑 CSB 入口、260 将列表/筛选/搜索、碎片页签升星合成、按战力一键上阵、14 页签原版配置真实消耗与属性增长、阵容数值联动、存档持久化 |
 | 3 | **包裹 / 炼化台** | `PackLayer` / `PackItemLayer` / `RecycleLayer` / `RecycleTabBaseDecomposeLayer` + `item_info/drop_info/box_info/item_compose_info` | ✅ 32/32 功能 E2E | 已含 5230 道具/1340 掉落库/1817 宝箱、礼包保底与 3 选 1、原版类型/品质筛选、合成、4 分解页签 5/10 槽、批量分解与 `resource_price` 入账、存档持久化 |
-| 4 | **副本 / 冒险** | `MissionChoseStageLayer` / `AdventureNewLayer` | 🟡 仅 CSB + 关卡 | 关卡挑战结算、星级、掉落、战力校验与阵容属性联动 |
+| 4 | **副本 / 冒险** | `MissionChoseStageLayer` / `MissionChallengePopupLayout` / `AdventureNewLayer` + `story_stage_info/story_chapter/role_info` | ✅ 30/30 功能 E2E | 已含 5245 关/730 章、原版挑战弹窗与 10 槽掉落、`role_info` 银两经验、精力/次数/前置校验、1~3 星与首通、章节星级宝箱、扫荡 1/5 次、冒险 4 页签 43 建筑权威路由、存档持久化 |
 | 5 | **任务 / 商城 / 首充** | `DailyTaskMainLayer` / `ShopScene` / `NewFirstRechargePopup` | 🟡 93 活动 CSB 已注入 | 领奖状态机、购买消耗与背包联动、倒计时（按 `app/cfg`） |
 | 6 | **神兽 / 法术 / 神符 / 宝物** | `PetPackMainLayer` 等 + 各 `*Cell` | 🟡 原版 Cell 列表 | 装备/升级/进阶与阵容属性加成联动 |
 | 7 | **帮派 / 家园 / 仙灵 / 头衔 / 西游真经 / 三界逐鹿** | 各 `*MainLayer` | 🟡 原版 CSB + Cell | 建筑升级、任务领奖、成员列表等可交互状态机 |
@@ -90,8 +97,8 @@
 
 ## 下一批执行顺序
 
-1. **副本/冒险（#4）与任务/商城（#5）**：打通「阵容战力 → 关卡结算 → 奖励入包 → 任务领奖」的闭环（包裹已按 `PackKernel` 统一入账，战斗/任务奖励可直接调用 `PackKernel.add` / `applyAwards`）。
-3. **配置表数值注入（#8）**：把 93 活动场景隐藏的模板占位替换为 `app/cfg` 真实倒计时/奖励/次数。
+1. **任务/商城/首充（#5）** 与 **神兽/法术/神符/宝物（#6）**：打通「关卡奖励入包 → 任务领奖 → 商城购买消耗 → 阵容属性加成」闭环（奖励均可直接调用 `PackKernel.applyAwards`）。
+2. **帮派/家园/仙灵/头衔/西游真经/三界逐鹿（#7）** 与 **配置表数值注入（#8）**：把 93 活动场景隐藏的模板占位替换为 `app/cfg` 真实倒计时/奖励/次数。
 4. **逐屏目视对照**：每屏产出 `before/after` 并更新 `TODO/reference/index.html`；取得历史热更补丁包后可逐张替换 `data/hotfix-assets.js` 中的适配贴图。
 
 ## 验收命令
@@ -119,4 +126,7 @@ python -m http.server 8899 --bind 127.0.0.1
 "/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
   --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
   "http://127.0.0.1:8899/tools/pack_e2e.html" > tools/.pack-e2e-out.html
+"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu \
+  --window-size=1280,960 --virtual-time-budget=240000 --dump-dom \
+  "http://127.0.0.1:8899/tools/mission_e2e.html" > tools/.mission-e2e-out.html
 ```

@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 副本 / 冒险按原版 Lua 做实（挑战弹窗、结算评星、扫荡、43 建筑权威路由）
+- **原版配置取证**：新增 `tools/gen_mission_configs.py` → `data/mission-configs.js`，从 `app/cfg/` 抽取 `story_stage_info` 5245 关（10 槽掉落、精力 `cost`、`challenge_num`、`box_id`、`next_id`、`monster_team_id`）、`story_chapter` 730 章（星级宝箱门槛与 `*_drop_id`）、`role_info` 130 级（`pve_exp` / `pve_money` / `power_recover`），并从 `AdventureNewConfig.luac` 抽取冒险 4 页签 × 43 建筑 → `funcId`。
+- **统一副本内核**：新增 `data/mission-kernel.js`，与 `KnightCultivate`、`PackKernel` 共用 `state` 与资源账本；按 `MissionChallengePopupLayout:_setupHeroData` 的 `role_info.pve_money/pve_exp * cost/5` 计算银两与主角经验，按 `AllChapterData:getDropsOfStage` 展开 10 槽掉落并经 `PackKernel.applyAwards` 入包；实现前置关卡/等级/精力/`challenge_num` 校验、1~3 星评定、首通标记、章节星级宝箱自动领取、扫荡 1/5 次与 `st.missionStats.ledger` 持久化。
+- **副本做实**：`csb-scene.js:chapters` 点击关卡挂原版 `MissionChallengePopup` + `MissionChallengeButton` + `CommonButtonBigNode`，注入真实推荐/我方战力、精力、银两经验、次数与动态掉落清单；`game.js:startBattle` 改为 `MissionKernel.start` 扣精力与计次，`finishBattle` 改为 `MissionKernel.settle` 展示真实星级/首通/掉落/宝箱；章节诗句移到顶部避免压挑战按钮与底栏。
+- **冒险做实**：新增 `modules/pages/adventure.js` 覆盖原「法宝收集」占位，挂原版 `adventure/AdventureNewLayer` + 4 页签原版标题艺术字与 43 建筑；建筑按 `AdventureNewConfig.layerbuilding` → `ENTRANCE_MAP` 权威路由到各自原版 CSB（TOPMENU 活动走 `activity-csb.js` 完整注入，其余非 TOPMENU 建筑直接挂权威原版场景并带回冒险按钮）。
+- **验收**：新增 `tools/mission_e2e.html` **30/30**（5245 关/730 章/130 级/43 建筑配置、挑战弹窗真实数值、实战扣精力和结算入账、扫荡 5 次、前置/次数/精力边界、冒险 4 页签与竞技场权威路由、0 断图）；更新 `tools/e2e_csb.html` **228/228**；回归 `team_e2e.html` 22/22、`knight_pavilion_e2e.html` 38/38、`pack_e2e.html` 32/32、`visual_audit.html` 21 屏 0 项。截图：`TODO/05-chapters/screenshots/current-web-chapters-playable.png`、`TODO/09-entrance-mapping/screenshots/current-web-adventure-buildings.png`。
+
 ## 2026-12-28 · 包裹 / 炼化台按原版 Lua 做实（道具使用、掉落/宝箱、批量分解与入账）
 - **原版配置取证**：新增 `tools/gen_pack_recycle_configs.py` → `data/pack-recycle-configs.js`（1.27 MB），从 `app/cfg/` 抽取 `item_info` 5230 条、`drop_info` 1340 个掉落库（12 槽、1000 嵌套递归展开）、`box_info` 1817 个选择库、`item_sort_info`、`item_compose_info` 39 条配方与 `resource_manage` / `new_resource_info`；按 `ItemConst.luac`、`GlobalFunc.luac:getDropItems` 与 `PropsData.luac` 确定 `item_type/item_value → 掉落/宝箱/资源` 链路。
 - **统一道具内核**：新增 `data/pack-kernel.js`，`st.bag` 为唯一道具账本并与 `KnightCultivate` 的 `st.materials` / `st.fragments` / `st.silver` / `st.gold` / `st.energy` 互通；礼包按 `drop_info.min_num` 保底结算、`3选1` 宝箱按 `box_info.choice_*` 由玩家指定、整将(type=3)折算 10 倍碎片入 `st.fragments`；`resource_price`（元宝定价）按 1 元宝 = 100 银两折算炼化入账。

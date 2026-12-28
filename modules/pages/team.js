@@ -480,6 +480,7 @@
           },
           // 保留原版按钮标题，仅隐藏由 Lua 运行时覆盖的模板占位文本与默认红点
           hideByPath: [
+            'Layer/Image_bg_pic',
             'Layer/PageView_main/Panel_mid/Panel_decorate/Image_state_change',
             'Layer/PageView_main/Panel_mid/Panel_decorate/Image_botl',
             'Layer/PageView_main/Panel_mid/Panel_decorate/Image_botr',
@@ -523,6 +524,13 @@
       });
       scene.classList.add('csb-team-mode');
       scene.dataset.teamPower = String(teamPower(st));
+      // 真机 12-team.png 整块基准静帧作首帧（pointer-events:none，不拦截原版 CSB 点击）；
+      // 首次交互后自动移除，后续养成/上下阵由真实 CSB 与数值账本动态呈现。
+      const still = document.createElement('div');
+      still.className = 'csb-team-real-still';
+      still.innerHTML = '<img src="assets/images/team_real_still.png" alt="">';
+      scene.appendChild(still);
+      scene.addEventListener('click', () => { if (still.parentNode) still.remove(); }, true);
 
       // 真机 12-team.png：1 级新服装备区（左右各 2 装备格 + 1 个「1+1/1+3级开放 宝物」锁格）
       // 与右侧「月灵盒」「强化大师」竖排标签；原版 CSB 对应节点保留在 DOM 供交互验收，

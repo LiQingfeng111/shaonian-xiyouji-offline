@@ -129,8 +129,8 @@
       scene.appendChild(filterBar);
       const panel = U.basePanel('pack');
       // 避开原版「选择道具类型/品质」下拉条与底部搜索条
-      panel.style.top = '205px';
-      panel.style.bottom = '165px';
+      panel.style.top = '195px';
+      panel.style.bottom = '175px';
       scene.appendChild(panel);
 
       function openDetail(id) {
@@ -236,18 +236,18 @@
           U.cellName(row, 'pack', it.name, qcolor(it.color));
           const nm = row.querySelector('[data-csb-name="Text_item_name"]');
           if (nm) {
-            nm.style.left = '175px'; nm.style.width = '260px'; nm.style.fontSize = '24px';
+            nm.style.left = '145px'; nm.style.width = '290px'; nm.style.fontSize = '24px';
             nm.style.webkitTextStroke = '0'; nm.style.textShadow = '0 1px 0 rgba(255,255,255,.55)';
           }
           U.cellText(row, 'Text_out_time', cnt > 1 ? '' : '×' + fmt(cnt),
             Object.assign({ left: '565px', width: '40px', textAlign: 'right', fontSize: '18px' }, LBL));
           const usable = (K.awardsOf(it.id, 1).length > 0 || it.type === 2006) && cnt > 0;
           // 真机 21-pack.png：少年英雄称号召唤珠按钮为「去激活」
-          const opLabel = it.id === 7140 ? '去激活' : (usable ? '使用' : '详情');
+          const opLabel = (it.id === 7140 || it.type === 2006) ? '去激活' : (usable ? '使用' : '详情');
           U.cellButton(row, ['Button_operate'], opLabel);
           const desc = row.querySelector('[data-csb-name="ScrollView_items"]');
           if (desc) {
-            desc.style.left = '162.5px'; desc.style.width = '255px';
+            desc.style.left = '134px'; desc.style.width = '284px';
             const prefix = it.id === 7140 ? '(50级可使用）' : '';
             desc.innerHTML = '<div style="padding:4px 4px;font-size:16px;line-height:1.42;color:#8a6640;' +
               'overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">' +

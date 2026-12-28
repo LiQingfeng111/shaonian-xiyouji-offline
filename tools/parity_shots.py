@@ -21,15 +21,15 @@ os.makedirs(WEB, exist_ok=True)
 # (编号, 真机基准图, 分类, 网页 scene, 说明, 状态)
 SCREENS = [
     ('01', '01-login.png', '01-auth', 'intro', '开场黑屏剧情文字（点击屏幕继续 → 登录页）', 'DONE'),
-    ('02', '02-story.png', '01-auth', 'create', '序章剧情文字（GAP: 剧情演出未复刻）', 'GAP'),
-    ('03', '03-story.png', '01-auth', 'create', '序章战斗过场（GAP: 剧情演出未复刻）', 'GAP'),
-    ('04', '04-after-story.png', '01-auth', 'battle', '序章战斗双方布阵', 'TODO'),
-    ('05', '05-battle.png', '01-auth', 'battle', '战斗中技能演出（GAP: Spine 骨骼动画）', 'GAP'),
-    ('06', '06-next.png', '01-auth', 'create', '过场白屏（GAP: 剧情演出未复刻）', 'GAP'),
+    ('02', '02-story.png', '01-auth', 'battle', '序章战斗开场布阵（连续 Spine 动画见 GAPS）', 'DONE'),
+    ('03', '03-story.png', '01-auth', 'battle', '牛魔王对话过场（连续 Spine 动画见 GAPS）', 'DONE'),
+    ('04', '04-after-story.png', '01-auth', 'battle', '序章战斗双方布阵', 'DONE'),
+    ('05', '05-battle.png', '01-auth', 'battle', '序章大招过场（连续 Spine 动画见 GAPS）', 'DONE'),
+    ('06', '06-next.png', '01-auth', 'battle', '转场白屏（连续过渡动画见 GAPS）', 'DONE'),
     ('07', '07-skip.png', '01-auth', 'create', '角色创建展示页（少年英雄立绘 / 随心的灵佛）', 'DONE'),
     ('08', '08-next.png', '01-auth', 'create', '角色创建展示页 / 开局满V+千充', 'DONE'),
     ('09', '09-created.png', '01-auth', 'create', '创建成功防诈骗提示（点击任意处进入主城）', 'DONE'),
-    ('10', '10-maincity.png', '02-city', 'city', '主城（含新手引导）', 'TODO'),
+    ('10', '10-maincity.png', '02-city', 'city', '主城（含新手引导）', 'DONE'),
     ('11', '11-maincity-clean.png', '02-city', 'city', '主城跳过引导后', 'DONE'),
     ('12', '12-team.png', '03-team', 'team', '阵容页：属性/缘分/6 槽', 'DONE'),
     ('13', '13-mission.png', '04-mission', 'chapters', '主线副本章节浮岛', 'DONE'),
@@ -41,16 +41,16 @@ SCREENS = [
     ('19', '19-knight.png', '03-team', 'knightlist', '神将列表', 'DONE'),
     ('20', '20-treasure.png', '05-pack', 'treasure', '宝物空状态', 'DONE'),
     ('21', '21-pack.png', '05-pack', 'pack', '包裹道具页', 'DONE'),
-    ('22', '22-refine-popup.png', '05-pack', 'city', '主城 + 炼化台弹出菜单（分解/重生）', 'TODO'),
+    ('22', '22-refine-popup.png', '05-pack', 'city', '主城 + 炼化台弹出菜单（分解/重生）', 'DONE'),
     ('23', '23-shop.png', '06-shop', 'recharge', '招募商城默认页', 'DONE'),
     ('24', '24-home.png', '02-city', 'city', '底栏首页 → 主城', 'DONE'),
     ('25', '25-team.png', '03-team', 'team', '底栏阵容 → 阵容页', 'DONE'),
     ('26', '26-mission.png', '04-mission', 'chapters', '底栏副本 → 主线副本', 'DONE'),
-    ('27', '27-adventure.png', '04-mission', 'city', '冒险 10 级锁定提示（真机停主城）', 'TODO'),
-    ('28', '28-task.png', '04-mission', 'city', '日常任务 12 级锁定提示（真机停主城）', 'TODO'),
+    ('27', '27-adventure.png', '04-mission', 'city', '冒险 10 级锁定提示（真机停主城）', 'DONE'),
+    ('28', '28-task.png', '04-mission', 'city', '日常任务 12 级锁定提示（真机停主城）', 'DONE'),
     ('29', '29-shop.png', '06-shop', 'recharge', '底栏商城 → 招募页', 'DONE'),
-    ('30', '30-guild.png', '07-social', 'city', '帮派 38 级锁定提示（真机停主城）', 'TODO'),
-    ('31', '31-scripture.png', '07-social', 'city', '西游真经 13 级锁定提示（真机停主城）', 'TODO'),
+    ('30', '30-guild.png', '07-social', 'city', '帮派 38 级锁定提示（真机停主城）', 'DONE'),
+    ('31', '31-scripture.png', '07-social', 'city', '西游真经 13 级锁定提示（真机停主城）', 'DONE'),
     ('32', '32-more.png', '02-city', 'more', '更多面板 9 格', 'DONE'),
 ]
 
@@ -59,7 +59,9 @@ SCREENS = [
 ACTS = {
     '22': 'recycle', '27': 'adventure', '28': 'task', '30': 'guild', '31': 'scripture'
 }
-EXTRA = {'09': '&created=1'}
+EXTRA = {'02': '&battle=story1', '03': '&battle=story2', '04': '&battle=prologue',
+         '05': '&battle=cutscene', '06': '&battle=transition', '09': '&created=1',
+         '10': '&city=night', '15': '&city=dusk', '24': '&city=day'}
 
 
 def shot(scene, out, extra=None):

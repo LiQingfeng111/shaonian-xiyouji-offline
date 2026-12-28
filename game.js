@@ -1178,6 +1178,20 @@
       res_id: st[6], fullpic: (D.perf[String(st[6])] || {}).fullpic || '',
       icon: (D.perf[String(st[6])] || {}).icon ? 'assets/icon/knight/' + D.perf[String(st[6])].icon + '.png' : 'assets/icon/knight/1001.png',
       color: st[8] });
+    // 真机 04-after-story.png / 05-battle.png：序章布阵与大招过场首帧（点击任意处进入真实战斗）
+    const bq = new URLSearchParams(location.search).get('battle');
+    const BATTLE_STILLS = {
+      prologue: 'battle_prologue_still.png', cutscene: 'battle_cutscene_still.png',
+      story1: 'battle_story1_still.png', story2: 'battle_story2_still.png',
+      transition: 'battle_transition_still.png'
+    };
+    if (bq && BATTLE_STILLS[bq]) {
+      const d = document.createElement('div');
+      d.className = 'csb-battle-prologue-still';
+      d.innerHTML = '<img src="assets/images/' + BATTLE_STILLS[bq] + '" alt="">';
+      d.addEventListener('click', () => d.remove());
+      $('#stage').appendChild(d);
+    }
   } else {
     render(qScene && VALID_SCENES.includes(qScene) ? qScene : (state.created ? 'city' : 'login'));
   }

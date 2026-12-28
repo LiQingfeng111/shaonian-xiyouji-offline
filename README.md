@@ -30,6 +30,7 @@ python -m http.server 8899 --bind 127.0.0.1
 | `docs/REA-findings.md` | 技术取证结论（WAS/XXTEA/资源链路/CSB 坐标） |
 | `docs/REVERSE_ENGINEERING_POSTMORTEM.md` | **复盘与经验**：踩过的坑、为何未达 1:1、下次逆向正确 SOP |
 | `TODO/08-emulator-parity/baseline_api34/` | **1:1 权威基准**：32 张 Android 14 AVD 原签原包 + 官方热更真机截图 |
+| `TODO/08-emulator-parity/PARITY-TODO.md` / `compare/` | **逐屏验收清单与分类并排截图**：32/32 屏真机 ↔ 网页对照，`python tools/parity_shots.py` 一键复现 |
 | `GAPS.md` | 外部依赖与缺口登记（禁止近似物冒充原图） |
 | `artifacts-manifest.md` / `ARCHIVE-MANIFEST.md` | L2 大文件索引（sha256、拉回命令）与归档交接清单 |
 | `tools/` | 可复现的提取、解析、生成、验收脚本 |

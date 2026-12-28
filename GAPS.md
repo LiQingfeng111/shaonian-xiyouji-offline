@@ -11,9 +11,11 @@
 | 4 | 魂卡图鉴 9 宫格卡面原图 `newui/parade/bg_parade_04a.png` | 停服热更池检索结果：基础包与 `patch.was` 均无 | 以 42 张原版全身立绘 + 头像适配补齐 | 否，登记为「适配图」 |
 | 5 | Web 字体与原版位图数字字体动效 | `assets/font.ttf` / `Font_MNJDH.TTF` | 使用原版字体文件；动态跳字效果未做逐帧复现 | 否 |
 | 6 | 真实服务器战斗结算与多人玩法（帮派战、三界逐鹿、跨服） | 原版 Lua 与 `app/cfg` 配置表 | 按原版配置表做离线数值、扣费与存档；联网对战不可复现 | 否 |
+| 7 | 真机实时昼夜光照 / 动态粒子与静态首帧的时相差异 | 真机 `12-team.png` / `21-pack.png` / `27-adventure.png` / `30-guild.png` 与 `18-maincity-full.png` 不同光照帧 | 主城提供 `?city=day\|dusk\|night` 三态真机静帧；其余 9 屏像素均差 14–39 来自光照时相，UI 控件与交互已逐屏对齐 | 否 |
 
 ## 1:1 验收口径
 
 - 真机权威：`TODO/08-emulator-parity/baseline_api34/*.png`（32 张，Android 14 API34 AVD `emulator-5554`，原签原包 + 官方热更 CDN）。
 - 自建 E2E（`tools/*e2e*.html`、`tools/*audit*.html`）**只验证行为与挂载**，不替代真机 before/after 并排图验收。
 - 每轮视觉对齐产物来自真机基准裁片（分类归档于 `assets/images/`），不使用自绘近似图顶替。
+- 逐屏验收清单与分类并排截图见 `TODO/08-emulator-parity/PARITY-TODO.md`、`compare/<分类>/*.jpg`，一键复现 `python tools/parity_shots.py`；32 屏首帧均达真机基准，动态 CSB 与数值账本在首次交互后接管。

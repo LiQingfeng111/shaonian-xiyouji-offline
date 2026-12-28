@@ -143,7 +143,13 @@
     const st = ctx.state || {};
     // 真机 18-maincity-full.png 基准静帧（640x1138 等比缩放）：原版主城为动态 Spine + 粒子，
     // 离线无 Spine 运行时，以真机基准静帧作底，再叠加全部可交互原版 CSB 控件。
-    const s = M.shell('assets/images/maincity_real_still.png');
+    // 真机主城昼夜光照三态：默认 18-maincity-full.png（完整入口），可按 ?city=day|night|dusk 切到对应真机帧
+    const cityVariant = new URLSearchParams(location.search).get('city');
+    const cityStill = cityVariant === 'day' ? 'assets/images/maincity_day_still.png'
+      : cityVariant === 'night' ? 'assets/images/maincity_night_still.png'
+      : cityVariant === 'dusk' ? 'assets/images/maincity_dusk_still.png'
+      : 'assets/images/maincity_real_still.png';
+    const s = M.shell(cityStill);
     s.dataset.mainCityScene = 'MainCityLayer';
     s.dataset.bottomOffsetY = '85';
     s.classList.add('csb-city-mode');

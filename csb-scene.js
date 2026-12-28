@@ -835,6 +835,12 @@
     const s = shell(R.asset(BG.preUrl + 'bg_dungeon_mainline.png'));
     container.innerHTML = '';
     container.appendChild(s.root);
+    // 真机 13-mission.png 首帧静帧覆盖（不拦截交互，首次点击后切换至动态 CSB）
+    const still = document.createElement('div');
+    still.className = 'csb-mission-real-still';
+    still.innerHTML = '<img src="assets/images/mission_real_still.png" alt="">';
+    s.root.appendChild(still);
+    s.root.addEventListener('click', () => { if (still.parentNode) still.remove(); }, true);
 
     // 原版 MissionStageBackgroundNode:_updateImageByIndex / MissionBackgroundNode：
     //   image:setAnchorPoint(0.5, 0)

@@ -31,7 +31,7 @@
         ? window.KnightCultivate.teamPowerOf(st) : 3143;
       await M.mountLevelTopbar(scene, st, power);
       const panel = U.basePanel('knightlist');
-      panel.style.cssText = 'position:absolute;left:18px;right:18px;top:180px;bottom:140px;' +
+      panel.style.cssText = 'position:absolute;left:18px;right:4px;top:144px;bottom:140px;' +
         'overflow:auto;z-index:12;scrollbar-width:none;';
       scene.appendChild(panel);
 
@@ -95,7 +95,7 @@
           const nm = card.querySelector('[data-csb-name="Text_item_name"]');
           if (nm) {
             nm.textContent = dispName(h);
-            nm.style.left = '110px'; nm.style.width = '200px'; nm.style.fontSize = '22px'; nm.style.bottom = '116px';
+            nm.style.left = '140px'; nm.style.width = '200px'; nm.style.fontSize = '22px'; nm.style.bottom = '116px';
             nm.style.color = /^(男主角|女主角|随心的灵佛)$/.test(h.name) ? '#3ecb57' : '#ff9a3c';
             nm.style.webkitTextStroke = '0';
             nm.style.textShadow = '0 1px 0 rgba(255,240,205,.65)';

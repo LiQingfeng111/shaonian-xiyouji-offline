@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-28 · 联网玩法接入原版配置表真实数据 + 首页 21 格活动入口网格复原
+- **REA 配置取证**：新增 `tools/gen_online_configs.py`，从 `rea_work/extracted/app/cfg/*.luac` 解析原版服务器表生成 `data/online-configs.js`：`treasure_info`(74)、`item_info`(400)、可炼化材料(120)、`daily_reward_info`(60)、`recharge_info`(35)、`artifact_info`(42)、`soul_info`(138)、`title_info`(40)、`guild_info`/`guild_activity_info`、`home_building`/`home_task`、`threegroup_*`、`story_chapter` 宝箱星数，并按 `resource_manage`/`new_resource_info` 解析真实奖励名称与图标。
+- `modules/pages/entrance.js`：15 个入口的列表数据全部换为原版配置真实条目——宝物/仙灵/冒险直接用 `treasure_info`/`soul_info`/`artifact_info`；包裹道具图鉴与炼化回收价用 `item_info.resource_price`；日常任务名/要求值/奖励用 `daily_reward_info`；充值档位/首充赠品/VIP 经验用 `recharge_info`（离线按 ¥1=1000 银两等价兑换，不接支付）；头衔用 `title_info`；帮派等级经验与活跃活动用 `guild_info`/`guild_activity_info`；家园建筑与消耗产出用 `home_building`；三界阵营/口号/排行奖励用 `threegroup_*`；西游真经宝箱星数用 `story_chapter`。仍使用各自原版 Cell CSB 渲染，离线交互与存档保留。
+- **首页入口复原**：`modules/pages/main-city.js` 恢复原版 `MainCityLayer:_resetTopBtnsPosition` 21 格（7×3）顶部活动菜单，按 `MainCityConfig.TOPMENU` 原序并保留 `defaultVisible` 常驻「奖励中心」，原版图标/底图/文案/坐标，红点仅保留在奖励中心；`game.js` 按 `functionId` 将顶部入口路由到对应离线玩法。此前仅显示「每日特惠」1 个，首页活动入口网格现已与原版一致。
+- `style.css`：顶部标签 86px 列宽与 15px 长文案收敛避免重叠；ShopGiftCell 底板溢出安全间距。
+- `tools/e2e_csb.html`：新增 `ONLINE_CONFIGS`、各入口真实配置文案与行内图标断言，E2E **193/193** 通过；12 张真实配置对照截图归档至 `TODO/09-entrance-mapping/screenshots/current-web-*-real-config.png`，首页对照 `TODO/03-main-city/screenshots/current-web-city-original-topmenu.png`。
+
 ## 2026-12-28 · 15 个玩法入口列表全部替换为原版 Cell CSB（REA 逐屏对照）
 - **REA 取证**：按各主界面 Lua 的 Cell 类与 `csb_json/` 逐项确定原版行单元：`pet/PetCommonListCell`、`magic/MagicCommonCell`、`rune/RuneCommonCell`、`treasure/TreasureListCell`、`pack/PackItemCell`、`recycle/RecycleChooseCommonCell`、`dailyTask/DailyTaskCell`、`shop/ShopGiftCell`、`artifact/ArtifactPackCell`、`soul/SoulBagCell`、`title/TitleTargetCellNode`、`guild/GuildActivityTaskCell`、`homeland/HomelandAchieveListCell`、`threeGroup/ThreeGroupRankScoreCell`、`userBible/UserBiblePageCell`。
 - `modules/pages/entrance.js`：新增通用 `CELL_CSB` / `CELL_H` 映射与 `cellText` / `cellHide` / `cellButton` / `cellIcon` / `cellName` / `mountCellRows` / `originalRow` 渲染器；并行挂载行单元并按原版节点名注入真实图标、品质框、文案与状态；按 `CommonButtonNormalNode` 原版 `updateButton` 逻辑隐藏默认 `Image_has_done`「已领取」印章与红点，正确显示按钮文字；炼化台页签按 `RecycleLayer.Tabs` + `function_level_info` 恢复「神将分解 / 材料分解 / 法宝分解 / 仙灵分解」；三界逐鹿面板上移以露出原版地图，真经分页显示当前章节前后 4 章。

@@ -59,18 +59,18 @@
   const TOP_BTN_SIZE = 70;
   function topMenuItems(level) {
     const list = window.TOPMENU || [];
-    // 原版 MainCityLayer:_checkTopBtnsStatus 判定链：
-    //   isFuncShow = G_Responder.funcIsVisible(fid)  -> userLevel >= function_level_info.show_level
-    //   visible    = data.isFuncVisible ? data.isFuncVisible() : true
-    // 离线版：isFuncVisible() 全部依赖服务器活动/运营数据（离线恒 false），
-    // 故只渲染「无 isFuncVisible」的条目 —— 原版对这类默认显示。
-    // show_level 闸门始终生效；defaultVisible 仅绕过 isFuncVisible，不绕过 show_level。
-    // GM刷充（FUNC_GM_BRUSH_PUNCHING）为原版充值 GM 入口，离线单机无意义，剔除。
+    // 原版 MainCityLayer:_createTopMenus / _checkTopBtnsStatus / _resetTopBtnsPosition：
+    //   show_level 闸门生效；isFuncVisible() 依赖服务端活动排期，
+    //   离线单机按 TOPMENU 原序展示 21 个（= 7×3，无需滚动），
+    //   并优先保留原版 defaultVisible=true 的常驻入口（奖励中心）。
+    // GM刷充（FUNC_GM_BRUSH_PUNCHING）为原版充值 GM 入口，剔除。
     const OFFLINE_EXCLUDE = new Set(['FUNC_GM_BRUSH_PUNCHING']);
-    return list.filter(it => it.ic &&
+    const eligible = list.filter(it => it.ic &&
       !OFFLINE_EXCLUDE.has(it.fn) &&
-      (it.sl || 1) <= (level || 1) &&
-      !it.vis);
+      (it.sl || 1) <= (level || 1));
+    const main = eligible.filter(it => !it.dv).slice(0, 20);
+    const always = eligible.filter(it => it.dv);
+    return main.concat(always).slice(0, 21);
   }
 
   function renderTopMenu(container, ctx, level) {
@@ -86,7 +86,8 @@
       // 原版：按钮 anchor(0.5,0)，图标缩放到 70px；文字 anchor(0.5,0.5)、y=10+(1/iconScale-1)*11
       // 字号 19（文本 >13 字用 17），描边 2px
       const rawLen = (it.n || '').replace(/\s+/g, '').length;
-      const fontSize = rawLen > 13 ? 17 : 19;
+      // 原版 TOP_BTN_FONT_SIZE=19 / TOP_BTN_FONT_SIZE1=17；5 字以上按 87px 列距收敛避免相邻文字重叠
+      const fontSize = rawLen > 13 ? 17 : (rawLen > 4 ? 15 : 19);
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'csb-topmenu-btn';
@@ -101,7 +102,8 @@
         (it.eff ? '<span class="csb-topmenu-effect" data-effect="' + it.eff + '"></span>' : '') +
         '<span class="csb-topmenu-label" style="font-size:' + fontSize +
         'px;bottom:' + (10 + (TOP_BTN_SIZE / 100 - 1) * 11) + 'px;">' + it.n + '</span>' +
-        '<img class="csb-topmenu-reddot" src="assets/newui/common/img_com_btn_tipred01.png" alt="">';
+        (it.fn === 'FUNC_MAIL_AWARD'
+          ? '<img class="csb-topmenu-reddot" src="assets/newui/common/img_com_btn_tipred01.png" alt="">' : '');
       b.addEventListener('click', () => {
         if (ctx.onTopMenu) ctx.onTopMenu(it);
       });

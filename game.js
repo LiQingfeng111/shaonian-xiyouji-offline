@@ -247,6 +247,27 @@
         const E = window.ENTRANCES || {};
         const hit = Object.keys(E).find(k => E[k].functionId === it.fn);
         if (hit) { render(hit); return; }
+        // MainCityConfig.TOPMENU 顶部活动入口 -> 对应离线玩法（原版功能按类别就近还原）
+        const TOP_SCENE = {
+          FUNC_MAIL_AWARD: 'task', FUNC_KNIGHT_SHOP: 'heroes',
+          FUNC_SHOP_DAILY_SALE: 'recharge', FUNC_FIRST_RECHARGE: 'recharge',
+          FUNC_ANNIVERSARY_ACTIVITY: 'recharge', FUNC_01_DISCOUNT_SHOP: 'recharge',
+          FUNC_BEHEADED: 'adventure', FUNC_ACTIVITY_DAYS7: 'task',
+          FUNC_ACTIVITY_DAYS14: 'task', FUNC_NEW_SIGN_IN_7_ACTIVITY: 'task',
+          FUNC_NEW_SIGN_IN_14_ACTIVITY: 'task', FUNC_NEW_HOLIDAY_ACTIVITY: 'recharge',
+          FUNC_NEW_LEVEL_PRIZE: 'task', FUNC_DAY_LOGIN_SIGN: 'task',
+          FUNC_DELUXE_FIRST_RECHARGE: 'recharge', FUNC_DISCOUNT_ACTIVITY: 'recharge',
+          FUNC_BARGAIN_SHOP: 'recharge', FUNC_FORTREASURE: 'recharge',
+          FUNC_DEPOSIT: 'recharge', FUNC_ACTIVITY_UNLIMITED_REWARD: 'recharge',
+          FUNC_ACTIVITY_ONE_EGG: 'recharge', FUNC_ACTIVITY_REWARDS_SHOP: 'recharge',
+          FUNC_STAR_BLESSING: 'task', FUNC_SHOOT_DRAW: 'adventure',
+          ARTIFACT_FORGE: 'adventure', FUNC_MANUAL: 'handbook',
+          FUNC_WORLD_REPORT: 'threegroup', FUNC_BATTLE_PASS: 'task',
+          FUNC_MONTH_LOGIN: 'task', FUNC_ACTIVITY_FUND: 'recharge',
+          FUNC_GAME_HELPER: 'handbook', FUNC_QUESTION: 'handbook'
+        };
+        const act = TOP_SCENE[it.fn];
+        if (act && (window.OfflineModules && window.OfflineModules.get(act))) { render(act); return; }
         toast('原版顶部入口「' + it.n + '」（' + it.fn + ' / ' + it.fid +
           '，MainCityConfig.TOPMENU[' + it.i + ']）为服务端限时活动，离线单机不可用');
       },

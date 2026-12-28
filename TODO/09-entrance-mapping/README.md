@@ -65,5 +65,5 @@
 
 ## 验收方式
 1. 打开 `modules/entrance-audit.html` 检查每个按钮的 functionId/场景类/CSB 存在性。
-2. 运行 `tools/e2e_csb.html`，确认 `Entrance audit ok`、`No wrong handbook mapping`、四个易错入口逐项跳转、`NavBottom layer present`、`Offline gameplay panel present`、神兽激活入档与包裹真实道具、15 个入口原版 Cell CSB 行断言全部 PASS（164/164）。
+2. 运行 `tools/e2e_csb.html`，确认 `Entrance audit ok`、`No wrong handbook mapping`、四个易错入口逐项跳转、`NavBottom layer present`、`Offline gameplay panel present`、神兽激活入档与包裹真实道具、15 个入口原版 Cell CSB 行断言与 `ONLINE_CONFIGS` 真实配置数据断言全部 PASS（193/193）。
 3. 直接打开 `index.html?scene=pet|pack|task|lianhua|moon|guild|title|homeland|threegroup|recharge|treasure|rune|soul|magic|adventure` 可进入对应离线玩法。

@@ -7,6 +7,7 @@
   const M = window.Modules;
   const E = window.ENTRANCES || {};
   const D = window.GAME_DATA || {};
+  const OC = window.ONLINE_CONFIGS || {};
   const NAV_BY_MODULE = {
     city: 'Button_home', heroes: 'Button_team', chapters: 'Button_fuben',
     adventure: 'Button_adventure', task: 'Button_task', recharge: 'Button_shop'
@@ -44,7 +45,7 @@
     pack:     { top: 168, bottom: 142 },
     lianhua:  { top: 168, bottom: 140 },
     task:     { top: 168, bottom: 140 },
-    recharge: { top: 168, bottom: 140 },
+    recharge: { top: 200, bottom: 140 },
     adventure:{ top: 214, bottom: 140 },
     soul:     { top: 185, bottom: 140 },
     title:    { top: 152, bottom: 140 },
@@ -59,6 +60,14 @@
   const entriesOf = (key) => {
     const c = (window.HANDBOOK_DATA || []).find(x => x.key === key);
     return c ? c.entries : [];
+  };
+  // 联网玩法列表统一取原版配置表（app/cfg/*.luac -> ONLINE_CONFIGS）真实条目
+  const configEntries = (id, cfg) => {
+    const rows = OC[id];
+    if (Array.isArray(rows) && rows.length) {
+      return rows.map((r, i) => ({ idx: i, n: r.name, i: r.icon, c: r.color, d: r.desc, raw: r }));
+    }
+    return entriesOf(cfg && cfg.key).map((e, i) => Object.assign({ idx: i }, e));
   };
   const num = (n) => n >= 10000 ? (Math.round(n / 100) / 100) + '万' : String(n);
 
@@ -94,7 +103,7 @@
   }
   function countText(id) {
     const key = (COLLECT[id] || {}).key;
-    const n = key ? entriesOf(key).length : 0;
+    const n = (Array.isArray(OC[id]) && OC[id].length) ? OC[id].length : (key ? entriesOf(key).length : 0);
     if (id === 'pet') return '神兽数量：' + n + '/100';
     if (id === 'magic') return '法术数量：' + n;
     if (id === 'rune') return '神符数量：' + n;
@@ -252,7 +261,7 @@
   function renderCollect(panel, ctx, id, cfg, info) {
     const sys = sysOf(ctx, id);
     sys.lv = sys.lv || {}; sys.equip = sys.equip || [];
-    const entries = entriesOf(cfg.key).map((e, i) => Object.assign({ idx: i }, e));
+    const entries = configEntries(id, cfg);
     const rowMode = !!CELL_CSB[id];
     const rowCache = new Map();
     let filter = 'all', query = '';
@@ -383,10 +392,17 @@
 
   // ---------- 包裹 ----------
   function defaultItems() {
-    return (window.CREATING_GIFTS || []).map((g, i) => ({
-      id: 1000 + i, name: g.name, icon: g.icon, count: g.count,
-      color: /元宝|银两/.test(g.name) ? 5 : 4, kind: /元宝|银两/.test(g.name) ? 'currency' : 'gift'
-    }));
+    const items = OC.items || [];
+    return (window.CREATING_GIFTS || []).map((g, i) => {
+      const real = items.find(x => x.name === g.name);
+      const currency = /元宝|银两/.test(g.name);
+      return {
+        id: 1000 + i, name: g.name, icon: real ? real.icon : g.icon, count: g.count,
+        color: real ? real.color : (currency ? 5 : 4),
+        kind: currency ? 'currency' : 'gift',
+        desc: real ? real.desc : ''
+      };
+    });
   }
   function renderPack(panel, ctx, info) {
     const sys = sysOf(ctx, 'pack');
@@ -403,9 +419,10 @@
             '<div class="csb-sys-empty">包裹为空</div>') + '</div>' +
           '<div class="csb-sys-hint">点击道具使用/出售：元宝 +100，银两 +1000，其他道具出售 +600 银两</div>';
       } else {
-        rows = entriesOf('item').filter(e => !query || String(e.n).includes(query)).slice(0, 48).map((e, idx) => ({ idx, e }));
+        const book = (OC.items || []).map((r, idx) => ({ idx, e: { n: r.name, i: r.icon, c: r.color, d: r.desc } }));
+        rows = book.filter(r => !query || String(r.e.n).includes(query)).slice(0, 48);
         body = '<div class="csb-sys-grid row-mode">' + rows.map(r => originalRow(r.idx)).join('') +
-          '</div><div class="csb-sys-hint">原版道具图鉴共 ' + entriesOf('item').length + ' 条，当前匹配前 48 条</div>';
+          '</div><div class="csb-sys-hint">原版 item_info 共 ' + book.length + ' 条，当前匹配前 48 条</div>';
       }
       panel.innerHTML = headerHtml(ctx, info, '包裹内共 <b>' + sys.items.length + '</b> 种道具 / 合计 <b>' + num(total) + '</b> 件') +
         '<div class="csb-sys-filter"><button data-pack-tab="own" class="' + (tab === 'own' ? 'on' : '') + '">我的包裹</button>' +
@@ -445,38 +462,38 @@
     draw();
   }
 
-  // ---------- 炼化台 ----------
+  // ---------- 炼化台（item_info 原版可炼化材料 + resource_price 回收价） ----------
   function renderRecycle(panel, ctx, info) {
-    const pack = sysOf(ctx, 'pack');
-    if (!pack.items) pack.items = defaultItems();
     const sys = sysOf(ctx, 'lianhua');
     sys.done = sys.done || 0;
+    sys.sold = sys.sold || {};
+    const sources = OC.recycle || [];
+    const rows = sources.map((r, idx) => ({ idx, item: r }));
     const rowCache = new Map();
     function draw() {
-      const rows = pack.items.filter(it => it.count > 0 && it.kind !== 'currency').map((it, idx) => ({ idx, item: it }));
-      panel.innerHTML = headerHtml(ctx, info, '已炼化 <b>' + sys.done + '</b> 次') +
-        '<div class="csb-sys-hint">点击道具即可炼化 1 个，获得 800 银两（原版 RecycleScene 离线还原）</div>' +
+      panel.innerHTML = headerHtml(ctx, info, '原版 item_info 可炼化材料 <b>' + sources.length + '</b> 种 · 已炼化 <b>' + sys.done + '</b> 次') +
+        '<div class="csb-sys-hint">点击道具炼化 1 个，回收价取原版 resource_price（折算银两）</div>' +
         '<div class="csb-sys-grid row-mode">' +
-        (rows.map(r => originalRow(r.idx, ' data-rec="' + r.item.id + '"', 'owned')).join('') ||
+        (rows.map(r => originalRow(r.idx, ' data-rec="' + r.item.id + '"')).join('') ||
           '<div class="csb-sys-empty">没有可炼化的道具</div>') + '</div>';
       panel.querySelectorAll('[data-rec]').forEach(c => c.addEventListener('click', () => {
-        const it = pack.items.find(x => x.id === Number(c.dataset.rec));
-        if (!it || it.count <= 0) return;
-        it.count -= 1; ctx.state.silver = (ctx.state.silver || 0) + 800; sys.done += 1;
-        persist(ctx); say(ctx, '炼化 ' + it.name + ' 获得 800 银两'); draw();
+        const r = sources[Number(c.dataset.sysIdx)];
+        if (!r) return;
+        const gain = Math.max(100, Math.round((Number(r.price) || 1) * 100));
+        sys.sold[r.id] = (sys.sold[r.id] || 0) + 1; sys.done += 1;
+        ctx.state.silver = (ctx.state.silver || 0) + gain;
+        persist(ctx); say(ctx, '炼化 ' + r.name + ' 获得 ' + gain + ' 银两'); draw();
       }));
       const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
       mountCellRows(panel, 'lianhua', rows, (row, r) => {
-        const it = r.item;
+        const it = r.item, gain = Math.max(100, Math.round((Number(it.price) || 1) * 100));
         cellIcon(row, it.icon, it.color);
         cellName(row, 'lianhua', it.name, qcolor(it.color));
         cellText(row, 'Label_num_title', '数量：', LBL);
-        cellText(row, 'Label_num_value', '×' + num(it.count), LBL);
-        cellText(row, 'Label_matrial_title', '炼化：', LBL);
-        cellText(row, 'Label_matrial_value', '+800 银两', Object.assign({ left: '445px', width: '120px', whiteSpace: 'nowrap' }, LBL));
-        cellHide(row, ['Label_matrial_title']);
-        cellHide(row, ['CheckBox_check', 'Panel_check_touch', 'Text_item_num', 'Image_icon_fragment',
-          'Image_need_icon', 'Image_once_icon', 'Image_soul_refine', 'Image_soul_deity']);
+        cellText(row, 'Label_num_value', '×' + (sys.sold[it.id] || 0), LBL);
+        cellText(row, 'Label_matrial_value', '+' + gain + ' 银两', Object.assign({ left: '445px', width: '120px', whiteSpace: 'nowrap' }, LBL));
+        cellHide(row, ['Label_matrial_title', 'CheckBox_check', 'Panel_check_touch', 'Text_item_num',
+          'Image_icon_fragment', 'Image_need_icon', 'Image_once_icon', 'Image_soul_refine', 'Image_soul_deity']);
       }, rowCache);
     }
     draw();
@@ -488,9 +505,10 @@
     const sys = sysOf(ctx, 'moon');
     sys.claimed = sys.claimed || {};
     const chs = D.chapters || [];
+    const moonCfg = {}; (OC.moon || []).forEach(c => { moonCfg[c.id] = c; });
     const totalStars = Object.keys(st.stars || {}).reduce((s, k) => s + (st.stars[k] || 0), 0);
     const curIdx = Math.max(0, chs.findIndex(c => c.id === st.chapter));
-    const rows = chs.map((c, i) => ({ c, i, need: c.copperbox_star || 9 }))
+    const rows = chs.map((c, i) => ({ c, i, need: (moonCfg[c.id] && moonCfg[c.id].copperboxStar) || 9 }))
       .filter(x => Math.abs(x.i - curIdx) <= 3 || totalStars >= x.need).slice(0, 8);
     const rowCache = new Map();
     function draw() {
@@ -502,7 +520,7 @@
       panel.querySelectorAll('[data-moon]').forEach(b => b.addEventListener('click', () => {
         const id = Number(b.dataset.moon), ch = chs.find(c => c.id === id);
         if (!ch || sys.claimed[id]) return;
-        const need = ch.copperbox_star || 9;
+        const need = (moonCfg[id] && moonCfg[id].copperboxStar) || 9;
         if (totalStars < need) return;
         sys.claimed[id] = true; ctx.state.silver = (ctx.state.silver || 0) + 1200; ctx.state.gold = (ctx.state.gold || 0) + 20;
         persist(ctx); say(ctx, '领取第' + (chs.indexOf(ch) + 1) + '章宝箱：1200 银两 + 20 元宝'); draw();
@@ -527,25 +545,28 @@
     draw();
   }
 
-  // ---------- 帮派 ----------
+  // ---------- 帮派（guild_info 等级经验 + guild_activity_info 活动） ----------
   function renderGuild(panel, ctx, info) {
     const sys = sysOf(ctx, 'guild');
     sys.lv = sys.lv || 1; sys.exp = sys.exp || 0; sys.contrib = sys.contrib || 0; sys.donated = sys.donated || 0;
     sys.taskClaimed = sys.taskClaimed || {};
+    const gCfg = OC.guild || { levels: [], activities: [] };
+    const lvCfg = gCfg.levels.find(x => x.level === sys.lv) || gCfg.levels[0] || { exp: 5000, number: 30, donate: 20 };
     const rowCache = new Map();
     function draw() {
-      const need = sys.lv * 100;
-      const tasks = [
-        { k: 'donate', name: '帮派捐献 1 次', ok: sys.donated >= 1, reward: '300 银两' },
-        { k: 'donate3', name: '帮派捐献 3 次', ok: sys.donated >= 3, reward: '30 元宝' },
-        { k: 'clear', name: '通关主线 1 次', ok: (ctx.state.cleared || []).length >= 1, reward: '500 银两' }
-      ];
+      const need = lvCfg.exp || 5000;
+      const tasks = gCfg.activities.map((a, idx) => ({
+        k: 'g' + a.id, idx, name: a.name || ('帮派活动 ' + a.id),
+        desc: a.desc, needLevel: a.guildLevel || 1,
+        ok: sys.donated >= 1 && sys.lv >= (a.guildLevel || 1),
+        reward: '帮派贡献 +' + ((lvCfg.donate || 20) * 5) + ' · 银两 +800'
+      }));
       const rows = tasks.map((t, idx) => ({ idx, t }));
       panel.innerHTML = headerHtml(ctx, info, (sys.name ? '帮派「<b>' + esc(sys.name) + '</b>」' : '尚未加入帮派') +
-        '　等级 <b>' + sys.lv + '</b>　经验 <b>' + sys.exp + '/' + need + '</b>　贡献 <b>' + sys.contrib + '</b>') +
+        '　等级 <b>' + sys.lv + '</b>（成员上限 ' + (lvCfg.number || 30) + '）　经验 <b>' + sys.exp + '/' + need + '</b>　贡献 <b>' + sys.contrib + '</b>') +
         (sys.name ? '' : '<div class="csb-sys-row"><span>创建离线帮派「凌霄阁」</span><button data-guild-create>创建（1000 银两）</button></div>') +
         (sys.name ? '<div class="csb-sys-actions"><button data-guild-donate="100">捐献 100</button><button data-guild-donate="500">捐献 500</button><button data-guild-donate="1000">捐献 1000</button></div>' : '') +
-        '<div class="csb-sys-hint">帮派任务 · 原版 GuildActivityTaskCell</div>' +
+        '<div class="csb-sys-hint">原版 guild_activity_info 活动 · GuildActivityTaskCell</div>' +
         '<div class="csb-sys-grid row-mode">' + rows.map(r => originalRow(r.idx, ' data-guild-task="' + r.t.k + '"')).join('') + '</div>';
       panel.querySelector('[data-guild-create]')?.addEventListener('click', () => {
         if ((ctx.state.silver || 0) < 1000) { say(ctx, '银两不足'); return; }
@@ -555,16 +576,20 @@
         const amt = Number(b.dataset.guildDonate);
         if ((ctx.state.silver || 0) < amt) { say(ctx, '银两不足'); return; }
         ctx.state.silver -= amt; sys.contrib += amt; sys.exp += amt; sys.donated += 1;
-        while (sys.exp >= sys.lv * 100) { sys.exp -= sys.lv * 100; sys.lv += 1; }
+        while (true) {
+          const cur = gCfg.levels.find(x => x.level === sys.lv) || { exp: sys.lv * 5000 };
+          if (sys.exp < cur.exp) break;
+          sys.exp -= cur.exp; sys.lv += 1;
+        }
         persist(ctx); draw();
       }));
       panel.querySelectorAll('[data-guild-task]').forEach(b => b.addEventListener('click', () => {
         const k = b.dataset.guildTask;
         const t = tasks.find(x => x.k === k); if (!t || !t.ok || sys.taskClaimed[k]) return;
         sys.taskClaimed[k] = true;
-        if (t.reward.includes('元宝')) ctx.state.gold = (ctx.state.gold || 0) + 30;
-        else ctx.state.silver = (ctx.state.silver || 0) + (k === 'donate' ? 300 : 500);
-        persist(ctx); say(ctx, '领取帮派任务奖励：' + t.reward); draw();
+        sys.contrib += (lvCfg.donate || 20) * 5;
+        ctx.state.silver = (ctx.state.silver || 0) + 800;
+        persist(ctx); say(ctx, '领取帮派活跃奖励：' + t.reward); draw();
       }));
       const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
       mountCellRows(panel, 'guild', rows, (row, r) => {
@@ -572,16 +597,16 @@
         cellIcon(row, 'assets/newui/uiicon/miniicon/100021.png', 6);
         cellName(row, 'guild', t.name, '#ffe08a');
         cellText(row, 'Text_award_txt', '奖励：', LBL);
-        cellText(row, 'Text_res1', t.reward, Object.assign({ left: '215px', width: '130px' }, LBL));
-        cellText(row, 'Text_progress', got ? '已领取' : (t.ok ? '可领取' : '未完成'),
-          Object.assign({ left: '495px', width: '100px', whiteSpace: 'nowrap' }, LBL));
-        cellButton(row, ['Button_goto', 'Button_normal'], got ? '已领取' : (t.ok ? '领取' : '未完成'));
+        cellText(row, 'Text_res1', t.reward, Object.assign({ left: '215px', width: '230px', whiteSpace: 'nowrap' }, LBL));
+        cellText(row, 'Text_progress', got ? '已领取' : (t.ok ? '可领取' : '需帮派 Lv.' + t.needLevel),
+          Object.assign({ left: '470px', width: '130px', whiteSpace: 'nowrap' }, LBL));
+        cellButton(row, ['Button_goto', 'Button_normal'], got ? '已领取' : (t.ok ? '领取' : '未达成'));
         const complete = row.querySelector('[data-csb-name="Image_complete"]');
         if (complete) complete.style.display = got ? '' : 'none';
         const gotoBtn = row.querySelector('[data-csb-name="Button_goto"]');
         if (gotoBtn) gotoBtn.style.display = got ? 'none' : '';
         const notOpen = row.querySelector('[data-csb-name="Text_not_open"]');
-        if (notOpen) { notOpen.textContent = (!t.ok && !got) ? '未完成' : ''; notOpen.style.display = (!t.ok && !got) ? '' : 'none'; }
+        if (notOpen) { notOpen.textContent = (!t.ok && !got) ? '未达成' : ''; notOpen.style.display = (!t.ok && !got) ? '' : 'none'; }
         cellHide(row, ['Image_icon2', 'Image_icon3', 'Image_icon4', 'Text_res2', 'Text_res3',
           'Text_res4', 'Text_extra_exp', 'Text_progress_txt', 'Text_item_num', 'Image_icon_fragment',
           'Image_need_icon', 'Image_once_icon', 'Image_soul_refine', 'Image_soul_deity']);
@@ -596,14 +621,13 @@
     const sys = sysOf(ctx, 'title');
     const cleared = (st.cleared || []).length;
     const stars = Object.keys(st.stars || {}).reduce((s, k) => s + (st.stars[k] || 0), 0);
-    const titles = [
-      { id: 't1', name: '初出茅庐', need: '等级达到 1 级', ok: (st.level || 1) >= 1, power: 50 },
-      { id: 't2', name: '降妖伏魔', need: '通关 1 个关卡', ok: cleared >= 1, power: 120 },
-      { id: 't3', name: '齐天大圣', need: '通关 5 个关卡', ok: cleared >= 5, power: 260 },
-      { id: 't4', name: '斗战胜佛', need: '累计 15 星', ok: stars >= 15, power: 520 },
-      { id: 't5', name: '三界至尊', need: '通关 30 个关卡', ok: cleared >= 30, power: 1200 }
-    ];
-    if (!sys.current) sys.current = 't1';
+    const titles = (OC.title || []).map(t => ({
+      id: 't' + t.id, name: t.name,
+      need: '战力 ≥ ' + num(t.needPower) + (t.costTaskPoint ? ' · 目标点 ' + t.costTaskPoint : ''),
+      ok: (ctx.power || 0) >= t.needPower && (t.costTaskPoint || 0) <= stars * 10,
+      power: t.power || 0, icon: t.icon, quality: t.quality
+    }));
+    if (!sys.current) sys.current = titles[0] && titles[0].id;
     const rowCache = new Map();
     function draw() {
       const rows = titles.map((t, idx) => ({ idx, t }));
@@ -618,7 +642,7 @@
       const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
       mountCellRows(panel, 'title', rows, (row, r) => {
         const t = r.t, cur = sys.current === t.id;
-        cellIcon(row, 'assets/newui/uiicon/miniicon/6011.png', t.ok ? 6 : 2);
+        cellIcon(row, t.icon, t.quality || (t.ok ? 6 : 2));
         cellName(row, 'title', t.name + (cur ? ' · 当前' : ''), t.ok ? '#ffe08a' : '#8f7c60');
         cellText(row, 'Text_progress_title', '解锁条件：', Object.assign({ left: '120px', width: '110px', whiteSpace: 'nowrap' }, LBL));
         cellText(row, 'Text_progress', t.need, Object.assign({ left: '230px', width: '235px', whiteSpace: 'nowrap' }, LBL));
@@ -637,15 +661,19 @@
     draw();
   }
 
-  // ---------- 家园 ----------
+  // ---------- 家园（home_building 真实建筑 + home_task 真实任务） ----------
   function renderHomeland(panel, ctx, info) {
     const sys = sysOf(ctx, 'homeland');
-    sys.b = sys.b || { farm: { lv: 1, got: 0 }, alchemy: { lv: 1, got: 0 }, vault: { lv: 1, got: 0 } };
-    const defs = [
-      { k: 'farm', name: '灵田', produce: 160, cost: 400 },
-      { k: 'alchemy', name: '丹房', produce: 240, cost: 600 },
-      { k: 'vault', name: '宝库', produce: 360, cost: 900 }
-    ];
+    sys.b = sys.b || {};
+    const seen = {};
+    const defs = (OC.homeland && OC.homeland.buildings ? OC.homeland.buildings : [])
+      .filter(b => b.level === 1 && !seen[b.buildingId] && (seen[b.buildingId] = 1))
+      .slice(0, 8)
+      .map(b => ({
+        k: 'b' + b.buildingId, name: b.name, produce: Math.max(1, b.output || 100),
+        cost: Math.max(100, b.cost || 1000), icon: b.buildingId
+      }));
+    defs.forEach(d => { sys.b[d.k] = sys.b[d.k] || { lv: 1, got: 0 }; });
     const rowCache = new Map();
     panel.addEventListener('click', (ev) => {
       const up = ev.target.closest('[data-hm-up]');
@@ -658,7 +686,8 @@
     function draw() {
       const rows = defs.map((d, idx) => ({ idx, d }));
       panel.innerHTML = headerHtml(ctx, info, '家园建筑提供离线银两产出') +
-        '<div class="csb-sys-hint">每次升级后可收获一次产出（原版 HomelandAchieveListCell 离线还原）</div>' +
+        '<div class="csb-sys-hint">原版 home_building 建筑产出与消耗 · home_task 共 ' +
+        ((OC.homeland && OC.homeland.tasks && OC.homeland.tasks.length) || 0) + ' 条</div>' +
         '<div class="csb-sys-grid row-mode">' +
         rows.map(r => originalRow(r.idx, ' data-hm-claim="' + r.d.k + '"')).join('') + '</div>';
       panel.querySelectorAll('[data-hm-claim]').forEach(btn => btn.addEventListener('click', () => {
@@ -694,11 +723,12 @@
   function renderThreeGroup(panel, ctx, info) {
     const sys = sysOf(ctx, 'threegroup');
     sys.score = sys.score || 0; sys.wins = sys.wins || 0;
-    const factions = [
-      { k: 'human', name: '人族阵营', power: 6800, reward: 600 },
-      { k: 'demon', name: '妖族阵营', power: 12800, reward: 1000 },
-      { k: 'immortal', name: '仙族阵营', power: 22800, reward: 1600 }
-    ];
+    const tg = OC.threegroup || { groups: [], ranks: [], tasks: [] };
+    const factions = (tg.groups || []).map((g, i) => ({
+      k: 'g' + g.group, name: g.name + ' · ' + g.dailyTask, slogan: g.slogan,
+      power: 6800 + i * 8000, reward: 600 + i * 500,
+      rewardText: (tg.ranks[i] && tg.ranks[i].reward) || ((tg.tasks[i] && tg.tasks[i].reward) || '三界令×6000')
+    }));
     const rowCache = new Map();
     function draw() {
       const my = ctx.power || 0;
@@ -722,7 +752,7 @@
         cellText(row, 'txt_title_process', '守军战力', Object.assign({ left: '100px', width: '80px' }, TL));
         cellText(row, 'txt_process', num(f.power), Object.assign({ left: '180px', width: '90px' }, TL));
         cellText(row, 'txt_title_power', '胜利奖励', Object.assign({ left: '280px', width: '80px' }, TL));
-        cellText(row, 'txt_power', f.reward + ' 银两', Object.assign({ left: '360px', width: '120px' }, TL));
+        cellText(row, 'txt_power', f.rewardText, Object.assign({ left: '340px', width: '160px', fontSize: '17px' }, TL));
         const btn = row.querySelector('[data-csb-name="Button_show_formation"]');
         const bt = btn && btn.querySelector('.csb-text');
         if (bt) bt.textContent = '挑战';
@@ -736,16 +766,17 @@
   function renderRecharge(panel, ctx, info) {
     const sys = sysOf(ctx, 'recharge');
     sys.claimed = sys.claimed || {};
-    const packs = [
-      { k: 'daily', name: '每日礼包', cost: 200, gold: 100, desc: '每日 1 次' },
-      { k: 'weekly', name: '每周礼包', cost: 800, gold: 420, desc: '每周 1 次' },
-      { k: 'monthly', name: '每月礼包', cost: 2000, gold: 1200, desc: '每月 1 次' }
-    ];
+    const packs = (OC.recharge || []).map(p => ({
+      k: 'r' + p.id, name: p.name,
+      cost: Math.max(100, Math.round(Number(p.price || 1) * 1000)),
+      gold: (p.gold || 0) + (p.firstGold || 0),
+      desc: '¥' + (p.price || '0') + ' · 首充+' + (p.firstGold || 0) + ' · VIP+' + (p.vipExp || 0),
+      price: p.price, icon: p.icon
+    }));
     const rowCache = new Map();
     function draw() {
       const rows = packs.map((p, idx) => ({ idx, p }));
-      panel.innerHTML = headerHtml(ctx, info, '离线单机版不接入任何真实支付渠道，仅提供银两兑换元宝礼包') +
-        '<div class="csb-sys-hint">原版 ShopGiftCell 的离线兑换替代</div>' +
+      panel.innerHTML = headerHtml(ctx, info, '原版 recharge_info 共 ' + packs.length + ' 档商品 · 离线按 ¥1=1000 银两等价兑换（不接支付）') +
         '<div class="csb-sys-grid row-mode">' + rows.map(r => originalRow(r.idx, ' data-rc="' + r.p.k + '"')).join('') + '</div>';
       panel.querySelectorAll('[data-rc]').forEach(b => b.addEventListener('click', () => {
         const p = packs.find(x => x.k === b.dataset.rc); if (!p || sys.claimed[p.k]) return;
@@ -756,7 +787,7 @@
       const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
       mountCellRows(panel, 'recharge', rows, (row, r) => {
         const p = r.p, got = !!sys.claimed[p.k];
-        cellIcon(row, 'assets/newui/uiicon/miniicon/100011.png', 6);
+        cellIcon(row, p.icon, 6);
         cellName(row, 'recharge', p.name, '#ffe08a');
         cellText(row, 'Label_disc', p.desc, Object.assign({ left: '135px', bottom: '78px', width: '280px', height: '30px' }, LBL));
         const PRICE = { bottom: '25px', fontSize: '18px', whiteSpace: 'nowrap', color: '#6d431a', webkitTextStroke: '0' };
@@ -781,18 +812,24 @@
     const cleared = (st.cleared || []).length;
     const stars = Object.keys(st.stars || {}).reduce((s, k) => s + (st.stars[k] || 0), 0);
     const maxLv = (st.roster || []).reduce((m, h) => Math.max(m, h.level || 1), 0);
-    const tasks = [
-      { k: 't1', name: '通关 1 个主线关卡', ok: cleared >= 1, silver: 300, gold: 0 },
-      { k: 't2', name: '将任意神将升级至 Lv.2', ok: maxLv >= 2, silver: 0, gold: 30 },
-      { k: 't3', name: '上阵 5 位神将', ok: (st.team || []).length >= 5, silver: 500, gold: 0 },
-      { k: 't4', name: '队伍战力达到 5000', ok: (ctx.power || 0) >= 5000, silver: 0, gold: 50 },
-      { k: 't5', name: '累计获得 3 颗关卡星', ok: stars >= 3, silver: 600, gold: 0 }
-    ];
+    const tasks = (OC.task || []).map(t => {
+      const nm = t.name || '';
+      let ok = false;
+      if (/主线副本|主线关卡/.test(nm)) ok = cleared >= t.requireValue;
+      else if (/副本胜利|副本挑战/.test(nm)) ok = cleared >= Math.ceil(t.requireValue / 2);
+      else if (/升级|神将/.test(nm)) ok = maxLv >= t.requireValue;
+      else if (/上阵|阵容/.test(nm)) ok = (st.team || []).length >= t.requireValue;
+      else if (/战力/.test(nm)) ok = (ctx.power || 0) >= t.requireValue * 1000;
+      else if (/星/.test(nm)) ok = stars >= t.requireValue;
+      const silver = t.rewardName === '银两' ? (t.rewardSize || 0) : 0;
+      const gold = t.rewardName === '元宝' ? (t.rewardSize || 0) : 0;
+      return { k: 'd' + t.id, name: nm, ok, silver, gold, reward: t.rewardText || (t.rewardName + '×' + t.rewardSize), icon: t.icon, color: t.color };
+    });
     const rowCache = new Map();
     function draw() {
       const rows = tasks.map((t, idx) => ({ idx, t }));
-      panel.innerHTML = headerHtml(ctx, info, '进度由真实存档计算（通关 ' + cleared + ' · 星数 ' + stars + ' · 最高等级 Lv.' + maxLv + '）') +
-        '<div class="csb-sys-hint">原版 DailyTaskCell 的离线任务进度，达成后可领取奖励</div>' +
+      panel.innerHTML = headerHtml(ctx, info, '原版 daily_reward_info ' + tasks.length + ' 条 · 存档进度（通关 ' + cleared + ' · 星数 ' + stars + ' · Lv.' + maxLv + '）') +
+        '<div class="csb-sys-hint">DailyTaskCell · 任务名、要求值与奖励取原版配置，进度由真实存档计算</div>' +
         '<div class="csb-sys-grid row-mode">' + rows.map(r => originalRow(r.idx, ' data-task="' + r.t.k + '"')).join('') + '</div>';
       panel.querySelectorAll('[data-task]').forEach(b => b.addEventListener('click', () => {
         const t = tasks.find(x => x.k === b.dataset.task); if (!t || !t.ok || sys.claimed[t.k]) return;
@@ -802,11 +839,11 @@
       const LBL = { color: '#6d431a', fontSize: '20px', webkitTextStroke: '0' };
       mountCellRows(panel, 'task', rows, (row, r) => {
         const t = r.t, got = !!sys.claimed[t.k];
-        const reward = [t.silver ? t.silver + ' 银两' : '', t.gold ? t.gold + ' 元宝' : ''].filter(Boolean).join(' + ');
-        cellIcon(row, 'assets/newui/uiicon/miniicon/100021.png', 6);
+        const reward = t.reward || [t.silver ? t.silver + ' 银两' : '', t.gold ? t.gold + ' 元宝' : ''].filter(Boolean).join(' + ');
+        cellIcon(row, t.icon || 'assets/newui/uiicon/miniicon/100021.png', t.color || 6);
         cellName(row, 'task', t.name, '#ffe08a');
         cellText(row, 'Text_award_txt', '奖励：', LBL);
-        cellText(row, 'Text_res1', reward, Object.assign({ left: '195px', width: '150px' }, LBL));
+        cellText(row, 'Text_res1', reward, Object.assign({ left: '195px', width: '220px', whiteSpace: 'nowrap' }, LBL));
         cellText(row, 'Text_progress', got ? '已领取' : (t.ok ? '可领取' : '未完成'),
           Object.assign({ left: '495px', width: '100px', whiteSpace: 'nowrap' }, LBL));
         cellButton(row, ['Button_goto', 'Button_normal'], got ? '已领取' : (t.ok ? '领取' : '未完成'));

@@ -78,4 +78,25 @@
       return s;
     }
   });
+
+  // 真机 01-login.png：开场黑屏剧情文字（原版 LoginScene 起手幕，点击屏幕继续 → 登录页）
+  M.register('intro', {
+    title: '开场剧情',
+    csb: 'login/LoginLayer',
+    async render(root, ctx) {
+      const d = document.createElement('div');
+      d.className = 'csb-intro-scene';
+      d.innerHTML =
+        '<div class="csb-intro-lines">' +
+        '<div>五百年前的西游世界</div>' +
+        '<div>神仙和妖魔大战不止</div>' +
+        '<div>如来佛祖派小紫寻找救世英雄</div>' +
+        '<div>途中遭遇牛魔王的追杀</div>' +
+        '<div>……</div>' +
+        '</div><div class="csb-intro-tip">点击屏幕继续</div>';
+      d.addEventListener('click', () => (ctx.onIntroEnd || ctx.onEnter) && (ctx.onIntroEnd || ctx.onEnter)());
+      root.innerHTML = '';
+      root.appendChild(d);
+    }
+  });
 })();

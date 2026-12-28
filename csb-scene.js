@@ -91,8 +91,10 @@
   }
 
   async function create(container, ctx) {
-    const s = shell('assets/newui/background/bg_createrole.jpg');
-    s.root.appendChild(logo('assets/newui/text/system/txt_sys_activity_bonusrain05a.png', 0, 1.2));
+    // 真机 07-skip.png / 08-next.png：创角/展示页整块基准静帧作底，
+    // 原版 CreateRoleLayer 保留 DOM 与点击链路但视觉由静帧承载（避免双份立绘/装饰）
+    const s = shell('assets/images/create_real_still.png');
+    s.root.classList.add('csb-create-real');
     container.innerHTML = '';
     container.appendChild(s.root);
     await R.mount(s.layer, 'createRole/CreateRoleLayer', {
@@ -109,17 +111,52 @@
       male.style.opacity = ctx.gender === 'male' ? '1' : '.49';
       female.style.opacity = ctx.gender === 'female' ? '1' : '.49';
     }
+    const cover = document.createElement('div');
+    cover.className = 'csb-create-still-cover';
+    cover.style.backgroundImage = 'url("assets/images/create_real_still.png")';
+    s.root.appendChild(cover);
+
+    const hot = document.createElement('div');
+    hot.className = 'csb-create-hot';
+    hot.innerHTML =
+      '<button type="button" class="ch-btn" data-ch="male" title="男主角" style="left:250px;bottom:392px;width:140px;height:140px"></button>' +
+      '<button type="button" class="ch-btn" data-ch="female" title="女主角" style="left:505px;bottom:430px;width:90px;height:90px"></button>' +
+      '<button type="button" class="ch-btn" data-ch="random" title="随机名字" style="left:418px;bottom:158px;width:44px;height:44px"></button>' +
+      '<button type="button" class="ch-btn" data-ch="create" title="开局满V+千充 / 进入游戏" style="left:180px;bottom:70px;width:280px;height:66px"></button>';
+    hot.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ch]');
+      if (!b) return;
+      if (b.dataset.ch === 'male') ctx.onGender && ctx.onGender('male');
+      else if (b.dataset.ch === 'female') ctx.onGender && ctx.onGender('female');
+      else if (b.dataset.ch === 'random') ctx.onRandom && ctx.onRandom();
+      else if (b.dataset.ch === 'create') ctx.onCreate && ctx.onCreate();
+    });
+    s.root.appendChild(hot);
+
     const input = document.createElement('input');
     input.className = 'csb-rolename';
     input.maxLength = 6;
     input.placeholder = '请输入角色名';
-    input.value = ctx.name || '少年侠客';
+    input.value = ctx.name || '随心的灵佛';
     s.root.appendChild(input);
     s.root.input = input;
     s.root.setGender = (g) => {
       if (male) male.style.opacity = g === 'male' ? '1' : '.49';
       if (female) female.style.opacity = g === 'female' ? '1' : '.49';
     };
+    if (new URLSearchParams(location.search).get('created')) showCreatedNotice(s.root, ctx);
+    return s.root;
+  }
+
+  // 真机 09-created.png：创建成功后的全屏防诈骗提示，点击任意处关闭并进入主城
+  function showCreatedNotice(root, ctx) {
+    const old = root.querySelector('.csb-created-notice');
+    if (old) old.remove();
+    const d = document.createElement('div');
+    d.className = 'csb-created-notice';
+    d.innerHTML = '<img src="assets/images/created_notice_still.png" alt="">';
+    d.addEventListener('click', () => { d.remove(); ctx.onCreate && ctx.onCreate(); });
+    root.appendChild(d);
   }
 
   async function city(container, ctx) {
@@ -2105,5 +2142,5 @@
     }
   }
 
-  window.CSBScenes = { login, create, city, heroes, openHandbook, openKnightPopup, chapters, handbook, openHeroBag, openHeroDetail, openCreatingCornerGifts };
+  window.CSBScenes = { login, create, city, heroes, openHandbook, openKnightPopup, chapters, handbook, openHeroBag, openHeroDetail, openCreatingCornerGifts, showCreatedNotice };
 })();

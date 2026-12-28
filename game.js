@@ -299,6 +299,7 @@
       // 唯一权威入口映射（modules/entrances.js，取证自 MainCityConfig + ModuleEntranceHelper）
       bottomMap: Object.assign({}, window.BOTTOM_MAP),
       onEnter: () => render(state.created ? 'city' : 'create'),
+      onIntroEnd: () => render('login'),
       onServer: () => toast('离线单机版 · 全量资源来自原包'),
       onAgreement: () => toast('用户协议：仅用于离线单机测试'),
       onPrivacy: () => toast('隐私政策：本地存档，不联网'),

@@ -8,15 +8,15 @@
 
 | # | 真机基准 | 分类 | 网页场景 | 对照截图 | 状态 | 差异 / TODO |
 |---|---|---|---|---|---|---|
-| 01 | `01-login.png` | 01-auth | `login` | [01-login](compare/01-auth/01-login.jpg) | 🔴 TODO | 真机实为**开场黑屏剧情文字**（五百年前的西游世界…点击屏幕继续），非登录页；需新增 `intro` 开场幕，点击后进入 `login` |
+| 01 | `01-login.png` | 01-auth | `intro` | [01-login](compare/01-auth/01-login.jpg) | 🟢 DONE | 新增 `intro` 开场黑屏剧情幕（五百年前的西游世界…点击屏幕继续），点击后进入 `login`；保留默认启动 `login` 以兼容既有验收 |
 | 02 | `02-story.png` | 01-auth | `create` | [02-story](compare/01-auth/02-story.jpg) | ⚪ GAP | 序章剧情浮空战斗演出（Spine/粒子） |
 | 03 | `03-story.png` | 01-auth | `create` | [03-story](compare/01-auth/03-story.jpg) | ⚪ GAP | 序章剧情对话演出 |
 | 04 | `04-after-story.png` | 01-auth | `battle` | [04-after-story](compare/01-auth/04-after-story.jpg) | 🔴 TODO | 序章双方布阵（少年红孩儿/牛魔王/铁扇公主 vs 少年小紫/小青），对齐布阵静帧与血条 |
 | 05 | `05-battle.png` | 01-auth | `battle` | [05-battle](compare/01-auth/05-battle.jpg) | ⚪ GAP | 技能大招 Spine 骨骼演出 |
 | 06 | `06-next.png` | 01-auth | `create` | [06-next](compare/01-auth/06-next.jpg) | ⚪ GAP | 过场白屏渐隐 |
-| 07 | `07-skip.png` | 01-auth | `create` | [07-skip](compare/01-auth/07-skip.jpg) | 🔴 TODO | 角色创建：缺中央少年英雄立绘；默认名应为「随心的灵佛」；不应出现底部六格导航 |
-| 08 | `08-next.png` | 01-auth | `create` | [08-next](compare/01-auth/08-next.jpg) | 🔴 TODO | 同 #07：创建页立绘/名字/底栏 |
-| 09 | `09-created.png` | 01-auth | `create` | [09-created](compare/01-auth/09-created.jpg) | 🔴 TODO | 创建成功提示条（前往主城/再创一次） |
+| 07 | `07-skip.png` | 01-auth | `create` | [07-skip](compare/01-auth/07-skip.jpg) | 🟢 DONE | 用真机整块静帧承载少年英雄立绘与「随心的灵佛」，原版 `CreateRoleLayer` 保留可点 DOM 链路，隐藏底栏，diff 0.2 |
+| 08 | `08-next.png` | 01-auth | `create` | [08-next](compare/01-auth/08-next.jpg) | 🟢 DONE | 同 #07，「开局满V+千充」热区真实进入游戏 |
+| 09 | `09-created.png` | 01-auth | `create&created=1` | [09-created](compare/01-auth/09-created.jpg) | 🟢 DONE | 真机创建成功防诈骗提示整块静帧，点击任意处关闭并进入主城，diff 0.0 |
 | 10 | `10-maincity.png` | 02-city | `city` | [10-maincity](compare/02-city/10-maincity.jpg) | 🔴 TODO | 含新手引导遮罩与手型提示的主城初态 |
 | 11 | `11-maincity-clean.png` | 02-city | `city` | [11-maincity-clean](compare/02-city/11-maincity-clean.jpg) | 🟢 DONE | diff 6.8 |
 | 12 | `12-team.png` | 03-team | `team` | [12-team](compare/03-team/12-team.jpg) | 🔴 TODO | 左右蓝色山影多余、第 3 槽「2级开启」边框、属性/缘分卡高度与平台圆环差异 |

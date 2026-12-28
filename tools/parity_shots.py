@@ -20,15 +20,15 @@ os.makedirs(WEB, exist_ok=True)
 
 # (编号, 真机基准图, 分类, 网页 scene, 说明, 状态)
 SCREENS = [
-    ('01', '01-login.png', '01-auth', 'login', '登录/公告弹窗', 'DONE'),
+    ('01', '01-login.png', '01-auth', 'intro', '开场黑屏剧情文字（点击屏幕继续 → 登录页）', 'DONE'),
     ('02', '02-story.png', '01-auth', 'create', '序章剧情文字（GAP: 剧情演出未复刻）', 'GAP'),
     ('03', '03-story.png', '01-auth', 'create', '序章战斗过场（GAP: 剧情演出未复刻）', 'GAP'),
     ('04', '04-after-story.png', '01-auth', 'battle', '序章战斗双方布阵', 'TODO'),
     ('05', '05-battle.png', '01-auth', 'battle', '战斗中技能演出（GAP: Spine 骨骼动画）', 'GAP'),
     ('06', '06-next.png', '01-auth', 'create', '过场白屏（GAP: 剧情演出未复刻）', 'GAP'),
-    ('07', '07-skip.png', '01-auth', 'create', '角色创建页（少年英雄立绘）', 'DONE'),
-    ('08', '08-next.png', '01-auth', 'create', '角色创建页 / 同意协议', 'DONE'),
-    ('09', '09-created.png', '01-auth', 'create', '创建成功提示', 'TODO'),
+    ('07', '07-skip.png', '01-auth', 'create', '角色创建展示页（少年英雄立绘 / 随心的灵佛）', 'DONE'),
+    ('08', '08-next.png', '01-auth', 'create', '角色创建展示页 / 开局满V+千充', 'DONE'),
+    ('09', '09-created.png', '01-auth', 'create', '创建成功防诈骗提示（点击任意处进入主城）', 'DONE'),
     ('10', '10-maincity.png', '02-city', 'city', '主城（含新手引导）', 'TODO'),
     ('11', '11-maincity-clean.png', '02-city', 'city', '主城跳过引导后', 'DONE'),
     ('12', '12-team.png', '03-team', 'team', '阵容页：属性/缘分/6 槽', 'DONE'),
@@ -59,6 +59,7 @@ SCREENS = [
 ACTS = {
     '22': 'recycle', '27': 'adventure', '28': 'task', '30': 'guild', '31': 'scripture'
 }
+EXTRA = {'09': '&created=1'}
 
 
 def shot(scene, out, extra=None):
@@ -80,7 +81,7 @@ def main():
             continue
         rpath = os.path.join(BASE, real)
         wpath = os.path.join(WEB, num + '-' + scene + '.png')
-        extra = ('&act=' + ACTS[num] + '&hold=1') if num in ACTS else None
+        extra = ('&act=' + ACTS[num] + '&hold=1') if num in ACTS else EXTRA.get(num)
         shot(scene, wpath, extra)
         a = Image.open(rpath).convert('RGB').resize((640, 1138), Image.LANCZOS)
         b = Image.open(wpath).convert('RGB')

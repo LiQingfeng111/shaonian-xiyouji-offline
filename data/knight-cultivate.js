@@ -255,6 +255,10 @@
       flat.atkPer += b.atkPer; flat.defPer += b.defPer; flat.hpPer += b.hpPer;
       (b.other || []).forEach(x => other.push(x));
     }
+    // 已激活的头衔、家园建筑属性、上阵仙灵与帮派技能对全体上阵神将生效
+    if (window.SocialKernel && window.SocialKernel.teamBonus) {
+      add(window.SocialKernel.teamBonus(st));
+    }
     // 元魂同步 st.teamStars 时，baseAttrs 已含 5%/星，这里去重只保留固定三围
     return { flat, other };
   }

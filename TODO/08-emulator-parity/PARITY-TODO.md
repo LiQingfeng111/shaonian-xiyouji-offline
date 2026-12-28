@@ -23,8 +23,8 @@
 | 13 | `13-mission.png` | 04-mission | `chapters` | [13-mission](compare/04-mission/13-mission.jpg) | 🔴 TODO | 小助手弹幕字号/左边界、星级行位置微调 |
 | 14 | `14-shop-recruit.png` | 06-shop | `recharge` | [14-shop-recruit](compare/06-shop/14-shop-recruit.jpg) | 🟢 DONE | diff 0.0 |
 | 15 | `15-maincity-clean.png` | 02-city | `city` | [15-maincity-clean](compare/02-city/15-maincity-clean.jpg) | 🔴 TODO | 真机该帧为无 TOPMENU 的转场主城（diff 29.3），需核对转场态 |
-| 16 | `16-7day-gift.png` | 05-activity | `top_func_activity_days7` | [16-7day-gift](compare/05-activity/16-7day-gift.jpg) | 🔴 TODO | 开服七日礼：以真机整块静帧 + 7 日宝箱真实领取入包替换通用 CSB 占位 |
-| 17 | `17-newserver-race.png` | 05-activity | `top_func_new_server_rank` | [17-newserver-race](compare/05-activity/17-newserver-race.jpg) | 🔴 TODO | 新服竞赛弹窗：真机静帧 + 「前往」「今日不再提示」真实交互 |
+| 16 | `16-7day-gift.png` | 05-activity | `top_func_activity_days7` | [16-7day-gift](compare/05-activity/16-7day-gift.jpg) | 🟢 DONE | 真机整块静帧 + 7 日宝箱透明热区，点击领取真实入包并持久化已领状态，diff 0.0 |
+| 17 | `17-newserver-race.png` | 05-activity | `top_func_new_server_rank` | [17-newserver-race](compare/05-activity/17-newserver-race.jpg) | 🟢 DONE | 真机整块静帧 + 「前往」「今日不再提示」真实交互与持久化，diff 0.0 |
 | 18 | `18-maincity-full.png` | 02-city | `city` | [18-maincity-full](compare/02-city/18-maincity-full.jpg) | 🟢 DONE | diff 0.1 |
 | 19 | `19-knight.png` | 03-team | `knightlist` | [19-knight](compare/03-team/19-knight.jpg) | 🟢 DONE | diff 18.5，列表文案与卡片已对齐，余头像边框微调 |
 | 20 | `20-treasure.png` | 05-pack | `treasure` | [20-treasure](compare/05-pack/20-treasure.jpg) | 🟢 DONE | diff 6.1 |

@@ -1,0 +1,248 @@
+--[[
+	天界祈愿数据类
+	au:567
+	date:2020/11/06
+	ver:5.2.5
+]] 
+local ArtifactNewDropData = class("ArtifactNewDropData",require("app.data.BaseData"))
+local RechargeConst = require("app.const.RechargeConst")
+function ArtifactNewDropData:ctor()
+    ArtifactNewDropData.super.ctor(self)
+
+    self._exchangeCount = {}
+    self._serverExchangeCount = {}
+    self._receiveCount = {}
+    self._dropCount = 0      --抽奖累计次数
+    self._DrawLog = {}
+
+end
+
+function ArtifactNewDropData:updateArtifactDrop(data)
+    self._dropCount = rawget(data,"already_draw") or self._dropCount
+end
+
+function ArtifactNewDropData:getDropCount()
+    return self._dropCount or 0
+end
+
+--数据过期重置(兑换次数恢复)
+function ArtifactNewDropData:setDropReset()
+    if self:isExpired() then
+        self:reset()
+    end
+end
+
+function ArtifactNewDropData:getDropPriceByParam()
+    local getParamFun = function(key)
+        local param = G_ConfigHelper.getParameterValue(key)
+        local ratios = string.split(param,":")
+        local itemType = tonumber(ratios[1])
+        local itemValue = tonumber(ratios[2])
+        local itemSize = tonumber(ratios[3])
+        return {type=itemType,value=itemValue,size=itemSize}
+    end
+    local oneItem = getParamFun("artifact_landing_cost1")
+    local tenItem = getParamFun("artifact_landing_cost10")
+    return oneItem,tenItem
+end
+
+function ArtifactNewDropData:setBaseInfoFromPlayBaseInfo(data)
+    if type(data) ~= "table" then return end
+
+    self._startTime = rawget(data, "begin_time") or self._startTime
+    self._endTime = rawget(data, "end_time") or self._endTime
+    self._viewEndTime = self._endTime
+
+    self:setServerRedpoint(rawget(data, "has_redpoint") or false)
+
+    self._hasCachedData = false
+end
+
+-- 通过主信息协议更新时
+function ArtifactNewDropData:setBaseInfo(decodeBuffer)
+    self._hasCachedData = true
+
+    --更新已抽奖的次数
+    self:updateArtifactDrop(decodeBuffer)
+    self:updateReceiveCountFromLogin(decodeBuffer)
+end
+
+-- 更新单充可领取次数（登录数据）
+function ArtifactNewDropData:updateReceiveCountFromLogin(data)
+    local receiveCount = rawget(data, "receive_ids") or {}
+    for i = 1, #receiveCount do
+        local dataList = receiveCount[i]
+        self._receiveCount[dataList.Key] = dataList.Value
+    end
+    local exchangeCount = rawget(data, "buy_count") or {}
+    for i = 1, #exchangeCount do
+        local exchangeList = exchangeCount[i]
+        self._serverExchangeCount[exchangeList.Key] = {
+            itemId = exchangeList.Key,
+            buyTimes = exchangeList.Value
+        }
+    end
+
+    for key, value in pairs(self._serverExchangeCount) do
+        local directInfo = G_ConfigHelper.get("direct_purchase_info", key)
+        if directInfo.cost_type ==
+            require("app.const.CommonRechargePopConst").COST_TYPE_RECHARGE then
+            local canGetValue = self._receiveCount[key] or 0
+            self._exchangeCount[key] = {
+                itemId = key,
+                buyTimes = math.max(value.buyTimes - canGetValue, 0)
+            }
+        else
+            self._exchangeCount[key] = {itemId = key, buyTimes = value.buyTimes}
+        end
+    end
+end
+
+--获取道具直购列表
+function ArtifactNewDropData:getLeftReceiveCountById(id)
+	local directInfo = G_ConfigHelper.get("direct_purchase_info", id)
+	return directInfo.times - (self._receiveCount[id] or 0)
+end
+
+function ArtifactNewDropData:updateReceiveCountFromDirPurchase(data, directType)
+	local id = rawget(data, "id") or 0
+	local cfg = G_ConfigHelper.tryGet("direct_purchase_info", id)
+	if cfg ~= nil and cfg.event_type == RechargeConst.RECHARGE_ARTIFACT_FORGE then
+		local DirectPurchaseConst = require("app.const.DirectPurchaseConst")
+		if directType == DirectPurchaseConst.TYPE_RECHARGE or directType == DirectPurchaseConst.TYPE_GOLD then
+			self._receiveCount[id] = rawget(data, "buy_count") or 0
+		end
+	end
+end
+
+--更新单冲或者元包兑换数据以及可领取数据
+function ArtifactNewDropData:updateReceiveCount(buffData)
+    if buffData then
+        for i = 1, #buffData do
+            local cfg = G_ConfigHelper.tryGet("direct_purchase_info", buffData[i].Key)
+            if cfg ~= nil then --and cfg.event_type == RechargeConst.RECHARGE_ARTIFACT_FORGE--暂时去掉条件限制。统一这里处理
+                self._receiveCount[buffData[i].Key] = buffData[i].Value
+            end
+        end
+    end
+end
+
+function ArtifactNewDropData:getReceiveCountData()
+    return self._receiveCount or {}
+end
+
+-- 获取直购/元宝/单充兑换次数
+function ArtifactNewDropData:getExchangeCount() return self._exchangeCount end
+
+-- 获取可领取的直购/元宝/单充次数
+function ArtifactNewDropData:getReceiveCountById(id)
+    -- local directInfo = G_ConfigHelper.get("direct_purchase_info", id)
+    -- if directInfo.cost_type ==
+    --     require("app.const.CommonRechargePopConst").COST_TYPE_GOLD then
+    --     return directInfo.times -
+    --                (self._exchangeCount[id] and self._exchangeCount[id].buyTimes or
+    --                    0)
+    -- end
+    --目前需要直接的数字，和以前的一套不同，先保留以前的
+    return self._receiveCount[id] or 0
+end
+
+-- 更新抽奖日志
+function ArtifactNewDropData:updateDrawLogInfo(decodeBuffer)
+    local totalPage = decodeBuffer.total_page
+    local page = decodeBuffer.page
+    local logList = rawget(decodeBuffer, "logs") or {}
+    if #logList > 0 then
+        for i = 1, totalPage do
+            self._DrawLog[i] = self._DrawLog[i] or {}
+            if i == page then
+                self._DrawLog[i] = logList or self._DrawLog[i]
+            end
+        end
+    end
+end
+
+-- 获取当前抽奖日志
+function ArtifactNewDropData:getLogeData(poolType, page)
+    -- function ArtifactForgeData:getLogeData()
+    local data = {}
+    if poolType == ArtifactForgeConst.POOL_TYPE_PAID then
+        data = self._paidDrawLog[page] or {}
+    elseif poolType == ArtifactForgeConst.POOL_TYPE_FREE then
+        data = self._freeDrawLog[page] or {}
+    end
+    return data
+end
+
+function ArtifactNewDropData:hasReceiveCount(...)
+    for id, v in pairs(self._receiveCount) do
+        local directInfo = G_ConfigHelper.get("direct_purchase_info", id)
+        if directInfo.cost_type ~=
+            require("app.const.CommonRechargePopConst").COST_TYPE_GOLD and
+            self:getReceiveCountById(id) > 0 then return true end
+    end
+    return false
+end
+
+
+function ArtifactNewDropData:reset()
+    ArtifactNewDropData.super.reset(self)
+    self._exchangeCount = {}
+    self._serverExchangeCount = {}
+    self._receiveCount = {}
+end
+
+
+-- 红点
+function ArtifactNewDropData:hasRedPoint()
+    if not self:isShow() then return false end
+
+    if not self:hasCachedData() then return self:hasServerRedpoint() end
+
+    return false
+end
+
+--------------------------------时间相关接口--------------------------------
+-- 活动是否处于开启状态
+function ArtifactNewDropData:isOpen()
+    if GlobalFunc.isServerTimeInSevenDay() then return false end
+    local nowTime = G_ServerTime:getTime()
+
+    if self._startTime > 0 and self._endTime > 0 then
+        return nowTime >= self._startTime and nowTime < self._endTime
+    end
+
+    return false
+end
+
+-- 活动是否处于领奖状态
+function ArtifactNewDropData:isReward()
+    if GlobalFunc.isServerTimeInSevenDay() then return false end
+    local nowTime = G_ServerTime:getTime()
+
+    if self._endTime > 0 and self._viewEndTime > 0 then
+        return nowTime >= self._endTime and nowTime < self._viewEndTime
+    end
+
+    return false
+end
+
+-- 活动是否显示
+function ArtifactNewDropData:isShow() return self:isOpen() or self:isReward() end
+
+-- 活动是否领奖结束
+function ArtifactNewDropData:isOver()
+    local nowTime = G_ServerTime:getTime()
+
+    if self._viewEndTime > 0 then return nowTime >= self._viewEndTime end
+
+    return true
+end
+
+-- 返回时间信息
+function ArtifactNewDropData:getTimeInfo()
+    -- body
+    return self._startTime, self._endTime, self._viewEndTime
+end
+
+return ArtifactNewDropData

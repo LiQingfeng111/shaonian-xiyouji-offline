@@ -1,0 +1,706 @@
+--[[
+	Author:			ywj
+	Data:			2025年12月23日17:27:22
+	Description:	新神器抽奖（天降神器）
+	Version:		9.1.0
+]]
+
+local TypeConverter = require("app.common.TypeConverter")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local EffectNode = require("app.effect.EffectNode")
+local ArtifactConst = require("app.const.ArtifactConst")
+local ArtifactNewDropConst = require("app.const.ArtifactNewDropConst")
+local ResTypeConst = require("app.const.ResTypeConst")
+local ItemConst = require("app.const.ItemConst")
+
+local ArtifactNewDropLayer = class("ArtifactNewDropLayer", function()
+	return display.newLayer()
+end)
+
+function ArtifactNewDropLayer:ctor()
+	-- 按钮锁定
+	self._lock = false
+	self._addResEffect = nil
+
+	self._onePrice = 0
+	self._tenPrice = 0
+	self._dropBitNum = 0  --每抽奖多少次必出好的东西
+
+	self._oneDropBtn = nil
+	self._tenDropBtn = nil
+	self._packNode = nil
+
+	-- self._oldResCount = 0  --记录上一次神器精华数量
+	-- self._resAddCount = 0  --神器精华增加的数值(用于单次或连续寻宝后差值增加)
+	self:setNodeEventEnabled(true)
+end
+
+function ArtifactNewDropLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ARTIFACT_NEW_DROP_INFO,self._updateDropBitInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ARTIFACT_NEW_DROP,self._onArtifactDropMsg,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_RESULT,self._updateView,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIRECR_PURCHASE_BUY,self._updateView ,self)
+
+	self:_initUI()
+	self:_addEffect()
+	if not G_Me.artifactNewDropData:hasCachedData() then
+		G_HandlersManager.artifactNewDropHandler:sendGetSkyDropArtifact()
+	else
+		G_Me.artifactNewDropData:setDropReset()
+	end
+end
+
+function ArtifactNewDropLayer:onExit()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end 
+	self._effectRootNode = nil
+	self._itemMovingNode = nil
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._addResEffect then
+		self._addResEffect:removeFromParent()
+		self._addResEffect = nil
+	end
+end
+
+--界面初始化
+function ArtifactNewDropLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ArtifactNewDropLayer","artifact"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addBgAndEffect(self._csbNode, {
+		imgUrl="bg_activity18",
+		alignType=display.CENTER,
+		effect = "effect_BG_choufabao",
+	})
+
+	self._dropBitNum = tonumber(G_ConfigHelper.getParameterValue("artifact_landing_floor"))
+	--更新按钮
+	self:_updateDropBitInfo()
+
+	-- 特效根节点
+	self._effectRootNode = display.newNode()
+	self._effectRootNode:setCascadeOpacityEnabled(true)
+	local parent = self._csbNode:getSubNodeByName("Panel_effect")
+	self._effectRootNode:setPositionY(-80)
+	parent:addChild(self._effectRootNode)
+
+	-- self._oldResCount = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_NEW_RES,ResTypeConst.ARTIFACT_RES)
+
+	-- self._csbNode:updateLabel("Text_daycount", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	-- self._csbNode:updateLabel("Text_leftcount_title", {outlineColor = true, text = G_lang.get("common_text_left_times")})
+
+	--按钮初始化
+	self:_initButton()
+	--更新界面	
+	self:_updateView()
+end
+
+--按钮初始化
+function ArtifactNewDropLayer:_initButton()
+	-- 返回按钮
+	self._csbNode:updateButton("Button_back", function()
+		G_ModuleDirector:popModule()
+	end)
+	self._csbNode:updateButton("Button_help", function()
+		G_Popup.newHelpPopup(nil, G_lang.get("lang_artifact_new_drop_help_content"))
+	end)
+	--抽奖1次和10次
+	self._oneDropBtn = self._csbNode:getSubNodeByName("ProjectNode_one")
+	UpdateButtonHelper.updateBigButton(self._oneDropBtn, {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_artifact_drop_one"),
+		callback = function()
+			self:_sendArtifactDropExe(ArtifactNewDropConst.ARTIFACT_DROP_ONE)
+		end
+	})
+	--10次按钮特殊处理
+	self._tenDropBtn = self._csbNode:getSubNodeByName("ProjectNode_ten")
+	UpdateButtonHelper.updateBigButton(self._tenDropBtn, {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_artifact_drop_ten"),
+		callback = function()
+			local dropType = ArtifactNewDropConst.ARTIFACT_DROP_TEN
+			self:_sendArtifactDropExe(dropType)
+		end
+	})
+	-- 道具兑换
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_shop"),{
+		texture = G_Url:getUI_icon("icon_lv1_new_wealthgod"),
+		callback = handler(self, self._openShop),
+		text = G_lang.get("common_title_buy_title"),
+	})
+	-- 包裹
+	self._packNode = self._csbNode:getSubNodeByName("ProjectNode_pack")
+	UpdateNodeHelper.updateUIBigButton(self._packNode,{
+		texture = G_Url:getUI_icon("icon_lv1_artifactpack"),
+		callback = handler(self, self._openPack),
+		text = G_lang.get("lang_artifact_pack"),
+		visible = true
+	})
+	--日志
+	self._packNode = self._csbNode:getSubNodeByName("ProjectNode_exchange")
+	UpdateNodeHelper.updateUIBigButton(self._packNode,{
+		texture = G_Url:getUI_icon("icon_lv1_red_gold"),
+		callback = handler(self, self._onDrawLogClick),
+		text = G_lang.get("lang_artifact_forge_pop_draw_log"),
+		redPoint = false,
+		visible = true
+	})
+	--兑换
+	-- local param = TypeConverter.convert({type = TypeConverter.TYPE_ITEM, value = ItemConst.ARTIFACT_NEW_DROP_COST_ID})
+	-- UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_exchange"),{
+	-- 	texture = param.icon,
+	-- 	callback = handler(self, self._openExchange),
+	-- 	text = G_lang.get("lang_artifact_drop_exchange"),
+	-- })
+
+end
+
+--中间转圈的神器节点列表
+function ArtifactNewDropLayer:_getArtifactList()
+	local list = {}
+	local ArtifactInfo = require("app.cfg.artifact_info")
+	local infoLen = ArtifactInfo.getLength()
+	for i=1,infoLen do
+		local cfg = ArtifactInfo.indexOf(i)
+		if cfg.star == 0  and cfg.color <= 10 then -- 6.4.0皓金神器-因为不能在宝箱中抽到，所以屏蔽掉皓金神器的显示
+            list[#list + 1] = cfg
+		end
+	end
+	return list
+end
+
+--添加动作
+function ArtifactNewDropLayer:_addEffect()
+	local createEffect = function(effectName)
+		local effectNode = EffectNode.new(effectName)
+		effectNode:play()
+		effectNode:center()
+		return effectNode
+	end
+	-- 炉子的底座
+	local effectNode = createEffect("effect_chouka_7")
+	self._effectRootNode:addChild(effectNode)
+	-- 浮动的底座
+	local EffectMovingNode = require "app.effect.EffectMovingNode"
+	local movingNode = EffectMovingNode.new("moving_chouka_c", function()
+		return cc.CSLoader:createNode(G_Url:getCSB("InstrumentFloatBaseNode", "team"))
+	end)
+	self._effectRootNode:addChild(movingNode)
+	movingNode:center()
+	movingNode:play()
+	-- 炉子
+	local effectNode1 = createEffect("effect_chouka_c")
+	self._effectRootNode:addChild(effectNode1)
+	-- 光圈
+	local effectNode2 = createEffect("effect_chouka_2")
+	self._effectRootNode:addChild(effectNode2)
+	-- 盖子
+	local effectNode3 = createEffect("effect_chouka_a")
+	self._effectRootNode:addChild(effectNode3)
+
+	-- 保存movingNode创建的节点的
+	local effectNodes = {}
+	-- 随机开始的节点
+	local artifactList = self:_getArtifactList()
+	local length = #artifactList
+	local start = math.random(1, length)
+	local effectEventHandler = function(event)
+		if string.match(event, "change_%d+") then
+			local index = tonumber(string.sub(event, 8))
+			local key = "box"..index
+			if not effectNodes[key] then return end
+			local node = effectNodes[key]
+			local info = artifactList[start]
+			node:updateImageView("Image_instrument", G_Url:getIcon_artifact(info.icon))
+			start = start + 1
+			start = (start - 1) % length + 1
+		end
+	end
+	self._itemMovingNode = EffectMovingNode.new("moving_chouka_b", function(effect)
+		if effect == "box1" or effect == "box2" or effect == "box3" or effect == "box4" then
+			local info = artifactList[start]
+			local node = cc.CSLoader:createNode(G_Url:getCSB("InstrumentFloatNode", "team"))
+			node:setCascadeOpacityEnabled(true)
+			node:updateImageView("Image_instrument", G_Url:getIcon_artifact(info.icon))
+			effectNodes[effect] = node
+			start = start + 1
+			start = (start - 1) % length + 1
+			return node
+		end
+	end, effectEventHandler)
+	self._itemMovingNode:play()
+	self._itemMovingNode:center()
+	self._effectRootNode:addChild(self._itemMovingNode)
+end
+
+
+--更新10抽按钮 道具满100次为100抽
+function ArtifactNewDropLayer:_updateTenBtnState()
+	local _, tenPriceType = self:_getDropItemParam()
+	local dropType = ArtifactNewDropConst.ARTIFACT_DROP_TEN
+	local dropPriceType = tenPriceType
+	UpdateButtonHelper.updateBigButton(self._tenDropBtn, {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_artifact_drop_ten"),
+		callback = function()
+			if not self._lock then
+				self:_sendArtifactDropExe(dropType)
+			end
+		end
+	})
+	--更新价格
+	UpdateNodeHelper.updateCommonResNode(
+		self._csbNode:getSubNodeByName("ProjectNode_res_ten"),
+		dropPriceType
+	)
+end
+
+function ArtifactNewDropLayer:_updateDropBitInfo()
+	-- local nextNum = self._dropBitNum - (G_Me.artifactNewDropData:getDropCount() % self._dropBitNum)
+	local nextNum = self._dropBitNum - G_Me.artifactNewDropData:getDropCount()
+	local dropInfoNode = self._csbNode:getSubNodeByName("Node_drop_info")
+	dropInfoNode:removeAllChildren()
+
+	--显示保底
+	local richTxt = ccui.RichText:createWithContent(G_lang.get("lang_artifact_new_drop_ensure",{num=nextNum}))
+    richTxt:formatText()
+    local size = richTxt:getVirtualRendererSize()
+    local node = display.newNode()
+    node:setCascadeOpacityEnabled(true)
+    node:setAnchorPoint(cc.p(0, 0))
+    node:setContentSize(size)
+    node:addChild(richTxt)
+    richTxt:setPosition(cc.p(0, 0))
+	dropInfoNode:addChild(node)
+	--顶部剩余多少次 （暂无）
+	-- self:_updateRecruitCount()
+
+	--10次按钮特殊处理
+	self._tenDropBtn = self._csbNode:getSubNodeByName("ProjectNode_ten")
+	local _, tenPriceType = self:_getDropItemParam()
+	local dropPriceType = tenPriceType
+	UpdateButtonHelper.updateBigButton(self._tenDropBtn, {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_artifact_drop_ten"),
+		callback = function()
+			local dropType = ArtifactNewDropConst.ARTIFACT_DROP_TEN
+			self:_sendArtifactDropExe(dropType)
+		end
+	})
+	UpdateNodeHelper.updateCommonResNode(
+		self._csbNode:getSubNodeByName("ProjectNode_res_ten"),
+		dropPriceType
+	)
+end
+
+--更新材料
+function ArtifactNewDropLayer:_updateResNode(noAnni)
+	-- local itemId1 = ResTypeConst.ARTIFACT_RES
+	-- local resNode1 = self._csbNode:getSubNodeByName("ProjectNode_res1")
+	-- local resType1 = TypeConverter.TYPE_NEW_RES
+	-- local resSize1 = G_Responder.getNumByTypeAndValue(resType1,itemId1)
+	-- UpdateNodeHelper.updateCommonSysResNode(resNode1,resType1,itemId1,resSize1,noAnni==true)
+end
+
+--更新抽奖次数
+function ArtifactNewDropLayer:_updateRecruitCount()
+	-- local maxNum, reNum = G_Me.artifactData:getRecruitNumInfo()
+	-- self._csbNode:updateLabel("Text_daycount", G_lang.get("common_text_progress_value",{num = reNum,totalNum = maxNum}))
+end
+
+--更新界面
+function ArtifactNewDropLayer:_updateView(noChangeRes)
+	--右上角神器精华
+	if noChangeRes ~= true then
+		self:_updateResNode(true)
+	end
+	self:_updateDropBitInfo()
+	-- 获取抽奖价格
+	local oneParam,tenParam = self:_getDropItemParam()
+	UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("ProjectNode_res_one"),oneParam)
+	UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("ProjectNode_res_ten"),tenParam)
+	-- UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("ProjectNode_res_ten"),hundredParam)
+	-- 拥有神器石
+	local resNode = self._csbNode:getSubNodeByName("ProjectNode_res2")
+	local resType = TypeConverter.TYPE_ITEM
+	local resValue = ItemConst.ARTIFACT_NEW_DROP_COST_ID
+	local cfg = G_ConfigHelper.get("item_info",resValue)
+	UpdateNodeHelper.updateCommonFullResNode(resNode,{
+		type = resType,
+		value = resValue,
+		size = G_Responder.getNumByTypeAndValue(resType,resValue),
+		desc = G_lang.get("lang_artifact_drop_item_desc",{name=cfg.name}),
+		outlineColor = true,
+		descColor = G_Colors.COLOR_SCENE_TIP,
+		amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		align = UpdateNodeHelper.ALIGN_CENTER,
+	})
+
+	UpdateButtonHelper.updateBigButton(self._oneDropBtn, {redPoint = oneParam.isEnouth and G_Me.artifactData:isRecruitNumEnough(1)})
+	UpdateButtonHelper.updateBigButton(self._tenDropBtn, {redPoint = tenParam.isEnouth and G_Me.artifactData:isRecruitNumEnough(10)})
+	-- UpdateNodeHelper.updateUIBigButton(self._packNode,{redPoint = G_Me.artifactData:hasPackRedPoint()})
+
+	self:_updateTenBtnState()
+end
+
+--------------按钮触发类函数----------------
+--商店
+function ArtifactNewDropLayer:_openShop()
+	if not G_Me.artifactNewDropData:isOpen() then
+		G_Popup.tip(G_lang.get("common_text_activity_over"))
+		return
+	end
+	local _, endTime = G_Me.artifactNewDropData:getTimeInfo( )
+	local data = {}
+	data.endTime = endTime
+	G_Me.userBehaviorData:setArtifactNewDropSetting(data)
+
+	G_Popup.newPopup(function ( )
+		return self:getRechargePop()
+	end)
+end
+
+--获取道具兑换弹窗
+function ArtifactNewDropLayer:getRechargePop( )
+	local RechargeConst = require("app.const.RechargeConst")
+    
+	return require("app.scenes.artifact.ArtifactNewDropRechargePop").new(nil,
+	RechargeConst.RECHARGE_EXTRA_TYPE_SKY_DROP_ARTIFACT, function ()
+		if not G_Me.artifactNewDropData:isOpen() then
+			G_Popup.tip(G_lang.get("common_text_activity_over"))
+			return false
+		else
+			return true
+		end
+	end, function ( id )
+		local cfg = G_ConfigHelper.get("direct_purchase_info", id)
+		if cfg.event_type ~= RechargeConst.RECHARGE_EXTRA_TYPE_SKY_DROP_ARTIFACT then
+			return
+		end
+		if G_Me.artifactNewDropData:getLeftReceiveCountById(id) > 0 then
+			self:_onSendExchangeGold(cfg.cost, id)
+		end
+	end, {
+		title = G_lang.get("common_title_buy_title"),
+	})
+end
+
+function ArtifactNewDropLayer:_onSendExchangeGold( cost ,exchangeId )
+	if not G_Me.artifactNewDropData:isOpen() then
+		G_Popup.tip(G_lang.get("common_text_activity_over"))
+		return
+	end
+	local cfg = G_ConfigHelper.get("direct_purchase_info", exchangeId)
+	if cfg.reward_type2 ~= 0 or cfg.reward_type3 ~= 0 then
+		G_Responder.enoughGold(cost, function()
+			ConfirmAlert.createConfirmRichText(G_lang.get("star_blessing_exchange_gold_title"), 
+				G_lang.get("star_blessing_exchange_gold_content",{ num = cost }), 
+				function ( )
+					if not G_Me.artifactNewDropData:isOpen() then
+						G_Popup.tip(G_lang.get("common_text_activity_over"))
+						return true
+					end
+					G_HandlersManager.artifactNewDropHandler:sendSkyDropArtifactBuy(exchangeId, 1)
+				end)
+		end)
+	--这里只显示第一个奖励
+	else
+		local TypeConverter = require("app.common.TypeConverter")
+
+		local buyTimes = G_Me.artifactNewDropData:getExchangeCount()[exchangeId] and G_Me.artifactNewDropData:getExchangeCount()[exchangeId].buyTimes or 0
+		local maxCount = cfg.times ~= 0 and cfg.times - buyTimes or math.huge
+		local canBuyNum = math.min(math.floor(G_Me.userData.gold / cost), maxCount)
+		canBuyNum = math.max(1, canBuyNum)
+		G_Popup.buyConfirm({
+			type = cfg.reward_type1,
+			value = cfg.reward_value1,
+			price = cost,
+			maxBuyNum = canBuyNum,
+			nums = G_Responder.getNumByTypeAndValue(cfg.reward_type1, cfg.reward_value1),
+			buySize = cfg.reward_size1,
+
+		}, function (num, totalPrice, id)
+			if num == 0 then return end
+			local buyFunc = function ( ... )
+				G_Responder.enoughGold(cost * num, function()
+					G_HandlersManager.artifactNewDropHandler:sendSkyDropArtifactBuy(exchangeId, num)
+				end)
+			end
+				buyFunc()
+		end, {
+			type = TypeConverter.TYPE_GOLD,
+			value = 0,
+		})
+	end
+end
+
+--点击查看神器包裹
+function ArtifactNewDropLayer:_openPack()
+	if not self._lock then
+		--宝箱和背包直接有循环跳转，不使用enterEntranceByFuncId
+		G_ModuleDirector:pushModule(G_FunctionConst.FUNC_ARTIFACT_PACK, function()
+			return require("app.scenes.artifact.ArtifactPackScene").new(G_FunctionConst.FUNC_ARTIFACT_PACK)
+		end)
+	end
+end
+
+--点击查看抽奖日志
+function ArtifactNewDropLayer:_onDrawLogClick()
+	if not self._lock then
+		if not G_Me.artifactNewDropData:isOpen() then
+			G_Popup.tip(G_lang.get("common_text_activity_over"))
+			return
+		end
+		G_Popup.newPopup(function ( )
+			return require("app.scenes.artifact.ArtifactNewDrawLogPop").new()
+		end)
+	end
+end
+
+--点击 兑换
+-- function ArtifactNewDropLayer:_openExchange()
+-- 	if not self._lock then
+-- 		G_Me.artifactData:setDropReset()
+-- 		local params = {}
+-- 		params.maxCount = G_Me.artifactData:getMaxCount()
+-- 		params.leftCount = G_Me.artifactData:getLeftBuyCount()
+-- 		params.desc = G_lang.get("lang_artifact_drop_left_desc")
+-- 		G_Popup.newExchangePop(G_FunctionConst.FUNC_ARTIFACT_EXCHANGE,params)
+-- 	end
+-- end
+
+--发送抽奖
+function ArtifactNewDropLayer:_sendArtifactDropExe(priceType)
+	if self._lock then return end
+	local count = priceType == ArtifactNewDropConst.ARTIFACT_DROP_ONE and 1 or 10
+	-- if not G_Me.artifactData:isRecruitNumEnough(count) then
+	-- 	G_Popup.langTip("lang_artifact_count_limit")
+	-- 	return
+	-- end
+	local oneParam,tenParam = self:_getDropItemParam()
+	local costItem = priceType == ArtifactNewDropConst.ARTIFACT_DROP_ONE and oneParam or tenParam
+	local enough = G_Responder.enoughGood(costItem,function()
+		if self._addResEffect then
+			self._addResEffect:removeFromParent()
+			self._addResEffect = nil
+		end
+		G_HandlersManager.artifactNewDropHandler:sendSkyDropArtifactDraw(count)
+	end)
+	if not enough then
+		self:_updateResNode()
+		-- if self._resAddCount > 0 then
+		-- 	self._resAddCount = 0
+		-- end
+	end
+end
+
+--道具是否高亮
+function ArtifactNewDropLayer:_hasRoundEffectItem(item)
+	if type(item) ~= "table" then return false end
+	local drawInfo = require("app.cfg.artifact_landing_info")
+    local len = drawInfo.getLength()
+    for i = 1,len do
+    	local info = drawInfo.indexOf(i)
+    	if info.is_show ==1 and info.item_type == item.type and info.item_value == item.value then
+    		return true
+    	end
+    end
+    return false
+end
+--------------消息回调类函数----------------
+--抽奖结算显示
+function ArtifactNewDropLayer:_onShowAwardSummary(data)
+	self._effectRootNode:setVisible(true)
+	-- 中间转圈的四个道具不显示
+	self._itemMovingNode:setVisible(false)
+	local onePrice,tenPrice,hundredPrice = self:_getDropPrice()
+	--组装奖励
+	local awards = rawget(data,"awards") or {}
+	local resultAwards = {}
+	local resNum = 0
+	for i=1,#awards do
+		local award = awards[i]
+		if award.type == TypeConverter.TYPE_NEW_RES and award.value == ResTypeConst.ARTIFACT_RES then
+			resNum = resNum + award.size
+		else
+			local isRoundEffect = self:_hasRoundEffectItem(award)
+			resultAwards[#resultAwards + 1] = {type=award.type,value=award.value,size=award.size,isRoundEffect=isRoundEffect}
+		end
+	end
+	--resultAwards = GlobalFunc.sortAwardList(resultAwards)
+	local priceType = rawget(data,"tp") or ArtifactNewDropConst.ARTIFACT_DROP_ONE
+	local price = onePrice
+	local btnStr = G_lang.get("lang_artifact_drop_again_one")
+	if priceType == ArtifactNewDropConst.ARTIFACT_DROP_TEN then
+		price = tenPrice
+		btnStr = G_lang.get("lang_artifact_drop_again_ten")
+	end
+
+	-- 100抽特殊处理
+	-- local _, _, hundredPriceType = self:_getDropItemParam()
+	-- local isHundred = hundredPriceType.isEnouth
+	-- if priceType == ArtifactConst.ARTIFACT_DROP_HUNDRED then
+	-- 	if isHundred then
+	-- 		price = hundredPrice
+	-- 		btnStr = G_lang.get("lang_artifact_drop_again_hundred")
+	-- 	else
+	-- 		price = tenPrice
+	-- 		btnStr = G_lang.get("lang_artifact_drop_again_ten")
+	-- 		priceType = ArtifactNewDropConst.ARTIFACT_DROP_TEN
+	-- 	end
+	-- end
+	local priceParam = {
+		type = TypeConverter.TYPE_ITEM,
+		value = ItemConst.ARTIFACT_NEW_DROP_COST_ID,
+		size = price,
+	}
+	local exparams = {}
+	if rawget(data,"lucky_draw") == true then
+		-- if priceType == ArtifactConst.ARTIFACT_DROP_HUNDRED then
+		-- 	exparams = {
+		-- 		tipStr = G_lang.get("common_text_lucky_draw",{itemName = TypeConverter.convert(priceParam).cfg.name}),
+		-- 		-- isDelayShow = true
+		-- 	}
+		-- else 
+			exparams = {
+				tipStr = G_lang.get("common_text_lucky_draw",{itemName = TypeConverter.convert(priceParam).cfg.name}),
+				isDelayShow = true
+			}
+		-- end
+	else
+		-- exparams.tipStr = G_lang.get("common_text_draw_award2_tip",{
+		-- 	itemName1 = TypeConverter.convert({type = TypeConverter.TYPE_NEW_RES,value = ResTypeConst.ARTIFACT_RES}).cfg.name,
+		-- 	size1 = resNum
+		-- })
+	end
+	local CommonAwardShowLayer = require("app.scenes.common.CommonAwardShowLayer")
+    local awardlayer = CommonAwardShowLayer.new(resultAwards,btnStr,priceParam,nil,function()
+		self:_sendArtifactDropExe(priceType)
+		-- 恢复中间转圈的
+		self._itemMovingNode:setVisible(true)
+	end,function ()
+    	-- if self._resAddCount > 0 then
+		-- 	self:_playAddResEffect()   
+		-- end
+		-- 恢复中间转圈的
+		self._itemMovingNode:setVisible(true)
+    end,exparams)
+	display.getRunningScene():addToPopupLayer(awardlayer)
+	self:_updateView(true)
+end
+
+-- 抽奖消息返回
+function ArtifactNewDropLayer:_onArtifactDropMsg(data)
+	-- 锁定界面
+	self._lock = true
+	-- 因为播放的动画和现有的动画重合，所以先隐去原来的动画
+	self._effectRootNode:setVisible(false)
+	local effectNode = nil
+	-- 闪光特效
+	local function onShineEvent()
+		local runningScene = display.getRunningScene()
+		-- 闪光图
+		local shineSprite = display.newSprite(G_Url:getUI_team("whiteCircle"))
+		runningScene:addToTopLayer(shineSprite)
+		shineSprite:setPosition(display.cx, display.cy + 180)
+		local duration = 0.17
+		shineSprite:runAction(cc.Sequence:create(
+			cc.ScaleTo:create(duration, 11.8),
+			cc.RemoveSelf:create()
+		))
+		local whiteLayer = cc.LayerColor:create(cc.c4b(255, 255, 255, 255))
+		runningScene:addToTopLayer(whiteLayer)
+		whiteLayer:setVisible(false)
+		whiteLayer:runAction(cc.Sequence:create(
+			cc.DelayTime:create(duration),
+			cc.Show:create(),
+			cc.CallFunc:create(function()
+				effectNode:removeFromParent()
+				self:_onShowAwardSummary(data)
+			end),
+			cc.FadeOut:create(0.3),
+			cc.CallFunc:create(function()
+				self._lock = false
+			end),
+			cc.RemoveSelf:create()
+		))
+	end
+	-- 抽奖动画
+	effectNode = EffectNode.new("effect_chouka_huode", function(event)
+		if event == "shine" then
+			onShineEvent()
+		end
+	end)
+	G_AudioManager:playSoundById(9024)
+	local parent = self._csbNode:getSubNodeByName("Panel_effect")
+	parent:addChild(effectNode)
+	effectNode:play()
+	effectNode:setPosition(display.cx, display.cy - 80)
+
+	-- 计算累计的值
+	-- local resSize = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_NEW_RES,ResTypeConst.ARTIFACT_RES)
+	-- self._resAddCount = self._resAddCount + resSize - self._oldResCount
+	-- self._oldResCount = resSize
+	self:_updateRecruitCount()
+end
+
+-- 获取1次抽奖和10次抽奖的价格
+function ArtifactNewDropLayer:_getDropPrice()
+	if self._onePrice == 0 or self._tenPrice == 0  then
+		local oneItem,tenItem = G_Me.artifactNewDropData:getDropPriceByParam()
+		self._onePrice = oneItem.size
+		self._tenPrice = tenItem.size
+	end
+	return self._onePrice, self._tenPrice
+end
+
+--获取抽奖消耗资源
+function ArtifactNewDropLayer:_getDropItemParam()
+	local oneItem,tenItem = G_Me.artifactNewDropData:getDropPriceByParam()
+	--抽奖一次消耗
+	local oneItemNum = G_Responder.getNumByTypeAndValue(oneItem.type,oneItem.value)
+	local oneItemParam = {
+		type = oneItem.type,
+		value = oneItem.value,
+		size = oneItem.size,
+		amountColor = oneItemNum >= oneItem.size and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		isEnouth = oneItemNum >= oneItem.size
+	}
+	
+	--抽奖十次消耗
+	local tenItemNum = G_Responder.getNumByTypeAndValue(tenItem.type,tenItem.value)
+	local tenItemParam = {
+		type = tenItem.type,
+		value = tenItem.value,
+		size = tenItem.size,
+		amountColor =  tenItemNum >= tenItem.size and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		isEnouth = tenItemNum >= tenItem.size
+	}
+
+	return oneItemParam,tenItemParam
+end
+
+function ArtifactNewDropLayer:_playAddResEffect()
+	local resNode1 = self._csbNode:getSubNodeByName("ProjectNode_res1")
+	-- local addValue = self._resAddCount
+	local effect = require("app.common.SceneEffectHelper").addNewResEffectByPos(
+		cc.p(display.cx, display.cy),
+		resNode1:convertToWorldSpace(cc.p(-30, 0)),
+		nil,
+		handler(self, self._updateResNode)
+	)
+	self._addResEffect = effect
+	-- self._resAddCount = 0
+end
+
+return ArtifactNewDropLayer

@@ -21,23 +21,49 @@
   }
   const cache = new Map();
 
-  // 原版 mask 图集封装：4B "mask" + 2×u32 + 明文 JPEG（+ PNG IEND 尾）
-  // 仅剥离封装头，不修改 assets/ 内的原版字节
-  async function loadImage(url) {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error('Spine image load failed: ' + url);
-    let blob = await r.blob();
-    const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
-    if (head[0] === 0x6d && head[1] === 0x61 && head[2] === 0x73 && head[3] === 0x6b) {
-      blob = blob.slice(12, blob.size);
-    }
+  // 原版 mask 图集封装：4B "mask" + u32 JPEG 长度 + u32 PNG 长度 + JPEG(RGB) + 灰度 PNG(Alpha)
+  // 按原版新 UI 图解码链路把 JPEG 的 RGB 与灰度 PNG 的亮度合成 RGBA；不修改 assets/ 原版字节
+  function decodeBlob(blob) {
     const objUrl = URL.createObjectURL(blob);
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => { URL.revokeObjectURL(objUrl); resolve(img); };
-      img.onerror = () => { URL.revokeObjectURL(objUrl); reject(new Error('Spine image decode failed: ' + url)); };
+      img.onerror = () => { URL.revokeObjectURL(objUrl); reject(new Error('Spine image decode failed')); };
       img.src = objUrl;
     });
+  }
+  async function loadImage(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('Spine image load failed: ' + url);
+    const buf = await r.arrayBuffer();
+    const head = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
+    if (head[0] === 0x6d && head[1] === 0x61 && head[2] === 0x73 && head[3] === 0x6b && buf.byteLength >= 12) {
+      const dv = new DataView(buf);
+      const jpegSize = dv.getUint32(4, true);
+      const jpegBlob = new Blob([buf.slice(12, 12 + jpegSize)], { type: 'image/jpeg' });
+      const maskBlob = new Blob([buf.slice(12 + jpegSize)], { type: 'image/png' });
+      const [rgb, mask] = await Promise.all([decodeBlob(jpegBlob), decodeBlob(maskBlob)]);
+      const c = document.createElement('canvas');
+      c.width = rgb.naturalWidth;
+      c.height = rgb.naturalHeight;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(rgb, 0, 0);
+      const out = ctx.getImageData(0, 0, c.width, c.height);
+      const mc = document.createElement('canvas');
+      mc.width = c.width;
+      mc.height = c.height;
+      const mctx = mc.getContext('2d', { willReadFrequently: true });
+      mctx.drawImage(mask, 0, 0, c.width, c.height);
+      const alpha = mctx.getImageData(0, 0, c.width, c.height).data;
+      for (let i = 0; i < out.data.length; i += 4) out.data[i + 3] = alpha[i];
+      ctx.putImageData(out, 0, 0);
+      // 兼容 spine21-player 对 HTMLImageElement 的 complete/naturalWidth 检查
+      c.complete = true;
+      c.naturalWidth = c.width;
+      c.naturalHeight = c.height;
+      return c;
+    }
+    return decodeBlob(new Blob([buf]));
   }
   function fetchText(url) {
     return fetch(url).then(r => {

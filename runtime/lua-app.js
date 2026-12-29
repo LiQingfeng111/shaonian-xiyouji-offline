@@ -21,10 +21,8 @@
 
     function enterMainCity() {
       const code =
-        'local M = require("app.scenes.mainCity.MainCityLayer"); ' +
-        'local scene = cc.Scene:create(); ' +
-        'local layer = M.new(); ' +
-        'scene:addChild(layer); ' +
+        'local M = require("app.scenes.mainCity.MainCityScene"); ' +
+        'local scene = M.new(); ' +
         'cc.Director:getInstance():replaceScene(scene); ' +
         'return "ok"';
       return rt.doString(code, 'enterMainCity');
@@ -43,6 +41,7 @@
       return rt.doString(code, 'navigate ' + moduleName);
     }
     const r = enterMainCity();
+    bridge.sync();
     return { rt, bridge, stage, enterMainCity, navigate, bootResult: r };
   }
   global.OriginalLuaApp = { boot };

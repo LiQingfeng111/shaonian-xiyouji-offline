@@ -8,6 +8,7 @@
 | `Juvenile Journey to West-8.8.01-com.ywh.sxbt4.x7sy.apk` | 791,910,838 B | `b5080feb14e671a948ee1969515f8e767c208ce92aaa923ab9b03125933d95e3` | 本地 `E:/桌面/少年西游记/`（**未上传 L2**） | 从原版分发渠道重新获取；校验 `sha256sum` | 权威完整备份（原签 `X7GAME.RSA`，Android 14 AVD 可运行） |
 | `patch.was` | 2,178,338,909 B | `124dd99e52d9e05859c9f0cb3b974c250b45495e209b1d1f24b1885ac907591d` | 本地 `E:/桌面/少年西游记/rea_work/`（**未上传 L2**） | Android 14 AVD `avd34` 运行原签原包自动从官方热更 CDN 拉取；或 `node tools/extract_patch_was.js` 解包 | 权威完整备份（官方热更，37,920/37,920 零失败） |
 | `package.was` | 531,146,113 B | `8a9f8ca97c7cd1c42e911bce4b3aeb2400e9f4060f7fb9dc5508f17d2caf1d5e` | 本地 `E:/桌面/少年西游记/rea_work/`（**未上传 L2**） | 由 `base.apk` 内 `assets/package.was` 提取 | 权威完整备份（基础资源包） |
+| 热更 UI Spine 集合（4,067 文件：`.skel`/`.atlas`/`.png`/`.json`） | 629,378,733 B | `370759acd4226b16d4f9c31a8833accc4e913a2831278723fd851fbf1c05bab4` | 本地 `E:/桌面/少年西游记/rea_work/patch_extracted/spine/` → 同步到 `assets/spine/`（**未上传 Git，L1 可重建**） | `node tools/extract_patch_was.js` 解包官方 `patch.was` 后执行 `python tools/sync_hotfix_spine.py` | 官方热更 UI 骨骼（含主角 `2.skel`、少年小紫 `1271.skel` 等 1,144 套），本地 1:1 渲染必需；已跟踪的 479 个 P3 基础骨骼仍随仓库提交 |
 
 ## 说明
 

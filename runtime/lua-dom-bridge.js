@@ -18,8 +18,8 @@
     const imgSizes = new Map(); // url -> {w,h} 或等待回调数组
     function getImageSize(url, cb) {
       const hit = imgSizes.get(url);
+      if (Array.isArray(hit)) { hit.push(cb); return; }
       if (hit && hit.w) return cb(hit);
-      if (hit) { hit.push(cb); return; }
       const waiters = [cb];
       imgSizes.set(url, waiters);
       const img = new Image();
@@ -111,6 +111,31 @@
       if (!parentEl) parentEl = stage;
       if (el.parentNode !== parentEl) parentEl.appendChild(el);
     }
+    // 动作/动画同步：原版 Lua 的 runAction 会在 el.__caLuaSnapshot 记录启动瞬间的节点字段。
+    // 若随后 __orig_dom_sync 被 Lua setter/CallFunc 触发，字段未变时说明当前 transform/opacity
+    // 由 CocosAction 逐帧插值驱动，必须用动作态覆盖 Lua 侧未更新的旧值，避免闪回首帧；
+    // 一旦 Lua 显式改动 x/y/scale/rotation/alpha，则以 Lua 为准并解除动作视觉接管。
+    function actionOwnsVisual(idx, el) {
+      const CA = global.CocosAction;
+      if (!CA || !el.__caLuaSnapshot) return false;
+      const snap = el.__caLuaSnapshot;
+      const x = Number(field(idx, 'x') || 0), y = Number(field(idx, 'y') || 0);
+      let sx = field(idx, 'sx') == null ? 1 : Number(field(idx, 'sx'));
+      let sy = field(idx, 'sy') == null ? 1 : Number(field(idx, 'sy'));
+      if (!isFinite(sx) || sx <= 0) sx = 1;
+      if (!isFinite(sy) || sy <= 0) sy = 1;
+      const rot = Number(field(idx, 'rotation') || 0);
+      const alpha = Number(field(idx, 'alpha') == null ? 255 : field(idx, 'alpha'));
+      const changed = Math.abs(x - snap.x) > 1e-4 || Math.abs(y - snap.y) > 1e-4 ||
+        Math.abs(sx - snap.sx) > 1e-4 || Math.abs(sy - snap.sy) > 1e-4 ||
+        Math.abs(rot - snap.rot) > 1e-4 || Math.abs(alpha - snap.alpha) > 1e-4;
+      if (changed) {
+        // Lua setter 显式改动节点字段：本帧以 Lua 为准，但动作继续运行（Cocos 语义）
+        el.__caLuaSnapshot = { x, y, sx, sy, rot, alpha };
+        return false;
+      }
+      return true;
+    }
     function syncNode(uid, el, idx) {
       const a = abs(idx);
       attachToParent(a, el);
@@ -139,14 +164,17 @@
       el.style.bottom = (y - ay * h) + 'px';
       if (w) el.style.width = w + 'px';
       if (h) el.style.height = h + 'px';
-      el.style.opacity = (alpha / 255).toFixed(3);
+      const owned = actionOwnsVisual(a, el);
       el.style.display = visible === false ? 'none' : '';
       el.style.transformOrigin = (ax * 100) + '% ' + ((1 - ay) * 100) + '%';
-      if (!isFinite(sx) || sx <= 0) sx = 1;
-      if (!isFinite(sy) || sy <= 0) sy = 1;
-      // 仅在确有缩放/旋转时设置 transform，避免无谓创建 stacking context 破坏 z-order
-      el.style.transform = (sx !== 1 || sy !== 1 || rot)
-        ? 'scale(' + sx + ',' + sy + ')' + (rot ? ' rotate(' + rot + 'deg)' : '') : '';
+      if (!owned) {
+        el.style.opacity = (alpha / 255).toFixed(3);
+        if (!isFinite(sx) || sx <= 0) sx = 1;
+        if (!isFinite(sy) || sy <= 0) sy = 1;
+        // 仅在确有缩放/旋转时设置 transform，避免无谓创建 stacking context 破坏 z-order
+        el.style.transform = (sx !== 1 || sy !== 1 || rot)
+          ? 'scale(' + sx + ',' + sy + ')' + (rot ? ' rotate(' + rot + 'deg)' : '') : '';
+      }
       if (texture) {
         const url = assetBase + String(texture).replace(/^\/+/, '');
         el.__texUrl = url;
@@ -205,15 +233,17 @@
       if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
       const anim = field(idx, 'spineAni') || '';
       const loop = field(idx, 'spineLoop') !== false;
-      const scale = field(idx, 'spineTimeScale');
-      const sig = spineName + '|' + cw + 'x' + ch;
+      const timeScale = field(idx, 'spineTimeScale');
+      const canvasScale = Number(field(idx, 'spineScale') || 1);
+      const sig = spineName + '|' + cw + 'x' + ch + '|' + canvasScale;
       let rec = spines.get(uid);
       if (!rec || rec.sig !== sig) {
         if (rec && rec.ctrl) rec.ctrl.stop();
-        rec = { sig, canvas: cv, ctrl: null, anim, loop, scale };
+        rec = { sig, canvas: cv, ctrl: null, anim, loop, scale: timeScale };
         spines.set(uid, rec);
         Spine21Player.attach(cv, spineName, {
-          width: cw, height: ch, animation: anim || null, loop, once: !loop
+          width: cw, height: ch, animation: anim || null, loop, once: !loop,
+          canvasScale
         }).then(h => {
           if (spines.get(uid) !== rec) { h.stop(); return; }
           rec.ctrl = h;
@@ -226,7 +256,7 @@
           rec.ctrl.setAnimation(anim || null, loop);
           rec.anim = anim; rec.loop = loop;
         }
-        if (rec.scale !== scale && scale != null) { rec.ctrl.setTimeScale(scale); rec.scale = scale; }
+        if (rec.scale !== timeScale && timeScale != null) { rec.ctrl.setTimeScale(timeScale); rec.scale = timeScale; }
       } else {
         rec.anim = anim; rec.loop = loop;
       }
@@ -237,24 +267,24 @@
       if (!lua.lua_istable(L, -1)) { lua.lua_pop(L, 1); return []; }
       const t = abs(-1);
       const items = [];
-      lua.lua_pushnil(L);
-      while (lua.lua_next(L, t) !== 0) {
+      // Fengari 的 lua_next 对数组键顺序不保证（实测逆序），
+      // 必须按 1..n 索引读取以与 Cocos 的 ipairs 绘制序一致。
+      const len = lua.lua_rawlen(L, t);
+      for (let i = 1; i <= len; i++) {
+        lua.lua_rawgeti(L, t, i);
         if (lua.lua_istable(L, -1)) {
           const z = Number(field(-1, 'z') || 0);
           const cUid = refNode(-1);
-          items.push({ z, uid: cUid });
+          items.push({ z, i: i - 1, uid: cUid });
         }
         lua.lua_pop(L, 1);
       }
       lua.lua_pop(L, 1); // children 表
-      items.sort((x, y) => x.z - y.z);
-      const sig = items.map(it => it.uid + ':' + it.z).join(',');
+      // Cocos 同 z-order 按加入顺序绘制（后加在上）；z 变化或子树重建时重排 DOM
+      items.sort((x, y) => x.z - y.z || x.i - y.i);
+      const sig = items.map(it => it.uid + ':' + it.z + ':' + it.i).join(',');
       if (el.__childSig !== sig) {
-        items.forEach(it => {
-          const cEl = ensureEl(it.uid);
-          if (cEl.parentNode !== el) el.appendChild(cEl);
-          else el.appendChild(cEl); // 重排以反映 z-order 变化
-        });
+        items.forEach(it => el.appendChild(ensureEl(it.uid)));
         el.__childSig = sig;
       }
       return items;
@@ -320,7 +350,21 @@
       lua.lua_pop(L, 1); // pushNode 的节点
       try { syncByUid(uid); } catch (err) { console.error('[LuaDomBridge]', err.stack || err); }
     });
-    const cb = (L) => { try { sync(1); } catch (e) { console.error('[LuaDomBridge]', e.stack || e); } return 0; };
+    // Lua setter 高频调用：合并到同一 microtask 内做一次全树同步，
+    // 避免构造阶段 O(setter × nodes) 重排，同时保证 DOM 始终反映原版 Lua 最新状态。
+    let dirty = false, scheduled = false;
+    function scheduleSync() {
+      dirty = true;
+      if (scheduled) return;
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        if (!dirty) return;
+        dirty = false;
+        try { sync(1); } catch (e) { console.error('[LuaDomBridge]', e.stack || e); }
+      });
+    }
+    const cb = (L) => { scheduleSync(); return 0; };
     lua.lua_pushcfunction(L, cb);
     lua.lua_setglobal(L, to_luastring('__orig_dom_sync'));
     lua.lua_pushcfunction(L, cb);

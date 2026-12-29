@@ -1,0 +1,891 @@
+--[[
+    天金主场景
+    au:lgr
+    ver:8.3.0
+]]
+local EquipDevelopBaseLayer = require("app.scenes.equip.EquipDevelopBaseLayer")
+
+local EquipMoonGoldLayer = class("EquipMoonGoldLayer", EquipDevelopBaseLayer)
+
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+local UpdateNodeHelper = require ("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+
+local EQUIP_IMAGE_NAME = "equip_image"
+
+EquipMoonGoldLayer.OPEN_SELECT_POPUP = 1 --打开选择属性界面选择属性
+EquipMoonGoldLayer.TIP_HAS_SELECT = 2 --提示正在养成节点
+EquipMoonGoldLayer.OPEN_TALENT_POPUP = 3 --显示预览
+EquipMoonGoldLayer.OPEN_CHANGE_POPUP = 4 --显示切换属性界面
+EquipMoonGoldLayer.LOADINGBARSPEED = 20
+function EquipMoonGoldLayer:ctor(equipId, posId)
+
+    EquipMoonGoldLayer.super.ctor(self, equipId, posId)
+
+
+    self._lastPower = G_Me.userData.power        --战力记录
+    self._isFinsh = false       --操作是否完成
+    self._loadingBar = nil      --进度条
+    self._lastMoonGoldLine =  0    --上一条选中的线
+    self._lastMoonGoldLevel = 0  --上一次一键升级等级
+
+end
+
+function EquipMoonGoldLayer:onEnter()
+    EquipMoonGoldLayer.super.onEnter(self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_MOON_GOLD_LINE_TYPE_CHOOSE,self._onSelectLine, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_MOON_GOLD_LINE_TYPE_CHANGE,self._onchangeLine, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_MOON_GOLD_DEVELOP,self._onUpdateSuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_MOON_GOLD_MAX_DEVELOP,self._onUpdateMaxSuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_MOON_GOLD_RESET,self._onReset, self)
+end
+
+function EquipMoonGoldLayer:onExit()
+    self._loadingBar = nil
+    EquipMoonGoldLayer.super.onExit(self)
+
+end
+
+function EquipMoonGoldLayer:initUI()
+    EquipMoonGoldLayer.super.initUI(self, "EquipMoonGoldLayer")
+
+    --天赋预览按钮
+    local preivewBtn = self._csbNode:getSubNodeByName("ProjectNode_preview")
+    UpdateNodeHelper.updateUIBigButton(preivewBtn,{
+        texture = G_Url:getUI_icon("icon_lv1_flypreview"),
+        text = G_lang.get("common_title_talent_preview"),
+        callback = function()
+            self:_onPreivewClick(1)
+        end
+    })
+
+    --焰魂套装预览按钮
+    local attrViewBtn = self._csbNode:getSubNodeByName("ProjectNode_suit")
+    UpdateNodeHelper.updateUIBigButton(attrViewBtn,{
+        texture = G_Url:getUI_icon("icon_lv1_zhuangbei05firegold"),
+        text = G_lang.get("equip_status_lable_title_27"),
+        callback = handler(self,self._onSuitClick)
+    })
+
+    --装备养成重生按钮
+    local rebirthBtn = self._csbNode:getSubNodeByName("ProjectNode_rebirth")
+    UpdateNodeHelper.updateUIBigButton(rebirthBtn,{
+        texture = G_Url:getUI_icon("icon_lv1_huanjiang"),
+        text = G_lang.get("lang_moon_gold_equip_reset"),
+        callback = handler(self,self._onResetClick)
+    })
+
+    --焰魂装备养成升级
+    local upBtn = self._csbNode:getSubNodeByName("ProjectNode_up")
+    UpdateButtonHelper.updateBigButton(upBtn,{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_upgrade"),
+        callback = handler(self,self._onUpClick)
+    })
+
+    --焰魂装备养成一键升级
+    local upMaxBtn = self._csbNode:getSubNodeByName("ProjectNode_max_up")
+    UpdateButtonHelper.updateBigButton(upMaxBtn,{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_txt_one_key_lvup"),
+        callback = handler(self,self._onMaxUpClick)
+    })
+
+    for i= 1,EquipCommon.MOON_GOLD_EQUIP_MAX_SPAR_NUM do
+        local parentNode = self._csbNode:getSubNodeByName("Node_big_level")
+        local node = parentNode:getSubNodeByName("Node_attr_" .. i)
+        node:getSubNodeByName("Panel_click"):addTouchEventListenerEx(function(sender, eventType)
+            if eventType == ccui.TouchEventType.ended then
+                self:_onClickLineNode(i)
+            end
+        end)
+    end
+
+    --背景特效
+    local bgNode = self._csbNode:getSubNodeByName("Image_equip_bg")
+    local effectNode = self:_createEffectNode("effect_ui_haojin_zb_1")
+    bgNode:addChild(effectNode)
+    effectNode:setPosition(bgNode:getContentSize().width/2-5, bgNode:getContentSize().height/2 - 30)
+
+    --环形进度条
+    local urlBg     = G_Url:getUI_equip("equip_greengold_barbg")
+    local urlBar    = G_Url:getUI_equip("equip_greengold_bar01")
+    self._loadingBar = require("app.common.CommonCircleLoadingBar").new(urlBg,urlBar,0)
+    self._csbNode:getSubNodeByName("Node_line_progress"):addChild(self._loadingBar)
+    self._loadingBar:setVisible(true)
+
+    if GlobalFunc.isIpadPx() then
+        bgNode:setScale(0.7)
+    end
+
+    self:_updateData()
+    self._lastMoonGoldLine = self._moonGoldLine
+    self._pageView:setSwallowTouches(false)
+end
+
+function EquipMoonGoldLayer:_createEffectNode( effectName )
+    local effectNode = require("app.effect.EffectNode").new(effectName)
+    effectNode:play()
+    return effectNode
+end
+
+-- 点击养成节点响应
+function EquipMoonGoldLayer:_onClickLineNode(i)
+    local lineState = EquipCommon.getMoonGoldLineState(self._equipId,i)
+    local hasSelect = self._moonGoldLine ~= 0
+
+    if lineState == EquipCommon.MOON_GOLD_LINE_TYPE_NOT_STAR then
+        --没有进行中的养成节点 进选择界面
+        if not hasSelect then
+            self:_doingByState(EquipMoonGoldLayer.OPEN_SELECT_POPUP,i)
+        --已经有进行中的养成节点 飘字提醒
+        else
+            self:_doingByState(EquipMoonGoldLayer.TIP_HAS_SELECT,i)
+        end
+    elseif lineState == EquipCommon.MOON_GOLD_LINE_TYPE_DOING then
+        if not hasSelect then
+            self:_doingByState(EquipMoonGoldLayer.OPEN_TALENT_POPUP,i)
+        end
+    else
+        if not hasSelect then
+            self:_doingByState(EquipMoonGoldLayer.OPEN_CHANGE_POPUP,i)
+        else
+            self:_doingByState(EquipMoonGoldLayer.TIP_HAS_SELECT,i)
+        end
+    end
+end
+
+--点击节点后响应弹窗响应
+function EquipMoonGoldLayer:_doingByState(state,i)
+    if state == EquipMoonGoldLayer.OPEN_SELECT_POPUP then
+        G_Popup.newPopup(function()
+            return require("app.scenes.equip.EquipMoonGoldSelectPopup").new(self._equipId,i)
+        end)
+    elseif state == EquipMoonGoldLayer.TIP_HAS_SELECT then
+        local lineNodeName = G_lang.get("lang_moon_gold_linetag"..self._moonGoldLine)
+        G_Popup.tip(G_lang.get("lang_moon_gold_line_node_click1", {name = lineNodeName}))
+    elseif state == EquipMoonGoldLayer.OPEN_TALENT_POPUP then
+        self:_onPreivewClick(i)
+    elseif state == EquipMoonGoldLayer.OPEN_CHANGE_POPUP then
+        G_Popup.newPopup(function()
+            return require("app.scenes.equip.EquipMoonGoldSelectPopup").new(self._equipId,i,true)
+        end)
+    end
+end
+
+-- 天赋预览弹窗
+function EquipMoonGoldLayer:_onPreivewClick(i)
+    G_Popup.newPopup(function()
+        return require("app.scenes.equip.EquipMoonGoldPreivewPopup").new(i,self._baseId,self._equipId)
+    end)
+end
+
+-- 焰魂套装预览弹窗
+function EquipMoonGoldLayer:_onSuitClick()
+    G_Popup.newPopup(function()
+        return require("app.scenes.equip.EquipMoonGoldSuitPopup").new(self._posId)
+    end)
+end
+
+-- 焰魂装备养成重生
+function EquipMoonGoldLayer:_onResetClick()
+    local EquipMoonGoldResetLayer = require "app.scenes.equip.EquipMoonGoldResetLayer"
+    local rebornMoney = 0
+    local materialList = EquipCommon.getMaterialByMoonGoldReset(self._equipId,self._baseId)
+    EquipMoonGoldResetLayer.popup(materialList, rebornMoney, function ()
+    G_Responder.enoughGold(rebornMoney, function ()
+        if self._dataSelectedId ~= 0 then
+            G_HandlersManager.equipHandler:sendGreenGoldEquipmentReset(self._equipId)
+
+            G_widgets:getTopBar():pauseWidget()
+        end
+    end)
+    end)
+end
+
+function EquipMoonGoldLayer:_onUpClick( )
+    local curMoonGoldInfo = self._moonlineCfg
+    --判断是否可以升级
+    local canLevelUp = G_Me.equipData:isMoonGoldCanLevelUp(self._equipId)
+    if not canLevelUp then
+        G_Popup.langTip("lang_moon_gold_not_level_up1")
+        return
+    end
+    if self._moonGoldLine == 0 then
+        G_Popup.langTip("lang_moon_gold_not_level_up2")
+        return
+    end
+    G_Responder.enoughGood({
+        type  = curMoonGoldInfo.cost_type1,
+        value = curMoonGoldInfo.cost_value1,
+        size = curMoonGoldInfo.cost_size1
+    },function()
+        -- G_Responder.enoughMoney(curMoonGoldInfo.cost_size2,function()
+            G_HandlersManager.equipHandler:sendMoonGoldEquipmentDevelop(self._equipId,self._moonGoldLine)
+        -- end)
+    end)
+end
+
+--天金养成一键升级
+function EquipMoonGoldLayer:_onMaxUpClick( )
+    self._lastMoonGoldLevel = self._level
+    local curMoonGoldInfo = self._moonlineCfg
+    --判断是否可以升级
+    local canLevelUp = G_Me.equipData:isMoonGoldCanLevelUp(self._equipId)
+    if not canLevelUp then
+        G_Popup.langTip("lang_moon_gold_not_level_up1")
+        return
+    end
+    if self._moonGoldLine == 0 then
+        G_Popup.langTip("lang_moon_gold_not_level_up2")
+        return
+    end
+    G_Responder.enoughGood({
+        type  = curMoonGoldInfo.cost_type1,
+        value = curMoonGoldInfo.cost_value1,
+        size = curMoonGoldInfo.cost_size1
+    },function()
+        -- G_Responder.enoughMoney(curMoonGoldInfo.cost_size2,function()
+            G_HandlersManager.equipHandler:sendMoonGoldEquipmentToMaxLevel(self._equipId,self._moonGoldLine)
+        -- end)
+    end)
+end
+
+--滑动更新装备
+function EquipMoonGoldLayer:updateView(equipId)
+    if type(equipId) == "number" and equipId ~= self._equipId then
+        self._equipId = equipId
+    end
+
+    self:_updateData()
+    self:_updateAllUiInfo()
+end
+
+--更新数据
+function EquipMoonGoldLayer:_updateData()
+    self._equipData = G_Me.equipData:getEquipInfoByID(self._equipId)
+    self._serverData = self._equipData.serverData
+    self._baseId = self._serverData.base_id
+    self._moonGoldLine =  self._serverData.moonGoldLine --代表3个大节点
+    self._moonGoldLineTypes =  self._serverData.moonGoldLineTypes --代表已养成的数组
+    self._moonGoldLineAttrType =  G_Me.equipData:getMoonGoldLineAttrByLine(self._moonGoldLineTypes,self._moonGoldLine)   --代表增伤还是减伤
+    self._level =  G_Me.equipData:getMoonGoldLineLevelByLine(self._moonGoldLineTypes,self._moonGoldLine) --当前养成装备等级
+    self._moonlineCfg = self._moonGoldLine ~= 0 and G_Me.equipData:getMoonGoldLineStarByLine(self._baseId,self._moonGoldLine,self._level) or nil --当前养成装备配置表信息
+    self._linetonality = self._moonGoldLine ~= 0 and self._moonlineCfg.tonality_id or 0 --当前养成装备音律id
+end
+
+--更新界面信息
+function EquipMoonGoldLayer:_updateAllUiInfo(data,isUpSuccess)
+    --更新装备数据
+    self:_updateData()
+    self._lastMoonGoldLine = self._moonGoldLine
+    local curMoonGoldInfo = self._moonlineCfg
+    --更新装备UI
+    self:_updateEquipUI()
+
+    --更新属性文本相关
+    if not isUpSuccess then  self:_updateAttrsLabel() end
+    --更新进度条
+    -- if not isUpSuccess then  self:_playerLoadBar(false) end
+
+    --更新阶段描述
+    if curMoonGoldInfo ~= nil then 
+        self:_updateStageDesc(curMoonGoldInfo)
+    else
+        self._csbNode:getSubNodeByName("Text_progress"):setVisible(false)
+    end
+
+    --更新升级按钮
+    self:_updateBtnState(curMoonGoldInfo)
+    --更新消耗材料展示
+    self:_updateCost(curMoonGoldInfo)
+    --更新大节点属性
+    self:_updateAttrNodes()
+    --更新12个小节点
+    self:_updateAttrSmallNodes()
+    --小标点特效
+    -- self:_updateBigStageEffect()
+    --单独更新一下重生按钮的可见性
+    local rebirthBtn = self._csbNode:getSubNodeByName("ProjectNode_rebirth")
+
+    -- rebirthBtn:setVisible(#self._moonGoldLineTypes>0 or self._moonlineCfg > 1 or self._level > 0)
+    rebirthBtn:setVisible(false)
+end
+
+--选择了一条线
+function EquipMoonGoldLayer:_onSelectLine()
+    self:_updateAllUiInfo({},false)
+    self._lastMoonGoldLine = self._moonGoldLine
+end
+
+--切换了一条线
+function EquipMoonGoldLayer:_onchangeLine()
+    --播下特效
+    self:_updateAllUiInfo({},false)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EQUIPMENT_MOON_GOLD_DELAY)
+end
+
+--一键升级单独传入参数
+function EquipMoonGoldLayer:_onUpdateMaxSuccess()
+    self:_onUpdateSuccess(true)
+end
+
+--播进度条动画 播属性弹出动画
+function EquipMoonGoldLayer:_onUpdateSuccess(isMaxUp)
+    --播进度条动画
+    self:_addEquipUpEffect()
+    self:_updateData()
+    -- self:_playerLoadBar(true)
+    --播进阶的动画
+
+    --代表一条线养完,大节点更新
+    local isTupo = false
+    -- if self._moonGoldLine == 0 then
+    --     isTupo = true
+    -- end
+    --代表一条线养成中，碰到小节点
+    if self._moonGoldLine ~= 0 and self._level > 0 then
+        -- local cfgData = G_ConfigHelper.match("equipment_skygold_info", function(info)
+        --     return info.equip_type == self._baseId and self._moonGoldLine == info.develop_type and info.level == self._level
+        -- end)
+        local cfgData = G_ConfigHelper.get("equipment_moongold_info",self._baseId,self._moonGoldLine,self._level)
+        if cfgData and cfgData.stage_name == 1 then
+            isTupo = true
+        end
+    end
+    if self._moonGoldLine == 0 then
+        isTupo = true
+    end
+    if isTupo == true then
+        self:_addEffectLayer(isMaxUp)
+    else
+        self:_playerPowerEffect(isMaxUp)
+    end
+    self:_updateAllUiInfo({},true)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EQUIPMENT_MOON_GOLD_DELAY)
+end
+
+function EquipMoonGoldLayer:_addEquipUpEffect()
+    local equipImg = self:_getPageEquip()
+    local effect = equipImg:getChildByName("effect")
+    local effectStr = "effect_ui_haojin_zb_6"
+    if effect then
+        equipImg:removeAllChildren()
+    end
+    local effectNode = self:_createEffectNode(effectStr)
+    effectNode:setName("effect")
+    equipImg:addChild(effectNode)
+    effectNode:setPosition(equipImg:getContentSize().width/2, equipImg:getContentSize().height/2)
+    effectNode:setAutoRelease(true)
+end
+
+function EquipMoonGoldLayer:_addEffectLayer(isMaxUp)
+    local resultLayer = require("app.scenes.equip.EquipMoonGoldTupoLayer").new(self._equipId,function()
+        self:_playerPowerEffect(isMaxUp)
+    end,self._equipData,self._lastMoonGoldLine)
+    display.getRunningScene():addToTopLayer(resultLayer)
+end
+
+--重生
+function EquipMoonGoldLayer:_onReset(decodeBuffer)
+    local awards = rawget(decodeBuffer,"reset_cost") or {}
+    G_Popup.awardSummary(awards,nil,G_lang.get("lang_moon_gold_equip_reset_success_tip"))
+    self:_updateAllUiInfo()
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EQUIPMENT_MOON_GOLD_DELAY)
+end
+
+--进度条移动
+function EquipMoonGoldLayer:_playerLoadBar(isPlay)
+    if isPlay then
+        local curProgress = EquipCommon.getGreenGoldOneLineProgress(self._equipId)
+        local time = (curProgress - self._lastProgress) / EquipMoonGoldLayer.LOADINGBARSPEED
+        if curProgress < self._lastProgress then
+            self._lastProgress = curProgress
+            self._loadingBar:setPercentage(self._lastProgress)
+        else
+            self._loadingBar:playPercentage(time,self._lastProgress,curProgress,function()
+                self._lastProgress = curProgress
+            end)
+        end
+
+    else
+        self._lastProgress = EquipCommon.getGreenGoldOneLineProgress(self._equipId)
+        self._loadingBar:setPercentage(self._lastProgress)
+    end
+
+end
+
+--更新装备ui
+function EquipMoonGoldLayer:_updateEquipUI()
+      --装备名字
+    local equipName = self._csbNode:getSubNodeByName("Text_equipName")
+    UpdateNodeHelper.updateQualityLabel(equipName,self._equipData.cfgData.color,self._equipData.cfgData.name,28)
+
+    local equipImg = self:_getPageEquip()
+    local skyGoldEquipType = EquipCommon.getMoonGoldEquipType(self._equipId)
+    if skyGoldEquipType > 0 then
+        local imageUrl = G_Url:getImage_equip(self._equipData.awakenData.res_id)
+        equipImg:loadTexture(imageUrl)
+        -- equipImg:setPositionY(equipImg:getContentSize().height + 20)
+        EquipCommon.commonPlayIconEffect(equipImg,self._serverData,1)
+    end
+end
+
+--战力飘字
+function EquipMoonGoldLayer:_playerPowerEffect(isMaxUp)
+    local dtpos = self._csbNode:getSubNodeByName("ProjectNode_l1"):convertToWorldSpace(cc.p(0.5, 0.5))
+
+    local params = {}
+    --当养成完时，特殊处理
+    --获取上一级的数据
+    local lastLevel = isMaxUp and self._lastLevel or self._level-1
+    local curAttrList,addValue = EquipCommon.getMoonGoldNormalAttrList(self._baseId,self._moonGoldLine,lastLevel,self._level)
+
+    for i = 1,EquipCommon.MOON_GOLD_EQUIP_LINE_ATTR_NUM do
+        if i <= #curAttrList then
+            local curAttrType = curAttrList[i].attrType
+            local desc,value = GlobalFunc.getAttrDesc(curAttrType, addValue[i])
+            if tonumber(addValue[i]) > 0 then
+                params[#params + 1] = {
+                    content = G_lang.get("common_text_attr_add_json" ,{attrName = desc, attrValue = value}),
+                    group = 1,
+                    finishCallback =   handler(self, self._updateAttrsLabel),
+                    dstPosition = dtpos
+                }
+            end
+        end
+    end
+    if #curAttrList == 0 then
+        self:_updateAttrsLabel()
+    end
+
+    G_Popup.textSummary(params)
+    local difPower =  G_Me.userData.power - self._lastPower
+    self._lastPower = G_Me.userData.power
+    G_Popup.newPowerAddEffect(difPower,display.height*0.6, 0.5)
+
+end
+
+--更新属性相关文本
+function EquipMoonGoldLayer:_updateAttrsLabel()
+    --未选择养成线或者养成满了
+    local panelAttr = self._csbNode:getSubNodeByName("Panel_attr")
+    self._csbNode:updateLabel("Text_title_show_complete" , {
+        visible = false
+    })
+    if self._moonGoldLine == 0 then
+        panelAttr:setVisible(false)
+
+        if #self._moonGoldLineTypes > 0 then
+            local desc = ""
+            local lineOver = 0
+            for i = 1,#self._moonGoldLineTypes do
+                local lineName = G_lang.get("lang_moon_gold_linetag"..self._moonGoldLineTypes[i].line)
+                lineOver = self._moonGoldLineTypes[i].level >= EquipCommon.MOON_GOLD_EQUIP_MAX_LEVEL and lineOver + 1 or lineOver
+                if lineOver > 1 and self._moonGoldLineTypes[i].level >= EquipCommon.MOON_GOLD_EQUIP_MAX_LEVEL then desc = desc..'、' end
+                desc = self._moonGoldLineTypes[i].level >= EquipCommon.MOON_GOLD_EQUIP_MAX_LEVEL and desc..lineName or desc
+            end
+            self._csbNode:updateLabel("Text_title_show_complete" , {
+                text = G_lang.get("lang_moon_gold_has_complect_line")..desc,
+                outlineColor = true,
+                visible = true
+            })
+            if lineOver == 0 then
+                self._csbNode:updateLabel("Text_title_show_complete" , {
+                    visible = false
+                })
+            end
+        end
+        return
+    else
+        panelAttr:setVisible(true)
+    end
+
+    --普通属性
+    -- local curCfgInfo = G_ConfigHelper.match("equipment_skygold_info", function(info)
+    --     return info.equip_type == self._baseId and self._moonGoldLine == info.develop_type and info.level == self._level
+    -- end)
+    local curCfgInfo = G_ConfigHelper.get("equipment_moongold_info",self._baseId,self._moonGoldLine,self._level)
+    local attrList,addValue = EquipCommon.getMoonGoldNormalAttrList(self._baseId,self._moonGoldLine,self._level)
+
+    if curCfgInfo and self._level == EquipCommon.MOON_GOLD_EQUIP_MAX_LEVEL then
+        addValue = {0,0}
+    end
+    for i = 1,EquipCommon.MOON_GOLD_EQUIP_LINE_ATTR_NUM do
+        if attrList[i] then
+            local curAttr = {
+                attrType = attrList[i].attrType,
+                attrValue = attrList[i].attrValue,
+                outlineColor = true
+            }
+            --当前属性
+            UpdateNodeHelper.updateCommonAttrNode(self._csbNode:getSubNodeByName("ProjectNode_l"..i),curAttr)
+
+            --下一级的属性
+            local nextAttr = {
+                attrType = attrList[i].attrType,
+                attrValue = attrList[i].attrValue + addValue[i],
+                outlineColor = true
+            }
+            UpdateNodeHelper.updateCommonAttrNode(self._csbNode:getSubNodeByName("ProjectNode_r"..i),nextAttr)
+
+            --加的属性
+            local _, upAttrValue = GlobalFunc.getAttrDesc(attrList[i].attrType,addValue[i])
+            self._csbNode:updateLabel("Text_num_add_"..i , {
+                text = upAttrValue,
+                visible = addValue[i] > 0,
+                outlineColor = true
+            })
+            self._csbNode:getSubNodeByName("Image_arrow"..i):setVisible(addValue[i] > 0)
+        else
+            --当前属性
+            UpdateNodeHelper.updateCommonAttrNode(self._csbNode:getSubNodeByName("ProjectNode_l"..i),nil)
+            --下一级的属性
+            UpdateNodeHelper.updateCommonAttrNode(self._csbNode:getSubNodeByName("ProjectNode_r"..i),nextAttr)
+            --加的属性
+            self._csbNode:getSubNodeByName("Image_arrow"..i):setVisible(false)
+            self._csbNode:getSubNodeByName("Text_num_add_"..i):setVisible(false)
+        end
+    end
+
+    --显示突破的高级属性
+    -- if curCfgInfo and curCfgInfo.level == EquipCommon.MOON_GOLD_EQUIP_MAX_LEVEL then
+    --     curCfgInfo = G_ConfigHelper.match("equipment_skygold_info", function(info)
+    --         return info.equip_type == self._baseId and self._moonGoldLine == info.develop_type and info.level == self._level + 1
+    --         and info.develop_type ~= 1
+    --     end)
+    -- end
+    local specialAttrDesc = ""
+    -- if curCfgInfo then
+    --     local attrName, attrDesc = GlobalFunc.getAttrDesc(curCfgInfo.attr_type,curCfgInfo.node_num * curCfgInfo.attr_size)
+    --     specialAttrDesc = G_lang.get("lang_moon_gold_stage_active",{
+    --        stage = curCfgInfo.name,
+    --        desc = attrDesc,
+    --        name = attrName,
+    --     })
+    -- end
+    self._csbNode:updateLabel("Text_big_desc" , {
+        text = specialAttrDesc,
+        outlineColor = true
+    })
+
+
+end
+
+function EquipMoonGoldLayer:_getStageDescString(greenGoldInfo,isNext)
+    local stageDesc = ""
+    -- local lineStage = self._moonlineCfg
+    local lineLevel = self._level
+
+    if isNext then
+        lineLevel = lineLevel + 1
+    end
+    --当前所处在大节点，取上个节点信息
+    local lastGreenGoldInfo = greenGoldInfo
+
+    return stageDesc..greenGoldInfo.stage_name..'-'..lineLevel
+end
+
+-- body--更新阶段描述
+function EquipMoonGoldLayer:_updateStageDesc(curGreenGoldInfo)
+    --当前阶段（初始阶段为1，）
+    --获取阶段对应文字描述文本
+    local curStageDesc = self:_getStageDescString(curGreenGoldInfo)
+    self._csbNode:updateLabel("Text_title_attr_l" , {
+        text = curStageDesc,
+        outlineColor = true,
+        visible = DEBUG_FPS,
+    })
+    --更新阶段对应图片
+    local lineNode = self._csbNode:getSubNodeByName("Node_attr_l")
+    -- lineNode:updateImageView("Image_title_attr_l",G_Url:getText_system('txt_sys_skygold_title0'..curGreenGoldInfo.stage_name))
+    --下一阶段 获取下一阶段的数据
+    local nextGreenGoldInfo = nil
+    if self._level + 1 <= EquipCommon.MOON_GOLD_EQUIP_MAX_LEVEL then
+        nextGreenGoldInfo = G_Me.equipData:getMoonGoldLineStarByLine(self._baseId,self._moonGoldLine,self._level+1)
+    end
+    local nextStageDesc = G_lang.get("common_text_next_not_open")
+    if nextGreenGoldInfo then
+        nextStageDesc = self:_getStageDescString(nextGreenGoldInfo,true)
+        --更新阶段对应图片
+        local lineNode = self._csbNode:getSubNodeByName("Node_attr_r")
+        -- lineNode:updateImageView("Image_title_attr_r",G_Url:getText_system('txt_sys_skygold_title0'..nextGreenGoldInfo.stage_name))
+    end
+    self._csbNode:updateLabel("Text_title_attr_r" , {
+        text = nextStageDesc,
+        outlineColor = true,
+        visible = nextGreenGoldInfo == nil
+    })
+
+    local isMonGold = EquipCommon.getMoonGoldEquipType(self._equipId) > 0
+    self._csbNode:updateLabel("Text_progress" , {
+        text = G_lang.get("lang_moon_gold_process_text",{level = curGreenGoldInfo.stage_name - 1}),
+        outlineColor = true,
+        visible = isMonGold == false
+    })
+
+end
+
+--更新按钮及提示状态
+function EquipMoonGoldLayer:_updateBtnState(curMoonGoldInfo)
+    --判断是否满足升级或突破条件
+    local canLevelUp = G_Me.equipData:isMoonGoldCanLevelUp(self._equipId)
+    --判断是否已经是天金装备
+    local isMonGold = EquipCommon.getMoonGoldEquipType(self._equipId) > 0
+    --更新按钮状态
+    self:_updateLimitTipInfo(canLevelUp,isMonGold)
+    local upBtn = self._csbNode:getSubNodeByName("ProjectNode_up")
+    upBtn:setVisible(not isMonGold)
+    local upMaxBtn = self._csbNode:getSubNodeByName("ProjectNode_max_up")
+    upMaxBtn:setVisible(not isMonGold and self._moonGoldLineAttrType > 0)
+
+    if curMoonGoldInfo == nil then return end
+    --检查材料是否足够（确认一下是否有同时需要两个材料时候，第二个材料是配置材料还是银两？？？）
+    local numOwn = G_Responder.getNumByTypeAndValue(curMoonGoldInfo.cost_type1,curMoonGoldInfo.cost_value1) or 0
+    local enoughtCost = numOwn >= curMoonGoldInfo.cost_size1
+    local canClick = enoughtCost and canLevelUp
+    local btnState = canClick and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_NORMAL
+
+    --判断显示升级还是突破
+    local isTupo = false
+    UpdateButtonHelper.updateBigButton(upBtn,{
+        desc = canClick and isTupo  and G_lang.get("team_tupo_button_tupo") or G_lang.get("common_btn_upgrade"),
+        state = btnState,
+    })
+end
+
+--更新升级按钮点击提示文字
+function EquipMoonGoldLayer:_updateLimitTipInfo( canLevelUp,isMoonGold )
+     --更新提示字 1.装备升为皓金才可继续 2.为选择节点线
+    local tipStr = ""
+    if not canLevelUp then
+        tipStr = G_lang.get("lang_moon_gold_not_level_up1")
+    elseif self._moonGoldLine == 0 then
+        tipStr = G_lang.get("lang_moon_gold_not_level_up2")
+    end
+    self._csbNode:updateLabel("Text_title_need",{
+        text = tipStr,
+        color = G_Colors.COLOR_POPUP_NOTE,
+        outlineColor = true,
+        visible = not isMoonGold,
+    })
+end
+
+--更新升级消耗
+function EquipMoonGoldLayer:_updateCost(curGreenGoldInfo)
+    local costNode = self._csbNode:getSubNodeByName("ProjectNode_cost")
+    local emptyNode = self._csbNode:getSubNodeByName("Panel_canNotCast")
+
+    --未选择养成线
+    if self._moonGoldLine == 0 then
+        costNode:setVisible(false)
+        emptyNode:setVisible(true)
+        return
+    end
+
+    if curGreenGoldInfo == nil then return end
+    if curGreenGoldInfo then
+        local itemType = curGreenGoldInfo["cost_type1"]
+        if itemType > 0 then
+            local param = {
+                type = itemType,
+                value = curGreenGoldInfo["cost_value1"],
+                size = curGreenGoldInfo["cost_size1"],
+                sizeVisible = false,
+                scale = 0.8,
+                isDark = false
+            }
+            TeamUIHelper.updateIconTupoCost(costNode,param)
+        end
+    end
+    costNode:setVisible(curGreenGoldInfo ~= nil)
+    emptyNode:setVisible(curGreenGoldInfo == nil)
+end
+
+--更新三个属性节点
+function EquipMoonGoldLayer:_updateAttrNodes()
+    for i = 1,EquipCommon.MOON_GOLD_EQUIP_MAX_SPAR_NUM do
+        local parentNode = self._csbNode:getSubNodeByName("Node_big_level")
+        local lineNode = parentNode:getSubNodeByName("Node_attr_"..i)
+        local imageLight = lineNode:getSubNodeByName("Image_ball")
+        local imageDark = lineNode:getSubNodeByName("Image_black")
+        local imageSelect = lineNode:getSubNodeByName("Image_select")
+        local lineState,lineAttrType = EquipCommon.getMoonGoldLineState(self._equipId,i)
+        local imgStr = "mythical_creature_d_moon"
+        -- if lineAttrType > 0 then
+        --     imgStr = lineAttrType == 1 and "equip_greengold_buff01" or "equip_greengold_buff02"
+        -- end
+        --未养成
+        if lineState == EquipCommon.MOON_GOLD_LINE_TYPE_NOT_STAR then
+            imageLight:setVisible(false)
+            imageDark:setVisible(true)
+            lineNode:updateImageView("Image_black",G_Url:getUI_equip(imgStr..i..'a'))
+            imageSelect:setVisible(false)
+            --养成中
+        elseif lineState == EquipCommon.MOON_GOLD_LINE_TYPE_DOING then
+            imageLight:setVisible(true)
+            lineNode:updateImageView("Image_ball",G_Url:getUI_equip(imgStr..i..'b'))
+            self:_updateAttrNodeEffect(imageLight,1)
+            
+            imageDark:setVisible(false)
+            
+            imageSelect:setVisible(true)
+            --选中特效处理
+            local effect = imageSelect:getChildByName("effectSelect")
+            if not effect then
+                local effectStr = "effect_ui_haojin_zb_2"
+                local effectNode = self:_createEffectNode(effectStr)
+                effectNode:setName("effectSelect")
+                imageSelect:addChild(effectNode)
+                effectNode:setPosition(imageSelect:getContentSize().width/2, imageSelect:getContentSize().height/2)
+            end
+        --已养成
+        else
+            imageLight:setVisible(true)
+            local attrType = EquipCommon.getMoonGoldOneEquipAttrType(lineAttrType)
+            local attrImge = attrType > 1 and 'd' or 'c'
+            lineNode:updateImageView("Image_ball",G_Url:getUI_equip(imgStr..i..attrImge))
+            self:_updateAttrNodeEffect(imageLight,2)
+
+            imageDark:setVisible(false)
+            imageSelect:setVisible(false)
+        end
+    end
+end
+
+--更新7个小属性节点  self._linetonality
+function EquipMoonGoldLayer:_updateAttrSmallNodes()
+    for i = 1,#EquipCommon.MOON_GOLD_STATE_TYPE do
+        local parentNode = self._csbNode:getSubNodeByName("Node_big_level")
+        local lineNode = parentNode:getSubNodeByName("star_node_"..i)
+        local imageLight = lineNode:getSubNodeByName("Image_ball")
+        local imageDark = lineNode:getSubNodeByName("Image_black")
+        local imageSelect = lineNode:getSubNodeByName("Image_select")
+        local lineState = self._linetonality
+        local imgStr = "mythical_creature_d_point0"
+        if i >= 10 then
+            imgStr = "mythical_creature_d_point"
+        end
+
+        --未养成
+        if i > lineState then
+            imageLight:setVisible(false)
+            imageDark:setVisible(true)
+            -- lineNode:updateImageView("Image_black",G_Url:getUI_equip(imgStr..i..'a'))
+            imageSelect:setVisible(false)
+            --养成中
+        elseif i == lineState then
+            imageLight:setVisible(false)
+            -- lineNode:updateImageView("Image_ball",G_Url:getUI_equip(imgStr..i))
+            self:_updateAttrNodeEffect(imageLight,1)
+            
+            imageDark:setVisible(true)
+            -- lineNode:updateImageView("Image_black",G_Url:getUI_equip(imgStr..i..'a'))
+            
+            imageSelect:setVisible(true)
+            --选中特效处理
+            local effect = imageSelect:getChildByName("effectSelect")
+            if not effect then
+                local effectStr = "effect_ui_haojin_zb_2"
+                local effectNode = self:_createEffectNode(effectStr)
+                effectNode:setName("effectSelect")
+                imageSelect:addChild(effectNode)
+                effectNode:setScale(0.5)
+                effectNode:setPosition(imageSelect:getContentSize().width/2, imageSelect:getContentSize().height/2)
+            end
+        --已养成
+        else
+            imageLight:setVisible(true)
+            -- lineNode:updateImageView("Image_ball",G_Url:getUI_equip(imgStr..i))
+            self:_updateAttrNodeEffect(imageLight,1)
+
+            imageDark:setVisible(false)
+            imageSelect:setVisible(false)
+        end
+    end
+end
+
+--更新属性节点的特效
+function EquipMoonGoldLayer:_updateAttrNodeEffect(node,attrType)
+    --先根据类型判断之前是否有
+    attrType = attrType and attrType or 1
+    local effect = node:getChildByName("effect"..attrType)
+    --没有的话 添加
+    if not effect then
+        node:removeAllChildren()
+        local effectStr = attrType and attrType == 1 and "effect_ui_haojin_zb_3" or "effect_ui_haojin_zb_3_1"
+        local effectNode = self:_createEffectNode(effectStr)
+        effectNode:setName("effect"..attrType)
+        node:addChild(effectNode)
+        effectNode:setPosition(node:getContentSize().width/2, node:getContentSize().height/2)
+        effectNode:setScale(0.5)
+    end
+    --有的话，不处理，跟随父节点隐藏
+end
+
+--更新3个大节点的信息
+function EquipMoonGoldLayer:_updateBigStageEffect()
+    -- body
+    for i = 1,3 do
+        local fatherNode = self._csbNode:getSubNodeByName("Node_stage_effect"..i)
+        local bigStage = i * 2
+        --已激活 需要加特效
+        if self._moonlineCfg > bigStage or (self._moonlineCfg == bigStage and self._level >0) then
+            if not fatherNode:getChildByName("effect") then
+                local effectNode = self:_createEffectNode("effect_ui_haojin_zb_4")
+                effectNode:setName("effect")
+                fatherNode:addChild(effectNode)
+            end
+        --未激活 去特效,没有不处理
+        else
+            if fatherNode:getChildByName("effect") then
+                fatherNode:removeChildByName("effect")
+            end
+        end
+    end
+end
+
+function EquipMoonGoldLayer:addStaticEffects()
+    -----------初始化顶部装备相关icon和按钮属性箭头动画
+    --属性箭头动画
+    for i=1, EquipCommon.MOON_GOLD_EQUIP_LINE_ATTR_NUM do
+        local arrowImage = self._csbNode:getSubNodeByName("Image_arrow"..i)
+        TeamUtils.playBlinkEffect(arrowImage)
+    end
+end
+
+--重写基类的page创建，底板和装备位置要适配
+function EquipMoonGoldLayer:createEquipPage( equipId, pageSize )
+    -- body
+    local page = ccui.Layout:create()
+    page:setContentSize(pageSize.width, pageSize.height)
+
+    local equipData = G_Me.equipData:getEquipInfoByID(equipId)
+
+    if equipData then
+        local imageUrl = G_Url:getImage_equip(equipData.awakenData.res_id)
+        local equipImage = ccui.ImageView:create(imageUrl)
+        equipImage:setScale(0.9)
+
+        equipImage:setAnchorPoint(cc.p(0.5, 0.5))
+        equipImage:setPosition(cc.p(pageSize.width*0.5,pageSize.height*0.6 - 50))
+        equipImage:setTouchEnabled(true)
+        equipImage:addClickEventListenerEx(function ( ... )
+            if self._parentLayer then
+                self._parentLayer:onClickBack()
+            end
+        end)
+
+        EquipCommon.playFloatEffect(equipImage)
+        equipImage:setName("equip_image")
+        page:addChild(equipImage)
+    end
+
+    return page
+end
+
+
+
+return EquipMoonGoldLayer

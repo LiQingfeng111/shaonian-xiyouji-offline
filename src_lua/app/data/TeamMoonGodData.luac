@@ -1,0 +1,400 @@
+--[[
+	主角凝道(升曜金)数据层
+]]
+local TeamMoonGodData = class("TeamMoonGodData")
+local TeamMoonGodConst = require("app.const.TeamMoonGodConst")
+
+function TeamMoonGodData:ctor()
+	self._curTaskId = 1			--当前所处的任务id
+	self._curTaskProgress = 0   --当前的任务进度
+	self._curTaskFinish = false --当前任务是否完成(一般都未完成,最后一关后面没有任务可跳转了则为完成)
+	self._curPhotoPos = 1       --当前所处的页面
+end
+
+--设置切换页面
+function TeamMoonGodData:setChangePhotoPos(pos)
+	self._curPhotoPos = pos
+end
+
+--获取切换的页面
+function TeamMoonGodData:getChangePhotoPos()
+	return self._curPhotoPos
+end
+
+function TeamMoonGodData:setData(data)
+	if type(data) ~= "table" then return end
+	self._curTaskId = rawget(data, "task_id") or 1
+	self:curTaskIdFilter()
+	self._curTaskProgress = rawget(data, "schedule") or 0
+	self._curTaskFinish = rawget(data,"is_complete") or false
+end
+
+function TeamMoonGodData:curTaskIdFilter()
+	if self._curTaskId == 0 then
+		self._curTaskId = 1
+	end
+end
+
+--任务完成跟新数据
+function TeamMoonGodData:updateData(data)
+	if type(data) ~= "table" then return end
+	local comTaskId = rawget(data,"task_id") or 0
+	if comTaskId > 0 then
+		local taskCfg = G_ConfigHelper.get("moon_god_task_info",comTaskId)
+		if taskCfg.task_type == TeamMoonGodConst.TASK_TYPE_UP_QUALITY then --最后一关的升品任务完成后，当前任务不跟新，状态为已完成
+			self._curTaskFinish = true
+		else--之前任务状态跟新
+			self._curTaskId = rawget(data, "next_id") or 1
+			self:curTaskIdFilter()
+			self._curTaskProgress = 0
+			self:_curTaskProgressFilter()
+			self._curTaskFinish = false
+			if rawget(data, "task_id") == TeamMoonGodConst.TASK_ALL_NUM and rawget(data, "next_id") == 0 then
+				self._curTaskId = TeamMoonGodConst.TASK_ALL_NUM
+				self._curTaskFinish = true
+				uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_TEAM_MOONGOD_CHANGE_PAGE,nil,false)
+			end
+		end
+	end
+end
+
+function TeamMoonGodData:_curTaskProgressFilter()
+	if self._curTaskId > 0 then
+		local TeamUtils = require("app.scenes.team.TeamUtils")
+		local taskCfg = G_ConfigHelper.get("moon_god_task_info",self._curTaskId)
+		if taskCfg.task_map == G_FunctionConst.FUNC_EQUIPMENT_PURPLE_GOLD then --紫金装备
+			local _,equipProgress = TeamUtils.isEquipColorReach(taskCfg.task_num,G_Colors.PURPLE_GOLD_ID)
+			self._curTaskProgress = equipProgress
+		elseif taskCfg.task_map == G_FunctionConst.FUNC_ACHIEVEMENT_GOLD_TREASURE then --紫金宝物
+			self._curTaskProgress  = self:_getTreasureHaveNum()
+		elseif taskCfg.task_map == G_FunctionConst.FUNC_KNIGHT_CARD_HANDBOOK then--魂卡图鉴值
+			local ResTypeConst = require("app.const.ResTypeConst")
+			self._curTaskProgress = G_Me.userData:getUserRes(ResTypeConst.KNIGHT_CARD_BOOK_SCORE)
+		end
+	end
+end
+
+--获得全部满足条件的宝物数量(淬炼满级)
+function TeamMoonGodData:_getTreasureHaveNum()
+	local haveNum = 0
+	local treasureList = G_Me.treasureData:getTreasureList()
+	for i,treasure in ipairs(treasureList) do
+		local purpleGoldLevel = treasure.quenchLevel or 0
+		if purpleGoldLevel >= G_Me.treasureData:getQuenchMaxLevel(treasure.base_id) and G_Me.treasureData:isHaveQuenchById(treasure.base_id) then
+			haveNum = haveNum + 1
+		end
+	end
+	return haveNum
+end
+
+--当前任务是否可完成
+function TeamMoonGodData:isCurCanFinish()
+	local val = false
+	if self._curTaskId > 0 then
+		local taskCfg = G_ConfigHelper.get("moon_god_task_info",self._curTaskId)
+		if self._curTaskProgress >= tonumber(taskCfg.task_num) and self:checkMoonGodCost(self._curTaskId) and self._curTaskFinish == false then
+			val = true
+		end
+	end
+	return val
+end
+
+--获得当前完成的任务配置
+function TeamMoonGodData:getCurCompleteTaskCfg()
+	local result = nil
+	local configInfo = require("app.cfg.moon_god_task_info")
+	if self._curTaskId > 0 then --当前任务大于0才开启这个功能
+		if self._curTaskFinish then --当前任务已完成(最后一个任务)
+			result = configInfo.get(self._curTaskId)
+		else --未完成则上一个任务为已完成
+			result = self:getPreTaskCfg(self._curTaskId)
+		end
+	end
+	return result
+end
+
+function TeamMoonGodData:getPreTaskCfg(taskId)
+	local result = nil
+	local configInfo = require("app.cfg.moon_god_task_info")
+	local len = configInfo.getLength()
+	local itemCfg = nil
+	for i = 1, len do
+		itemCfg = configInfo.indexOf(i)
+		if itemCfg and itemCfg.id == taskId then
+			if (i - 1) >= 1 then
+				result = configInfo.indexOf(i - 1)
+			end
+			break
+		end
+	end
+	return result
+end
+
+--根据指定的任务id获得当前任务对应属性的累计增加属性、前一个任务对应的累计添加属性
+function TeamMoonGodData:getAttrs(taskId)
+	local cfg 			= require("app.cfg.moon_god_task_info")
+	local loopCount 	= cfg.getLength()
+	local curAttrList = {} --当前任务属性表
+	local preAttrList = {} --前一个任务属性列表
+	local targetCfg = G_ConfigHelper.get("moon_god_task_info",taskId)
+	for i = 1,TeamMoonGodConst.TASK_ATTR_NUM do
+		if targetCfg["attr_type_"..i] > 0 then
+			curAttrList[#curAttrList + 1] = {
+				type = targetCfg["attr_type_"..i],
+				size = 0,
+				add = targetCfg["attr_size_"..i],
+			}
+			preAttrList[#preAttrList + 1] = {
+				type = targetCfg["attr_type_"..i],
+				size = 0,
+			}
+		end
+	end
+	--累计属性
+	local cfgInfo = nil
+	local attrType = nil
+	local attrSize = nil
+	for i = 1,loopCount do
+		cfgInfo = cfg.indexOf(i)
+		if cfgInfo.id > taskId then
+			break
+		end
+		for j = 1,TeamMoonGodConst.TASK_ATTR_NUM do
+			attrType = cfgInfo["attr_type_"..j]
+			attrSize = cfgInfo["attr_size_"..j]
+			if attrType > 0 then
+				if i < taskId then
+					self:_setAttrAdd(preAttrList,attrType,attrSize)
+				end
+				self:_setAttrAdd(curAttrList,attrType,attrSize)
+			end
+		end
+	end
+	return curAttrList,preAttrList
+end
+
+--[[
+	desc: 获取指定属性列表到达完成指定任务的累计属性
+	prams:
+		taskId 完成的任务id
+		attrTypeList 属性列表 {attrType1,attrType2...} 如:{1,6,7} 攻击、防御、血量
+]]
+function TeamMoonGodData:getAttrsUseDefined(taskId,attrTypeList)
+	local cfg = require("app.cfg.moon_god_task_info")
+	local len = cfg.getLength()
+	local curAttrList = {} --当前任务属性表
+	for i = 1,#attrTypeList do
+		curAttrList[#curAttrList + 1] = {
+			type = attrTypeList[i],
+			size = 0,
+		}
+	end
+	if taskId > 0 then
+		--累计属性
+		local cfgInfo = nil
+		local attrType = nil
+		local attrSize = nil
+		for i = 1,len do
+			cfgInfo = cfg.indexOf(i)
+			if cfgInfo.id > taskId then
+				break
+			end
+			for j = 1,TeamMoonGodConst.TASK_ATTR_NUM do
+				attrType = cfgInfo["attr_type_"..j]
+				attrSize = cfgInfo["attr_size_"..j]
+				if attrType > 0 then
+					self:_setAttrAdd(curAttrList,attrType,attrSize)
+				end
+			end
+		end
+	end
+	return curAttrList
+end
+
+--获取加成属性列表(普通任务任务、进阶任务(培养和涅槃)、所有属性、全体上阵属性)
+function TeamMoonGodData:getAttrsUseType(notSort)
+	local normalTaskList = {}--普通任务加成属性
+	local advanceTaskList = {}--进阶任务加成属性
+	local totalList = {}--全部加成属性
+	local allTypeList = {}--全体上阵属性
+	local attrsNormalTaskHash = {}
+	local attrsAdvanceTaskHash = {}
+	local attrsTotalHash = {}
+	local attrsAllTypeHash = {}
+
+	if self._curTaskId > 0 then
+		local cfg 			= require("app.cfg.moon_god_task_info")
+		local loopCount 	= cfg.getLength()
+		local cfgInfo = nil
+		local curAttrHash = nil
+		local tempType = nil
+		local tempValue = nil
+		for i = 1, loopCount do
+			cfgInfo = cfg.indexOf(i)
+			if self._curTaskFinish then--当前任务完成，大于当前任务结束计算
+				if cfgInfo.id > self._curTaskId then
+					break
+				end
+			else--当前任务未完成，等于当前任务就结束计算
+				if cfgInfo.id == self._curTaskId then
+					break
+				end
+			end
+			if cfgInfo.task_type == TeamMoonGodConst.TASK_TYPE_TRAIN or cfgInfo.task_type == TeamMoonGodConst.TASK_TYPE_UP_QUALITY then
+				curAttrHash = attrsAdvanceTaskHash
+			else
+				curAttrHash = attrsNormalTaskHash
+			end
+			local keyPre = "id_"
+			for j=1,TeamMoonGodConst.TASK_ATTR_NUM do
+				tempType = cfgInfo["attr_type_"..j]
+				tempValue = cfgInfo["attr_size_"..j]
+				if tempType > 0 and tempValue > 0 then
+					if curAttrHash[keyPre..tempType] == nil then
+						curAttrHash[keyPre..tempType] = {attrType = tempType, attrValue = tempValue}
+					else
+						curAttrHash[keyPre..tempType].attrValue = curAttrHash["id_"..tempType].attrValue + tempValue
+					end
+					--全部属性处理
+					if attrsTotalHash[keyPre..tempType] == nil then
+						attrsTotalHash[keyPre..tempType] = {attrType = tempType, attrValue = tempValue}
+					else
+						attrsTotalHash[keyPre..tempType].attrValue = attrsTotalHash["id_"..tempType].attrValue + tempValue
+					end
+					--全体上阵属性处理
+					if cfgInfo["all_"..j] == TeamMoonGodConst.ATTR_ALL then
+						if attrsAllTypeHash[keyPre..tempType] == nil then
+							attrsAllTypeHash[keyPre..tempType] = {attrType = tempType, attrValue = tempValue}
+						else
+							attrsAllTypeHash[keyPre..tempType].attrValue = attrsAllTypeHash["id_"..tempType].attrValue + tempValue
+						end
+					end
+				end
+			end
+		end
+		local function attrSort(attrList)
+			table.sort(attrList, function (a, b)
+				return a.attrType < b.attrType
+			end)
+		end
+		normalTaskList = table.values(attrsNormalTaskHash)
+		advanceTaskList = table.values(attrsAdvanceTaskHash)
+		totalList = table.values(attrsTotalHash)
+		allTypeList = table.values(attrsAllTypeHash)
+		if notSort ~= true then
+			attrSort(normalTaskList)
+			attrSort(advanceTaskList)
+			attrSort(totalList)
+			attrSort(allTypeList)
+		end
+	end
+	return normalTaskList, advanceTaskList, totalList, allTypeList
+end
+
+--是否显示凝道
+function TeamMoonGodData:isCanMoonGod(knightId)
+	return self:getMoonGodOpenState(knightId) == TeamMoonGodConst.MOONGOD_OPEN
+end
+
+--获得开启状态
+function TeamMoonGodData:getMoonGodOpenState(knightId)
+	local isMainRole = type(knightId) ~= "number" and true or G_Me.teamData:isMainRole(knightId)
+	if type(knightId) ~= "number" and knightId ~= nil then
+		assert(nil,"Error paramas type =="..type(knightId))
+	end
+	if not isMainRole then
+		--不是主角
+		return TeamMoonGodConst.MOONGOD_NO_OPEN_MAINROLE
+	end
+	local knightData = G_Me.teamData:getKnightDataByPos( 1 )
+	if knightData.cfgData.color < G_Colors.FLAME_GOLD_ID then--主角未达焰金
+		return TeamMoonGodConst.MOONGOD_NO_OPEN_COLOR
+	end
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_MOON_GOD) then
+		--少年，X级才能看到
+		return TeamMoonGodConst.MOONGOD_NO_OPEN_LEVEL
+	end
+	return TeamMoonGodConst.MOONGOD_OPEN
+end
+
+--凝道红点
+function TeamMoonGodData:hasRedPoint(knightId)
+	--涅槃面板打开都会有红点判断，进度需要客户端过滤跟新处理(因为登录后台发送的是对的，比如紫金装备数量，
+	--但如果玩家重生进度就发生改变了)
+	self:_curTaskProgressFilter()
+	if not self:isCanMoonGod(knightId) then
+		return false
+	end
+	if self:isCurCanFinish() then
+		return true
+	end
+	return false
+end
+
+function TeamMoonGodData:_setAttrAdd(attrList,attrType,attrVal)
+	local len = #attrList
+	local attr = nil
+	for i = 1, len do
+		attr = attrList[i]
+		if attr.type == attrType then
+			attr.size = attr.size + attrVal
+			break
+		end
+	end
+end
+
+function TeamMoonGodData:checkMoonGodCost(curTaskId)
+	local isEnough = true
+
+	if curTaskId == 0 then return false end
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local taskCfg = ConfigHelper.get("moon_god_task_info",curTaskId)
+
+	for i = 1, TeamMoonGodConst.TASK_COST_NUM do
+		local costType = taskCfg["cost_type"..i]
+		local costValue = taskCfg["cost_value"..i]
+		local costSize = taskCfg["cost_num"..i]
+		if costType > 0 and costSize > 0 then
+			local ownNum = G_Responder.getNumByTypeAndValue(costType,costValue)
+			if ownNum < costSize then
+				isEnough = false
+				break
+			end
+		end
+	end
+
+	return isEnough
+end
+
+function TeamMoonGodData:getCurTaskId()
+	return self._curTaskId
+end
+
+function TeamMoonGodData:setCurTaskProgress(data)
+	if rawget(data,"task_id") then
+		self._curTaskId = tonumber(data.task_id)
+		self:curTaskIdFilter()
+	end
+	if rawget(data,"schedule") then
+		self._curTaskProgress = tonumber(data.schedule)
+	end
+end
+
+function TeamMoonGodData:getCurTaskProgress()
+	return self._curTaskProgress
+end
+
+function TeamMoonGodData:onSendPhotoSuc()
+	self._curTaskProgress = 1--收到拍照成功，前端自己设置进度为1(原想让后台走统一更新进度的，后台不愿意)
+end
+
+function TeamMoonGodData:getCurSex()
+	return G_Me.teamData:getKnightDataByPos(1).cfgData.sex
+end
+
+function TeamMoonGodData:curTaskFinish()
+	return self._curTaskFinish
+end
+
+return TeamMoonGodData

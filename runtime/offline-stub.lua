@@ -27,11 +27,35 @@ if G_Me and G_Me.userData then
   u.vit = 100
   u.spirit = 30
   u.money = 88880000
-  u.gold = 880000
+  -- 真机 18-maincity-full.png 顶栏元宝为「888万」；原版 TopRoleInfo:_onUserDataUpdate
+  -- 经 TextHelper.getAmountText(u.gold)（>=1000000 才折算「万」），故服务端 gold=8880000
+  u.gold = 8880000
   u.power = 3143
+  -- 首次进入主城不触发 0 -> 3143 的跳字动画，直接呈现真机基准战力
+  u:setLastMainCityPower(3143)
+end
+
+-- 真机服务器时间：18-maincity-full.png 采集于 2026-12-29 夜间（夜间背景 maincity_bg_f02、
+-- 「大圣有礼」倒计时 22:34:33）。离线引擎 ufhelper:getCurrentTime() 恒返回 0，
+-- 原版 ServerTime:ctor 的 _t=0（1970-01-01 08:00:00）导致 getIsTodayNight()=false、
+-- 全部服务端时间窗活动关闭；按原版 ServerTime:setTime 协议注入真机服务器时间
+if G_ServerTime and G_ServerTime.setTime then
+  G_ServerTime:setTime(1798552800, 8) -- 2026-12-29 22:00:00 UTC+8
 end
 if G_Me and G_Me.vipData then
   G_Me.vipData._level = 0
+end
+
+-- Android 14 真机基准上阵阵容（12-team.png / 18-maincity-full.png）：
+-- 1 号位男主角「随心的灵佛」、2 号位「少年小紫」，3 号位起仍未开放。
+-- 直接调用原版 TeamData 的服务端协议入口 setAll / setFightKnight，
+-- 由原版 _createKnightDataUnit 生成 cfgData / cfgRankData / serverData，业务 Lua 不改。
+if G_Me and G_Me.teamData then
+  G_Me.teamData:setAll({
+    { id = 1, base_id = 1, level = 1, rank_lv = 0, exp = 0, association = {}, },
+    { id = 2, base_id = 3432, level = 1, rank_lv = 0, exp = 0, association = {}, },
+  })
+  G_Me.teamData:setFightKnight({ first_team = { 1, 2 }, first_formation = { 1, 2, 3, 4, 5, 6 } })
 end
 
 -- 离线无服务端活动列表时 WListView 尚未 reloadData，等价于服务端下发空列表
@@ -52,4 +76,131 @@ if G_Me and G_Me.threeSaintsData then
       d._PlayInfo[mode] = { isOpen = 0, nowStage = 1 }
     end
   end
+end
+
+-- ============================================================================
+-- 主城 TOPMENU 16 格入口对齐 18-maincity-full.png（7+7+2）
+-- 可见性由 MainCityLayer:_checkTopBtnsStatus (MainCityLayer.luac:1328-1348) 决定：
+--   G_Responder.funcIsVisible(functionId) [FunctionCheck.luac:83-98 -> function_level_info]
+--   AND menuData.isFuncVisible() [MainCityConfig.luac TOPMENU]
+-- 1 级 QA/超级服（_superStatus=1）下 function_level_info 已全部通过，剩余全部由
+-- 服务端下发的活动开启时间 / 领奖状态 / 开关字段决定；以下只补离线服务端数据，
+-- 不改配置表与业务 Lua。
+-- ============================================================================
+local __now = G_ServerTime and G_ServerTime:getTime() or 0
+local __day = 86400
+
+-- 1) 首充豪礼 fid=5003：MainCityConfig.luac:212-214
+--    G_Me.newFirstRechargeData:hasFirstRechargeAwards() <- NewFirstRechargeData:setFirstRechargeInfo
+if G_Me and G_Me.newFirstRechargeData then
+  G_Me.newFirstRechargeData:setFirstRechargeInfo({ ret = 1, login_day = 1, award_days = {} })
+end
+
+-- 2) 福利月 fid=11022：MainCityConfig.luac:242-244
+--    G_Me.anniversaryActivityData:isAtViewTime() <- _isAtTime(_startTime,_viewEndTime)
+if G_Me and G_Me.anniversaryActivityData then
+  local d = G_Me.anniversaryActivityData
+  d._startTime = __now - 30 * __day
+  d._endTime = __now + 30 * __day
+  d._viewEndTime = __now + 30 * __day
+end
+
+-- 3) 七日活动 fid=5230 + 开服七日礼 fid=10291：MainCityConfig.luac:284-286 / 307-309
+--    G_Me.days7ActivityData:isShow(1) / isShowByVersion(1,5)
+--    <- Days7ActivityData:setBaseInfo + rawget(bufferData,"days7_id")
+if G_Me and G_Me.days7ActivityData then
+  local d = G_Me.days7ActivityData
+  d:setBaseInfo({
+    start_time = __now - __day,
+    end_time = __now + 6 * __day,
+    reward_time = __now + 13 * __day,
+  })
+  d._versionId = 6 -- >5 才会显示「开服七日礼」
+end
+
+-- 4) PlayInfoBaseData 服务端 S2C_PlayInfo 协议：一次性下发活动窗口与红点
+--    PlayInfoBaseData.luac:37-95 / 797-819
+--    - 无限抽 fid=10450：UnlimitedAwardsData:isRedPoint() (MainCityConfig.luac:787-789)
+--    - 开局一颗蛋 fid=10451：OpenOneEggData:isActiveTime() (MainCityConfig.luac:799-801)
+--    - 骨折商店 fid=20006：FractureShopData:isShowInMainCity() (MainCityConfig.luac:1390-1392)
+if G_Me and G_Me.playInfoBaseData then
+  G_Me.playInfoBaseData:setServerData({
+    open_one_egg = {
+      begin_time = __now - __day, end_time = __now + 30 * __day,
+      award_time = __now + 31 * __day, has_redpoint = true,
+    },
+    fracture_shop = {
+      begin_time = __now - __day, end_time = __now + 30 * __day,
+      award_time = __now + 31 * __day, has_redpoint = true,
+    },
+    infinite_pumping = {
+      begin_time = __now - __day, end_time = __now + 30 * __day,
+      award_time = __now + 31 * __day, has_redpoint = true,
+    },
+  })
+end
+-- 无限抽红点：UnlimitedAwardsData:isTodayCanSign(localdate.day) 比对
+-- UnlimitedAwardsConst.UNLIMITED_AWARDS_STATUS[3] (=2，可领取)，当日状态置 2
+if G_Me and G_Me.unlimitedAwardsData then
+  local dateInfo = {}
+  local today = tonumber(os.date("%d", __now)) or 1
+  for i = 1, today do
+    dateInfo[i] = { Key = i, Value = 2 }
+  end
+  G_Me.unlimitedAwardsData:setData({ day_is_award = dateInfo, days = today, miss_days = 0 })
+end
+-- 膨胀红包 fid=20005：MainCityConfig.luac:1399-1401 -> ExpandRedPacketData:isOpen()
+-- _buyState=0 即开放且无待领取红点（真机无红点）
+if G_Me and G_Me.expandRedPacketData then
+  G_Me.expandRedPacketData:setBuyState(0)
+end
+-- 返利商城 fid=10452：MainCityConfig.luac:811-813 -> ActivityData:isShowGMShop()
+-- 真机基准无此入口，确保本地开关为 0
+do
+  local storage = require("app.storage.storage")
+  storage.save(storage.rolePath("specialGMChat"), 0)
+end
+
+-- 5) 「大圣有礼」横幅 + 22:34:33 倒计时（MainCityScene:onEnter ->
+--    regeditWidgets("timeLimitPushEntry") -> TimeLimitPushEntry:_initData ->
+--    ActivityDataCustom:getSimplePayQuestListByTag(SIMPLE_PAY_GIFT_1) ->
+--    TimeLimitPushNode:_initUI / updateTime）
+--    通过原版 ActivityDataCustom:setActivityList 服务端协议入口下发直购活动
+local AC = require("app.const.ActivityConst")
+local __left = 22 * 3600 + 34 * 60 + 33
+local __awardTime = __now + __left
+if G_Me and G_Me.activityData and G_Me.activityData.custom then
+  local actId = 90001
+  local questId = 9000101
+  G_Me.activityData.custom:setActivityList({
+    activity = {{
+      act_id = actId,
+      title = G_lang.get("lang_activity_simple_pay_title_1"),
+      quest_type = AC.QUEST_TYPE_PAY_SIMPLE_RECHARGE,
+      start_time = __now - __day,
+      end_time = __awardTime + __day,
+      award_time = __awardTime,
+    }},
+    quest = {{
+      act_id = actId,
+      quest_id = questId,
+      quest_type = AC.QUEST_TYPE_PAY_SIMPLE_RECHARGE,
+      param1 = "0",
+      param2 = "1",
+      opt_awards = {},
+    }},
+    user_quest = {{
+      act_id = actId,
+      quest_id = questId,
+      progress = 0,
+      progress_second = 0,
+      award_times = 0,
+    }},
+  })
+end
+-- 真机基准为主城干净态：新服竞赛/直购弹窗在真机已关闭，注入本地「今日已提示」标记，
+-- 避免 MainCityRequestHelper.requestAll 自动弹出 ActivityDay7MatchPop / ActivitySimplePayPop
+if G_Me and G_Me.userBehaviorData then
+  G_Me.userBehaviorData:setCommonCheck("activity_day7_match_com_pop", true)
+  G_Me.userBehaviorData:setDayTipSetting("sim_pay_pop2", __now)
 end

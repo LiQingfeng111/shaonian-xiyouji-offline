@@ -80,6 +80,10 @@ function AttackEntry:initEntry()
     self:_handleImmortalGuard(attacks,true)
     --霞盾
     self:_handleMuddyGuard(attacks,true)
+    --天之盾
+    self:_handleTianGuard(attacks,true)
+    --地之盾
+    self:_handleDiGuard(attacks,true)
     --五行盾
     self:_handleFiveGuard(attacks,true)
     --灵火更新
@@ -349,7 +353,9 @@ function AttackEntry:_initData()
     attacks.tempShield = rawget(attacks,"temp_shield") or {} --3.5.0临时护盾
     attacks.immortalShield = rawget(attacks,"immortal_shield") or {} --7.4.0清盾
     attacks.muddyShield = rawget(attacks,"muddy_shield") or {} --7.4.0霞盾
-    attacks.fiveShield = rawget(attacks,"five_shield") or {} --7.5.0五行盾
+    attacks.tianShield = rawget(attacks,"tian_shield") or {} --9.1.0天之盾
+    attacks.diShield = rawget(attacks,"di_shield") or {} --9.1.0地之盾
+    attacks.fiveShield = rawget(attacks,"five_shield") or {} --7.4.0五行盾
     attacks.ling_huos = rawget(attacks,"ling_huos") or {} --7.8.0灵武的能量
 
     self._isSorceryAttack = false -- 是否是四金法宝大招攻击
@@ -1633,9 +1639,17 @@ function AttackEntry:_handleNotBossAttack()
                 attackEntry = self:_handlerPetKnightAttack(attacker,entrySet,eventHandler)
             end
         else
-            local attackIdStr = getAttackIdStr(playInfo)
-            attackEntry = self:_onAddActionEntry(attackIdStr,attacks,attacker,eventHandler)
+            -- 9.5.0根据新机制 做兼容性优化: play_info 跨组 fallback 可能带回 sp_ 前缀的 attack_action_id。
+            -- 原先这里无条件按 battle/action/ 拼路径,sp_ 资源会读不到而报错。
+            -- 现按前缀分流:sp_ 走 SpEntry(读 battle/sp/),其余维持 ActionEntry。
+            if string.sub(playInfo.attack_action_id, 1, 3) == "sp_" then
+                attackEntry = self:_onAddSpAttackEntry(attacks, attacker, eventHandler)
+            else
+                local attackIdStr = getAttackIdStr(playInfo)
+                attackEntry = self:_onAddActionEntry(attackIdStr, attacks, attacker, eventHandler)
+            end
         end
+
 
         self._battleField:assertError(attackEntry, "attackEntry create Error")
 
@@ -2188,6 +2202,8 @@ function AttackEntry:updateBuff(_, buffs,isFinish)
                 local tempShieldGuard = 0 --临时护盾吸收
                 local immortalShield = 0 --清盾吸收
                 local muddyShield = 0 --霞盾吸收
+                local tianShield = 0 --天之盾吸收
+                local diShield = 0 --地之盾吸收
                 local fiveShield = 0 --五行盾
                 local isHurtType40 = false --妖火 id=40
                 local isHurtType41 = false --金阴书反弹 id = 41
@@ -2222,6 +2238,10 @@ function AttackEntry:updateBuff(_, buffs,isFinish)
                         immortalShield = immortalShield + info.value
                     elseif info.id == 88 then
                         muddyShield = muddyShield + info.value
+                    elseif info.id == 115 then  --天之盾
+                        tianShield = tianShield + info.value
+                    elseif info.id == 118 then   --地之盾
+                        diShield = diShield + info.value
                     elseif info.id == 113 then
                         fiveShield = fiveShield + info.value
                     end
@@ -2252,6 +2272,8 @@ function AttackEntry:updateBuff(_, buffs,isFinish)
                     tempShieldGuard = tempShieldGuard,
                     immortalShield = immortalShield,
                     muddyShield = muddyShield,
+                    tianShield = tianShield,
+                    diShield = diShield,
                     fiveShield = fiveShield
                 }
                 self:_showShieldGuardDamage(params,target)
@@ -2804,6 +2826,34 @@ function AttackEntry:_onAddActionEntry(attack_action_id,attacks,attacker,eventHa
     return attackEntry
 end
 
+-- 用 sp_ 资源作为攻击表现(读 battle/sp/ 目录)
+-- 用于普通武将通过 fallback 拿到 sp_ 前缀 attack_action_id 的止损场景。
+-- 逻辑与 _handlerPetKnightAttack 的 sp 分支对齐,但尺寸为默认 1.0(普通武将不缩放)。
+function AttackEntry:_onAddSpAttackEntry(attacks, attacker, eventHandler)
+    local playInfo            = self._playInfo
+    local BattleResLoadHelper = require("app.scenes.battle.BattleResLoadHelper")
+
+    local attack_action_id = playInfo.attack_action_id
+    -- 敌方(order==2)取 _r 反转资源;checkReversal 内部会判断文件是否存在
+    attack_action_id = BattleResLoadHelper.checkReversal(attack_action_id, attacks.attack_pos.order)
+
+    -- 起手位置(与神兽将一致)
+    local attackPosition = self:_getStartLocationPosition(playInfo.start_location_type, playInfo)
+
+    local SpEntry    = require "app.scenes.battle.entry.SpEntry"
+    local attackEntry = SpEntry.new({
+        spId = attack_action_id,
+        x    = attackPosition and attackPosition.x or 0,
+        y    = attackPosition and attackPosition.y or 0,
+        -- 普通武将不缩放;若美术反馈偏大,再加 scaleX/scaleY
+    }, attacker, self._battleField, nil, true)
+
+    self._battleField:addToNormalSpNode(attackEntry:getObject())
+    attackEntry:setEventHandler(eventHandler)
+    return attackEntry
+end
+
+
 -- 统计伤害数及类型
 -- 主要包括hurt（普通伤害），shoot（远程伤害），hurt_s（超级伤害）
 -- 但是不适用于boss的hurt计算
@@ -2971,6 +3021,8 @@ end
 -- 攻击者事件接受
 -- 所有攻击者的事件如不意外都会抛到这里
 function AttackEntry:_onAttackerEvent(event, target, frameIndex, newAttacks)
+    -- dump(self._eventHandler)
+    -- dump(self._data)
    AttackEventHandler.onAttackHandleFunc(self,event, target, frameIndex, newAttacks)
 end
 
@@ -4547,6 +4599,30 @@ function AttackEntry:_showShieldGuardDamage(damageParams, victim,isClearGuard)
         local damageEntry = DamageEntry.create(guardValue, victim, battleField, {
             stype = 1,
             isMuddyShield = true,
+        })
+
+        battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+    end
+
+    --天之盾条吸收伤害飘字
+    if damageParams.tianShield and damageParams.tianShield > 0 and victim then
+        local guardValue = damageParams.tianShield
+        guardValue = guardValue * (-1)
+        local damageEntry = DamageEntry.create(guardValue, victim, battleField, {
+            stype = 1,
+            isTianShield = true,
+        })
+
+        battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+    end
+
+    --地之盾条吸收伤害飘字
+    if damageParams.diShield and damageParams.diShield > 0 and victim then
+        local guardValue = damageParams.diShield
+        guardValue = guardValue * (-1)
+        local damageEntry = DamageEntry.create(guardValue, victim, battleField, {
+            stype = 1,
+            isDiShield = true,
         })
 
         battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
@@ -6684,6 +6760,8 @@ function AttackEntry:_onSorceryFinish()
     self:_handleTempGuard(attacks,false)
     self:_handleImmortalGuard(attacks,false)
     self:_handleMuddyGuard(attacks,false)
+    self:_handleTianGuard(attacks,false)   --天之盾
+    self:_handleDiGuard(attacks,false)    --地之盾
     self:_handleFiveGuard(attacks,false)
     -- self:_handleLingHuos(attacks)
 
@@ -6817,6 +6895,30 @@ function AttackEntry:_handleImmortalGuard(attacks,isFirstShow)
     end
 end
 
+function AttackEntry:_handleTianGuard(attacks,isFirstShow)
+    --天之盾条处理
+    for i=1, #attacks.tianShield do
+        local shieldInfo = attacks.tianShield[i]
+        local curShieldValue = rawget(shieldInfo,"cur_shield_value")
+        local member = rawget(shieldInfo, "member")
+        local isShow = false
+        if isFirstShow then
+        	isShow = rawget(shieldInfo,"first_show")
+        else
+        	isShow = rawget(shieldInfo,"first_show") ~= true
+        end
+        --是否攻击前
+        if curShieldValue and member and isShow then
+            local order, pos = math.floor(member.indicate / 100), member.indicate % 100
+            local targetKnight = self._objects[order][tostring(pos)]
+            --更新设置护盾值
+            if targetKnight then
+                targetKnight:setTianGuard(curShieldValue)
+            end
+        end
+    end
+end
+
 function AttackEntry:_handleFiveGuard(attacks,isFirstShow)
     --五行盾条处理
     for i=1, #attacks.fiveShield do
@@ -6865,6 +6967,30 @@ function AttackEntry:_handleMuddyGuard(attacks,isFirstShow)
     end
 end
 
+function AttackEntry:_handleDiGuard(attacks,isFirstShow)
+    --地之盾条处理
+    for i=1, #attacks.diShield do
+        local shieldInfo = attacks.diShield[i]
+        local curShieldValue = rawget(shieldInfo,"cur_shield_value")
+        local member = rawget(shieldInfo, "member")
+        local isShow = false
+        if isFirstShow then
+        	isShow = rawget(shieldInfo,"first_show")
+        else
+        	isShow = rawget(shieldInfo,"first_show") ~= true
+        end
+        --是否攻击前
+        if curShieldValue and member and isShow then
+            local order, pos = math.floor(member.indicate / 100), member.indicate % 100
+            local targetKnight = self._objects[order][tostring(pos)]
+            --更新设置护盾值
+            if targetKnight then
+                targetKnight:setDiGuard(curShieldValue)
+            end
+        end
+    end
+end
+
 function AttackEntry:_handleMemberSpecialStatus()
     if #self._specialPosStatus > 0 then
         --特殊图片的加载
@@ -6873,8 +6999,6 @@ function AttackEntry:_handleMemberSpecialStatus()
             local status = rawget(shieldInfo, "status")
             local member = rawget(shieldInfo, "member")
             local order, pos = math.floor(member.indicate / 100), member.indicate % 100
-            print('_handleMemberSpecialStatus------->',order,pos)
-            dump(self._objects)
             if status == 1 then
                 local targetKnight = self._objects[order][tostring(pos)]
                 if targetKnight then
@@ -6885,7 +7009,6 @@ function AttackEntry:_handleMemberSpecialStatus()
                     local iconSprite = display.newSprite(G_Url:getUI_battle("battle_lock_01"))
                     _modelSpecialStatusNode:addChild(iconSprite,targetKnight:getLocalZOrder()-200)
                     iconSprite:setScaleX(1)
-                    print(targetKnight:getPosition())
                     iconSprite:setPosition(targetKnight:getPosition())
                     --首次储存状态
                     BattleData.addSpecialStatusBuff(shieldInfo,_modelSpecialStatusNode)
@@ -8234,6 +8357,8 @@ function AttackEntry:_getDamageParams(info,damageType,hurts,event)
     params.tempShieldGuard = 0 --临时护盾
     params.immortalShield = 0 --清盾
     params.muddyShield = 0    --霞盾
+    params.tianShield = 0    --天之盾
+    params.diShield = 0     --地之盾
     params.fiveShield = 0    --五行盾
 
     for i=1, #info.hurt_infos do
@@ -8254,7 +8379,7 @@ function AttackEntry:_getDamageParams(info,damageType,hurts,event)
         params.isLimit = params.isLimit or info.hurt_infos[i].id == 8
         -- 九天玄女护盾吸收 id = 9
         params.isEnergyGuard = params.isEnergyGuard or info.hurt_infos[i].id == 10 or info.hurt_infos[i].id == 80
-        if info.hurt_infos[i].id == 10 or info.hurt_infos[i].id == 80 or info.hurt_infos[i].id == 87 then
+        if info.hurt_infos[i].id == 10 or info.hurt_infos[i].id == 80 or info.hurt_infos[i].id == 87 or  info.hurt_infos[i].id == 115 then
             if damageType == "bullet_hurt" then
                 if shootHurts > 0 then
                     changeHp = shootHurts > 0 and math.ceil(info.hurt_infos[i].value / shootHurts) * -1
@@ -8366,6 +8491,10 @@ function AttackEntry:_getDamageParams(info,damageType,hurts,event)
         params.immortalShield = params.immortalShield + AttackEntryHelper.isSorceryWork(info.hurt_infos[i],victim,87)
         --霞盾
         params.muddyShield = params.muddyShield + AttackEntryHelper.isSorceryWork(info.hurt_infos[i],victim,88)
+        --天之盾
+        params.tianShield = params.tianShield + AttackEntryHelper.isSorceryWork(info.hurt_infos[i],victim,115)
+        --地之盾
+        params.diShield = params.diShield + AttackEntryHelper.isSorceryWork(info.hurt_infos[i],victim,118)
         --五行盾
         params.fiveShield = params.fiveShield + AttackEntryHelper.isSorceryWork(info.hurt_infos[i],victim,113)
         -- 以后的hurtType统一加在这

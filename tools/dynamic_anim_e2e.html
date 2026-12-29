@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>P5-A 动态表现层 E2E</title>
+<style>
+html,body{margin:0;background:#000;overflow:hidden;}
+#stage{position:relative;width:640px;height:1138px;overflow:hidden;background:#000;}
+.lua-csb-node{position:absolute;box-sizing:border-box;}
+.lua-csb-text{display:block;white-space:nowrap;font-family:Arial,"Microsoft YaHei",sans-serif;line-height:1.2;}
+#out{position:fixed;left:660px;top:0;color:#fff;font:12px monospace;z-index:99;white-space:pre-wrap;}
+</style></head><body><div id="stage"></div><pre id="out">RUNNING...</pre>
+<script src="../vendor/fengari.js"></script>
+<script src="../data/image-size-manifest.js"></script>
+<script src="../cocos-action.js"></script>
+<script src="../vendor/spine21.js"></script>
+<script src="../vendor/spine21-binary.js"></script>
+<script src="../runtime/spine21-player.js"></script>
+<script src="../runtime/lua-runtime.js"></script>
+<script src="../runtime/lua-dom-bridge.js"></script>
+<script src="../runtime/lua-app.js"></script>
+<script>
+/* P5-A 验收：真实时间推进 + 原版 Lua 驱动，不向主城节点注入任何自造动画。
+ * 时间采样 t=0 / 800ms / 1600ms 覆盖 DOM style(transform/opacity/background-position/filter)
+ * 与 Spine canvas 像素；动作解释器原语在离屏 detached div 上单独核对。
+ */
+(function () {
+  'use strict';
+  const out = document.getElementById('out');
+  const lines = [];
+  let pass = 0, fail = 0;
+  function ok(cond, msg) {
+    cond ? pass++ : fail++;
+    lines.push((cond ? 'PASS ' : 'FAIL ') + msg);
+    out.textContent = lines.join('\n');
+  }
+  function note(msg) { lines.push('INFO ' + msg); out.textContent = lines.join('\n'); }
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const errs = [], animErrs = [];
+  window.addEventListener('error', e => errs.push(String(e.message)));
+  window.addEventListener('unhandledrejection', e => errs.push('unhandledrejection ' + String(e.reason)));
+  const origErr = console.error;
+  console.error = function (...a) {
+    const s = a.map(String).join(' ').split('\n')[0];
+    errs.push(s);
+    if (/\[runActionCb\]|\[CocosAction|\[Scheduler\]|\[LuaDomBridge scene\]/.test(s)) animErrs.push(s);
+    origErr.apply(console, a);
+  };
+  let rafFrames = 0, rafOn = true;
+  function rafLoop() { rafFrames++; if (rafOn) requestAnimationFrame(rafLoop); }
+  requestAnimationFrame(rafLoop);
+
+  function sample(stage) {
+    const map = new Map();
+    for (const el of stage.querySelectorAll('.lua-csb-node')) {
+      const s = el.style;
+      map.set(el.dataset.uid + ':' + (el.dataset.csbName || ''), {
+        transform: s.transform, opacity: s.opacity,
+        bgPos: s.backgroundPosition || '', filter: s.filter || '', display: s.display
+      });
+    }
+    const spines = [];
+    for (const cv of stage.querySelectorAll('canvas.lua-spine-canvas')) {
+      let h = 2166136261;
+      try {
+        const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+        for (let i = 0; i < d.length; i += 97) { h ^= d[i]; h = Math.imul(h, 16777619); }
+      } catch (e) {}
+      spines.push((cv.parentElement.dataset.uid || '?') + '=' + (h >>> 0));
+    }
+    return { map, spines, bgPosCount: [...map.values()].filter(v => v.bgPos).length };
+  }
+  function diff(a, b) {
+    const d = { transform: 0, opacity: 0, bgPos: 0, filter: 0, sample: [] };
+    for (const [k, v] of a.map) {
+      const w = b.map.get(k);
+      if (!w) continue;
+      for (const f of ['transform', 'opacity', 'bgPos', 'filter']) {
+        if (v[f] !== w[f]) {
+          d[f]++;
+          if (d.sample.length < 3) d.sample.push(k + '.' + f + ' ' + v[f] + '->' + w[f]);
+        }
+      }
+    }
+    return d;
+  }
+  const probe = document.createElement('div');
+  probe.id = 'probe';
+  probe.style.cssText = 'position:fixed;left:-9999px;top:0;width:100px;height:100px;visibility:hidden;';
+  document.body.appendChild(probe);
+  function detached() {
+    const d = document.createElement('div');
+    d.style.cssText = 'position:absolute;width:100px;height:100px;opacity:1;transform:none;';
+    probe.appendChild(d);
+    return d;
+  }
+  function numTransform(s, key) {
+    const m = (s || '').match(new RegExp(key + '\\(([-\\d.eE]+)'));
+    return m ? Number(m[1]) : NaN;
+  }
+
+  (async () => {
+    try {
+      const stage = document.getElementById('stage');
+      const app = OriginalLuaApp.boot({ stage });
+      const rt = app.rt, CA = window.CocosAction;
+      ok(app.bootResult.ok, '原版 Lua 主城启动：' + app.bootResult.value);
+      const nodes = stage.querySelectorAll('.lua-csb-node');
+      const tex = [...nodes].filter(e => e.style.backgroundImage).length;
+      const click = [...nodes].filter(e => e.dataset.luaClick === '1').length;
+      ok(nodes.length > 600 && tex > 150 && click > 50,
+        '主城由原版 Lua + CSB 驱动：' + nodes.length + ' 节点 / ' + tex + ' 贴图 / ' + click + ' 按钮');
+
+      // ---- 真实时间采样 t=0 / t=800ms / t=1600ms ----
+      await wait(40);
+      const s0 = sample(stage);                 // t≈0
+      await wait(800);
+      const s1 = sample(stage);                 // t≈800ms
+      await wait(800);
+      const s2 = sample(stage);                 // t≈1600ms
+      const d01 = diff(s0, s1), d12 = diff(s1, s2);
+      ok(rafFrames > 10, 'requestAnimationFrame + setTimeout 真实时间推进：' + rafFrames + ' 帧');
+      ok(d01.transform >= 10 && d12.transform >= 10,
+        'DOM transform 持续变化（原版 RepeatForever 动作）：0→800ms ' + d01.transform + ' 节点，800→1600ms ' + d12.transform + ' 节点');
+      note('DOM opacity/filter 变化：opacity ' + d01.opacity + '/' + d12.opacity + '，filter ' + d01.filter + '/' + d12.filter);
+      note('DOM background-position 采样数 ' + s0.bgPosCount + '；0→800ms ' + d01.bgPos + ' 变化，800→1600ms ' + d12.bgPos + ' 变化');
+      note('transform 样例 ' + d01.sample.join(' ; '));
+      ok(s0.spines.length >= 2 && s0.spines.join() !== s1.spines.join() && s1.spines.join() !== s2.spines.join(),
+        'Spine canvas 像素随时间变化（' + s0.spines.length + ' 个原版骨骼动画）：' + s0.spines.join(',') + ' -> ' + s1.spines.join(',') + ' -> ' + s2.spines.join(','));
+
+      // ---- 原版 EffectNode 帧事件驱动（scheduleUpdate / NODE_ENTER_FRAME_EVENT） ----
+      const e0 = rt.doString(
+        'local E = require("app.effect.EffectNode"); ' +
+        '__p5a_effect = E.new("effect_ui01_button_rotate"); __p5a_effect:play(); ' +
+        'return tostring(__p5a_effect._frameIndex)');
+      const f0 = Number(e0.value);
+      await wait(400);
+      const e1 = rt.doString('return tostring(__p5a_effect._frameIndex).."|"..tostring(__p5a_effect._totalDt)');
+      const f1 = Number(e1.value.split('|')[0]);
+      ok(e0.ok && e1.ok && f1 - f0 >= 5,
+        '原版 EffectNode 逐帧 _update(dt) 推进：_frameIndex ' + f0 + ' -> ' + f1 + '（_totalDt=' + e1.value.split('|')[1] + '）');
+
+      // ---- 原版 cc.ActionManager / tag / actions 语义（真实主城节点） ----
+      const tagSet = rt.doString(
+        'local n = cc.Director:getInstance():getRunningScene():getSubNodeByName("Button_more"); ' +
+        'local am = cc.Director:getInstance():getActionManager(); ' +
+        'local a = cc.RepeatForever:create(cc.Sequence:create(cc.FadeTo:create(0.4, 200), cc.FadeTo:create(0.4, 255))); ' +
+        'a:setTag(10000); am:addAction(a, n, false); ' +
+        'local got = n:getActionByTag(10000); local acts = n:getActions(); ' +
+        'return tostring(got ~= nil).."|"..tostring(got and got:getTag()).."|"..tostring(n:getNumberOfRunningActions()).."|"..tostring(acts[1] and acts[1]:getTag())');
+      const beforeOp = stage.querySelector('[data-csb-name="Button_more"]').style.opacity;
+      await wait(250);
+      const afterOp = stage.querySelector('[data-csb-name="Button_more"]').style.opacity;
+      const tagStop = rt.doString(
+        'local n = cc.Director:getInstance():getRunningScene():getSubNodeByName("Button_more"); ' +
+        'n:stopActionByTag(10000); ' +
+        'local a2 = cc.RepeatForever:create(cc.DelayTime:create(1)); a2:setTag(10001); n:runAction(a2); ' +
+        'local act = n:getActionByTag(10001); n:stopAction(act); ' +
+        'n:stopAllActions(); n:setOpacity(255); ' +
+        'local x = n:getActionByTag(10000); return tostring(x).."|"..tostring(n:getNumberOfRunningActions())');
+      ok(/^true\|10000(\.0)?\|1(\.0)?\|10000(\.0)?$/.test(tagSet.value || ''),
+        'getActionByTag / actions / getNumberOfRunningActions 返回原版动作对象与 tag：' + (tagSet.value || tagSet.error));
+      ok(beforeOp !== afterOp, 'ActionManager:addAction 触发真实 DOM 透明度插值：' + beforeOp + ' -> ' + afterOp);
+      ok(/^nil\|0(\.0)?$/.test(tagStop.value || ''), 'stopActionByTag / stopAction / stopAllActions 正确移除：' + (tagStop.value || tagStop.error));
+
+      // ---- 原版 Button_more 点击 -> _flipArrow / _openMore 动作 ----
+      const arrow = stage.querySelector('[data-csb-name="Image_arrow"]');
+      const aBefore = arrow ? arrow.style.transform : '';
+      const more = stage.querySelector('[data-csb-name="Button_more"]');
+      if (more) more.click();
+      await wait(120);
+      const aMid = arrow ? arrow.style.transform : '';
+      await wait(300);
+      const aEnd = arrow ? arrow.style.transform : '';
+      ok(aMid !== aBefore && aEnd !== aMid && Math.abs(numTransform(aEnd, 'rotate') - 180) < 1,
+        '原版 _flipArrow RotateTo(0.2,180) 插值：' + aBefore + ' -> ' + aMid + ' -> ' + aEnd);
+
+      // ---- 动作解释器原语核对（离屏 detached div，不参与主城渲染） ----
+      let fired = 0;
+      const elSeq = detached();
+      CA.run(elSeq, CA.Sequence(CA.DelayTime(0.1), CA.MoveTo(0.2, 40, 20), CA.ScaleTo(0.2, 1.5), CA.CallFunc(() => fired++)));
+      await wait(60);
+      const seqEarly = elSeq.style.transform;
+      await wait(220);
+      const seqMid = elSeq.style.transform;
+      await wait(260);
+      const seqEnd = elSeq.style.transform;
+      ok(!seqEarly && seqMid !== seqEnd && Math.abs(numTransform(seqEnd, 'scale') - 1.5) < 0.01 &&
+         Math.abs(numTransform(seqEnd, 'translate') - 40) < 0.5 && fired === 1,
+        'Sequence/DelayTime/MoveTo/ScaleTo/CallFunc + 子动作起点重捕：' + seqEarly + ' -> ' + seqMid + ' -> ' + seqEnd + '，CallFunc=' + fired);
+
+      const elSpawn = detached();
+      CA.run(elSpawn, CA.Spawn(CA.MoveBy(0.2, 30, 0), CA.RotateBy(0.2, 90), CA.FadeTo(0.2, 128)));
+      await wait(260);
+      ok(Math.abs(numTransform(elSpawn.style.transform, 'translate') - 30) < 0.5 &&
+         Math.abs(numTransform(elSpawn.style.transform, 'rotate') - 90) < 0.5 &&
+         Math.abs(parseFloat(elSpawn.style.opacity) - 128 / 255) < 0.01,
+        'Spawn/MoveBy/RotateBy/FadeTo 同步插值：' + elSpawn.style.transform + ' opacity=' + elSpawn.style.opacity);
+
+      const elRep = detached();
+      CA.run(elRep, CA.Repeat(CA.ScaleBy(0.1, 2), 2));
+      await wait(260);
+      ok(Math.abs(numTransform(elRep.style.transform, 'scale') - 4) < 0.01,
+        'Repeat/ScaleBy 每轮重新开始捕获起点（scale 4）：' + elRep.style.transform);
+
+      const elLoop = detached();
+      CA.run(elLoop, CA.RepeatForever(CA.Sequence(CA.FadeOut(0.1), CA.FadeIn(0.1))));
+      await wait(60);
+      const loopA = elLoop.style.opacity;
+      await wait(140);
+      const loopB = elLoop.style.opacity;
+      const loopRun = CA.isRunning(elLoop);
+      CA.stopAll(elLoop);
+      ok(loopA !== loopB && loopRun && !CA.isRunning(elLoop),
+        'RepeatForever/FadeOut/FadeIn 持续运行且可被 stopAll 停止：' + loopA + ' -> ' + loopB);
+
+      const elEase = detached();
+      CA.run(elEase, CA.EaseBackOut(CA.ScaleTo(0.2, 2)));
+      await wait(100);
+      const backScale = numTransform(elEase.style.transform, 'scale');
+      const elSine = detached();
+      CA.run(elSine, CA.EaseSineInOut(CA.FadeTo(0.2, 0)));
+      await wait(100);
+      const sineOp = parseFloat(elSine.style.opacity);
+      ok(backScale > 1.05 && CA.EASE.EaseBackOut(0.7) > 1 && sineOp > 0 && sineOp < 1,
+        'EaseBackOut 超调 / EaseSineInOut 曲线：scale=' + backScale.toFixed(4) + ' opacity=' + sineOp.toFixed(4));
+
+      const elMisc = detached(), elTarget = detached();
+      global.__orig_dom_doms.set(99001, elTarget);
+      CA.run(elMisc, CA.Sequence(CA.Hide(), CA.DelayTime(0.05), CA.Show(), CA.Place(12, 8), CA.TintTo(0.05, 128, 128, 128), CA.Blink(0.1, 2)));
+      CA.run(elTarget, CA.TargetedAction(99001, CA.MoveTo(0.1, 25, 0)));
+      await wait(220);
+      const miscOk = elMisc.style.visibility === 'visible' && Math.abs(numTransform(elMisc.style.transform, 'translate') - 12) < 0.5 &&
+        /brightness\(/.test(elMisc.style.filter) && Math.abs(numTransform(elTarget.style.transform, 'translate') - 25) < 0.5;
+      CA.stopAll(elMisc); CA.stopAll(elTarget);
+      global.__orig_dom_doms.delete(99001);
+      ok(miscOk, 'Show/Hide/Place/TintTo/Blink/TargetedAction 状态正确：' + elMisc.style.transform + ' ' + elMisc.style.filter + ' / ' + elTarget.style.transform);
+
+      const elStop = detached();
+      const h1 = CA.run(elStop, CA.DelayTime(5), { tag: 777 });
+      const h2 = CA.run(elStop, CA.DelayTime(5), { tag: 888 });
+      const stopOk = CA.actions(elStop).length === 2 && CA.getActionByTag(elStop, 777) === h1 &&
+        CA.stopActionByTag(elStop, 777) && CA.actions(elStop).length === 1 &&
+        CA.getActionByTag(elStop, 777) === null && CA.getActionByTag(elStop, 888) === h2 &&
+        CA.stopAction(elStop, h2) && !CA.isRunning(elStop);
+      ok(stopOk, '解释器 runAction/stopAction/stopActionByTag/getActionByTag/actions 标签一致');
+
+      // ---- 异常断言 ----
+      ok(rt.stats.errors.length === 0, '零 Lua 异常：' + rt.stats.errors.length + (rt.stats.errors[0] || ''));
+      ok(animErrs.length === 0, '零动作/动画/调度层 JS 异常：' + animErrs.length + (animErrs[0] || ''));
+      const otherErrs = [...new Set(errs)].filter(e => !animErrs.includes(e));
+      ok(otherErrs.length === 0, '零全局 JS 异常：' + otherErrs.length + (otherErrs[0] || ''));
+      note('JS 异常去重明细：' + (otherErrs.slice(0, 3).join(' || ') || '无'));
+    } catch (e) {
+      ok(false, 'JS THROW ' + (e.stack || e));
+    }
+    rafOn = false;
+    out.textContent += '\nRESULT ' + pass + '/' + (pass + fail) + (fail ? ' FAIL' : ' PASS');
+  })();
+})();
+</script></body></html>

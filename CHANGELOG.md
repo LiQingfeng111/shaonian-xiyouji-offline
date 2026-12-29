@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-29 · P0 路线升级：让原版明文 Lua 在浏览器直接执行
+- **路线纠偏**：此前逐屏手写 JS 近似，等于把 7084 份原版明文 Lua 晾着重写一遍；改为「只做一次 cocos2d-x C++ 引擎桥接，业务 Lua 一字不改」。计划见 `TODO/1to1-parity/LUA-RUNTIME-PLAN.md`（P0–P4）。
+- **P0 已落地**：`vendor/fengari.js`（浏览器 Lua 5.3 VM，506KB）+ `runtime/lua-runtime.js`（Lua 5.1 兼容垫片、按模块名从 `/luac/` 加载原版明文 Lua 的 `package.loaders`、按原版真实报错逐项补齐的 `cc.*` / `LuaJavaBridge` 桥接桩）。
+- **实测验收**：`tools/lua_runtime_e2e.html` 4/4 —— `framework.functions.class()`、`framework.init`（65 个原版模块 0 报错）、`app.const.FunctionConst` 全部由原版 Lua 代码产出；`app.global.GlobalVar` 与 `MainCityLayer` 的下一断点如实打印为 P1 TODO，不伪装通过。
+- 全量 19 项回归 0 失败。
+
 ## 2026-12-29 · 让原版动态代码真正接管交互，不再只靠贴图
 - **全站提示飘字**：`game.js:toast()` 接入 `CommonPopup.luac:102` 的 `Sequence(PopupAction.tipAction(), RemoveSelf, CallFunc)`（1.35s 原版上飘 + 淡出）；`#toast` 居中改为不占用 transform 的布局，避免与 CocosAction 冲突。
 - **全站弹窗退回**：`game.js` 退出按钮接入 `PopupBase.luac:477` 的 `popupBackAction()`（0.2s `EaseExponentialIn(Spawn(ScaleTo(0.2,0),MoveTo,FadeOut))`），与已有的入场 `popupAction()` 成对。

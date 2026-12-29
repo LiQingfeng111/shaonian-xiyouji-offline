@@ -147,19 +147,20 @@
     ctx.restore();
   }
 
-  /** 官方 SkinnedMeshAttachment.c:75 computeWorldVertices 的 JS 直译 */
+  /** 官方 SkinnedMeshAttachment.c:75 computeWorldVertices 的 JS 直译（含 FFD 顶点偏移） */
   function computeSkinnedVertices(attachment, slot) {
     const bones = slot.bone.skeleton.bones;
     const bArr = attachment.bones, wArr = attachment.weights;
-    const out = new Float32Array((bArr.length / 3) * 2);
-    let w = 0, v = 0, b = 0;
+    const ffd = slot.attachmentVertices || [];
+    const out = new Float32Array(wArr.length); // 顶点数 = weights.length / 3，输出 2 倍
+    let w = 0, v = 0, b = 0, f = 0;
     for (; v < bArr.length; w += 2) {
       let wx = 0, wy = 0;
       const nn = bArr[v] + v;
       v++;
-      for (; v <= nn; v++, b += 3) {
+      for (; v <= nn; v++, b += 3, f += 2) {
         const bone = bones[bArr[v]];
-        const vx = wArr[b], vy = wArr[b + 1], weight = wArr[b + 2];
+        const vx = wArr[b] + (ffd[f] || 0), vy = wArr[b + 1] + (ffd[f + 1] || 0), weight = wArr[b + 2];
         wx += (vx * bone.m00 + vy * bone.m01 + bone.worldX) * weight;
         wy += (vx * bone.m10 + vy * bone.m11 + bone.worldY) * weight;
       }
@@ -192,10 +193,11 @@
       const y1 = wy + verts[i1 * 2] * m10 + verts[i1 * 2 + 1] * m11;
       const x2 = wx + verts[i2 * 2] * m00 + verts[i2 * 2 + 1] * m01;
       const y2 = wy + verts[i2 * 2] * m10 + verts[i2 * 2 + 1] * m11;
-      // SkeletonJson.updateUVs 产出 0..1 归一化纹理 UV，映射到整张图集像素
+      // spine-js 2.1 的 Atlas.updateUVs 以图集左上角为原点（region.v = region.y / page.height，V 向下递增），
+      // SkeletonJson.updateUVs 直接算出 0..1 归一化图集 UV，不能再翻 V
       const uv = (k) => {
         const u = uvs[k * 2], v = uvs[k * 2 + 1];
-        return { x: u * img.naturalWidth, y: (1 - v) * img.naturalHeight };
+        return { x: u * img.naturalWidth, y: v * img.naturalHeight };
       };
       const t0 = uv(i0), t1 = uv(i1), t2 = uv(i2);
       const det = (t1.x - t0.x) * (t2.y - t0.y) - (t2.x - t0.x) * (t1.y - t0.y);
@@ -222,8 +224,10 @@
     const order = skeleton.drawOrder;
     for (let i = 0; i < order.length; i++) {
       const slot = order[i], att = slot.attachment;
+      // 官方 spine-js 2.1.25 的 SkinnedMeshAttachment 不继承 MeshAttachment，必须显式分发；
+      // 否则主角 2.skel 中 12 个蒙皮附件（身体/腿/下摆/手臂等）会被全部跳过
       if (att instanceof spine.RegionAttachment) drawRegion(ctx, slot, att);
-      else if (att instanceof spine.MeshAttachment) drawMesh(ctx, slot, att);
+      else if (att instanceof spine.MeshAttachment || att instanceof spine.SkinnedMeshAttachment) drawMesh(ctx, slot, att);
     }
   }
 

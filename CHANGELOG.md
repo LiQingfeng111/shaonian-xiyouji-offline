@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-29 · P10：主角蒙皮附件 / 竖排名字牌 / 法宝底座引擎桥接修复
+- **根因（「主角缺了好多东西」）**：`2.skel` 的 20 个插槽中 12 个为 `SkinnedMeshAttachment`（身体、双腿、下摆、手臂、腰带、头发等），而 `runtime/spine21-player.js:drawSkeleton` 只判断 `instanceof spine.MeshAttachment`；官方 `spine-js 2.1.25` 中 `SkinnedMeshAttachment` **不继承** `MeshAttachment`，导致 12 块蒙皮附件被全部跳过，只剩头、肩甲、刀、发带等 8 个 Region 附件。同时 `drawMesh` 对 spine-js 左上角原点 UV 又翻了一次 V，并把蒙皮输出数组长度按 `bones.length/3*2` 误算（正确为 `weights.length`），且未叠加原版 FFD 顶点偏移。
+- **修复**：`drawSkeleton` 显式分发 `SkinnedMeshAttachment`；`computeSkinnedVertices` 按官方 `SkinnedMeshAttachment.computeWorldVertices` 直译（`weights.length` 输出 + `slot.attachmentVertices` FFD 偏移）；`drawMesh` 去掉多余 V 翻转。主角姿态与真机「竖剑站立」完全一致，身体/腿/蓝袍/手臂全部恢复。
+- **主角关联组件一并补齐**：① `FabaoImageBase` 经 `G_Path.getBattleConfigImage('base', '99.png')` 取主角脚下宝箱，原图以 `icon/instrument/99.png` 入包，`__orig_resolve_texture` 按 `FileUtils` 搜索路径把 `battle/base/<id>.png` 映射到 `icon/instrument/<id>.png`；② `KnightItem` 竖排名字牌（`GlobalFunc.covertHStr2VStr` + `updateLabel{color,outlineColor,outlineSize}` + `setLineHeight`）此前因 `cc.Node:setColor/enableOutline` 为 no-op、`field()` 不读 Lua 颜色表、`.lua-csb-text` 强制 `nowrap` 而显示为白色横排：补齐 `setColor/setTextColor/enableOutline/enableShadow/setLineHeight` 桥接、`colorField()` 与 `white-space:pre` + 半宽描边，少年小紫橙色 / 随心的灵佛绿色竖排文字落在名字牌内；③ 九宫格 `paintScale9` 在父节点直接设 `border-width` 压缩了子节点绝对定位 containing block，改为与负 zOrder 父纹理统一由 `::before` 承载，消除名字牌文字上浮约 80px 与全站九宫格子节点偏移。
+- **验收**：`spine21_e2e` 27/27、`lua_spine_e2e` 13/13 等全绿；主城并排图 `TODO/1to1-parity/screenshots/p10_maincity_api34_sidebyside.png`。剩余约 20px 主城轮盘垂直位置与主角尺寸微差如实登记于 `GAPS.md` #15。
+
 ## 2026-12-29 · P9：Spine 内容尺寸适配与锚点居中
 - **定位**：逐项核对主角骨骼 `2.skel`（原包与官方热更包逐字节一致）、`character_performance` 与 `MainCityConfig`（热更包一致）、`2.skel` 仅含 1 条 `idle` 动画、20 个 slot 附件全部齐全；用 DOM 祖先链与像素包围盒定位到 `Spine21Player.attach` 仍按固定 `canvasScale=0.47` 且以 `canvas.width/2` 为绘制原点，忽略原版 `sp.Spine:setContentSize` 的等比适配与骨骼包围盒水平中心。
 - **修复**：`runtime/spine21-player.js` 新增 `fitContent`（按 SkeletonData 设计尺寸等比适配节点内容区，并对 `data.width/height=0` 的占位骨骼如 `ui.skel` 回退 `canvasScale`），`origin:'anchor'` 改为按骨骼包围盒水平中心 + 底边对齐（`canvas.width/2 - cx*scale`、`canvas.height - maxy*scale`）；`runtime/lua-dom-bridge.js` 的 `syncSpine` 开启 `fitContent`。主角水平偏右约 26px 收敛、人物尺寸增大约 12%，不再显得偏小/半块。

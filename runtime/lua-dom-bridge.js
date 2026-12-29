@@ -54,6 +54,15 @@
       lua.lua_pop(L, 1);
       return v;
     }
+    // cc.c3b / cc.c4b 颜色表 -> [r,g,b]
+    function colorField(idx, key) {
+      const a = abs(idx);
+      lua.lua_getfield(L, a, to_luastring(key));
+      if (lua.lua_type(L, -1) !== lua.LUA_TTABLE) { lua.lua_pop(L, 1); return null; }
+      const r = field(-1, 'r'), g = field(-1, 'g'), b = field(-1, 'b');
+      lua.lua_pop(L, 1);
+      return (r != null && g != null && b != null) ? [r, g, b] : null;
+    }
     const frameImages = new Map();
     function getFrameImage(url, cb) {
       const hit = frameImages.get(url);
@@ -119,20 +128,19 @@
       const right = Math.max(0, Math.min(cap.w, Math.floor(sw / 2)));
       const bw = top + 'px ' + right + 'px ' + bottom + 'px ' + left + 'px';
       el.__scale9 = true;
+      el.classList.add('lua-scale9');
       setStyle(el, 'backgroundImage', 'none');
-      setStyle(el, 'borderStyle', 'solid');
-      setStyle(el, 'borderWidth', bw);
-      setStyle(el, 'borderImageSource', 'url("' + url + '")');
-      setStyle(el, 'borderImageSlice', top + ' ' + right + ' ' + bottom + ' ' + left + ' fill');
-      setStyle(el, 'borderImageWidth', bw);
-      setStyle(el, 'borderImageRepeat', 'stretch');
+      el.style.setProperty('--s9-border', bw);
+      el.style.setProperty('--s9-src', 'url("' + url + '")');
+      el.style.setProperty('--s9-slice', top + ' ' + right + ' ' + bottom + ' ' + left + ' fill');
     }
     function clearScale9(el) {
       if (!el.__scale9) return;
       el.__scale9 = false;
-      setStyle(el, 'borderImageSource', 'none');
-      setStyle(el, 'borderWidth', '0');
-      setStyle(el, 'borderStyle', 'none');
+      el.classList.remove('lua-scale9');
+      el.style.removeProperty('--s9-border');
+      el.style.removeProperty('--s9-src');
+      el.style.removeProperty('--s9-slice');
     }
     function frameInfo(idx) {
       const a = abs(idx);
@@ -278,7 +286,9 @@
       const scale9 = field(a, 'scale9') === true;
       const cap = scale9 ? capInfo(a) : null;
       const sig = [x, y, w, h, ax, ay, sx, sy, rot, alpha, visible, name, cls,
-        texture, text, fontSize, z, field(a, 'spineName'), field(a, 'spineAni'),
+        texture, text, fontSize, z, colorField(a, 'textColor'), colorField(a, 'outlineColor'),
+        field(a, 'outlineSize'), field(a, 'lineHeight'),
+        field(a, 'spineName'), field(a, 'spineAni'),
         field(a, 'spineLoop'), field(a, 'spineTimeScale'), field(a, 'spineScale'),
         frame && [frame.frameName, frame.x, frame.y, frame.w, frame.h, frame.sx, frame.sy, frame.sw, frame.sh, frame.rotated].join(','),
         cap && [cap.x, cap.y, cap.w, cap.h].join(','),
@@ -382,9 +392,17 @@
           el.__textEl.className = 'lua-csb-text';
           el.appendChild(el.__textEl);
         }
+        const colorCss = (c) => c
+          ? 'rgb(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ')'
+          : '#fff';
         el.__textEl.textContent = text;
         el.__textEl.style.fontSize = fontSize + 'px';
-        el.__textEl.style.color = '#fff';
+        el.__textEl.style.color = colorCss(colorField(a, 'textColor') || colorField(a, 'color'));
+        const oc = colorField(a, 'outlineColor'), os = Number(field(a, 'outlineSize') || 0);
+        // CSS -webkit-text-stroke 居中描边，比 Cocos 外描边视觉更粗，按半宽匹配
+        el.__textEl.style.webkitTextStroke = (oc && os > 0) ? ((os * 0.5) + 'px ' + colorCss(oc)) : '';
+        const lh = Number(field(a, 'lineHeight') || 0);
+        el.__textEl.style.lineHeight = lh > 0 ? (lh + 'px') : '';
       }
       const spineName = field(a, 'spineName') || '';
       if (spineName && global.Spine21Player) syncSpine(uid, el, a, spineName, w, h);

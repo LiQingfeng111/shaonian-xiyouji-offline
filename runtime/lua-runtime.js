@@ -107,6 +107,16 @@ function cc.Node:setOpacity(o) self.opacity = o or 255 return self end
 function cc.Node:getOpacity() return self.opacity or 255 end
 function cc.Node:getColorOffset() return self._colorOffset or cc.c4f(0, 0, 0, 0) end
 function cc.Node:setColorOffset(c) self._colorOffset = c return self end
+-- 原版 Label/Widget 颜色与描边：NodeExtend.updateLabel & KnightItem 竖排名字牌按此设置
+function cc.Node:setColor(c)
+  if type(c) == 'table' and c.r ~= nil then self.color, self.textColor = c, c end
+  return self
+end
+function cc.Node:setTextColor(c) self.textColor = c return self end
+function cc.Node:setFontColor(c) self.textColor = c return self end
+function cc.Node:enableOutline(c, size) self.outlineColor, self.outlineSize = c, size or 2 return self end
+function cc.Node:enableShadow(...) self.shadowEnabled = true return self end
+function cc.Node:setLineHeight(h) self.lineHeight = h return self end
 function cc.Node:setContentSize(w, h) if type(w) == 'table' then self.width, self.height = w.width or 0, w.height or 0 else self.width, self.height = w or 0, h or 0 end return self end
 function cc.Node:getContentSize() return {width = self.width or 0, height = self.height or 0} end
 function cc.Node:getVirtualRendererSize() return {width = self.width or 0, height = self.height or 0} end
@@ -355,6 +365,14 @@ function cc.XMLHttpRequest:registerScriptHandler(fn) self.handler = fn return se
 function __orig_resolve_texture(p)
   if type(p) ~= 'string' or p == '' then return p end
   local q = string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p
+  -- 原版 G_Path.getBattleConfigImage('base', id..'.png') 指向 battle/base/，
+  -- 实际法宝底座原图以 icon/instrument/<id>.png 入包（如主角脚下宝箱 99.png）
+  local baseId = string.match(q, '^battle/base/(%d+)%.png$')
+  if baseId then
+    local inst = 'icon/instrument/' .. baseId .. '.png'
+    local s = __orig_image_size(inst)
+    if (s.width or 0) > 0 then return inst end
+  end
   if string.find(q, '/') or string.find(q, '%.') then return q end
   local full = 'newui/uiicon/icon/' .. q .. '.png'
   local s = __orig_image_size(full)

@@ -1,0 +1,1968 @@
+--TreasureComposeLayer.lua
+
+--[====================[
+
+    宝物合成主layer
+    作者：kaka
+    
+]====================]
+
+
+local TreasureComposeLayer = class("TreasureComposeLayer", function()
+    return display.newLayer()
+end)
+
+local EffectNode = require ("app.effect.EffectNode")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+local ItemInfo = require("app.cfg.item_info")
+local TreasureInfo = require("app.cfg.treasure_info")
+local TreasureCommon = require("app.scenes.treasure.TreasureCommon")
+local TypeConverter = require ("app.common.TypeConverter")
+local TeasureConst = require("app.const.TeasureConst")
+
+--composeId 跳转到指定宝物
+--isMelt是否是炼宝
+--isTransfer是否是红宝转化
+--正常情况不可能出现isMelt、isTransfer同时为true
+function TreasureComposeLayer:ctor(composeId, isMelt, isTransfer)
+    self:setNodeEventEnabled(true)
+    
+    self._currentComposeId  = composeId or 0    --当前可合成的宝物ID  有宝物可以合成的时候需要自动定位
+    self._isMeltState = isMelt or false  --是否是炼宝状态
+
+    self._csbNode = nil
+    self._topBtnsPanel = nil
+    self._composePanel = nil     --合成面板
+    self._meltPanel = nil        --炼宝面板
+    self._meltRedListView = nil  --红宝列表
+    self._enterMeltBtn = nil     --炼宝按钮
+    self._doMeltBtnEffectNode = nil --执行炼宝按钮特效
+    self._doMeltBtnNode = nil
+    self._autoAddBtn = nil
+
+    self._pageView = nil            --宝物页面
+    self._btnListView = nil         --按钮滚动层
+    self._topScrollIcons = {}       --顶部宝物ICON
+    self._leftArrowImage = nil
+    self._rightArrowImage = nil
+    self._composeEffectNode = nil   --合成动画
+    self._composeNum = 0   --合成宝物个数
+    self._composeBtnNode = nil  --合成按钮
+    self._btnEffectNode = nil  --合成按钮动画
+    self._bgEffectNode = nil --背景特效
+
+    self._curPageIdx = 0            --当前活动页面
+    self._composeIdList = {}        --经过排序的宝物ID数组
+
+    self._getNewTypeFragment = false  --是否获得新类型碎片
+    self._fastRobSuccess = false  --一键夺宝或者多五次是否成功
+    self._awardBtnPosX = 0  --领奖按钮初始位置
+
+    self._timerHandler = nil        --免战时间计时器
+
+    self._redTreasureList = {}   --可炼到的红色宝物id
+    self._redIdIndex = 1         --当前选中第几个红宝
+    self._choosedMeltList = {  --选中的要炼宝的橙色宝物列表
+        --id：宝物id
+        --baseId：宝物配置id
+    }  
+
+    --add on 2017.7.27 单独再新建一个layer比较合理
+    self._isTransferState = isTransfer or false   --是否是转化状态
+    self._transferPanel = nil    --转化面板 
+    self._transferRedListView = nil  --红宝列表
+    self._enterTransferBtn = nil     --转化按钮
+    self._transferRedList = {}   --可转化红色宝物列表
+    self._transferIndex = 1         --当前选中第几个红宝
+    self._transferNum = 0     --要转化的数量
+
+end
+
+--初始化宝物列表和宝物ID列表
+function TreasureComposeLayer:_initComposeList()
+
+    self._composeIdList = {}
+    self._composeIdList = G_Me.treasureData:getTreasureComposeIdList()
+
+end
+
+
+function TreasureComposeLayer:onEnter()
+
+    local AudioConst = require "app.const.AudioConst"
+    -- 背景音乐
+    G_AudioManager:playBGM(AudioConst.BGM_ROB_TREASURE)
+
+    --初始化数据列表
+    self:_initComposeList()
+
+    -- register event listeners
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_COMPOSE, self._onCompose, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_UPDATE_FORBID_TIME, self._updateMianZhanTime, self) 
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_COMPOSE_BTN_ANIMATION, self._playButtonAnimation, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_FINISH_COMPOSE_ANIMATION, self._playComposeAnimation, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_ROB_FAST_SUCCESS, self._onRobFastSuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_ROB_NEW_FRAGMENT, self._onGetNewFragment, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_ACHIEVEMENT_AWARD, self._onGetAward,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_ACHIEVEMENT_UPDATE, self._onUpdateAward,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_FRAGMENT_IS_ROBBED, self._onLostFragment, self)
+    -- flush消息回来，也要重新刷新一下界面，当然只可能是在这个页面又断网的情况下才生效
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_FRAGMENT_NOTIFY, self._onGetFragment, self)
+
+    --炼宝相关
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO,self._updateCost,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_MELT_SUCCESS,self._onMeltSuccess,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_TRANSFER_SUCCESS,self._onTransferSuccess,self)
+
+    self:_initUI()
+
+    -- 开启免战时间Timer
+    self:_addMianZhanTimer()
+
+    self:_checkContinueRob()
+end
+
+
+function TreasureComposeLayer:onExit()
+
+    uf_eventManager:removeListenerWithTarget(self)
+
+    if self._timerHandler ~= nil then
+        GlobalFunc.removeTimer(self._timerHandler)
+        self._timerHandler = nil
+    end
+
+    self._composeIdList = {}
+    self._redTreasureList = {}
+    self._choosedMeltList = {}
+    self._transferRedList = {}
+
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+    self._btnEffectNode = nil
+    self._bgEffectNode = nil
+    self._doMeltBtnEffectNode = nil
+
+    self._topBtnsPanel = nil
+    self._btnListView = nil
+    self._composePanel = nil
+    self._meltPanel = nil
+    self._meltRedListView = nil
+    self._transferPanel = nil
+    self._transferRedListView = nil
+end
+
+--有条件开启免战倒计时
+function TreasureComposeLayer:_addMianZhanTimer( ... )
+    
+    if G_ServerTime:getLeftSeconds(G_Me.userData.forbid_battle_time) > 0 
+        and not self._timerHandler then
+        self:_onRefreshMianZhanTime()    
+        self._timerHandler = GlobalFunc.addTimer(1, function()
+            self:_onRefreshMianZhanTime()    
+        end)
+    end
+
+end
+
+function TreasureComposeLayer:_initUI()
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureComposeLayer","treasure"))
+    local container = self._csbNode:getSubNodeByName("Panel_holder")
+    self:addChild(self._csbNode)
+    container:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(container)
+
+    self._topBtnsPanel = self._csbNode:getSubNodeByName("Panel_topButtons")
+    self._composePanel = self._csbNode:getSubNodeByName("Panel_compose")
+    self._composePanel:setVisible(false)
+    self._meltPanel = self._csbNode:getSubNodeByName("Panel_melt")
+    self._meltPanel:setVisible(false)
+
+    self._transferPanel = self._csbNode:getSubNodeByName("Panel_transfer")
+    self._transferPanel:setVisible(false)
+
+    self._leftArrowImage = self._csbNode:getSubNodeByName("Image_leftArrow")
+    self._rightArrowImage = self._csbNode:getSubNodeByName("Image_rightArrow")
+
+    self:_initBtnEvents()
+
+    self:_updateAwardButtonTip()
+
+    self:_initMeltUI()
+
+    self:_initTranferUI()
+
+    self:_initWidgets()
+
+    self:_jumpToFirstMeltRed()
+
+    --添加背景特效
+    if G_GameSetting:isEffectEnabled() then
+    	self._bgEffectNode = EffectNode.new("effect_BG_duobao")
+	    self._bgEffectNode:setAutoRelease()
+	    self._bgEffectNode:play()
+	    self._bgEffectNode:setPosition(display.cx, display.cy)
+	    self._csbNode:getSubNodeByName("Image_bg"):addChild(self._bgEffectNode)
+    end
+
+
+    self:_addMaskLayer()
+
+end
+
+
+--是否需要继续夺宝
+function TreasureComposeLayer:_checkContinueRob()
+    
+    local fragmentId = G_Me.treasureFragmentData:getRobFragmentId()
+
+    if fragmentId > 0 then
+        -- print("------continue rob fragment id="..fragmentId)
+
+        local fragment = G_Me.treasureFragmentData:getFragmentByID(fragmentId)
+        if fragment ~= nil then
+            --self:setVisible(true)
+
+            local treasureFragment = require("app.cfg.treasure_fragment_info").get(fragmentId)
+            assert(treasureFragment, " can not find treasureFragment id="..fragmentId)
+            G_Popup.tip(G_lang.get("treasure_rob_success",{fragment = treasureFragment.name}))
+        else
+            local layer = require("app.scenes.treasure.TreasureRobLayer").new(fragmentId, self)
+            display.getRunningScene():addToPopupLayer(layer)
+        end
+    else
+        --self:setVisible(true)
+    end
+
+    G_Me.treasureFragmentData:setRobFragmentId(0)
+
+end
+
+----添加透明遮罩，阻止玩家的其他操作
+function TreasureComposeLayer:_addMaskLayer()
+
+    self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+    self._layerColor:setContentSize(display.width, display.height)
+    self._layerColor:setAnchorPoint(0.5,0.5)
+    self:addChild(self._layerColor)
+    
+    self._layerColor:setTouchEnabled(false)
+    self._layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    self._layerColor:registerScriptTouchHandler(function(event)
+        return true
+    end)
+end
+
+--初始化UI
+function TreasureComposeLayer:_initWidgets( ... )
+    self:_initScrollButtons()
+    self:_updateUI()
+    self:_initPageView()
+end
+
+--初始化宝物page
+function TreasureComposeLayer:_initPageView()
+
+    self._pageView = self._composePanel:getSubNodeByName("PageView_treasure")
+    self._pageView:addEventListener(handler(self, self._onPageViewTruingEvent))
+    self._pageView:addTouchEventListener(handler(self,self._onPageTouch))
+
+    local pageSize = self._pageView:getContentSize()
+    self._pageView:setCustomScrollThreshold(100)
+    self._pageView:setUsingCustomScrollThreshold(true)
+    self._pageView:setSwallowTouches(false)
+    self._pageView:removeAllPages()
+
+    for i = 1, #self._composeIdList do
+        local onePage = require("app.scenes.treasure.TreasureComposePage").new(self._composeIdList[i], pageSize, self)
+        self._pageView:addPage(onePage)
+    end
+
+    --非炼宝状态或转化状态
+    if not self._isMeltState or not self._isTransferState then
+        --恢复到上个page
+        if self._currentComposeId > 0 then
+            self._curPageIdx = self:_getPageIndexById(self._currentComposeId)
+            if self._curPageIdx >= 0 then
+                self._btnListView:setLocation(self._curPageIdx,true)
+                self._pageView:goToPage(self._curPageIdx)
+                self:_showPage(self._curPageIdx)
+            else
+                self:_showPage(0)
+            end
+        --自动滚动到可合成的page
+        elseif self:_jumpToFirstComposable() then
+        --默认显示page 0
+        else
+            self:_showPage(0)
+        end
+    end
+end
+
+--初始化顶部按钮
+function TreasureComposeLayer:_initScrollButtons()
+
+    local listviewBg = self._topBtnsPanel:getSubNodeByName("Panel_listView")
+    local listViewSize = listviewBg:getContentSize()
+
+    self._topScrollIcons = {} 
+    listviewBg:removeAllChildren()
+    self._btnListView = nil
+
+    if not self._btnListView then
+        self._btnListView = require("app.ui.WListView").new(listViewSize.width,listViewSize.height, 108, 115, false)
+        self._btnListView:setCreateCell(function(view,idx)
+            local cell = nil
+            if idx < #self._composeIdList then
+                cell = require("app.scenes.treasure.TreasureComposeTopItem").new(idx, self._composeIdList[idx+1],
+                    handler(self, self._onClickButton))
+            end
+            return cell
+        end)
+        self._btnListView:setUpdateCell(function(view,cell,idx)
+            if cell and idx < #self._composeIdList then
+                cell:updateData(idx, self._composeIdList[idx+1])
+                if not self._isMeltState and not self._isTransferState then
+                    cell:showSelect(self._curPageIdx)
+                end
+                self._topScrollIcons[idx+1] = cell
+            end
+        end)
+
+        -- self._btnListView:setPositionY(10)
+        listviewBg:addChild(self._btnListView)
+    end
+
+end
+
+--获取所有可炼宝的红色宝物
+function TreasureComposeLayer:_getRedTreasureList()
+
+    --不用每次都获取
+    if #self._redTreasureList == 0 then
+        local maxLength = TreasureInfo.getLength()
+        for i=1, maxLength do
+            local treasure = TreasureInfo.indexOf(i)
+            --橙色宝物并且可转成红宝
+            if treasure.color == 5 and treasure.refine_id > 0 then
+                local redTreasure = TreasureInfo.get(treasure.refine_id)
+                if redTreasure then
+                    table.insert(self._redTreasureList, redTreasure)
+                end
+            end
+        end
+
+        table.sort(self._redTreasureList, function ( a, b )
+            if a.treasure_type ~= b.treasure_type then
+                return a.treasure_type < b.treasure_type
+            else
+                return a.id < b.id
+            end
+        end)
+    end
+end
+
+--初始炼宝UI
+function TreasureComposeLayer:_initMeltUI()
+
+	--非炼宝状态，UI暂时不初始化
+    if not self._isMeltState then return end 
+
+    local listviewBg = self._meltPanel:getSubNodeByName("Panel_toList")
+    local listViewSize = listviewBg:getContentSize()
+
+    listviewBg:removeAllChildren()
+
+    self:_getRedTreasureList()  --获取可炼宝红宝列表
+
+    self._meltRedListView = require("app.ui.WListView").new(listViewSize.width,listViewSize.height, 131, 120, false)
+    self._meltRedListView:setCreateCell(function(view,idx)
+        local cell = cc.TableViewCell:new()
+        local csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureChooseMeltItem","treasure"))
+        csbNode:setName("MeltItemCsbNode")
+        cell:addChild(csbNode)
+        csbNode:setScale(UpdateNodeHelper.NODE_SCALE_90)
+
+        return cell
+    end)
+    self._meltRedListView:setUpdateCell(function(view,cell,idx)
+        local treasure = self._redTreasureList[idx+1]
+        if not treasure then return end
+        local csbNode = cell:getSubNodeByName("MeltItemCsbNode")
+
+        local param = {
+            type=TypeConverter.TYPE_TREASURE, 
+            value = treasure.id, 
+            nameVisible = false
+        }
+        UpdateNodeHelper.updateCommonIconItemNode(csbNode:getSubNodeByName("ProjectNode_icon"),param,
+            function ( ... )
+                self:_onClickRedTreasure(idx+1)
+            end)
+
+        csbNode:updateImageView("Image_icon_selected",{visible = self._redIdIndex == idx+1})
+        
+    end)
+
+    self._meltRedListView:setCellNums(#self._redTreasureList, false)
+
+    self._meltRedListView:setListTouchEnabled(false)
+    self._meltRedListView:setScrollEnabled(false)
+    listviewBg:addChild(self._meltRedListView)
+
+    --自动添加
+    self._autoAddBtn = self._meltPanel:getSubNodeByName("Node_autoAdd")
+    UpdateButtonHelper.updateBigButton(self._autoAddBtn, 
+        {
+            desc = G_lang.get("common_btn_auto_add"),
+            state = UpdateButtonHelper.STATE_NORMAL,
+            callback = function()
+                self:_onAutoAdd()
+            end
+        })
+
+    --炼宝
+    self._doMeltBtnNode = self._meltPanel:getSubNodeByName("Node_doMelt")
+    UpdateButtonHelper.updateBigButton(self._doMeltBtnNode , 
+        {
+            desc = G_lang.get("treasure_btn_melt"),
+            state = UpdateButtonHelper.STATE_ATTENTION,
+            callback = function()
+                self:_onDoMelt()
+            end
+        })
+
+    --加好
+    local plusImage = self._meltPanel:getSubNodeByName("Image_beforePlus")
+    self:_playBlinkEffect(plusImage)
+    local touchPanel = self._meltPanel:getSubNodeByName("Panel_beforeTouch")
+    touchPanel:addClickEventListenerEx(function ( ... )
+        self:_onChooseMeltTreasure()
+    end)
+
+    self._meltPanel:updateLabel("Text_toRed",{
+        text = G_lang.get("treasure_melt_to_red"),
+        -- outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        -- fontSize = 18,
+        -- outlineSize = 2,
+    })
+
+    self._meltPanel:updateLabel("Text_redDesc",{
+        text = G_lang.get("treasure_melt_descriptipn"),
+    })
+
+    self._meltPanel:updateLabel("Text_toNum",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    self._meltPanel:updateLabel("Text_costGold",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+end
+
+function TreasureComposeLayer:_playBlinkEffect( node )
+
+    local action1 = cc.FadeTo:create(0.5,255*0.5) --cc.FadeOut:create(0.75)
+    local action2 = cc.FadeIn:create(0.5)
+    local delay = cc.DelayTime:create(0.25)
+    local seq = cc.Sequence:create(action1,delay,action2)
+    local rep = cc.RepeatForever:create(seq)
+    node:runAction(rep)
+end
+
+--更新炼宝UI
+function TreasureComposeLayer:_updateMeltUI(withAni)
+
+    -- self._choosedMeltList = {}
+    if not self._meltRedListView then return end
+
+    local redTreasure = self._redTreasureList[self._redIdIndex]
+
+    local isAddFiveOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_ADD_FIVE_TREASURE)
+    UpdateButtonHelper.updateBigButton(self._autoAddBtn, {
+        desc = isAddFiveOpen and G_lang.get("treasure_btn_add_five") or G_lang.get("common_btn_auto_add")
+    })
+
+    local redParam = {
+        type=TypeConverter.TYPE_TREASURE, 
+        value = redTreasure.id, 
+        nameVisible = false,
+        --disableTouch = true,
+    }
+    --选定红色宝物
+    local redIcon = self._meltPanel:getSubNodeByName("ProjectNode_redIcon")
+    UpdateNodeHelper.updateCommonIconNode(redIcon,redParam)
+    UpdateNodeHelper.updateQualityLabel(self._meltPanel:getSubNodeByName("Text_redName"),
+        redTreasure.color, "[".. G_lang.get("treasure_type_"..redTreasure.treasure_type) .."]"..redTreasure.name,nil,true)
+
+    if withAni then
+        local iconImage = redIcon:getSubNodeByName("Image_icon_icon")
+        iconImage:setOpacity(0)
+        iconImage:runAction(cc.FadeIn:create(0.5))
+    end
+
+    --更新红宝属性
+    for i = 1, TreasureCommon.ENHANCE_ATTR_NUM do
+        local attType = i<=TreasureCommon.ENHANCE_ATTR_NUM and redTreasure["strength_type_"..i] or 0
+        local attValue = i<=TreasureCommon.ENHANCE_ATTR_NUM and redTreasure["strength_value_"..i] or 0
+        local textType = self._meltPanel:getSubNodeByName("Text_addInfo"..tostring(i))
+        local textValue = self._meltPanel:getSubNodeByName("Text_addValue"..tostring(i))
+        textType:setVisible(false)
+        textValue:setVisible(false)
+        if attType > 0 then
+            local strName, strValue = GlobalFunc.getAttrDesc( attType,attValue )
+            textType:setVisible(true)
+            textValue:setVisible(true)
+            textType:setString(strName.."：")
+            textValue:setString("+"..strValue)
+            textValue:setPositionX(textType:getPositionX()+textType:getContentSize().width+5)
+        end
+    end
+
+    self:_updateChooseMelt()
+
+end
+
+--更新要炼宝的宝物icon
+function TreasureComposeLayer:_updateChooseMelt()
+    
+    local beforeNode = self._meltPanel:getSubNodeByName("Node_before")
+    local afterNode = self._meltPanel:getSubNodeByName("Node_after")
+    
+    local redTreasure = self._redTreasureList[self._redIdIndex]
+
+    local treausreId = 0
+
+    -- dump(self._choosedMeltList)
+    local choosedNum = #self._choosedMeltList
+
+    --需要转化成的红色宝物碎片
+    local param = {
+        type=TypeConverter.TYPE_TREASURE_FRAGMENT, 
+        value = redTreasure.treasure_fragment01_id,
+        size = choosedNum,
+        sizeVisible = choosedNum > 0,
+        nameVisible = false,
+        disableTouch = true,
+        scale = UpdateNodeHelper.NODE_SCALE_80
+    }
+    UpdateNodeHelper.updateCommonIconItemNode(afterNode,param)
+
+
+    self._meltPanel:updateLabel("Text_toNum",{
+        text = G_lang.get("common_text_num")..choosedNum
+    })
+
+    if choosedNum > 0 then
+        treausreId = self._choosedMeltList[1].baseId
+        beforeNode:updateImageView("Image_beforePlus",{visible=false})
+        beforeNode:updateImageView("Image_icon_icon",{visible=true})
+    else
+        treausreId = TreasureCommon.DEFAULT_MELT_TREASURE_ID
+        beforeNode:updateImageView("Image_icon_icon",{visible=false})
+        beforeNode:updateImageView("Image_beforePlus",{visible=true})
+    end
+
+    local param = {
+        type=TypeConverter.TYPE_TREASURE, 
+        value = treausreId, 
+        nameVisible = false,
+        disableTouch = true,
+        scale = UpdateNodeHelper.NODE_SCALE_80
+    }
+    UpdateNodeHelper.updateCommonIconNode(beforeNode,param)
+
+    if self._doMeltBtnEffectNode then
+        self._doMeltBtnEffectNode:removeFromParent(true)
+        self._doMeltBtnEffectNode = nil
+    end
+
+    if choosedNum > 0 then
+        self._doMeltBtnEffectNode = RoundEffectHelper.addBigBtnRoundEffect(self._doMeltBtnNode)
+    end
+
+    self:_updateMeltCost()
+
+end
+
+--获取炼宝消耗
+function TreasureComposeLayer:_getMeltCost()
+
+    if #self._choosedMeltList == 0 then return 0 end
+
+    local parameterInfo = require("app.cfg.parameter_info")
+    local meltParam = parameterInfo.get(1036)
+    assert(meltParam, "Could not find parameter_info id : "..tostring(1036))
+
+    return (#self._choosedMeltList * tonumber(meltParam.content))
+
+end
+
+--更新炼宝消耗
+function TreasureComposeLayer:_updateMeltCost()
+    if self._isMeltState then
+        local costGold = self:_getMeltCost()
+        local numColor = G_Me.userData.gold >= costGold and G_Colors.COLOR_SCENE_DESC_NOTE or G_Colors.COLOR_POPUP_NOTE
+        self._meltPanel:updateLabel("Text_costGold",{text=tostring(costGold),color=numColor})
+    end
+end
+
+--元宝更新
+function TreasureComposeLayer:_updateCost()
+    self:_updateMeltCost()
+    self:_updateTrasnferCost()
+end
+
+--转化panel
+
+--获取所有可转化的红色宝物
+function TreasureComposeLayer:_getTransferRedList()
+
+    --不用每次都获取
+    if #self._transferRedList == 0 then
+        local maxLength = TreasureInfo.getLength()
+        for i=1, maxLength do
+            local treasure = TreasureInfo.indexOf(i)
+            --红色宝物可转化
+            if treasure.color == 6 and treasure.transfer_type > 0 then
+                table.insert(self._transferRedList, treasure)
+            end
+        end
+
+        table.sort(self._transferRedList, function ( a, b )
+            if a.treasure_type ~= b.treasure_type then
+                return a.treasure_type < b.treasure_type
+            else
+                return a.id < b.id
+            end
+        end)
+    end
+end
+
+--初始转化UI
+function TreasureComposeLayer:_initTranferUI()
+
+	--非转化状态，UI暂时不初始化
+    if not self._isTransferState then return end
+
+    local listviewBg = self._transferPanel:getSubNodeByName("Panel_red_list")
+    local listViewSize = listviewBg:getContentSize()
+
+    listviewBg:removeAllChildren()
+
+    self:_getTransferRedList() --获取可转化宝物列表
+
+    self._transferRedListView = require("app.ui.WListView").new(listViewSize.width,listViewSize.height, 131, 120, false)
+    self._transferRedListView:setCreateCell(function(view,idx)
+        local cell = cc.TableViewCell:new()
+        local csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureChooseMeltItem","treasure"))
+        csbNode:setName("TrasnferItemCsbNode")
+        cell:addChild(csbNode)
+        csbNode:setScale(UpdateNodeHelper.NODE_SCALE_90)
+        return cell
+    end)
+    self._transferRedListView:setUpdateCell(function(view,cell,idx)
+        local treasure = self._transferRedList[idx+1]
+        if not treasure then return end
+        local csbNode = cell:getSubNodeByName("TrasnferItemCsbNode")
+        local param = {
+            type=TypeConverter.TYPE_TREASURE, 
+            value = treasure.id, 
+            nameVisible = false,
+            sizeVisible = true,
+            size = #(G_Me.treasureData:getTransferTreasureList(treasure.id))
+        }
+        UpdateNodeHelper.updateCommonIconItemNode(csbNode:getSubNodeByName("ProjectNode_icon"),param,
+            function ( ... )
+                self:_onClickTrasnferRed(idx+1)
+            end)
+
+        csbNode:updateImageView("Image_icon_selected",{visible = self._transferIndex == idx+1})
+        
+    end)
+
+    self._transferRedListView:setCellNums(#self._transferRedList, false)
+
+    self._transferRedListView:setListTouchEnabled(false)
+    self._transferRedListView:setScrollEnabled(false)
+    listviewBg:addChild(self._transferRedListView)
+
+    self._transferPanel:updateLabel("Text_touch_tips",{visible=false})
+    self._transferPanel:updateButton("Button_sub10", function()
+        self:_updateTransferAmount(-10)
+    end, 0)
+    self._transferPanel:updateButton("Button_sub1", function()
+        self:_updateTransferAmount(-1)
+    end, 0)
+    
+    self._transferPanel:updateButton("Button_add10",function()
+        self:_updateTransferAmount(10)
+    end,0)
+    
+    self._transferPanel:updateButton("Button_add1", function()
+        self:_updateTransferAmount(1)
+    end, 0)
+
+    self._transferPanel:updateButton("Button_addMax", function()
+        local maxNum = self:_getSelectRedTreasureAmount()
+        self:_updateTransferAmount(maxNum)
+    end, 0)
+
+    --转化
+    local transferBtn = self._transferPanel:getSubNodeByName("Node_do_transfer")
+    UpdateButtonHelper.updateBigButton(transferBtn , 
+        {
+            desc = G_lang.get("treasure_btn_transfer"),
+            state = UpdateButtonHelper.STATE_ATTENTION,
+            callback = function()
+                self:_onDoTransfer()
+            end
+        })
+
+    self._transferPanel:updateLabel("Text_transfer_num",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    self._transferPanel:updateLabel("Text_transfer_cost",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+end
+
+--更新选择数量
+function TreasureComposeLayer:_updateTransferAmount(num, withAni)
+
+    local newUseCount = math.max(self._transferNum + num, 1)
+    if num == 10 and newUseCount == 11 then
+        newUseCount = 10
+    end
+
+    local ownNum = self:_getSelectRedTreasureAmount()
+    newUseCount = math.min(ownNum, newUseCount)
+
+    self._transferNum = newUseCount
+    
+    self._transferPanel:updateLabel("Text_amount", {text=self._transferNum})
+    self._transferPanel:updateLabel("Text_transfer_num",{
+        text = G_lang.get("common_text_num")..self._transferNum
+    })
+
+    self:_updateTrasnferCost()
+    self:_updateTransferTarget()
+    self:_updateChooseTransfer(withAni)
+
+end
+
+
+
+--点击要转化的红色宝物icon
+function TreasureComposeLayer:_onClickTrasnferRed(index)
+    
+    if not index or self._transferIndex == index then return end
+
+    self._transferIndex = index
+    self:_updateTransferUI(true)
+
+    local cells = self._transferRedListView:getCreatedCells()
+    for i=1, #cells do
+        cells[i]:updateImageView("Image_icon_selected",{visible = self._transferIndex == i})
+    end
+
+end
+
+--更新转化UI
+function TreasureComposeLayer:_updateTransferUI(withAni)
+
+    if not self._transferRedListView then return end
+
+    local selectNum = self:_getSelectRedTreasureAmount()
+    self._transferNum = selectNum > 0 and 1 or 0 --设置默认转化数量
+    self:_updateTransferAmount(0,withAni)
+
+end
+
+--更新转化后的宝物icon
+function TreasureComposeLayer:_updateTransferTarget()
+    local afterNode = self._transferPanel:getSubNodeByName("Node_after")
+
+    local redTreasure = self._transferRedList[self._transferIndex]
+
+    --需要转化成的道具
+    local param = {
+        type=redTreasure.transfer_type, 
+        value = redTreasure.transfer_id,
+        size = self._transferNum*redTreasure.transfer_size,
+        sizeVisible = true, --self._transferNum > 0,
+        nameVisible = true,
+        nameIsDark = true,
+        scale = UpdateNodeHelper.NODE_SCALE_80
+    }
+    UpdateNodeHelper.updateCommonIconItemNode(afterNode,param)
+
+    local tranferTipLabel = self._transferPanel:updateLabel("Text_transfer_tip",{text=""})
+    tranferTipLabel:removeAllChildren()
+    local targetItem = require("app.common.ConfigHelper").get("item_info",redTreasure.transfer_id)
+    local strJson = G_lang.get("treasure_transfer_description",{name=targetItem.name})
+    local richText = ccui.RichText:createWithContent(strJson)
+    richText:formatText()
+	richText:setPosition(0,0)
+	tranferTipLabel:addChild(richText)
+
+end
+
+--更新要转化的宝物icon
+function TreasureComposeLayer:_updateChooseTransfer(withAni)
+    
+    local beforeNode = self._transferPanel:getSubNodeByName("Node_before")
+    
+    local redTreasure = self._transferRedList[self._transferIndex]
+
+    --要转化的红色宝物
+    local ownNum = self:_getSelectRedTreasureAmount()
+    local param = {
+        type=TypeConverter.TYPE_TREASURE, 
+        value = redTreasure.id, 
+        nameVisible = true,
+        nameIsDark = true,
+        size = self._transferNum,
+        sizeVisible = true, --self._transferNum > 0,
+        scale = UpdateNodeHelper.NODE_SCALE_80
+    }
+    UpdateNodeHelper.updateCommonIconItemNode(beforeNode,param)
+
+    if withAni then
+        local iconImage = beforeNode:getSubNodeByName("Image_icon_icon")
+        iconImage:setOpacity(0)
+        iconImage:runAction(cc.FadeIn:create(0.5))
+    end
+
+end
+
+--获取需要转化的红色宝物数量
+function TreasureComposeLayer:_getSelectRedTreasureAmount()
+    local redTreasure = self._transferRedList[self._transferIndex]
+    local treausreId = redTreasure.id
+    local list = G_Me.treasureData:getTransferTreasureList(treausreId)
+    return #list
+end
+
+
+--获取转化消耗
+function TreasureComposeLayer:_getTrasnferCost()
+
+    local parameterInfo = require("app.cfg.parameter_info")
+    local param = parameterInfo.get(1300)
+    assert(param, "Could not find parameter_info id : "..tostring(1300))
+
+    return (self._transferNum * tonumber(param.content))
+
+end
+
+--更新转化消耗
+function TreasureComposeLayer:_updateTrasnferCost()
+    if self._isTransferState then
+        local costGold = self:_getTrasnferCost()
+        local numColor = G_Me.userData.gold >= costGold and G_Colors.COLOR_SCENE_DESC_NOTE or G_Colors.COLOR_POPUP_NOTE
+        self._transferPanel:updateLabel("Text_transfer_cost",{text=tostring(costGold),color=numColor})
+    end
+end
+
+--转化
+function TreasureComposeLayer:_onDoTransfer()
+
+    --没有选择任意红色宝物
+    if self._transferNum == 0 then 
+        G_Popup.tip(G_lang.get("treasure_transfer_choose_tip"))
+        return 
+    end
+
+    --要转化的红色宝物列表
+    local redTreasure = self._transferRedList[self._transferIndex]
+    local treausreId = redTreasure.id
+
+    local list = G_Me.treasureData:getTransferTreasureList(treausreId,self._transferNum)
+    local idList = {}
+    for i=1, #list do
+        table.insert(idList, list[i].id)
+    end
+
+    local costGold = self:_getTrasnferCost()
+    G_Responder.enoughGold(costGold,function()
+        --二次确认
+        local targetItem = require("app.common.ConfigHelper").get("item_info",redTreasure.transfer_id)
+        local textString = G_lang.get("treasure_transfer_warning",{cost=costGold,count=self._transferNum,
+            redName=redTreasure.name, goldName=targetItem.name})
+        require("app.common.ConfirmAlert").createConfirmText(nil,textString,function ( ... )
+            G_HandlersManager.treasureRobHandler:sendTransferTreasure(idList)
+        end)
+    end)
+
+end
+
+
+--更新UI
+function TreasureComposeLayer:_updateUI()
+
+    local isMeltOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_TREASURE_MELT)
+    self._enterMeltBtn:setVisible(isMeltOpen)
+
+    local isTransferOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_TREASURE_TRANSFER)
+    self._enterTransferBtn:setVisible(isTransferOpen)
+
+    --调整按钮列表size
+    if self._btnListView then
+
+        local listviewBg = self._topBtnsPanel:getSubNodeByName("Panel_listView")
+        local listViewSize = listviewBg:getContentSize()
+        local rightBtnBg = self._topBtnsPanel:getSubNodeByName("Image_rightBorder")
+        local rightBtnPosX = 624
+        local listWidth = listViewSize.width
+
+        --炼宝开启
+        if isMeltOpen then
+            listWidth = listWidth - 100
+            rightBtnPosX = rightBtnPosX - 100
+            self:_updateMeltUI()           
+        end
+
+        --转化开启
+        if isTransferOpen then
+            listWidth = listWidth - 105
+            rightBtnPosX = rightBtnPosX - 105
+            self:_updateTransferUI()
+            if isMeltOpen then
+                self._enterTransferBtn:setPositionX(self._enterMeltBtn:getPositionX() - 105)
+            end
+        end
+        
+
+        self._btnListView:updateViewSize(cc.size(listWidth, listViewSize.height))
+        rightBtnBg:setPositionX(rightBtnPosX)
+
+    end
+
+    self._btnListView:setCellNums(#self._composeIdList, false)
+
+    self:_updatePanelState()
+end
+
+--更新各面板状态
+function TreasureComposeLayer:_updatePanelState()
+	self._composePanel:setVisible(not self._isMeltState and not self._isTransferState)
+    self._meltPanel:setVisible(self._isMeltState)
+    self._transferPanel:setVisible(self._isTransferState)
+    self._enterMeltBtn:updateImageView("Image_select",{visible=self._isMeltState})
+    self._enterTransferBtn:updateImageView("Image_select",{visible=self._isTransferState})
+end
+
+--自动添加 
+--改成一次自动添加5个 2017.12.5
+function TreasureComposeLayer:_onAutoAdd()
+
+    --已选中了重新选择
+    --if #self._choosedMeltList == 0 then
+        local meltList = G_Me.treasureData:getMeltTreasureList()
+        if #meltList > 0 then
+
+            self._choosedMeltList = {}
+
+            local isAddFiveOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_ADD_FIVE_TREASURE)
+
+            for i=1, 5 do
+                if i <= #meltList then
+                    --一次最多自动添加5个可炼橙色宝物
+                    local chooseItem = TreasureCommon.ceateOneMeltUnit({
+                        isChecked = true,
+                        id = meltList[i].id,
+                        baseId = meltList[i].cfgData.id
+                    })
+                    table.insert(self._choosedMeltList,chooseItem)
+
+                    --没有开启则只能添加1个
+                    if not isAddFiveOpen then break end
+                end
+            end
+            self:_updateChooseMelt()
+        else
+            G_Popup.tip(G_lang.get("treasure_melt_no_tip"))
+        end
+    --end
+end
+
+--炼宝
+function TreasureComposeLayer:_onDoMelt()
+
+    --没有选择任意橙色宝物
+    if #self._choosedMeltList == 0 then 
+        G_Popup.tip(G_lang.get("treasure_melt_choose_tip"))
+        return 
+    end
+
+    local costGold = self:_getMeltCost()
+
+    --要炼制成的红色宝物碎片
+    local redTreasure = self._redTreasureList[self._redIdIndex]
+    local toRedFragmentId = redTreasure.treasure_fragment01_id
+
+    --要炼宝的橙色宝物ID
+    local idList = {}
+
+    for i=1, #self._choosedMeltList do
+        table.insert(idList, self._choosedMeltList[i].id)
+    end
+
+    G_Responder.enoughGold(costGold,function()
+        --二次确认
+        local targetItem = require("app.common.ConfigHelper").get("treasure_fragment_info",toRedFragmentId)
+        local textString = G_lang.get("treasure_melt_warning",{cost=costGold,count=#idList,
+            redName=targetItem.name})
+        require("app.common.ConfirmAlert").createConfirmText(nil,textString,function ( ... )
+            G_HandlersManager.treasureRobHandler:sendMeltTreasure(idList,toRedFragmentId)
+            -- self:_onMeltSuccess({})  --TEST
+        end)
+    end)
+
+end
+
+
+--选择橙色宝物回调
+function TreasureComposeLayer:_onMeltTreasureChoosed(treasureList)
+
+    self:setVisible(true) --显示夺宝界面
+
+    self._choosedMeltList = {}
+    self._choosedMeltList = treasureList
+
+    self:_updateChooseMelt()
+end
+
+--选择橙色宝物炼宝
+function TreasureComposeLayer:_onChooseMeltTreasure()
+
+    local meltList = G_Me.treasureData:getMeltTreasureList()
+    if #meltList == 0 then
+        G_Popup.tip(G_lang.get("treasure_melt_no_tip"))
+        return
+    end
+
+    local layer = require("app.scenes.treasure.TreasureChooseMeltLayer").new(self, 
+        self._choosedMeltList, handler(self,self._onMeltTreasureChoosed))
+    display.getRunningScene():addToPopupLayer(layer)
+    self:setVisible(false)  --隐藏夺宝界面
+
+end
+
+--选择要炼制的红色宝物
+function TreasureComposeLayer:_onChooseRedTreasure(index)
+    self._redIdIndex = index
+    self:_updateMeltUI(true)
+end
+
+--点击红色宝物icon
+function TreasureComposeLayer:_onClickRedTreasure(index)
+    
+    if not index or self._redIdIndex == index then return end
+
+    self:_onChooseRedTreasure(index)
+
+    -- dump(self._redTreasureList[index])
+
+    local cells = self._meltRedListView:getCreatedCells()
+    for i=1, #cells do
+        cells[i]:updateImageView("Image_icon_selected",{visible = self._redIdIndex == i})
+    end
+
+end
+
+function TreasureComposeLayer:_initBtnEvents()
+
+    --顶部左右切换宝物按钮
+    self._csbNode:updateButton("Button_left", function ()
+        self:_onClickButton(self._curPageIdx - 1, true)
+    end)
+
+    self._csbNode:updateButton("Button_right", function ()
+        self:_onClickButton(self._curPageIdx + 1, true)
+    end)
+
+    self._csbNode:updateButton("Button_back", {
+        callback = function(sender)
+            G_ModuleDirector:popModule()
+        end})
+
+    --新增宝物图鉴
+    self._csbNode:updateButton("Button_handbook", {
+        callback = function(sender)
+            G_Popup.newPopup(function ( ... )
+                return require("app.scenes.treasure.TreasureHandBookPopup").new()
+            end)
+        end
+    })
+    --奖励按钮
+    self:updateButton("Button_award",function() 
+        G_Popup.newPopup(function() 
+            return require("app.scenes.treasure.TreasureRobAwardLayer").new()
+        end) 
+    end)
+
+    self._awardBtnPosX = self._csbNode:getSubNodeByName("Button_award"):getPositionX()
+
+    self:updateLabel("Text_award_btn",{
+        text = G_lang.get("common_btn_award"),
+        color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+    
+    --免战按钮
+    self:updateButton("Button_mianzhan",{visible = true,
+        callback = function()
+            G_Popup.newPopup(function() 
+                return require("app.scenes.treasure.TreasureMianZhanLayer").new()
+            end, false, nil, true)
+        end
+    })
+    self:updateLabel("Text_mianzhan_btn",{
+        text = G_lang.get("treasure_btn_mianzhan"),
+        color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    --炼宝按钮
+    self._enterMeltBtn = self:updateButton("Button_enterMelt",{
+        callback = function()
+            self:_onEnterMelt()
+        end
+    })
+    self:updateLabel("Text_melt_btn",{
+        text = G_lang.get("treasure_btn_melt"),
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    --转化按钮
+    self._enterTransferBtn = self:updateButton("Button_enterTransfer",{
+        callback = function()
+            self:_onEnterTransfer()
+        end
+    })
+    self:updateLabel("Text_transfer_btn",{
+        text = G_lang.get("treasure_btn_transfer"),
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    local robAllButton = self:getSubNodeByName("Node_RobAll")
+    UpdateButtonHelper.updateBigButton(robAllButton, 
+        {
+            desc = G_lang.get("treasure_btn_rob_all"),
+            state = UpdateButtonHelper.STATE_NORMAL,
+            callback = function()
+                self:_onDoRobAll()
+            end
+        })
+
+    --一键夺宝按钮是否可见  可见的情况下再判断是否功能开启
+    local robAllBtnVisible = G_Responder.funcIsVisible(G_FunctionConst.FUNC_ROB_TREASURE_ALL)
+    --robAllBtnVisible = robAllBtnVisible or G_Responder.vipFuncIsOpened(G_VipConst.FUNC_TYPE_ROB_TREASURE_ALL)
+
+    robAllButton:setVisible(robAllBtnVisible)
+    
+    self._composeBtnNode = self:getSubNodeByName("Node_Compose")
+    UpdateButtonHelper.updateBigButton(self._composeBtnNode, 
+        {
+            --desc = G_lang.get("treasure_btn_compose"),
+            state = UpdateButtonHelper.STATE_ATTENTION,
+            callback = function()
+                self:_onDoCompose()
+            end
+        })
+
+    if not robAllBtnVisible then
+        self._composeBtnNode:setPositionX(display.cx)
+    end
+
+end
+
+--点击炼宝按钮
+function TreasureComposeLayer:_onEnterMelt()
+    if not self._isMeltState then
+        self._isMeltState = true
+        self._isTransferState = false
+
+        self:_updatePanelState()
+        self:_updateTreasureIconState()
+  		
+        if not self._meltRedListView then
+            self:_initMeltUI()
+        end
+
+        --清空选中橙宝
+        self._choosedMeltList = {}
+
+        self:_updateMeltUI()
+    end
+end
+
+--点击转化按钮
+function TreasureComposeLayer:_onEnterTransfer()
+    if not self._isTransferState then
+        self._isTransferState = true
+        self._isMeltState = false
+
+        self:_updatePanelState()
+        self:_updateTreasureIconState()
+
+        if not self._transferRedListView then
+            self:_initTranferUI()
+        else
+            self._transferRedListView:setCellNums(#self._transferRedList, false)
+        end
+
+        self:_updateTransferUI()
+    end
+end
+
+
+--一键夺宝
+function TreasureComposeLayer:_onDoRobAll()
+    local isRobAllUnlock, errMsg = G_Responder.funcIsOpened(G_FunctionConst.FUNC_ROB_TREASURE_ALL) 
+
+    if not isRobAllUnlock then
+        isRobAllUnlock = G_Responder.vipFuncIsOpened(G_VipConst.FUNC_TYPE_ROB_TREASURE_ALL)
+    end
+
+    if isRobAllUnlock then
+        local fragmentEnough = self:_checkFragmentEnough(self._curPageIdx)
+        if fragmentEnough then
+            G_Popup.tip(G_lang.get("treasure_fragment_enough"))
+        else
+            local treasureID = self._composeIdList[self._curPageIdx+1]
+            if G_Me.userBehaviorData:getCommonCheck(TeasureConst.TODAY_LOGIN_KEY) then
+                self:_robAllTreasure(treasureID)
+            else
+                G_Popup.newPopup(function() 
+                    return require("app.scenes.treasure.TreasureRobAllHint").new(treasureID, self,handler(self,self._robAllTreasure))
+                end, false, nil, true)
+            end
+        end
+    else
+        G_Responder.vipTimeOutCheck(G_VipConst.FUNC_TYPE_ROB_TREASURE_ALL, {
+            usedTimes = 0,
+            tips = ""
+        })
+
+    end 
+end
+--[[
+    <<--Function-->>
+    Destription:   新的一键夺宝，后端直接返回最终结果
+]]
+function TreasureComposeLayer:_robAllTreasure(treasureID)
+    local ParameterInfo = require("app.cfg.parameter_info")
+    local parameter = ParameterInfo.get(83)  --treasure_energy_cost
+    local costSpiritOnce = tonumber(parameter.content)
+    local ItemConst = require("app.const.ItemConst")
+    local jinglidanNum = G_Me.propsData:getPropItemNum(ItemConst.JING_LI_DAN_ID)
+    local autoUseSpirit = G_Me.userBehaviorData:getCommonCheck(TeasureConst.AUTO_USE_SPRITE_KEY)
+    --自动使用精力丹
+    if autoUseSpirit then
+        --精力丹不足
+        if G_Me.userData.spirit < costSpiritOnce and jinglidanNum == 0 then
+            G_Popup.buySingleConfirm(ItemConst.JING_LI_DAN_ID)
+            return
+        end
+    --当前精力不够
+    elseif G_Me.userData.spirit < costSpiritOnce then
+        G_Popup.buySingleConfirm(ItemConst.JING_LI_DAN_ID)
+        return
+    end
+    G_Popup.newPopup(function ( ... )
+        return require("app.scenes.treasure.TreasureRobOneKeyPop").new(treasureID,autoUseSpirit)
+    end)
+end
+--合成回调
+function TreasureComposeLayer:_onDoCompose()
+    local isEnough, maxComposeNum = self:_checkFragmentEnough(self._curPageIdx)
+    if not isEnough then
+        G_Popup.tip(G_lang.get("treasure_fragment_not_enough"))
+        return 
+    end 
+    
+    --检测否会造成宝物背包溢出
+    local isFull = false
+    local leftNum = 0
+    if not G_GuideManager:isRunning() then
+        isFull, leftNum = G_Responder.isPackFull(TypeConverter.TYPE_TREASURE)
+    end
+
+    if isFull then return end
+
+    --实际能合成的数量，超过会包裹溢出
+    local canCoposeMaxNum = math.min(leftNum,maxComposeNum)
+
+    local treausreId = self._composeIdList[self._curPageIdx+1]
+
+    local composeAll = G_Responder.funcIsOpened(G_FunctionConst.FUNC_COMPOSE_TREASURE_ALL)
+
+    --一键合成
+    if not G_GuideManager:isRunning() and maxComposeNum and maxComposeNum > 1 and composeAll then
+        local params = {type = TypeConverter.TYPE_TREASURE,value = treausreId,size = 1}
+        G_Popup.newComposePanelPopup(params,function ( composeNum )
+            self._layerColor:setTouchEnabled(true)
+            G_HandlersManager.treasureRobHandler:sendCompose(treausreId, composeNum)
+        end,canCoposeMaxNum,G_lang.get("treasure_title_compose"))
+    else
+        --开始发送合成消息，设置为不可点击，必须等动画播放完
+        self._layerColor:setTouchEnabled(true)
+        G_HandlersManager.treasureRobHandler:sendCompose(treausreId, 1)
+    end
+end
+
+
+--刷新免战时间
+function TreasureComposeLayer:_onRefreshMianZhanTime()
+
+    if G_ServerTime:getLeftSeconds(G_Me.userData.forbid_battle_time) > 0 then
+        self:updateButton("Button_mianzhan",{visible = false})
+        local timeString = G_ServerTime:getLeftSecondsString(G_Me.userData.forbid_battle_time)
+        self:updateLabel("Text_mianzhanTime",{text=timeString, visible=true})
+        --剩余免战时间
+        self:updateLabel("Text_mianzhanTimeTag",{text=G_lang.get("treasure_mianzhan_left_time"), visible=true})
+        self._csbNode:getSubNodeByName("Button_award"):setPositionX(self._awardBtnPosX+25)
+    else
+        self:updateButton("Button_mianzhan",{visible = true})
+        self:updateLabel("Text_mianzhanTimeTag",{visible = false})
+        self:updateLabel("Text_mianzhanTime",{visible = false})
+        self._csbNode:getSubNodeByName("Button_award"):setPositionX(self._awardBtnPosX)
+    end
+end
+
+
+function TreasureComposeLayer:_onClickButton(index, autoMove)
+
+    if index < 0 or index >= #self._composeIdList then return end
+
+    -- print("oooooooooooooooooooooooooonclick index="..index)
+
+    if self._curPageIdx ~= index then
+
+        --避免快速翻过多页造成视觉不爽的感觉
+        if math.abs(self._curPageIdx - index) > 1 then
+            self._pageView:goToPage(index)
+        elseif not self._isMeltState and not self._isTransferState then
+            self._pageView:scrollToPage(index)
+        end
+
+        if autoMove then
+            self._btnListView:setLocation(index)
+        end
+
+        self:_showPage(index)
+
+    end
+
+    --从炼宝或转化切换到夺宝状态
+    if self._isMeltState or self._isTransferState then
+        self._isMeltState = false
+        self._isTransferState = false
+        self:_updatePanelState()
+        self._pageView:goToPage(index)
+        self:_showPage(index)
+    end
+
+end
+
+
+--设置顶部宝物icons选中状态
+function TreasureComposeLayer:_updateTreasureIconState()
+    
+    if self._btnListView then
+
+        local cells = self._btnListView:getCreatedCells()
+        local pageIndex = self._curPageIdx
+
+        --炼宝或转化状态隐藏宝物icon选中框
+        if self._isMeltState or self._isTransferState then
+            pageIndex = -1   
+        end
+
+        --设置选中按钮
+        for i=1, #cells do
+            cells[i]:showSelect(pageIndex)
+        end
+
+    end
+
+end
+
+
+--pageview翻页handler
+function TreasureComposeLayer:_onPageViewTruingEvent(sender, eventCode)
+
+    if eventCode == ccui.PageViewEventType.turning then
+        local curPageIndex = sender:getCurPageIndex()
+
+        if self._curPageIdx ~= curPageIndex then
+            --重新定位
+            self._btnListView:setLocation(curPageIndex) 
+
+            --PageView的下标从0开始
+            self:_showPage(curPageIndex)
+        end
+    end
+end
+
+function TreasureComposeLayer:_onPageTouch( sender,state )
+    -- body
+
+    if(state == ccui.TouchEventType.began)then
+        return true
+    elseif(state == ccui.TouchEventType.moved)then
+        if(math.abs(sender:getTouchMovePosition().x - sender:getTouchBeganPosition().x) >= 50)then
+            self:updatePanel("Panel_bottomButtons", {visible = false})
+        end
+    elseif(state == ccui.TouchEventType.ended or state == ccui.TouchEventType.canceled)then
+        self:updatePanel("Panel_bottomButtons", {visible = true})
+    end
+end
+
+--更新page index
+function TreasureComposeLayer:_updatePage(pageIndex)
+
+    if not pageIndex then return end
+
+    local page = self._pageView:getPage(pageIndex)
+
+    if page and page.updatePage then
+        local treasure_id = self._composeIdList[pageIndex+1] 
+        page:updatePage(treasure_id)
+    end
+
+end
+
+--改变Page最终会调用这个
+function TreasureComposeLayer:_showPage(index)
+
+    self._curPageIdx = index
+
+    --print("ddddddddddddddddddddddddddddddddd index="..index)
+
+    self._currentComposeId = self._composeIdList[self._curPageIdx+1]
+
+    self:_updateTreasureIconState()
+
+    self:_updatePage(self._curPageIdx)
+
+    self:_updateArrowImage()
+
+end
+
+--播放合成按钮动画
+function TreasureComposeLayer:_playButtonAnimation(composeNum)
+
+    --按钮文字
+    local composeAll = G_Responder.funcIsOpened(G_FunctionConst.FUNC_COMPOSE_TREASURE_ALL)
+
+    UpdateButtonHelper.updateBigButton(self._composeBtnNode, {
+        desc = (not G_GuideManager:isRunning() and (composeNum > 1 and composeAll)) and G_lang.get("treasure_btn_compose_all") or 
+            G_lang.get("treasure_btn_compose")
+    })
+
+    if self._btnEffectNode == nil and composeNum > 0 then 
+	    self._btnEffectNode = RoundEffectHelper.addBigBtnRoundEffect(self._composeBtnNode)
+	elseif self._btnEffectNode and composeNum == 0 then
+		self._btnEffectNode:removeFromParent(true)
+        self._btnEffectNode = nil
+    end
+end
+
+function TreasureComposeLayer:_updateArrowImage( ... )
+	-- body
+
+	local pos = self._curPageIdx + 1
+
+    local pageCount = #self._composeIdList
+
+    if pageCount == 1 then
+        self._rightArrowImage:setVisible(false)
+        self._leftArrowImage:setVisible(false)  
+    elseif pos >= pageCount  then
+        self._leftArrowImage:setVisible(true)
+        self._rightArrowImage:setVisible(false)
+    elseif pos <= 1 then
+        self._leftArrowImage:setVisible(false)
+        self._rightArrowImage:setVisible(true)
+    else
+        self._leftArrowImage:setVisible(true)
+        self._rightArrowImage:setVisible(true)    
+    end
+
+
+end
+
+
+--更新当前页面
+function TreasureComposeLayer:_updatePageView()
+ 
+    --获取当前page
+    local page = self:_getTreasurePage(self._curPageIdx)
+    if page ~= nil then
+        page:updatePage()
+        --page:playFragmentAnimation(fragmentId)
+        --更新红点
+        self:_updateButtonTip(self._curPageIdx)
+    end
+end
+
+--更新奖励按钮红点
+function TreasureComposeLayer:_updateAwardButtonTip()
+ 
+	local isRedPointBool = G_Me.treasureData:checkCanGetAward()
+    self:updateImageView("Image_tip", {visible = isRedPointBool})
+end
+
+
+--更新按钮的小红点
+function TreasureComposeLayer:_updateButtonTip(pageIdx)
+
+    if type(pageIdx) ~= "number" then return end
+
+    --print("-----------------1 updateButtonTip pageIndex="..pageIdx.."  total = "..#self._topScrollIcons)
+
+    if pageIdx + 1 <= #self._topScrollIcons then
+        local topIcon = self._topScrollIcons[pageIdx+1]
+        if topIcon ~= nil then
+            topIcon:showRedPoint()
+        end
+    else
+        --print("-----------------2 updateButtonTip pageIndex="..pageIdx.."  total = "..#self._topScrollIcons)
+    end
+
+end
+
+
+--使用免战
+function TreasureComposeLayer:_useBagItem(data)
+    
+    local item = ItemInfo.get(data.id)
+    if item then
+        G_Popup.tip(item.tips)
+    end
+
+    --可能需要开启免战倒计时
+    self:_addMianZhanTimer()
+end
+
+--使用免战 服务器推送
+function TreasureComposeLayer:_updateMianZhanTime(data)
+    
+    if rawget(data, "forbid_time") then
+        --使用免战牌 --否则是取消免战
+        if data.forbid_time > 0 then
+            G_Popup.tip(G_lang.get("common_item_use_success"))
+        end
+        --G_Me.userData:setForbidTime(data.forbid_time)
+    end
+
+    --可能需要开启免战倒计时
+    self:_addMianZhanTimer()
+end
+
+--停止背景呼吸动画
+function TreasureComposeLayer:_stopComposeAnimation()
+    --if self._composeEffectNode ~= nil then
+    --    self._composeEffectNode:removeFromParent(true)
+    --    self._composeEffectNode = nil
+    --end
+
+	self:_playButtonAnimation(0)
+    
+end
+
+
+--合成时播放动画
+function TreasureComposeLayer:_playComposeAnimation()
+
+    self:_stopComposeAnimation()
+
+    --self:_onComposeCallback()
+  
+    --爆炸动画
+    self._composeEffectNode = EffectNode.new("effect_db_dx", function(event, frameIndex)
+        if event == "appear" then
+            self._composeEffectNode:setVisible(false)
+            --self._composeEffectNode:removeFromParent(true)  --如果用这句就会报错
+            --self._composeEffectNode = nil          
+            --self._composeEffectNode:runAction(cc.RemoveSelf:create())
+            self:_onComposeCallback()
+            --print("-----------------------------------_playComposeAnimation end")
+        end
+    end)
+
+    --播放碎片合成音效
+    G_AudioManager:playSoundById(9032)
+
+    --自动销毁
+    self._composeEffectNode:setAutoRelease(true)
+    self._composeEffectNode:play()
+
+    local pageSize = self._pageView:getContentSize()
+    self._composeEffectNode:setPosition(cc.p(pageSize.width/2-10, pageSize.height*0.61))  --398.5/  圆盘坐标/父节点高  
+    self._pageView:addChild(self._composeEffectNode,100) 
+
+end
+
+--合成动画播放结束回调
+function TreasureComposeLayer:_onComposeCallback()
+
+    local treasure = TreasureInfo.get(self._currentComposeId)
+
+    self._layerColor:setTouchEnabled(false)
+
+    --检查该宝物是否还有碎片或者常在的宝物
+    if G_Me.treasureFragmentData:checkTreasureFragmentExist(treasure.id) or 
+        treasure.is_always == 1 then
+        self:_updatePageView()
+    --回到上个合成宝物左边第一个
+    elseif self._curPageIdx > 0 then
+        self:_refreshAllView(-1)
+
+    --右边宝物
+    else
+        self:_refreshAllView(1)
+
+    end
+
+    local awards = {}
+
+    local tips = 1  --G_lang.get("lang_common_summary_tip1")
+    --橙色以上
+    if treasure.color > 5 then
+        tips = 3
+    elseif treasure.color > 3 then
+        tips = 2 
+    end
+
+    awards[1] = {type = TypeConverter.TYPE_TREASURE, value = treasure.id, size=self._composeNum}
+    G_Popup.awardSummary(awards, "", G_lang.get("lang_common_summary_tip"..tips),
+        function ( ... )
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+        end)
+
+    --播放宝物出现音效
+    --G_AudioManager:playSoundById(9033)
+
+    --uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+
+    --G_Popup.tip(G_lang.get("treasure_compose_success",{name=treasure.name}))
+end
+
+--刷新页面
+--pageOffset page偏移
+function TreasureComposeLayer:_refreshAllView(pageOffset)
+
+    -- print("dddddddddddddddddddddddddddddd---------pageoffset = "..pageOffset)
+    --记录下当前要合成的宝物ID
+    self._currentComposeId = self._composeIdList[self._curPageIdx+pageOffset+1]
+
+    --重置宝物ID列表
+    self:_initComposeList()
+
+    self:_initWidgets()
+ 
+end
+
+
+--重写 
+function TreasureComposeLayer:setVisible(visible)
+
+	if self._csbNode then
+	    self._csbNode:setVisible(visible)
+
+	    -- print("-------------TreasureComposeLayer set visible "..(visible and "true" or "false"))
+
+	    if visible and self._getNewTypeFragment then
+	    	--print("-------------refresh ")
+	    	self:_refreshAllView(0)
+	    	self._getNewTypeFragment = false
+        elseif visible and self._fastRobSuccess then
+            self:_updatePageView()
+            self._fastRobSuccess = false
+	    end
+
+        --升级后可能解锁炼宝，界面要做相应调整
+        if visible then
+            self:_updateUI()
+        end
+ 	end
+
+end
+
+
+--合成宝物回调
+function TreasureComposeLayer:_onCompose(data)
+
+    --取消遮罩层触摸
+    if data.ret ~= 1 then
+        self._layerColor:setTouchEnabled(false)
+        self:_updatePageView()  --提示碎片不足情况下 更新界面
+        return
+    end
+
+    --获取当前page
+    local page = self:_getTreasurePage(self._curPageIdx)
+    if page == nil then
+        return
+    end
+
+    self._composeNum = rawget(data,"count") or 1
+
+    --播放准备合成动画
+    page:playPrepareComposeAnimation()--handler(self, self._playComposeAnimation))
+    
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+
+end
+
+--领取奖励更新红点
+function TreasureComposeLayer:_onUpdateAward(data)
+
+    self:_updateAwardButtonTip()
+
+end
+
+--领取奖励更新红点 还可能获得新的碎片
+function TreasureComposeLayer:_onGetAward(data)
+
+    if type(data) ~= "table" then return end
+
+    self:_updateAwardButtonTip()
+
+    if rawget(data, "awards") then
+        for i=1, #data.awards do
+            local award = data.awards[i]
+            --如果获得了宝物碎片 则要更新夺宝碎片列表
+            if award.type == TypeConverter.TYPE_TREASURE_FRAGMENT then
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_TREASURE_ROB_NEW_FRAGMENT, nil, false)
+                return 
+            end
+        end
+    end
+
+end
+
+--一键夺宝或夺五次成功
+function TreasureComposeLayer:_onRobFastSuccess(fragmentId)
+    
+    if self._csbNode:isVisible() then
+        self:_updatePageView()
+    else
+        -- print("-------------------------------------rob fast fragment success")
+        self._fastRobSuccess = true  --优化下 不立即updateview
+    end
+
+end
+
+
+--更新碎片item状态
+function TreasureComposeLayer:_onGetFragment()  
+    self:_updatePageView()
+end
+
+--获得了新的碎片类型，需要刷新碎片列表和pageview  比较尴尬 在同一个页面
+function TreasureComposeLayer:_onGetNewFragment()
+
+	if self._csbNode:isVisible() then
+		self:_refreshAllView(0)
+	else
+    	--print("--------------------------------------------------get new fragment")
+		self._getNewTypeFragment = true
+	end
+
+    --self:_refreshAllView(0)   --延迟刷新
+
+end
+
+--碎片被抢了 及时更新当前page
+function TreasureComposeLayer:_onLostFragment(data)
+
+    if type(data) ~= "table" then return end
+
+    --print("--------------------------------------------------who rob my fragment")
+
+    self:_updatePageView()
+
+    if rawget(data, "treasure_fragment_id") then
+        --被玩家抢走
+        if rawget(data, "name") then
+            --G_Popup.tip(G_lang.get("common_item_use_success"))
+        end
+    end
+
+end
+
+--炼宝回调
+function TreasureComposeLayer:_onMeltSuccess(data)
+
+    if type(data) ~= "table" then return end
+
+    local redTreasure = self._redTreasureList[self._redIdIndex]
+
+    --禁止界面操作
+    self._layerColor:setTouchEnabled(true)
+
+    local awards = {}
+    awards[1] = {
+        type = TypeConverter.TYPE_TREASURE_FRAGMENT, 
+        value = redTreasure.treasure_fragment01_id, 
+        size = #self._choosedMeltList
+    }
+
+    G_Popup.awardSummary(awards, "", G_lang.get("lang_common_summary_tip3"),
+        function ( ... )
+
+            --清空选中橙宝
+            self._choosedMeltList = {}
+
+            --重置宝物ID列表 pageview和scrollIcons要重建
+            --更新UI
+            self:_initComposeList()
+            self:_initWidgets()
+
+            --更新宝物icon位置
+            local curPageIndex = self:_getPageIndexById(redTreasure.id)
+            if curPageIndex >= 0 then
+                self._btnListView:setLocation(curPageIndex,true)
+                --播放宝物icon掉下来动画前先隐藏
+                if self._topScrollIcons[curPageIndex+1] then
+                    self._topScrollIcons[curPageIndex+1]:setVisible(false)
+                end
+            end
+
+            --self._btnListView在做滚动效果
+            self:performWithDelay(function ( ... )
+                self._layerColor:setTouchEnabled(false)
+                local effectDuration = 0.25
+                --播放一个获取特效
+                -- 有可能wlistview当前创建的cell不包括增加的红宝对应的icon
+                if self._topScrollIcons[curPageIndex+1] then
+                    self._topScrollIcons[curPageIndex+1]:setVisible(true)
+                    self._topScrollIcons[curPageIndex+1]:playGetEffect(effectDuration)
+                end
+            end, 0.15)      
+        end)
+end
+
+--转化回调
+function TreasureComposeLayer:_onTransferSuccess(data)
+
+    if type(data) ~= "table" then return end
+
+    local redTreasure = self._transferRedList[self._transferIndex]
+
+    local awards = {}
+    awards[1] = {
+        type = redTreasure.transfer_type, 
+        value = redTreasure.transfer_id, 
+        size = self._transferNum*redTreasure.transfer_size
+    }
+
+    G_Popup.awardSummary(awards, "", G_lang.get("lang_common_summary_tip3"),
+        function ( ... )
+            self._transferRedListView:updateCellNums(#self._transferRedList)
+            self:_updateTransferUI()
+        end)
+end
+
+--检查碎片是否足够合成
+function TreasureComposeLayer:_checkFragmentEnough(pageIdx)
+    local page = self:_getTreasurePage(pageIdx)
+    if page then
+        return page:checkFragmentEnough()
+    else
+        return false, 0
+    end
+end 
+
+
+--获取page
+function TreasureComposeLayer:_getTreasurePage( pageIdx )
+    if self._pageView == nil then
+        return nil
+    end
+    return self._pageView:getPage(pageIdx)
+end
+
+--自动跳转到第一个能合成的宝物
+function TreasureComposeLayer:_jumpToFirstComposable()
+
+    for i = 1, #self._composeIdList do
+        local page = self:_getTreasurePage(i-1)
+        if page and page:checkFragmentEnough() then
+            self._btnListView:setLocation(i-1,true)
+            self._pageView:goToPage(i-1)
+            self:_showPage(i-1)
+            return true
+        end
+    end
+
+    return false
+
+end
+
+--调到第一个要炼宝的红宝
+function TreasureComposeLayer:_jumpToFirstMeltRed()
+
+    --此时的currentComposeId为可能是宝物id，也可能是红宝碎片id 
+    --红宝和碎片的获取途径里都有炼宝，所以都要判断自动定位到要炼宝的红宝
+    if self._isMeltState and self._currentComposeId > 0 then
+        local TreasureFragmentInfo = require("app.cfg.treasure_fragment_info")
+        -- print("treasure_fragment_info   Id-------="..self._currentComposeId)
+        local fragmentInfo = TreasureFragmentInfo.get(self._currentComposeId)
+        -- dump(fragmentInfo)
+        local treasureId = self._currentComposeId
+
+        --说明传入的是红色宝物碎片id
+        if fragmentInfo then
+            treasureId = fragmentInfo.treasure_id 
+        end
+
+        if treasureId > 0 then
+            for i=1, #self._redTreasureList do
+                if self._redTreasureList[i].id == treasureId then
+                    self:_onClickRedTreasure(i)
+                    break
+                end
+            end
+        end
+
+        --self._currentComposeId = 0
+    end
+end
+
+--获取id在当前位置的索引
+function TreasureComposeLayer:_getPageIndexById(treasureId)
+    for i,v in ipairs(self._composeIdList) do
+        if v == treasureId then
+            return i-1
+        end
+    end
+    return -1
+end
+
+
+return TreasureComposeLayer

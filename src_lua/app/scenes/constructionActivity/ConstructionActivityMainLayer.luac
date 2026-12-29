@@ -1,0 +1,425 @@
+--
+-- 再造乾坤主界面
+-- StarX
+-- 2019.11.20
+--
+
+local ConstructionActivityMainLayer = class("ConstructionActivityMainLayer", function ()
+    return display.newLayer("ConstructionActivityMainLayer")
+end)
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ConstructionActivityConst = require("app.const.ConstructionActivityConst")
+local ConstructionActivityUIHelper = require("app.scenes.constructionActivity.ConstructionActivityUIHelper")
+
+function ConstructionActivityMainLayer:ctor()
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+    self._mapSrollView = nil    --农场地图视图
+    self._scrollViewMovePercent = nil   --地图偏移，scrollview如果是双向滚动的，则为{x,y}, 否则为y方向偏移
+    self._buildings = {}
+    self._handler = nil
+    self._refreshAll = true     --自动刷新时是否强制刷新所有内容，否的话只刷新部分必要内容
+    self._needAnimation = true
+end
+
+function ConstructionActivityMainLayer:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CONSTRUCTION_ACTIVITY_GET_INFO,self._onGetInfo,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CONSTRUCTION_ACTIVITY_REFRESH_ALL,self._onRefreshAll,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CONSTRUCTION_ACTIVITY_GET_PROSPER_AWARD, self._onAwardGeted, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CONSTRUCTION_ACTIVITY_BATTLE_SUCCESS, self._attackSuccessCallback, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CONSTRUCTION_ACTIVITY_SHOW_DETAIL, self._showDetail, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CONSTRUCTION_ACTIVITY_LOCATE_POSITION, self._locateToPosition, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CONSTRUCTION_ACTIVITY_SELECT_HOLY_BUFF_RET, self._onSelectHolyBuffRet, self)
+    self:_initUI()
+end
+
+function ConstructionActivityMainLayer:onExit()
+    G_Me.constructionActivityData:setIsOnBuild(false)
+    uf_eventManager:removeListenerWithTarget(self)
+
+    --记录上次滚动位置
+    local innerContainer = self._mapSrollView:getScrollView():getInnerContainer()
+    local percentX = innerContainer:getPositionX() / (display.width - innerContainer:getContentSize().width) * 100
+    local percentY = 100 - innerContainer:getPositionY() / (display.height - innerContainer:getContentSize().height) * 100
+    self._scrollViewMovePercent = {x=percentX, y=percentY}
+
+    if self._mapSrollView ~= nil then
+        self._mapSrollView:removeFromParent()
+        self._mapSrollView = nil
+    end
+
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent()
+        self._csbNode = nil
+    end
+
+    self._buildings = {}
+    self._refreshAll = true
+    self:_stoptHandler()
+end
+
+--初始化UI
+function ConstructionActivityMainLayer:_initUI()
+    self:_initMaps()
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ConstructionActivityMainLayer","constructionActivity"))
+	self:addChild(self._csbNode)
+
+	self._csbNode:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(self._csbNode)
+    UpdateNodeHelper.addFuncImageTitle( self._csbNode, "txt_sys_title_construct01" )
+    UpdateNodeHelper.addHelpAndBackNode( self._csbNode,handler(self,self._openHelpPop) )
+
+    local ranklistBtn = self._csbNode:getSubNodeByName("ProjectNode_ranklist")
+	UpdateNodeHelper.updateUIBigButton(ranklistBtn,{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onClickRanklist),
+		text = G_lang.get("common_title_rank"),
+		redPoint = false
+    })
+
+    local shopBtn = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(shopBtn,{
+		texture = G_Url:getUI_icon("icon_lv1_shop"),
+		callback = handler(self, self._onClickShop),
+		text = G_lang.get("lang_anniversary_celebration_menu_shop"),
+		redPoint = G_Me.shopSeasonData:isRedPointShow(require("app.const.ShopConst").CONSTRUCTION_ACTIVITY)
+    })
+
+    local awardBtn = self._csbNode:getSubNodeByName("ProjectNode_award")
+	UpdateNodeHelper.updateUIBigButton(awardBtn,{
+		texture = G_Url:getUI_icon("icon_lv1_jiangli"),
+		callback = handler(self, self._onClickAward),
+		text = G_lang.get("common_title_award"),
+		redPoint = false
+    })
+
+    self:_initLabel()
+    G_HandlersManager.constructionActivityHandler:sendConstructionActivityGetInfo()
+    G_Me.constructionActivityData:setFirstEnter()
+end
+
+function ConstructionActivityMainLayer:_initLabel()
+    self._csbNode:getSubNodeByName("Node_top_my"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2, true)
+    self._csbNode:updateLabel("Text_time",{
+        text = G_lang.get("activity_text_end_time")
+    })
+    self._csbNode:updateLabel("Text_my_boom",{
+        text = G_lang.get("lang_construction_prosper_tips")
+    })
+end
+
+function ConstructionActivityMainLayer:_initMaps()
+    local ConstructionActivityMapView = require("app.scenes.constructionActivity.ConstructionActivityMapView")
+    self._mapSrollView = ConstructionActivityMapView.new()
+    self:addChild(self._mapSrollView)
+    if self._scrollViewMovePercent then
+        self._mapSrollView:getScrollView():jumpToPercentBothDirection(self._scrollViewMovePercent)
+    end
+end
+
+function ConstructionActivityMainLayer:_locateToPosition(position)
+    local node = self._mapSrollView:getSubNodeByName("Node_"..position)
+    local innerContainer = self._mapSrollView:getScrollView():getInnerContainer()
+    local worldPos = node:convertToWorldSpace(cc.p(0, 0))--一屏先只算y轴
+    local offsetY = worldPos.y - display.height / 2 - (innerContainer:getPositionY() - (display.height - innerContainer:getContentSize().height))
+    local percentY = offsetY / (display.height - innerContainer:getContentSize().height) * 100
+    local offsetX = worldPos.x - display.width / 2 - (innerContainer:getPositionX() - (display.width - innerContainer:getContentSize().width))
+    local percentX = (1 - offsetX / (display.width - innerContainer:getContentSize().width)) * 100
+    percentY = percentY > 100 and 100 or percentY
+    percentY = percentY < 0 and 0 or percentY
+    percentX = percentX > 100 and 100 or percentX
+    percentX = percentX < 0 and 0 or percentX
+    self._mapSrollView:getScrollView():jumpToPercentBothDirection({x = percentX, y = percentY})
+end
+
+function ConstructionActivityMainLayer:_initConstructions()
+    local ConstructionActivityBuildingNode = require("app.scenes.constructionActivity.ConstructionActivityBuildingNode")
+    for i = 1, ConstructionActivityConst.MAX_NUM do
+        local building = ConstructionActivityBuildingNode.new(i)
+        self._buildings[""..i] = building
+        building:setScale(require("app.const.ConstructionActivityConst").MAP_SCALE)
+        local location = self._mapSrollView:getSubNodeByName("Node_"..i)
+        location:addChild(building)
+    end
+end
+
+--更新UI
+function ConstructionActivityMainLayer:_updateView()
+    if self._refreshAll then
+        self:_buildNodeUpdate()
+    end
+    self:_onAwardGeted()
+    self:_updateTopView()
+    self._refreshAll = false
+end
+
+--神符buff选择跟新
+function ConstructionActivityMainLayer:_onSelectHolyBuffRet()
+    self:_buildNodeUpdate()
+end
+
+--建筑跟新
+function ConstructionActivityMainLayer:_buildNodeUpdate()
+    local ConstructionActivityBuildingNode = require("app.scenes.constructionActivity.ConstructionActivityBuildingNode")
+    for i = 1, ConstructionActivityConst.MAX_NUM do
+        local building = self._buildings[""..i]
+        if building == nil then
+            building = ConstructionActivityBuildingNode.new(i)
+            self._buildings[""..i] = building
+            building:setScale(require("app.const.ConstructionActivityConst").MAP_SCALE)
+            local location = self._mapSrollView:getSubNodeByName("Node_"..i)
+            location:addChild(building)
+        end
+        local info = G_Me.constructionActivityData:getConstructionByPos(i)
+        if type(info) == "table" then
+            building:updateData(info)
+        end
+    end
+end
+
+function ConstructionActivityMainLayer:_onAwardGeted()
+    local awardBtn = self._csbNode:getSubNodeByName("ProjectNode_award")
+	UpdateNodeHelper.updateUIBigButton(awardBtn,{
+		redPoint = G_Me.constructionActivityData:hasAwardToGet()
+    })
+end
+
+
+--攻打成功回调
+function ConstructionActivityMainLayer:_attackSuccessCallback(battleData)
+    --有战报
+    if rawget(battleData, "battle_report") then
+        G_ModuleDirector:pushModuleWithAni(nil, function()
+            return require("app.scenes.constructionActivity.ConstructionActivityBattleScene").new(battleData)
+        end)
+    end
+end
+
+function ConstructionActivityMainLayer:_updateTopView()
+    if self._refreshAll then
+        local _,endTime, rewardTime = G_Me.constructionActivityData:getTimeInfo()
+        self._csbNode:updateLabel("Text_time",{
+            text = G_lang.get("lang_construction_end_time")
+        })
+        if G_Me.constructionActivityData:isOpen() then
+            self._csbNode:updateLabel("Text_time_num",{
+                text = G_ServerTime:getDateMDHFormat(endTime)
+            })
+        elseif G_Me.constructionActivityData:isReward() then
+            self._csbNode:updateLabel("Text_time_num",{
+                text = G_ServerTime:getDateMDHFormat(rewardTime)
+            })
+            self._csbNode:updateLabel("Text_time",{
+                text = G_lang.get("lang_construction_reward_time")
+            })
+        else
+            self._csbNode:updateLabel("Text_time_num",{
+                text = G_lang.get("activity_text_is_expired")
+            })
+        end
+    end
+    self._csbNode:updateLabel("Text_num_my_boom",{
+        text = G_Me.constructionActivityData:getProsperValue()
+    })
+    local products = G_Me.constructionActivityData:getProduct()
+    local limit = tonumber(G_ConfigHelper.getParameterValue("construct_build_num"))
+    local num = 0
+    for i = 1, limit do
+        local product = products[i]
+        if product ~= nil then
+            num = num + 1
+            if self._refreshAll then
+                self._csbNode:updateLabel("Text_title_material"..i,{
+                    text = product.cfg.name..":",
+                    visible = true
+                })
+                self._csbNode:updateImageView("Image_material"..i,{
+                    texture = product.icon_mini,
+                    ignoreContentAdaptWithSize = false,
+                    visible = true
+                })
+            end
+            self._csbNode:updateImageView("Image_bar"..i,{
+                visible = true
+            })
+            self._csbNode:updateLabel("Text_num_material"..i, {
+                text = "/"..product.maxNum,
+                visible = true
+            })
+            -- self._csbNode:updateLabel("Text_num_current"..i, {
+            --     text = product.currentNum,
+            --     visible = true
+            -- })
+            local progress = self._csbNode:getSubNodeByName("LoadingBar_progress"..i)
+            if product.maxNum > 0 then
+                progress:setPercent(product.currentNum / product.maxNum * 100)
+            end
+            if product.currentNum >= product.maxNum then
+                self._csbNode:updateLabel("Text_time_full"..i, {
+                    text = G_lang.get("lang_construction_full"),
+                    visible = true
+                })
+            else
+                local needNum = product.maxNum - product.currentNum
+                local interval = tonumber(G_ConfigHelper.getParameterValue("construct_activity_interval"))
+                local rate = interval > 0 and 3600 / interval * product.rate or 0
+                if rate > 0 then
+                    local hour = math.floor(needNum / rate)
+                    self._csbNode:updateLabel("Text_time_full"..i, {
+                        text = G_lang.get("lang_construction_full_time", {
+                            hour = hour,
+                            min = math.ceil(needNum % rate / rate * 60)
+                        }),
+                        visible = true
+                    })
+                end
+            end
+            local numLabel = self._csbNode:getSubNodeByName("Text_num_current"..i)
+            numLabel:setVisible(true)
+            if self._needAnimation then
+                numLabel:updateTxtValue(product.currentNum)
+            else
+                numLabel:setString(product.currentNum)
+            end
+        else
+            self._csbNode:updateImageView("Image_bar"..i,{
+                visible = false
+            })
+            self._csbNode:updateLabel("Text_title_material"..i,{
+                visible = false
+            })
+            self._csbNode:updateLabel("Text_num_material"..i,{
+                visible = false
+            })
+            self._csbNode:updateLabel("Text_num_current"..i,{
+                visible = false
+            })
+            self._csbNode:updateImageView("Image_material"..i,{
+                visible = false
+            })
+            self._csbNode:updateLabel("Text_time_full"..i, {
+                visible = false
+            })
+        end
+    end
+    local imageTop = self._csbNode:getSubNodeByName("Image_info_bg")
+    local contentSize = imageTop:getContentSize()
+    imageTop:setContentSize(contentSize.width, 76 + 64 * num)
+    self._needAnimation = false
+end
+
+function ConstructionActivityMainLayer:_needShowEnvelope()
+    local data = G_Me.userBehaviorData:getConstructionActivitySetting()
+    local time = data["construction_envelope"]
+    local startTime, _, rewardTime = G_Me.constructionActivityData:getTimeInfo()
+    if time ~= nil and time <= rewardTime and time >= startTime then
+        return false
+    end
+    data["construction_envelope"] = startTime
+    G_Me.userBehaviorData:setConstructionActivitySetting(data)
+    return true
+end
+
+function ConstructionActivityMainLayer:_needShowLog()
+    local data = G_Me.userBehaviorData:getConstructionActivitySetting()
+    local time = data["construction_log"]
+    local timeInterval = tonumber(G_ConfigHelper.getParameterValue("construct_activity_journal"))
+    if time ~= nil and G_ServerTime:getTime() - time < timeInterval then
+        return false
+    end
+    data["construction_log"] = G_ServerTime:getTime()
+    G_Me.userBehaviorData:setConstructionActivitySetting(data)
+    return true
+end
+
+function ConstructionActivityMainLayer:_showEnvelope()
+    --if true then
+    if self:_needShowEnvelope() then
+        G_Popup.newPopupWithTouchEnd(function ()
+            return require("app.scenes.constructionActivity.ConstructionActivityEnvelopePop").new()
+        end)
+        self._mapSrollView:getScrollView():scrollToPercentHorizontal(90, 5, true)
+    end
+end
+
+function ConstructionActivityMainLayer:_startHandler()
+	local _, endTime, rewardTime = G_Me.constructionActivityData:getTimeInfo()
+	local curTime = G_ServerTime:getTime()
+	--结束倒计时
+    if self._handler == nil and curTime < endTime then
+        self._handler = GlobalFunc.addTimer(1, handler(self,self._updateSchedule))
+    end
+    if curTime < rewardTime then
+        self:_updateSchedule()
+    end
+end
+
+function ConstructionActivityMainLayer:_stoptHandler()
+    if self._handler ~= nil then
+        GlobalFunc.removeTimer(self._handler)
+        self._handler = nil
+    end
+end
+
+function ConstructionActivityMainLayer:_onGetInfo()
+    self:_startHandler()
+    self:_showEnvelope()
+    if G_Me.constructionActivityData:ifNeedShowLogPop() and self:_needShowLog() then
+        G_Popup.newPopup(function ()
+            return require("app.scenes.constructionActivity.ConstructionActivityLogPop").new()
+        end)
+    end
+    self:_updateView()
+end
+
+function ConstructionActivityMainLayer:_showDetail(id)
+    G_Popup.newPopup(function()
+        return require("app.scenes.constructionActivity.ConstructionActivityDetailPop").new(id)
+    end)
+end
+
+--刷新视图
+function ConstructionActivityMainLayer:_onRefreshAll()
+    self._refreshAll = true
+    G_HandlersManager.constructionActivityHandler:sendConstructionActivityGetInfo()
+end
+
+--定时方法
+function ConstructionActivityMainLayer:_updateSchedule()
+    local lastRefreshTime = G_Me.constructionActivityData:getLastRefreshTime()
+    local time = G_ServerTime:getTime() - lastRefreshTime
+    local interval = tonumber(G_ConfigHelper.getParameterValue("construct_activity_interval"))   --刷新时间间隔
+    if time >= interval and G_Me.constructionActivityData:isTimePassed() and G_Me.constructionActivityData:isOpen() then
+        self._needAnimation = true
+        G_HandlersManager.constructionActivityHandler:sendConstructionActivityGetInfo()
+    end
+    for _, v in pairs(self._buildings) do
+        v:updateTime()
+    end
+end
+
+function ConstructionActivityMainLayer:_onClickRanklist()
+    G_Popup.newPopup(function ()
+		return require("app.scenes.constructionActivity.ConstructionActivityRankPop").new()
+	end)
+end
+
+function ConstructionActivityMainLayer:_onClickShop()
+    local ShopConst = require("app.const.ShopConst")
+	G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.CONSTRUCTION_ACTIVITY)
+	end)
+end
+
+function ConstructionActivityMainLayer:_openHelpPop()
+    ConstructionActivityUIHelper.showHelpInfo()
+end
+
+function ConstructionActivityMainLayer:_onClickAward()
+    G_Popup.newPopup(function ()
+		return require("app.scenes.constructionActivity.ConstructionActivityAwardPop").new()
+	end)
+end
+
+return ConstructionActivityMainLayer

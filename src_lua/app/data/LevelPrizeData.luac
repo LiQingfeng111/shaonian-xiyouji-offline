@@ -1,0 +1,384 @@
+--LevelPrizeData.lua
+
+--[====================[
+
+    等级礼包数据类
+    作者：kaka
+
+]====================]
+
+local BaseData = require("app.data.BaseData")
+
+local LevelPrizeData = class("LevelPrizeData", BaseData)
+local ActivityConst = require("app.const.ActivityConst")
+
+function LevelPrizeData:ctor( ... )
+
+    LevelPrizeData.super.ctor(self)
+
+    self._timeInfo = {}     --各等级礼包对应的开启时间信息 {id, time}
+
+    self._buyInfo = {}      --各等级礼包商品对应的购买信息 {id, count}
+
+    self._lastFocusLevel = 0   --上一次查看的等级礼包索引，界面跳转返回来定位用
+
+    self._openedLevelPrizeIds = {}   --开放等级礼包配置数据，只缓存未过期的{等级礼包id,{商品ids}}
+
+    self._levelTargetCfgs = {}      --等级礼包提取出来的配置
+end
+
+
+--缓存等级礼包服务器数据
+--当有新等级礼包开启时，后台也会推送
+function LevelPrizeData:setServerData(data)
+
+    if type(data) ~= "table" then return end
+
+    local levelPrize = rawget(data, "level_prize") or {}
+
+    self:reset()  --重置数据
+
+    self._openedLevelPrizeIds = {}
+    self._levelTargetCfgs = {}      --等级礼包提取出来的配置
+
+    self._timeInfo = {}
+
+    local timeInfo = rawget(levelPrize, "time_info") or {}
+
+    -- print("ddddddddd1111="..G_ServerTime:getDateYMDHFormat(G_ServerTime:getTime()))
+    -- print("llllllllllllllllllllllefct time = "..(endTime - G_ServerTime:getTime()))
+
+    --IntMap <key:等级礼包id, value:该等级开启时间>
+    for i=1, #timeInfo do
+        self._timeInfo[timeInfo[i].Key] = timeInfo[i].Value
+    end
+
+    self._buyInfo = {}
+
+    --IntMap <key:商品id, value:商品购买次数>
+    local buyInfo = rawget(levelPrize, "count_info") or {}
+    for i=1, #buyInfo do
+        self._buyInfo[buyInfo[i].Key] = buyInfo[i].Value
+    end
+
+end
+
+function LevelPrizeData:setBuyResult(data)
+
+    if type(data) ~= "table" then return end
+
+    local buyId = rawget(data, "id") or 0
+    local buyCount = rawget(data, "count") or 0
+
+    if buyId > 0 and buyCount > 0 then
+        local buyInfo = self._buyInfo[buyId]
+        if not buyInfo then
+            self._buyInfo[buyId] = 0
+        end
+
+        self._buyInfo[buyId] = self._buyInfo[buyId] + buyCount
+
+        -- dump(self._buyInfo)
+
+    end
+
+end
+
+
+--等级礼包是否显示 --默认开启
+function LevelPrizeData:isShow()
+
+    -- local isNotAppStoreVer = G_Setting.get("appstore_version") ~= "1"
+    -- if not isNotAppStoreVer then return false end
+    
+
+    local levelPrizeInfo = require("app.cfg.level_prize")
+    local maxLength = levelPrizeInfo.getLength()
+
+    --激活个数小于配置等级礼包个数 肯定要显示
+    if table.nums(self._timeInfo) < maxLength then
+        return true
+    end
+
+    --只要有一个没过期就要显示
+    for k, v in pairs(self._timeInfo) do
+        if not self:checkLevelPrizeExpired(k) then
+            return true
+        end
+    end
+
+    --仅当所有等级礼包都开启并且最后一个礼包过期了才不显示
+
+    return false
+
+end
+
+--获得等级礼包商品购买持续时间 （秒）
+function LevelPrizeData:_getLevelPrizeLastTime()
+
+    --配置的是小时
+    local paramInfo = require("app.common.ConfigHelper").get("parameter_info", 1064)
+    local lastHour = paramInfo and tonumber(paramInfo.content) or 24
+
+    return (lastHour*3600)
+end
+
+--获取等级礼包过期时间
+function LevelPrizeData:getLevelPrizeEndTime(levelId)
+
+    assert(type(levelId) == "number" and levelId > 0, "LevelPrizeData:getLevelPrizeEndTime param error~~")
+
+    local timeInfo = self._timeInfo[levelId]
+    if timeInfo then
+        return timeInfo + self:_getLevelPrizeLastTime()
+    end
+
+    return 0
+end
+
+--检查等级礼包是否过期
+function LevelPrizeData:checkLevelPrizeExpired( levelId )
+    -- body
+    local nowTime = G_ServerTime:getTime()
+    local endTime = self:getLevelPrizeEndTime(levelId)
+
+    return nowTime >= endTime
+
+end
+
+--检查等级礼包是否可兑换
+function LevelPrizeData:checkLevelPrizeCanBuy( levelId )
+    -- body
+    assert(type(levelId) == "number" and levelId > 0, "LevelPrizeData:checkLevelPrizeCanBuy param error~~")
+
+    if self:checkLevelPrizeExpired(levelId) then return false end
+
+    self:_initLevelTargets()
+
+    local ids = self._openedLevelPrizeIds[levelId]
+
+    if type(ids) ~= "table" then return false end
+
+    for i=1, #ids do
+        --只要某个商品有购买次数
+        local goodInfo = require("app.common.ConfigHelper").get("level_prize_item", ids[i])
+        if self:getBuyCount(ids[i]) < goodInfo.times then
+            return true
+        end
+    end
+
+    return false
+
+end
+
+--获取物品购买次数
+function LevelPrizeData:getBuyCount(buyId)
+
+    assert(type(buyId) == "number" and buyId > 0, "LevelPrizeData:getBuyCount param error~~")
+
+    local buyCount = self._buyInfo[buyId]
+    return buyCount or 0
+
+end
+
+--初始化等级礼包配置数据
+function LevelPrizeData:_initLevelTargets()
+    if table.nums(self._openedLevelPrizeIds) > 0 then return end
+
+    local levelPrizeInfo = require("app.cfg.level_prize")
+    local levelPrizeItem = require("app.cfg.level_prize_item")
+
+    local userLevel = G_Me.userData.level
+
+    for i = 1, levelPrizeInfo.getLength() do
+        local levelInfo = levelPrizeInfo.indexOf(i)
+        --解锁并开启的
+        if userLevel >= levelInfo.open_level and not self:checkLevelPrizeExpired(levelInfo.level_id) then
+            self._openedLevelPrizeIds[levelInfo.level_id] = {}
+            for j = 1, levelPrizeItem.getLength() do
+                local goodInfo = levelPrizeItem.indexOf(j)
+                if goodInfo.level_id == levelInfo.level_id then
+                    table.insert(self._openedLevelPrizeIds[levelInfo.level_id], goodInfo.id)
+                end
+            end
+        end
+    end
+end
+
+
+--设置上一次查看的等级礼包索引
+function LevelPrizeData:setLastFocusLevel(levelIndex)
+    self._lastFocusLevel = levelIndex or 0
+end
+
+function LevelPrizeData:getLastFocusLevel()
+    return self._lastFocusLevel
+end
+
+--是否显示红点
+function LevelPrizeData:hasRedPoint()
+
+    --策划说暂时不显示红点，接口先留着
+    return false
+
+end
+
+--是否显示new字样
+function LevelPrizeData:hasNewTip()
+	--提示过红点，则不提示
+	if G_Me.userBehaviorData:getCommonCheck("levelprize_redpoint") then
+		return false
+	end
+
+    self:_initLevelTargets()
+
+    for k, ids in pairs(self._openedLevelPrizeIds) do
+        if self:checkLevelPrizeCanBuy(k) then
+            return true
+        end
+    end
+
+    return false
+
+end
+
+-- 某个等级礼包是否有红点
+function LevelPrizeData:hasRedPointTarget(levelId)
+	--提示过红点，则不提示
+	if G_Me.userBehaviorData:getCommonCheck("levelprize_redpoint") then
+		return false
+	end
+
+	return self:checkLevelPrizeCanBuy(levelId)
+end
+
+function LevelPrizeData:getNewLevelPrize()
+    local levelPrizeInfo = require("app.cfg.level_prize")
+    for i = 1, levelPrizeInfo.getLength() do
+        local levelInfo = levelPrizeInfo.indexOf(i)
+        --新解锁并开启的
+        if G_Me.userData.level == levelInfo.open_level and not self:checkLevelPrizeExpired(levelInfo.level_id) then
+            return levelInfo
+        end
+    end
+    return nil
+end
+
+--有新的等级礼包开启
+function LevelPrizeData:hasNewLevelPrize()
+    return self:getNewLevelPrize() ~= nil
+end
+
+function LevelPrizeData:getLevelTargetDatas()
+    if #self._levelTargetCfgs == 0 then
+        local levelPrizeInfo = require("app.cfg.level_prize")
+        for i = 1, levelPrizeInfo.getLength() do
+            local info = levelPrizeInfo.indexOf(i)
+            if info.is_use > 0 and info.is_independent ==1 then
+                self._levelTargetCfgs[#self._levelTargetCfgs+1] = info
+            end
+        end
+        --按开启等级排序
+        table.sort(self._levelTargetCfgs, function ( a, b )
+            if a.open_level ~= b.open_level then
+                return a.open_level < b.open_level
+            else
+                return a.level_id < b.level_id
+            end
+        end)
+        return self._levelTargetCfgs
+    else
+        return self._levelTargetCfgs
+    end
+end
+
+function LevelPrizeData:getLevelCfgShowInMainCity( ... )
+    local levelTargetCfg = self:getLevelTargetDatas()
+    local levelCfgDatas = {}
+    for i=1,#levelTargetCfg do
+        local levelCfgData = {}
+        levelCfgData.functionId = G_FunctionConst.FUNC_NEW_LEVEL_PRIZE_SMALL
+        levelCfgData.redPointEffect = "effect_baopen"
+        levelCfgData.buttonImage = self:getImageIconByIndex(i)
+        levelCfgData.buttonImageTxt=self:getImageTxtByIndex(i)
+        levelCfgData.modParams = {index = i}
+        levelCfgData.modType=2
+        levelCfgData.isFuncVisible = function()
+            return self:hasPrizeOpenByIndex(i)
+        end
+        levelCfgDatas[i] = levelCfgData
+    end
+    return levelCfgDatas
+end
+
+--获取某一个
+function LevelPrizeData:getLevelTargetDatasByIndex(index)
+    local prizeList = self:getLevelTargetDatas()
+    return prizeList[index]
+end
+
+--外部的等级礼包红点
+function LevelPrizeData:hasRedPointWithAllFreeType()
+    local prizeList = self:getLevelTargetDatas()
+    for i=1,#prizeList do
+        if self:hasRedPointInFreeTypeByIndex(i) and self:hasPrizeOpenByIndex(i) then
+            return true
+        end
+    end
+    return false
+end
+
+--某一个等级礼包是否有红点
+function LevelPrizeData:hasRedPointInFreeTypeByIndex(index)
+
+    local levelId = self:getLevelTargetDatasByIndex(index).level_id
+    local levelPrizeItem = require("app.cfg.level_prize_item")
+    for i = 1, levelPrizeItem.getLength() do
+        local info = levelPrizeItem.indexOf(i)
+        if info.level_id == levelId then
+            local buyCount = self:getBuyCount(info.id)
+            local canBuyCount = info.times
+            local buyType = info.buy_type
+            if info.is_use > 0 and buyType == ActivityConst.LEVEL_PRIZE_FREE_TYPE then
+                local leftBuyNum = math.max(canBuyCount - buyCount, 0)  --剩余购买次数
+                return leftBuyNum>0
+            end
+        end
+    end
+    return false
+end
+
+--外部接口，判断是否需要展示
+function LevelPrizeData:hasPrizeOpen()
+    if  not self:isShow() then return false end
+    local prizeList = self:getLevelTargetDatas()
+    for i=1,#prizeList do
+        if self:hasPrizeOpenByIndex(i) then return true end
+    end
+    return false
+end
+
+--里面的接口，判断某一个等级礼包是否显示
+function LevelPrizeData:hasPrizeOpenByIndex(index)
+    if  not self:isShow() then return false end
+    local prizeList = self:getLevelTargetDatas()
+    if #prizeList==0 or #prizeList<index then return false end
+    local levelId = prizeList[index].level_id
+    local userLevel = G_Me.userData.level
+    if not self:checkLevelPrizeExpired(levelId) and userLevel>=prizeList[index].open_level then
+        return true
+    end
+    return false
+end
+
+function LevelPrizeData:getImageTxtByIndex(index)
+    local prizeData = self:getLevelTargetDatasByIndex(index)
+    return prizeData and prizeData.name
+end
+
+function LevelPrizeData:getImageIconByIndex(index)
+    local prizeData = self:getLevelTargetDatasByIndex(index)
+    return prizeData and prizeData.icon
+end
+
+return LevelPrizeData

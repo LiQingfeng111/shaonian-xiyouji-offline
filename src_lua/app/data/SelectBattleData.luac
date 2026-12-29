@@ -1,0 +1,1164 @@
+--[[
+    5.1.0 三清之巅
+]]
+local BaseData = require("app.data.BaseData")
+local SelectBattleData=class("SelectBattleData",BaseData)
+local ConfigHelper = require("app.common.ConfigHelper")
+local SelectBattleConst = require("app.const.SelectBattleConst")
+local TypeConverter = require ("app.common.TypeConverter")
+
+
+function SelectBattleData:ctor()
+    SelectBattleData.super.ctor(self)
+    self._serverData = {} --三清之巅数据
+
+    self._fightNum = 0
+    self._buyFightNum = 0
+    self._refreshNum = 0
+    self._buyRefreshNum = 0
+    self._preFightGradeId = 0 --战斗前段位id
+    self._afterFightGradeId = 0 --战斗后段位id
+    self._gradeMaxId = 0 --最大段位Id
+    self._preFightScore = 0 --战前积分
+    self._outputResData = nil
+    self._gradeAwardListInfo = {}
+    self._dailyRewatdCount = nil -- 每日任务总条数
+end
+
+--获取段位整合信息列表
+function SelectBattleData:getGradeAwardInfos(fightType)
+    local themeType = self:getThemeType(fightType)
+    if nil == self._gradeAwardListInfo[themeType] then
+        local retList = {}
+        local gradeListInfo = self:getGradeListInfo()
+        local awardListInfo = G_ConfigHelper.getItemArrByColumnValue("selectbattle_grade_award_info","theme",themeType)
+        local itemData = nil
+        local len = #awardListInfo
+        for i = 1, len do
+            itemData = {}
+            itemData.id = awardListInfo[i].grade
+            itemData.awardInfo = awardListInfo[i]
+            itemData.baseInfo = gradeListInfo[awardListInfo[i].grade]
+            table.insert(retList, itemData)
+        end
+        table.sort(retList, function ( lItem, rItem )
+            --id越大越前面
+            return lItem.id > rItem.id
+        end)
+        self._gradeAwardListInfo[themeType] = retList
+    end
+    return self._gradeAwardListInfo[themeType]
+end
+
+--从服务器刷新数据
+function SelectBattleData:updateFromServer(data)
+    if type(data)~="table" then
+        return
+    end
+    self:reset()
+    self._serverData.isInit = true
+    self._serverData.startTime =  rawget(data,"start_time") or 0
+    self._serverData.endTime = rawget(data,"end_time") or 0
+    self._serverData.rewardTime = self._serverData.endTime
+    if rawget(data, "award_time") and data.award_time > 0 then
+        self._serverData.rewardTime = data.award_time
+    end
+
+    self._serverData.groupRank = rawget(data,"group_rank") or 0 --战区排行
+    self._serverData.allServereRank = rawget(data,"all_rank") or 0 --全服排行榜
+    self._serverData.seasonId = rawget(data,"season_id") or 0
+    self._serverData.matchUser = rawget(data,"match_user") or nil
+    self._serverData.atkBuffs = rawget(data,"atk_buffs") or {} --攻击阵容
+    self._serverData.defBuffs = rawget(data,"def_buffs") or {} --防守阵容
+    self._serverData.curThemeType = rawget(data, "cur_theme_type") or 0 --当前正在进行的主题
+    local curSeasionCfg = self:getSeasonCfg()
+    self._serverData.gameInfo1 = self:_initGameInfo()
+    self._serverData.gameInfo1.themeType = curSeasionCfg and tonumber(curSeasionCfg.theme_type1) or SelectBattleConst.FIGHT_TYPE1
+
+    self._serverData.gameInfo2 = self:_initGameInfo()
+    self._serverData.gameInfo2.themeType = curSeasionCfg and tonumber(curSeasionCfg.theme_type2) or SelectBattleConst.FIGHT_TYPE2
+
+    for i = 1, #data.themes do
+        self:updateThemeInfo(data.themes[i])
+    end
+    --跟新购买次数
+    self:updateCommonCount(data.battle_count)
+    self:updateCommonCount(data.match_count)
+
+    --一次性登陆红点
+    G_Me.userBehaviorData:setCommonCheck("select_battle_maincity_red_login", true)
+end
+
+function SelectBattleData:_initGameInfo()
+    local gameInfo = {
+        themeType = 0,
+        score = 0,
+        maxScore = 0,
+        isGetServer = false,
+        isJoin = false,     --是否定级
+        awardTime = 0,      --领取俸禄时间
+        logNewLogCount = 0, --当前进行比赛的日志新增数量
+        gradeAwardGeted = {}, --段位奖励领取状态
+    }
+    return gameInfo
+end
+
+function SelectBattleData:buffInfoSet(buffServerData,themeType,isSelf)
+    local function getBuffData(pos)
+        local result = {
+            buffId = 0,
+            starNum = 0
+        }
+        for i = 1, #buffServerData do
+            if buffServerData[i].seq == pos and buffServerData[i].buff_id > 0 then
+                local serverBuffId = rawget(buffServerData[i],"buff_id") or 0
+                local serverStarNum = rawget(buffServerData[i],"star") or 0
+                result.buffId = serverBuffId
+                result.starNum = serverStarNum
+                if nil ~= themeType then
+                    result.buffType = SelectBattleConst.THEME_TYPE[themeType]
+                end
+                if isSelf and themeType and serverBuffId > 0  then
+                    local selfStarNum = self:getSelfStarNum(themeType,serverBuffId)
+                    result.starNum = selfStarNum
+                end
+                break
+            end
+        end
+        return result
+    end
+    --message SelectBattleBuff {
+    --    required uint32 seq = 1;
+    --    required uint32 buff_id = 2;
+    --    required uint32 star = 3;
+    --}
+    local result = {}
+    for i = 1, 3 do
+        result[i] = getBuffData(i)
+    end
+    return result
+end
+
+function SelectBattleData:_getGameInfoByThemeType(themeType)
+    if self._serverData.gameInfo1.themeType == themeType then
+        return self._serverData.gameInfo1
+    end
+    if self._serverData.gameInfo2.themeType == themeType then
+        return self._serverData.gameInfo2
+    end
+    return nil
+end
+
+function SelectBattleData:updateThemeInfo(themeInfo)
+    if themeInfo then
+        local curGameInfo = self:_getGameInfoByThemeType(themeInfo.theme_type)
+        if curGameInfo then
+            curGameInfo.isGetServer = true
+            curGameInfo.score = rawget(themeInfo,"score") or 0
+            curGameInfo.maxScore = rawget(themeInfo,"total_score") or 0
+            curGameInfo.isJoin = rawget(themeInfo,"is_join") or false --是否定级
+            curGameInfo.awardTime = rawget(themeInfo,"award_time") or 0
+            curGameInfo.logNewLogCount = rawget(themeInfo, "new_log_num") or 0 --当前进行比赛的日志新增数量
+            --段位奖励领取状态
+            curGameInfo.gradeAwardGeted = {}
+            local gradeAwardIds = rawget(themeInfo,"grade_award_ids") or {}
+            local len = #gradeAwardIds
+            for i = 1, len do
+                curGameInfo.gradeAwardGeted[SelectBattleConst.GRADE_AWARD_KEY_PRE..tostring(gradeAwardIds[i].Key)] = gradeAwardIds[i].Value
+            end
+        end
+    end
+end
+
+--当前擂台是否正在进行
+function SelectBattleData:isCurFightInGaming(fightType)
+    local result = false
+    local themeType = self:getThemeType(fightType)
+    local startTime, endTime = self:getTimeInfo(fightType)
+    if startTime > 0 and endTime > 0 then
+        local curServerTime = G_ServerTime:getTime()
+        if curServerTime >= startTime and curServerTime <= endTime then
+            if themeType == self._serverData.curThemeType and self._serverData.curThemeType > 0 then
+                result = true
+            end
+        end
+    end
+    return result
+end
+
+function SelectBattleData:isHaveThemeInfoFromServer(fightType)
+    local result = false
+    local curGameInfo = self:getGameInfo(fightType)
+    if curGameInfo then
+        result = curGameInfo.isGetServer
+    end
+    return result
+end
+
+--缓存开始时间和结束时间
+function SelectBattleData:setBasePlayInfo(data)
+    if type(data)~="table" then
+        return
+    end
+    self._serverData = self._serverData or {}
+    self._serverData.startTime =  rawget(data,"begin_time") or 0
+    self._serverData.endTime = rawget(data,"end_time") or 0
+    --添加领奖结束时间，后端如果没传就用结束时间
+    self._serverData.rewardTime = rawget(data,"award_time") or self._serverData.endTime
+end
+
+--[[
+//匹配
+ required uint32 ret = 1;
+    optional uint32 theme_type = 2;
+    optional uint32 score = 3;
+    optional uint32 group_rank = 4;
+    optional SelectBattleReport report = 5;
+]]
+function SelectBattleData:updateFromServerFight(data)
+    if data==nil or type(data)~="table" then
+        return
+    end
+    local fightType = self:getFightTypeUseThemeType(rawget(data,"theme_type"))
+    local curGameInfo = self:getGameInfo(fightType)
+    --战斗前后段位变化校验处理=========================
+    local curMaxScore = curGameInfo.maxScore
+    self:setPreFightScore(curMaxScore) --设置战斗前积分，用于战斗结算对比用
+    local afterFightMaxScore = data.total_score
+    local curGradeInfo = self:getGradeInfoByScore(curMaxScore)
+    local afterGradeInfo = self:getGradeInfoByScore(afterFightMaxScore)
+    if curGradeInfo and afterGradeInfo then
+        if curGradeInfo.id ~= afterGradeInfo.id then --段位有变化
+            self:setPreFightGradeId(curGradeInfo.id)
+            self:setAfterFightGradeId(afterGradeInfo.id)
+        end
+    end
+    --====================================
+    curGameInfo.score = rawget(data,"score") or 0
+    curGameInfo.maxScore = rawget(data,"total_score") or 0
+    self._serverData.groupRank =  rawget(data,"group_rank") or 0 
+    --跟新挑战次数
+    self:updateCommonCount(data.battle_count)
+end
+
+--根据积分获得段位配置信息
+function SelectBattleData:getGradeInfoByScore(score)
+    score = score or 0
+    local stageList = self:getGradeListInfo()
+    for i, data in ipairs(stageList) do
+        if score >= data.min and score <= data.max then
+            return data
+        end
+    end
+    return nil
+end
+
+function SelectBattleData:updateMatchUser(data)
+    if data==nil or type(data)~="table" then
+        return
+    end
+    self._serverData.matchUser = rawget(data,"match_user") or nil
+    self:updateCommonCount(data.match_count)
+end
+
+--跟新段位奖励数据
+function SelectBattleData:updateGradeAwardGeted(data)
+    if data==nil or type(data)~="table" then
+        return
+    end
+    local gradeAwardInfo = G_ConfigHelper.get("selectbattle_grade_award_info",data.id)
+    local curGameInfo = self:_getGameInfoByThemeType(gradeAwardInfo.theme)
+    curGameInfo.gradeAwardGeted[SelectBattleConst.GRADE_AWARD_KEY_PRE..tostring(data.id)] = 1
+end
+
+--跟新产出奖励数据
+function SelectBattleData:updateOutputAwardGeted(data)
+    if data==nil or type(data)~="table" then
+        return
+    end
+    if rawget(data,"award_time") then
+        local fightType = self:getFightTypeUseThemeType(data.theme_type)
+        local curGameInfo = self:getGameInfo(fightType)
+        curGameInfo.awardTime = tonumber(data.award_time)
+    end
+end
+
+function SelectBattleData:updateScore(data)
+    if data==nil or type(data)~="table" then
+        return
+    end
+    --optional uint32 theme_type = 1;
+    --optional uint32 score = 2;
+    if self._serverData and self._serverData.isInit == true then
+        local themeType = rawget(data,"theme_type") or 0
+        if themeType > 0 then
+            local fightType = self:getFightTypeUseThemeType(data.theme_type)
+            local curGameInfo = self:getGameInfo(fightType)
+            curGameInfo.score = rawget(data,"score") or 0
+            curGameInfo.maxScore = rawget(data,"total_score") or 0
+        end
+    end
+end
+
+function SelectBattleData:updateBuff(data)
+    if rawget(data,"type") then
+        if data.type == SelectBattleConst.BUFF_SET_DEFENSE then
+            self._serverData.defBuffs = rawget(data,"buffs") or {} --防守阵容
+        elseif data.type == SelectBattleConst.BUFF_SET_ATK then
+            self._serverData.atkBuffs = rawget(data,"buffs") or {} --攻击阵容
+        end
+    end
+end
+
+function SelectBattleData:updateFromServerLog(data)
+    if data==nil or type(data)~="table" then
+        return
+    end
+    local curThemeType = rawget(data,"theme_type") or 0
+    local curGameInfo = self:_getGameInfoByThemeType(curThemeType)
+    if curGameInfo then
+        curGameInfo.logNewLogCount = 0 --拉到新日志了数据清0
+    end
+end
+
+--是否需要请求物品数据
+-- function SelectBattleData:needRequestData()
+--     --数据过期了
+--     if self:isExpired() then
+--         return true
+--     end
+--     return false
+-- end
+
+--活动是否结束
+function SelectBattleData:isOver()
+    local nowTime = G_ServerTime:getTime()
+    local startTime = self._serverData.startTime or 0 
+    local endTime = self._serverData.endTime or 0
+
+    if endTime > 0 and startTime > 0 then
+        return nowTime >= endTime
+    end
+
+    return false
+end
+
+--是否在整个活动开始到领奖结束时间
+function SelectBattleData:isInRewardTime()
+    local nowTime = G_ServerTime:getTime()
+    local startTime = self._serverData.startTime or 0 
+    local rewardTime = self._serverData.rewardTime or 0
+
+    if rewardTime > 0 and startTime > 0 then
+        return nowTime >= startTime and nowTime < rewardTime
+    end
+
+    return false
+end
+
+--是否是赛季结束最后的领奖时间内
+function SelectBattleData:isInLastRewardTime()
+    local nowTime = G_ServerTime:getTime()
+    local endTime = self._serverData.endTime or 0
+    local rewardTime = self._serverData.rewardTime or 0
+
+    if endTime > 0 and rewardTime > 0 then
+        return nowTime >= endTime and nowTime < rewardTime
+    end
+
+    return false
+end
+
+--是否在活动时间内(fightType不传值，默认本赛季总活动时间，其他各个擂台活动时间)
+function SelectBattleData:isInTheGame(fightType)
+    local startTime, endTime = self:getTimeInfo(fightType)
+    local nowTime = G_ServerTime:getTime()
+    if startTime > 0 and endTime > 0 then
+        if nowTime >= startTime and nowTime < endTime then
+            return true
+        end
+    end
+    return false
+end
+
+--活动是否开启， 给冒险快捷入口用
+function SelectBattleData:isShow()
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_SELECT_BATTLE) then
+        return false
+    end
+
+    -- if not self._serverData.isInit then return false end
+    if not self:isInRewardTime() then return false end
+
+    return self:isAtOpenTime() or self:isFunctionRed()
+
+end
+
+--主城快捷入口是否显示(擂台一比赛时间 或 擂台二比赛时间 或 赛季结束后领奖时间 或 有红点 都显示)
+function SelectBattleData:isMainCityShow()
+    --有奖励可领取
+    if self:isFunctionRed() then return true end
+
+    if self:isInRewardTime() then
+        return self:isInTheGame(SelectBattleConst.FIGHT_TYPE1) or
+                self:isInTheGame(SelectBattleConst.FIGHT_TYPE2) or
+                self:isInLastRewardTime()
+    end
+
+    return false
+end
+
+--是否从来未开启过
+function SelectBattleData:isNeverOpen( ... )
+    local startTime = self._serverData.startTime or 0 
+    local endTime = self._serverData.endTime or 0
+    return startTime == 0 and endTime == 0
+end
+
+-- 功能红点
+function SelectBattleData:isFunctionRed( ... )
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_SELECT_BATTLE) then
+        return false
+    end
+
+    if not self:isInRewardTime() then return false end
+    
+    if self:hasServerRedpoint() then return true end
+    if self._serverData.isInit == true then
+        if self:isFightTypeRed(SelectBattleConst.FIGHT_TYPE1) then return true end
+        if self:isFightTypeRed(SelectBattleConst.FIGHT_TYPE2) then return true end
+    end
+
+    if self:isAtFightOpenTime(SelectBattleConst.FIGHT_TYPE1) or self:isAtFightOpenTime(SelectBattleConst.FIGHT_TYPE2) then --当前有擂台在开启中
+        if not G_Me.userBehaviorData:getCommonCheck("select_battle_maincity_red_login") then --每次登录未打开过主面板，显示一次红点提示
+            return true
+        end
+    end
+    return false
+end
+
+--是否在擂台活动开启时间内
+function SelectBattleData:isAtFightOpenTime(fightType)
+    local _,openState = self:getActOpenState(fightType)
+    if openState == SelectBattleConst.FIGHT_IN_GAME then
+        return true
+    end
+    return false
+end
+
+--擂台总红点
+function SelectBattleData:isFightTypeRed(fightType)
+
+    if self:isLogRed(fightType) then --日志
+        return true
+    end
+ 
+    if self:isGameJoinRed(fightType) then --当前擂台参与红点
+        return true
+    end
+    if self:isOutputRed(fightType) then --段位产出红点
+        return true
+    end
+
+    if self:isGradeAwardRed(fightType) then --段位奖励
+        return true
+    end
+
+    --当前的擂台对应的主题类型为正在进行的
+    local isInGaming = self:isCurFightInGaming(fightType)
+    if isInGaming then
+        if self:isDailyRewardRed() then --每日任务
+            return true
+        end
+    end
+
+    return false
+end
+
+
+--未定级显示红点
+function SelectBattleData:isGameJoinRed(fightType)
+    local isInGaming = self:isCurFightInGaming(fightType)
+    if isInGaming then
+        local themeType = self:getThemeType(fightType)
+        local curGameInfo = self:_getGameInfoByThemeType(themeType)
+        if curGameInfo and curGameInfo.isGetServer and not curGameInfo.isJoin then
+            return true
+        end
+    end
+    return false
+end
+
+--俸禄产出红点(产出达到上限)
+function SelectBattleData:isOutputRed(fightType)
+    if not self:isInRewardTime() then return false end
+
+    local curGameInfo = self:getGameInfo(fightType)
+    local _,endTime = self:getTimeInfo(fightType)
+    if curGameInfo.awardTime > 0 and curGameInfo.awardTime < endTime then --产能时间范围内有奖励未领
+        local curServerTime = G_ServerTime:getTime()
+        if curServerTime <= endTime then --活动时间范围内,当前注满有红点
+            local fullNeedTime = G_ConfigHelper.getParameterValue("selectbattle_product_time")*3600 --注满持续时间
+            local endFullTime = curGameInfo.awardTime + fullNeedTime
+            local passTime = curServerTime - curGameInfo.awardTime
+            local isFull = passTime >= fullNeedTime
+            if endFullTime <= endTime and isFull then --产能时间范围内注满
+                return true
+            end
+        end
+        if curServerTime > endTime then --最后一次有奖励未领有红点
+            return true
+        end
+    end
+
+    --每次登陆红点提示
+    if self:isCurFightJoin(fightType) and self:isInTheGame(fightType) then
+        local hasShowRed = G_Me.userBehaviorData:getCommonCheck("select_battle_output_red_login")
+        if not hasShowRed then
+            return true
+        end
+    end
+
+    return false
+end
+
+--日志红点
+function SelectBattleData:isLogRed(fightType)
+    local curGameInfo = self:getGameInfo(fightType)
+    if curGameInfo then
+        return curGameInfo.logNewLogCount >= tonumber(G_ConfigHelper.getParameterValue("selectbattle_log_redpoint"))
+    end
+    return false
+end
+
+--段位奖励红点(有奖励可领)
+function SelectBattleData:isGradeAwardRed(fightType)
+    if not self:isInRewardTime() then return false end
+
+    local curGameInfo = self:getGameInfo(fightType)
+    local getedList = curGameInfo.gradeAwardGeted
+    local haveCanGet = false
+    for i, v in pairs(getedList) do
+        if v == 0 then --1为已领取，0为可领未领取
+            haveCanGet = true
+            break
+        end
+    end
+    return haveCanGet
+end
+
+--是否在活动开启时间内
+function SelectBattleData:isAtOpenTime()
+    local nowTime = G_ServerTime:getTime()
+    local startTime = self._serverData.startTime or 0 
+    local endTime = self._serverData.endTime or 0
+
+    if startTime > 0 and endTime > 0 then
+        if nowTime >= startTime and nowTime <= endTime then
+            return true
+        end
+    end
+    return false
+end
+
+function SelectBattleData:getActOpenState(fightType)
+    local nowTime = G_ServerTime:getTime()
+    local openState = SelectBattleConst.FIGHT_IN_GAME
+    local startTime,endTime = self:getTimeInfo(fightType)
+    if startTime > 0 and endTime > 0 then
+        if nowTime < startTime  then
+            openState = SelectBattleConst.FIGHT_NOT_OPEN
+            return G_lang.get("lang_select_battle_battle_noopen"),openState
+        elseif nowTime > endTime then
+            openState = SelectBattleConst.FIGHT_END
+            return G_lang.get("lang_select_battle_battle_end"),openState
+        end
+    end
+    return G_ServerTime:getLeftFormat(endTime),openState
+ 
+end
+
+function SelectBattleData:getRankReward( rankType, rank)
+    local cfgData = ConfigHelper.match("fightforking_reward_info",function(info)
+        if rankType == info.type then
+            if rank <= info.low and rank >= info.high then
+                return true
+            end
+        end
+        return false
+    end)
+    return cfgData
+end
+
+--获取段位信息列表
+function SelectBattleData:getGradeListInfo()
+    if self._gradeListInfo == nil then
+        local retList = {}
+        local listInfo =  ConfigHelper.pack("selectbattle_grade_info")
+        for i, dataInfo in pairs(listInfo) do
+            table.insert(retList, dataInfo)
+        end
+        table.sort(retList, function ( lItem, rItem )
+            --id越小越前面
+            return lItem.id < rItem.id
+        end)
+        self._gradeListInfo = retList
+    end
+    return self._gradeListInfo
+end
+
+function SelectBattleData:getPlayerLevelInfoByStage(stage)
+    stage = stage or self:getPlayerStage()
+
+    local levelList = self:getGradeListInfo(false)
+
+    for i, levelInfo in ipairs(levelList) do
+        if stage == levelInfo.id then
+            return levelInfo,levelInfo.id
+        end
+    end
+    return nil
+end
+
+--根据玩家积分获得段位
+function SelectBattleData:getPlayerLevelInfo(score,fightType)
+    score = score or self:getScore(fightType)
+    local levelList = self:getGradeListInfo()
+
+    for i, levelInfo in ipairs(levelList) do
+        if score >= levelInfo.min and score <= levelInfo.max then
+            return levelInfo,levelInfo.id
+        end
+    end
+    return nil
+end
+
+--返回时间信息
+function SelectBattleData:getTimeInfo(fightType)
+    local actStartTime = self._serverData.startTime or 0
+    local actEndTime = self._serverData.endTime or 0
+
+    local startTime = actStartTime
+    local endTime = actEndTime
+    local rewardTime = self._serverData.rewardTime or 0
+
+    local paramThemeDays = tonumber(G_ConfigHelper.getParameterValue("selectbattle_theme_days")) --7天
+    local paramBlockTime = tonumber(G_ConfigHelper.getParameterValue("selectbattle_block_time")) --12小时
+    if fightType == SelectBattleConst.FIGHT_TYPE1 then --这块功能开启比较特殊，后台不愿意给时间，后台也是写死的，前端目前就让策划加配置处理，后面再沟通让后台给
+        startTime = actStartTime + paramBlockTime*3600 --擂台一的开始时间为整个赛季活动的开始时间延后12小时
+        endTime = actStartTime + paramThemeDays*86400 -- 擂台一的结束时间为整个赛季活动时间的开始时间 + ７天
+    elseif fightType == SelectBattleConst.FIGHT_TYPE2 then
+        startTime = actStartTime + paramThemeDays*86400 + paramBlockTime*3600 --擂台一结束时候后面延后12小时
+        endTime = actStartTime + paramThemeDays*2*86400 -- 擂台一的结束时间为整个赛季活动时间的开始时间 +　14天
+    end
+    return startTime or 0, endTime or 0, rewardTime
+end
+
+function SelectBattleData:getPlayerStage(fightType)
+    local curGameInfo = self:getGameInfo(fightType)
+    local gradeCfg = self:getGradeInfoByScore(curGameInfo.score)
+    return gradeCfg.id
+end
+
+function SelectBattleData:getPlayerMaxStage(fightType)
+    local curGameInfo = self:getGameInfo(fightType)
+    local gradeCfg = self:getGradeInfoByScore(curGameInfo.maxScore)
+    return gradeCfg.id
+end
+
+function SelectBattleData:getGameInfo(fightType)
+    local result = nil
+    if fightType == SelectBattleConst.FIGHT_TYPE1 then
+        result = self._serverData.gameInfo1
+    else
+        result = self._serverData.gameInfo2
+    end
+    return result
+end
+
+function SelectBattleData:getMaxStage()
+    return self._serverData.maxLevel or 1
+end
+
+function SelectBattleData:getGroupRank()
+    return self._serverData.groupRank or 0
+end
+
+function SelectBattleData:getAllRank()
+    return self._serverData.allServereRank or 0
+end
+
+function SelectBattleData:getAllScore()
+    return self._serverData.gameInfo1.score + self._serverData.gameInfo2.score
+end
+
+function SelectBattleData:getScore(fightType)
+    local curGameInfo = self:getGameInfo(fightType)
+    return curGameInfo.score
+end
+
+--获取自身玩家信息
+function SelectBattleData:getPlayerInfo(fightType)
+    local playerData = {}
+    playerData.isSelf = true
+    local knightData = G_Me.teamData:getKnightDataByPos(1)
+    if knightData then
+        playerData.userId = G_Me.userData.id
+        playerData.baseId = knightData.serverData.knightId
+        playerData.rankLv = knightData.serverData.knightRank
+        playerData.power = G_Me.userData.power
+        playerData.avatar = G_Me.userData.avatar
+        playerData.dressId = G_Me.userData.dressId
+        playerData.name = G_Me.userData.name
+        playerData.wingId = G_Me.userData.wingId
+        playerData.coolName = G_Me.userData:getCoolNameID()
+        playerData.title = G_Me.userData.titleLevel
+    end
+    local gradeLv = self:getPlayerStage(fightType)
+    playerData.grade = gradeLv
+    playerData.score = self:getScore(fightType)
+    local themeType = self:getThemeType(fightType)
+    playerData.buffList = self:buffInfoSet(self._serverData.atkBuffs,themeType,true)
+    return playerData
+end
+
+function SelectBattleData:getThemeType(fightType)
+    local seasonCfg = self:getSeasonCfg()
+    if not seasonCfg then return SelectBattleConst.FIGHT_TYPE1 end
+    return tonumber(seasonCfg["theme_type"..tostring(fightType)])
+end
+
+function SelectBattleData:getFightTypeUseThemeType(themeType)
+    local result = SelectBattleConst.FIGHT_TYPE1
+    local seasonCfg = self:getSeasonCfg()
+    if seasonCfg then
+        if seasonCfg.theme_type1 == themeType then
+            result = SelectBattleConst.FIGHT_TYPE1
+        end
+        if seasonCfg.theme_type2 == themeType then
+            result = SelectBattleConst.FIGHT_TYPE2
+        end
+    end
+    return result
+end
+
+--赛季开启有个潜规则，赛季全部跟新完从头开始读
+function SelectBattleData:getSeasonCfg(seasonId)
+    if nil == seasonId then
+        seasonId = self._serverData.seasonId
+    end
+
+    if nil == seasonId or seasonId == 0 then
+        return nil
+    end
+
+    local cfgLen = require("app.cfg.selectbattle_season_info").getLength()
+    local realSeasonId = seasonId
+    if seasonId > cfgLen then
+        realSeasonId = seasonId % cfgLen == 0 and cfgLen or (seasonId % cfgLen)
+    end
+    return G_ConfigHelper.get("selectbattle_season_info",realSeasonId)
+end
+
+function SelectBattleData:converKingUserData(kingUser)
+    --[[
+        message SelectBattleTargetUser {
+        optional uint32 theme_type = 1;
+        optional uint32 score = 2;
+        optional SimpleUser simple_user = 3;
+        repeated SelectBattleBuff buffs = 4;
+        }
+    ]]
+    local userData = {}
+    local simpleUserData = rawget(kingUser, "simple_user")
+    userData.userId = rawget(simpleUserData,"uid") or 0
+    userData.name = simpleUserData.name
+    userData.baseId = simpleUserData.base_id
+    userData.dressId = simpleUserData.dress_id
+    userData.power = simpleUserData.power
+    userData.coolName = simpleUserData.cool_name_id
+    userData.title = simpleUserData.title
+    userData.rankLv = simpleUserData.rank_lv
+    userData.avatar = simpleUserData.avatar
+    userData.wingId = simpleUserData.wing_id
+    userData.sid = rawget(simpleUserData,"sid") or 0
+    --设置玩家段位
+    local score = rawget(kingUser,"score") or 0
+    local gradeInfo = self:getGradeInfoByScore(score)
+    userData.grade = gradeInfo.id
+    userData.theme_type = kingUser.theme_type
+    userData.score = score
+    userData.buffList = self:buffInfoSet(rawget(kingUser,"buffs") or {},kingUser.theme_type)
+    userData.isRobot = rawget(kingUser,"is_robot") or false
+    return userData
+end
+
+function SelectBattleData:getSelfStarNum(themeType,buffId)
+    local result = nil
+    local realType = SelectBattleConst.THEME_TYPE[themeType]
+    local selfTrainList = self:getSelfTrains(themeType)
+    local len = #selfTrainList
+    local trainItem = nil
+    for i = 1, len do
+        trainItem = selfTrainList[i]
+        if realType == TypeConverter.TYPE_STAR_KNIGHT then
+            if trainItem.id == buffId then
+                if nil == result then
+                    result = trainItem.star
+                else
+                    if trainItem.star > result then
+                        result = trainItem.star
+                    end
+                end
+            end
+        elseif realType == TypeConverter.TYPE_RUNE then
+            if trainItem.id == buffId then
+                result = type(result) == "number" and math.max(result, G_Me.runeData:getRuneCollectionRankByBaseId(buffId))
+                            or G_Me.runeData:getRuneCollectionRankByBaseId(buffId)
+            end
+        else
+            if trainItem.baseId == buffId then
+                if nil == result then
+                    result = trainItem.rank
+                else
+                    if trainItem.rank > result then
+                        result = trainItem.rank
+                    end
+                end
+            end
+        end
+    end
+    result = result or 0
+    return result
+end
+
+function SelectBattleData:getSelfTrains(themeType)
+    local result = {}
+    local realType = SelectBattleConst.THEME_TYPE[themeType]
+    if realType == TypeConverter.TYPE_MAGIC then
+        result = clone(G_Me.magicData:getMagics()) --baseId rank
+    elseif realType == TypeConverter.TYPE_RUNE then
+        result = clone(G_Me.runeData:getRunes()) --baseId rank
+    elseif realType == TypeConverter.TYPE_PET then
+        result = clone(G_Me.petData:getPets()) --baseId rank
+    elseif realType == TypeConverter.TYPE_STAR_KNIGHT then
+        result = clone(G_Me.starKnightData:getStarKnights())  --id,star
+    end
+    return result
+end
+
+function SelectBattleData:getSelfSetBuffTrains(fightType)
+    local result = {}
+    local themeType = self:getThemeType(fightType)
+    local allTrains = self:getSelfTrains(themeType)
+    local trainItem = nil
+    local buffDataList = {}
+    local buffType = SelectBattleConst.THEME_TYPE[themeType]
+    local buffData = nil
+    local buffId = nil
+    local starNum = nil
+    for i, v in pairs(allTrains) do
+        trainItem = v
+        if buffType == TypeConverter.TYPE_STAR_KNIGHT then
+            buffId = trainItem.id
+            starNum = trainItem.star
+        elseif buffType == TypeConverter.TYPE_RUNE then
+            buffId = trainItem.baseId
+            starNum = G_Me.runeData:getRuneCollectionRankByBaseId(buffId)
+        else
+            buffId = trainItem.baseId
+            starNum = trainItem.rank
+        end
+        if buffDataList[buffId] then
+            if starNum > buffDataList[buffId].starNum then
+                buffDataList[buffId].starNum = starNum
+            end
+        else
+            buffData = {}
+            buffData.buffType = buffType
+            buffData.buffId = buffId
+            buffData.starNum = starNum
+            buffData.cfg = TypeConverter.convert({type = buffType, value = buffId})
+            buffData.isHot = self:isHotBuff(buffId,fightType)
+            buffDataList[buffId] = buffData
+        end
+    end
+
+    for i, v in pairs(buffDataList) do
+        table.insert(result,v)
+    end
+    table.sort(result, function (a, b)
+        if a.isHot ~= b.isHot then
+            return a.isHot == true
+        end
+        if a.cfg.cfg.color ~= b.cfg.cfg.color then
+            return a.cfg.cfg.color > b.cfg.cfg.color
+        end
+        if a.starNum ~= b.starNum then
+            return a.starNum > b.starNum
+        end
+        return a.buffId > b.buffId
+    end)
+    return result
+end
+
+function SelectBattleData:isHotBuff(buffId,fightType)
+    local result = false
+    local curSeasonCfg = self:getSeasonCfg()
+    if not curSeasonCfg then return false end
+    
+    local hotIdList = {tonumber(curSeasonCfg["t"..fightType.."_hot1"]),tonumber(curSeasonCfg["t"..fightType.."_hot2"]),tonumber(curSeasonCfg["t"..fightType.."_hot3"])}
+    for i = 1, #hotIdList do
+        if hotIdList[i] == buffId then
+            result = true
+            break
+        end
+    end
+    return result
+end
+
+--获取机器人列表
+function SelectBattleData:getRobotRandomList(fightType)
+    --构建显示数据基础格式
+    local function makeKnightData(data,themeType)
+        local userData = {}
+        userData.userId = 1
+        userData.baseId = data.res_id
+        userData.name = data.name
+        userData.power = data.power
+        userData.coolName = 0
+        userData.title = 0
+        userData.rankLv = 1
+        userData.grade = data.grade--玩家段位
+        userData.theme_type = themeType
+        userData.buffList = self:setBuffIdsToInfos(string.split(data["icon"..themeType],"|"),SelectBattleConst.THEME_TYPE[themeType])
+        return userData
+    end
+
+    local score = self:getScore(fightType)
+    local _, gradeLv = self:getPlayerLevelInfo(score,fightType)
+    if gradeLv == nil then
+        return {}
+    end
+    --根据stage相同取出tableList
+    local cfgDataList = ConfigHelper.match("selectbattle_search_info",function(info)
+        if gradeLv == info.grade then
+            return true
+        end
+        return false
+    end, true)
+    --返回4-6个机器人数据
+    if #cfgDataList == 0 then --策划配置有遗漏，在表校验中处理，这里特殊处理加打印提醒
+        logWarn("selectbattle_search_info do not have configs about gradeLv = "..tostring(gradeLv))
+        local searchInfos = require("app.cfg.selectbattle_search_info")
+        local lastSearchInfo = searchInfos.indexOf(searchInfos.getLength())
+        cfgDataList = {lastSearchInfo}
+    end
+    --生成随机列表
+    local retList = {}
+
+    local function makeRandomList()
+        local maxSize = 6
+        if maxSize > #cfgDataList then
+            maxSize = #cfgDataList
+        end
+        local usedList = {}
+        local addSize = 0
+        local loopTimes = 0
+        repeat
+            local index = math.random(1, #cfgDataList)
+            if usedList[index] == nil then
+                usedList[index] = true
+                addSize = addSize + 1
+            end
+            loopTimes  = loopTimes + 1
+            if loopTimes > 20 then
+                break
+            end
+        until(addSize >= maxSize)
+        return usedList
+    end
+
+    local usedList = makeRandomList()
+    local themeType = self:getThemeType(fightType)
+    for key, value in pairs(usedList) do
+        local data = cfgDataList[key]
+        local knightData = makeKnightData(data,themeType)
+        table.insert(retList, knightData)
+    end
+
+    return retList
+end
+
+function SelectBattleData:setBuffIdsToInfos(buffIds,trainType)
+    local result = {}
+    for i = 1, #buffIds do
+        local data = {
+            buffType = trainType,
+            buffId = tonumber(buffIds[i]),
+            starNum = 0
+        }
+        table.insert(result,data)
+    end
+    return result
+end
+
+function SelectBattleData:getServerData()
+    return self._serverData
+end
+
+function SelectBattleData:getCurSeasonId()
+    return self._serverData.seasonId or 0
+end
+
+function SelectBattleData:getServerShowByID( serverID )
+    return GlobalFunc.getServerShowIDByServerId(nil,serverID)
+end
+
+--获取已购买挑战次数
+function SelectBattleData:getFightBuyNum()
+    return self._buyFightNum
+end
+
+--获取已购买刷新次数
+function SelectBattleData:getRefreshBuyNum()
+    return self._buyRefreshNum
+end
+
+--获取挑战次数
+function SelectBattleData:getFightNum()
+    return self._fightNum
+end
+
+--获取刷新次数
+function SelectBattleData:getRefreshNum()
+    return self._refreshNum
+end
+
+--更新通用购买次数
+function SelectBattleData:updateCommonCount(commonBuyCount)
+    if commonBuyCount == nil then return end
+    local funCostId = rawget(commonBuyCount,"func_id")
+    if funCostId == G_VipConst.FUNC_TYPE_SELECT_BATTLE_FIGHT then
+        self._fightNum = rawget(commonBuyCount,"left_count") or 0
+        self._buyFightNum = rawget(commonBuyCount,"buy_count") or 0
+    elseif funCostId == G_VipConst.FUNC_TYPE_SELECT_BATTLE_REFRESH then
+        self._refreshNum = rawget(commonBuyCount,"left_count") or 0
+        self._buyRefreshNum = rawget(commonBuyCount,"buy_count") or 0
+    end
+end
+
+--购买挑战次数重置
+function SelectBattleData:_setReset()
+    --挑战次数
+    local costCfg = G_ConfigHelper.get("function_cost_info",G_VipConst.FUNC_TYPE_SELECT_BATTLE_FIGHT)
+    self._fightNum = tonumber(costCfg.init_count)
+    self._buyFightNum = 0
+    --刷新次数
+    costCfg = G_ConfigHelper.get("function_cost_info",G_VipConst.FUNC_TYPE_SELECT_BATTLE_REFRESH)
+    self._refreshNum = tonumber(costCfg.init_count)
+    self._buyRefreshNum = 0
+    self:reset()
+end
+
+--数据过期重置
+function SelectBattleData:setReset()
+    if self:isExpired() then
+        self:_setReset()
+    end
+end
+
+function SelectBattleData:getFightGradeIdState()
+    return  self._preFightGradeId, self._afterFightGradeId
+end
+
+function SelectBattleData:setPreFightGradeId(val)
+    self._preFightGradeId = val
+end
+
+function SelectBattleData:setAfterFightGradeId(val)
+    self._afterFightGradeId = val
+end
+
+function SelectBattleData:isFightGradeChange()
+    local result = false
+    if self._preFightGradeId ~= 0 and self._afterFightGradeId ~= 0 and self._preFightGradeId ~= self._afterFightGradeId then
+        result = true
+    end
+    return result
+end
+
+function SelectBattleData:resetFightGradeIdState()
+    self._preFightGradeId = 0
+    self._afterFightGradeId = 0
+end
+
+function SelectBattleData:getGradeMaxId()
+    if self._gradeMaxId == 0 then
+        self._gradeMaxId = require("app.cfg.selectbattle_grade_info").getLength()
+    end
+    return self._gradeMaxId
+end
+
+function SelectBattleData:setPreFightScore(val)
+    self._preFightScore = val
+end
+
+function SelectBattleData:getPreFightScore()
+    return self._preFightScore
+end
+
+function SelectBattleData:getOutputResData()
+    if nil == self._outputResData then
+        local gradeInfo = require("app.cfg.selectbattle_grade_info").get(1)
+        if gradeInfo then
+            self._outputResData = {type = tonumber(gradeInfo.product_type),value = tonumber(gradeInfo.product_value)}
+        end
+    end
+    return self._outputResData
+end
+
+--是否定级
+function SelectBattleData:isCurFightJoin(fightType)
+    local curGameInfo = self:getGameInfo(fightType)
+    return curGameInfo and curGameInfo.isJoin or false
+end
+
+--每日活跃红点
+function SelectBattleData:isDailyRewardRed()
+    return self:isInRewardTime() and G_Me.dailyTaskData:hasAnyRewardCanGet(
+        G_Me.dailyTaskData.SELECTBATTLE_AWARD_TYPE) > 0
+end
+
+--每日活跃任务信息
+function SelectBattleData:getDailyRewardTaskInfo(notSort)
+    return G_Me.dailyTaskData:getDailyTaskDatas(
+        G_Me.dailyTaskData.SELECTBATTLE_AWARD_TYPE,notSort)
+end
+
+-- 获取已经领取的奖励个数
+function SelectBattleData:getRewardGetCount( ... )
+    local rewardList = self:getDailyRewardTaskInfo(true)
+
+    local count = 0
+    for i,data in pairs(rewardList) do
+        if data.getAward == true then
+            count = count + 1
+        end
+    end
+
+    return count
+end
+
+-- 获取奖励总条目数
+function SelectBattleData:getRewardTotalCount( )
+    if self._dailyRewatdCount == nil then
+        local list = self:getDailyRewardTaskInfo(true)
+        self._dailyRewatdCount =  #list
+    end
+
+    return self._dailyRewatdCount
+end
+
+
+return SelectBattleData

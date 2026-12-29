@@ -1,0 +1,774 @@
+--[[
+	Author:			shuihuo
+	Data:			2018.11.20
+	Description:	烈焰秘境主界面
+	Version:		3.4.0
+]]
+local FlameCaveMainLayer = class("FlameCaveMainLayer", function ()
+	return display.newLayer()
+end)
+
+local UpdateNodeHelper 			= require("app.common.UpdateNodeHelper")
+local TypeConverter 			= require("app.common.TypeConverter")
+local TextHelper 				= require("app.common.TextHelper")
+local ResTypeConst 				= require("app.const.ResTypeConst")
+local FlameCaveConst 			= require("app.const.FlameCaveConst")
+local FlameCaveHelper 		    = require("app.scenes.flameCave.FlameCaveHelper")
+local EffectNode 				= require("app.effect.EffectNode")
+local BattleSummaryLayer		= require("app.scenes.battle.summary.BattleSummaryLayer")
+
+function FlameCaveMainLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._knightNode = nil
+	self._curEnemyPos = 0  --当前攻打位置
+
+	self._attrNum = 0       --总共购买属性次数
+	self._curAttrNum = 0    --当前敌人购买属性次数
+	self._hpNum = 0         --总共回血购买次数
+	self._knightHps = {}    --6个阵位血量百分比
+	self._enemyDatas = {}   --对手阵容信息
+	self._layerColor = nil  --防止操作界面
+	self._reportData = {}   --战报信息
+	self._lastEnemyPos = -1 --上一个对手位置
+
+	self._heroKnight = nil
+	self._enemyKnight = nil
+end
+
+function FlameCaveMainLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO, self._updateTopBar, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FLAME_CAVE_GET_INFO,self._onGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FLAME_CAVE_BUY_HP,self._onBuyHp,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FLAME_CAVE_BUY_ATTR,self._onBuyAttr,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FLAME_CAVE_GET_BOX,self._onGetBox,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FLAME_CAVE_ATTACK_ENEMY,self._onAttackEnemy,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHANGE_FORMATION_POS_OK,self._onKnightPosChange,self)
+	self:_initUI()
+	-- 协议发送
+	if G_Me.flameCaveData:isExpired() or not G_Me.flameCaveData:hasCachedData() then
+		G_HandlersManager.flameCaveHandler:sendFlameCaveGetInfo()
+	else
+		G_Me.flameCaveData:setServerRedpoint(false)
+		self:_onGetInfo()
+	end
+end
+
+function FlameCaveMainLayer:onExit()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	self._heroKnight = nil
+	self._enemyKnight = nil
+
+	self._knightNode = nil
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function FlameCaveMainLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("FlameCaveMainLayer","flameCave"))
+	self:addChild(self._csbNode)
+	-- 自适应
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_firemountain01",false)--5.8.0优化，使用代码创建-烈焰密窟
+	self._csbNode:getSubNodeByName("Image_title_bg"):setVisible(false)
+	self._csbNode:getSubNodeByName("Image_title"):setVisible(false)
+
+	local scale = display.height/display.width
+	if scale >= 1.775 then
+		local bg = self._csbNode:getSubNodeByName("Image_bg")
+		local bgSize = bg:getContentSize()
+		bg:setScale(display.height / bgSize.height)
+	end
+	-- 返回按钮
+	local backNode = self._csbNode:getSubNodeByName("ProjectNode_back")
+	backNode:updateButton("Button_back", handler(self, self._onBackClick))
+	-- 帮助按钮
+	local helpNode = self._csbNode:getSubNodeByName("ProjectNode_help")
+	helpNode:updateButton("Button_help", handler(self, self._onHelpClick))
+	-- 加血按钮
+	self._csbNode:updateButton("Button_hp_add", handler(self, self._onAddHpClick))
+	-- 加属性按钮
+	self._csbNode:updateButton("Button_attr_add", handler(self, self._onAddAttrClick))
+	self._csbNode:getSubNodeByName("Node_bottom"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_attr"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	self._csbNode:getSubNodeByName("Panel_enemy"):setVisible(false)
+	self._csbNode:getSubNodeByName("ProjectNode_role"):setVisible(false)
+	--聊天界面
+	require("app.common.ChatFloatingHelper").setFloatingVisible(true)
+	self:_addSceneEffect()
+
+	self:_updateUIInfo(false)
+end
+
+function FlameCaveMainLayer:_checkAllPass( ... )
+	--当天全部挑战完
+	if G_Me.flameCaveData:getMaxEnemyPos() >= FlameCaveConst.ENEMYNUM then
+		G_Popup.tip(G_lang.get("lang_flame_cave_pass"))
+		return true
+	end
+	return false
+end
+
+function FlameCaveMainLayer:_getTotalPecentHp()
+	-- 阵容上获取血量
+	local totalHp = 0
+	local totalCurHp = 0
+	--布阵列表
+	local formationData = G_Me.teamData:getMyFormationIDList() or {}
+	--阵容位置
+	for pos=1,6 do
+		local knightId = formationData[pos] or 0
+		if knightId > 0 then
+			local _,_,numHp = G_Me.teamData:getKnightADHByID(knightId)
+			local posHp = self._knightHps[pos] or 0
+			totalHp  = totalHp + numHp
+			totalCurHp = totalCurHp + numHp*posHp/100
+		end
+	end
+	local percent = totalHp > 0 and totalCurHp/totalHp*100 or 0
+	return percent
+end
+
+--获取阵位对应血量百分比
+function FlameCaveMainLayer:_setKnightHpInfo( knightHp )
+	if type(knightHp) == "table" then
+    	table.sort( knightHp, function (a,b)
+    		return a.position < b.position
+    	end)
+    	for i=1,6 do
+    		local hp = knightHp[i] and knightHp[i].knight_hp/100 or 0
+    		self._knightHps[i] = hp
+    	end
+    end
+end
+
+function FlameCaveMainLayer:_layerColorInit(state)
+    -- body
+    if self._layerColor == nil then
+        self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+        -- 然后屏蔽事件击穿
+        self._layerColor:setTouchEnabled(true)
+        self._layerColor:setVisible(state)
+        self._layerColor:registerScriptTouchHandler(function(event)
+            if event == "began" then
+                return true
+            end
+        end)
+        --屏蔽底部导航层切换
+        display.getRunningScene():addToPopupLayer(self._layerColor)
+    end
+    self._layerColor:setTouchEnabled(state)
+end
+
+--播放挑战前的交互动作
+function FlameCaveMainLayer:_showBattleAnni()
+	--隐藏聊天界面
+	require("app.common.ChatFloatingHelper").setFloatingVisible(false)
+	self:_layerColorInit(true)
+	self:_updateUIInfo(false)
+	local CommonSmallKnightNode = require("app.scenes.common.CommonSmallKnightNode")
+	if not self._heroKnight then
+		local hero = CommonSmallKnightNode.new(GlobalFunc.parseSimpleUser(nil,true))
+		hero:retain()
+		self._heroKnight = hero
+	end
+
+	if not self._enemyKnight then
+		local enemyData = GlobalFunc.parseSimpleUser(rawget(self._enemyDatas[self._curEnemyPos],"enemy_data") or {})
+		local enemy = CommonSmallKnightNode.new(enemyData, true)
+		enemy:retain()
+		self._enemyKnight = enemy
+	end
+	self._heroKnight:updateView()
+	self._enemyKnight:updateView()
+	self:_playEntryStart(self._heroKnight, self._enemyKnight)
+end
+
+function FlameCaveMainLayer:_resetKnight(knight)
+	if knight:getParent() then
+		knight:removeFromParent()
+	end
+	return knight
+end
+
+function FlameCaveMainLayer:_onPlayEntryStart(event)
+	if event == "finish" then
+		self:_playBattleEntry(self._heroKnight, self._enemyKnight)
+	end
+end
+
+function FlameCaveMainLayer:_onPlayBattleEntry(event)
+	if event == "finish" then
+		self:_layerColorInit(false)
+		local battleReport = rawget(self._reportData, "battle_report") or nil
+	    --有战报进入战斗
+		if battleReport then
+			local isSkipBattle = G_Me.userBehaviorData:getLocalCommonCheck("flame_cave_skip_setting")
+			if isSkipBattle then
+				local increase = tonumber(G_ConfigHelper.getParameterValue(1515)) --千分比击败增益属性
+				local descriptions = {{content = G_lang.get("lang_flame_cave_battle_success",{num=increase/10})}}
+				local battleResultLayer  = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_FLAME_CAVE,{
+					isWin       = rawget(battleReport,"is_win"),
+					awards      = rawget(battleReport, "awards") or {},
+					desc        = descriptions,
+					tips        = {G_lang.get("lang_flame_cave_battle_fail")},
+					--battleField = self._battleLayer,
+					report      = battleReport
+				},
+				function(node)
+					node:removeFromParent()
+					if self._enemyKnight ~= nil then
+						self._enemyKnight:removeFromParent()
+						self._enemyKnight = nil
+					end
+					self:_onGetInfo()
+				end)
+				G_Popup.newPopup(function()
+					return battleResultLayer
+				end,nil,0)
+			else
+				G_ModuleDirector:pushModuleWithAni(nil, function()
+					return require("app.scenes.flameCave.FlameCaveBattleScene").new(self._reportData)
+				end)
+			end
+	    end
+	end
+end
+
+function FlameCaveMainLayer:_playEntryStart(hero, enemy)
+	local EffectMovingNode = require "app.effect.EffectMovingNode"
+	local movingNode = EffectMovingNode.new("moving_dazhan_ren", function(effect)
+		-- 敌方
+		if effect == "effect_dazhan_ren_1" then
+			local effectNode = EffectNode.new("effect_dazhan_ren_1")
+			effectNode:play()
+			return effectNode
+		-- 我方
+		elseif effect == "effect_dazhan_ren_2" then
+			local effectNode = EffectNode.new("effect_dazhan_ren_1")
+			effectNode:play()
+			return effectNode
+		-- 敌方
+		elseif effect == "ren2" then
+			return self:_resetKnight(enemy)
+		-- 我方
+		elseif effect == "ren" then
+			return self:_resetKnight(hero)
+		end
+	end, handler(self, self._onPlayEntryStart))
+	self._csbNode:addChild(movingNode)
+	movingNode:center()
+	movingNode:setAutoRelease(true)
+	movingNode:play()
+	movingNode:setPositionY(display.cy-100)
+	movingNode:setDouble(1)
+end
+
+function FlameCaveMainLayer:_playBattleEntry(hero, enemy)
+	-- 播放一个moving
+	local movingNode = nil
+	local EffectMovingNode = require "app.effect.EffectMovingNode"
+	local rand = math.random()
+	if not movingNode then
+		movingNode = EffectMovingNode.new(rand > 0.5 and "moving_dazhan_2" or "moving_dazhan_1", function(effect)
+			if effect == "ren" then
+				return self:_resetKnight(hero)
+			elseif effect == "ren2" then
+				return self:_resetKnight(enemy)
+			elseif effect == "effect_dazhan_a" then
+				local effectNode = EffectNode.new(rand > 0.5 and "effect_dazhan_b_5" or "effect_dazhan_a")
+				effectNode:play()
+				return effectNode
+			elseif effect == "effect_dazhan_a" or effect == "effect_dazhan_a2" then
+				local effectNode = EffectNode.new("effect_dazhan_b_5")
+				effectNode:play()
+				return effectNode
+			end
+		end, handler(self, self._onPlayBattleEntry))
+		self._csbNode:addChild(movingNode)
+		movingNode:center()
+		movingNode:play()
+		movingNode:setAutoRelease(true)
+		movingNode:setPositionY(display.cy-100)
+		movingNode:setDouble(2)
+	end
+end
+
+-- 界面信息
+function FlameCaveMainLayer:_onGetInfo()
+	self._enemyDatas = G_Me.flameCaveData:getEnemyDatas()
+	local knightHp = G_Me.flameCaveData:getKnightHps()
+    self:_setKnightHpInfo(knightHp)  	                      --设置阵位血量信息
+    self._attrNum = G_Me.flameCaveData:getAttrNum()           --总共购买属性次数
+	self._curAttrNum = G_Me.flameCaveData:getCurAttrNum()     --当前敌人购买属性次数
+	self._hpNum = G_Me.flameCaveData:getHpNum()               --总共回血购买次数
+	self._curEnemyPos = G_Me.flameCaveData:getMaxEnemyPos() + 1 --当前挑战的位置
+	self._curEnemyPos = math.min(self._curEnemyPos,FlameCaveConst.ENEMYNUM)
+
+	self._csbNode:getSubNodeByName("Panel_enemy"):setVisible(true)
+	self._csbNode:getSubNodeByName("ProjectNode_role"):setVisible(true)
+
+	self:_updateUIInfo(true)
+	self:_updateCheckEnemyDie()
+	self:_updateTopKnightList()
+	self:_updateAttr()
+	self:_updateUserInfo()
+	self:_updateTopBar(false)
+	self:_updateBoxAwards()
+	self:_updateHpInfo()
+	--self:_showBattleAnni()
+end
+
+--战斗交互时隐藏ui信息
+function FlameCaveMainLayer:_updateUIInfo(vis)
+	self._csbNode:getSubNodeByName("Panel_progress"):setVisible(vis)
+	self._csbNode:getSubNodeByName("Node_bottom"):setVisible(vis)
+	self._csbNode:getSubNodeByName("Node_knight"):setVisible(vis)
+end
+
+--更新顶部神将列表
+function FlameCaveMainLayer:_updateTopKnightList( ... )
+	--没有上场战胜的记录则直接用最新数据更新信息
+	local maxEnemy = self._lastEnemyPos >= 0 and self._lastEnemyPos or G_Me.flameCaveData:getMaxEnemyPos()
+	local curEnemy = math.min(FlameCaveConst.ENEMYNUM,maxEnemy+1)
+	local pass = maxEnemy >= FlameCaveConst.ENEMYNUM
+	for pos = 1,FlameCaveConst.ENEMYNUM do
+		local node = self._csbNode:getSubNodeByName("ProjectNode_pos"..pos)
+		local knightData = self._enemyDatas[pos]
+		if knightData then
+			local knight = GlobalFunc.parseSimpleUser(rawget(knightData,"enemy_data") or {})
+			-- 先更新通用的
+			local iconNode = node:getSubNodeByName("Node_knigh_icon")
+			UpdateNodeHelper.updateCommonIconNode(iconNode,
+				{
+				type = TypeConverter.TYPE_KNIGHT,
+				value = knight.baseId,
+				isDark = pos < maxEnemy + 1,--已击败变灰
+				iconDarkEffect = true,
+				nameDarkEffect = true,
+				dressId = knight.dressId,
+				avatar = knight.avatar,
+				uid = knight.uid,
+				sid = knight.sid,
+			},function ( ... )
+				self:_onClickKnightIcon(knight)
+			end)
+			-- 是否出战中
+			local battleTxtVis = curEnemy == pos and not pass
+			node:updateLabel("Text_battle", {
+				text = G_lang.get("lang_firemountain_battle_fighting"),
+				visible = battleTxtVis,
+				color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+			-- 出战选中框
+			local imgSel = node:getSubNodeByName("Image_selected")
+			imgSel:setScale(1.1)
+			imgSel:setVisible(curEnemy == pos)
+			-- 是否已击败
+			node:updateImageView("Image_state",{
+				texture = G_Url:getText_signet("w_img8_signet04"),
+				ignoreContentAdaptWithSize = true,
+				visible = curEnemy > pos or pass,
+			})
+			-- vip
+			node:updateImageView("Image_vip", {
+				visible = knight.vip > 0
+			})
+			-- 位置序号
+			node:updateLabel("Text_pos", {
+				text = pos,
+				color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+		end
+	end
+end
+
+--更新顶部神将列表状态
+function FlameCaveMainLayer:_updateTopKnightState( ... )
+	--上场战胜后做更新状态变化
+	if self._lastEnemyPos < 0 then return end
+
+	self._lastEnemyPos = -1 --清理掉信息
+	local maxEnemy = G_Me.flameCaveData:getMaxEnemyPos()
+	local curEnemy = math.min(FlameCaveConst.ENEMYNUM,maxEnemy+1)
+	local pass = maxEnemy >= FlameCaveConst.ENEMYNUM
+	for pos = 1,FlameCaveConst.ENEMYNUM do
+		local node = self._csbNode:getSubNodeByName("ProjectNode_pos"..pos)
+		local knight = GlobalFunc.parseSimpleUser(rawget(self._enemyDatas[pos],"enemy_data") or {})
+		if pos == maxEnemy then
+	        local iconNode = node:getSubNodeByName("Node_knigh_icon")
+			UpdateNodeHelper.updateCommonIconNode(iconNode,
+				{
+					type = TypeConverter.TYPE_KNIGHT,
+					value = knight.baseId,
+					isDark = true,
+					iconDarkEffect = true,
+					nameDarkEffect = true,
+					dressId = knight.dressId,
+					avatar = knight.avatar,
+					uid = knight.uid,
+					sid = knight.sid,
+				},
+				function ( ... )
+					self:_onClickKnightIcon(knight)
+				end
+			)
+		end
+		node:updateLabel("Text_battle", {visible = curEnemy == pos and not pass})
+		node:updateImageView("Image_selected", {visible = curEnemy == pos})
+		-- 做动画
+		local stateImg = node:getSubNodeByName("Image_state")
+		local lastIsVisibile = stateImg:isVisible()
+		node:updateImageView("Image_state", {visible = curEnemy > pos or pass})
+		if not lastIsVisibile and stateImg:isVisible() then
+			stateImg:setScale(3)
+			stateImg:runAction(cc.EaseBounceOut:create(cc.ScaleTo:create(0.3, 1)))
+		end
+	end
+end
+
+--更新宝箱奖励信息
+function FlameCaveMainLayer:_updateBoxAwards( ... )
+	--目前最多5个宝箱显示
+	local boxDatas = FlameCaveHelper.getBoxAwards()
+	local boxId = 1
+    for i = 1, 5 do
+    	local boxData = boxDatas[boxId]
+    	local boxImage = self._csbNode:getSubNodeByName("Image_box" .. i)
+    	if boxData and i == boxData.pos then
+    		--更新宝箱显示形式
+	        local state = boxData.getAward
+	        local title = G_lang.get("lang_flame_cave_box_title")
+	        local iconName = FlameCaveConst.REWARD_BOX_ICON_NAME[i][state]
+	        self._csbNode:updateImageView("Image_box" .. i, {
+		        ignoreContentAdaptWithSize = false,
+		        texture = G_Url:getUI_icon(iconName),
+		    })
+			boxImage:addClickEventListenerEx(function ( ... )
+				if not require("app.scenes.mission.MissonUIHelper").checkAwardBoxState(state == FlameCaveConst.BOX_AWARD_CAN_GET, function()
+					if type(self._onRewardCallClick) == "function" then
+						self:_onRewardCallClick(boxData.id)
+					end
+				end) then
+					G_Popup.newPopupFromTarget(function()
+						local boxReward = require("app.common.CommonBoxRewardNode").new(boxData,0,title)
+						boxReward:setCallBackFunc(handler(self,self._onRewardCallClick))
+						boxReward:setMsgInfoAndHideScore(G_lang.get("lang_flame_cave_box_award",{num=i}))
+						return boxReward
+					end, boxImage, true)
+				end
+	        end)
+	        --可领奖状态
+	        if state == FlameCaveConst.BOX_AWARD_CAN_GET then
+	        	UpdateNodeHelper.updateBoxLightOrSkyEffect(boxImage,{light = true})
+	        else
+	        	UpdateNodeHelper.updateBoxLightOrSkyEffect(boxImage,{remove = true})
+	        end
+	        boxId = boxId + 1
+    	else
+    		boxImage:setVisible(false)
+    	end
+    end
+   	--进度值
+   	local percent = G_Me.flameCaveData:getMaxEnemyPos()*100/FlameCaveConst.ENEMYNUM
+    self._csbNode:getSubNodeByName("LoadingBar_progress_box"):setPercent(percent)
+end
+
+-- 顶部条
+function FlameCaveMainLayer:_updateTopBar( withAni )
+	local topNode = self._csbNode:getSubNodeByName("ProjectNode_top")
+	withAni = withAni ~= false
+	UpdateNodeHelper.updateTopBar(topNode,UpdateNodeHelper.TOP_BAR_POWER,withAni)
+
+	local node2 = topNode:getSubNodeByName("Node_top_res2")
+	local param = TypeConverter.convert({type = TypeConverter.TYPE_NEW_RES, value = ResTypeConst.FIRE_SOUL_ID})
+	node2:updateImageView("Image_res_icon", param.icon_mini)
+    node2:updateLabel("Label_res_amount", TextHelper.getAmountText(G_Me.fireMountainData:getFireSoul()))
+end
+
+--检测是否战斗场景切换过来的
+function FlameCaveMainLayer:_updateCheckEnemyDie( ... )
+	local report = rawget(self._reportData, "battle_report") or nil
+	if report then
+		local win = rawget(report,"is_win") or false
+		self._reportData = {}  --清理掉信息
+		if win then
+			--战胜时记录上次击败对手位置
+			self._lastEnemyPos = G_Me.flameCaveData:getMaxEnemyPos() - 1
+			local effectNode = EffectNode.new("effect_dazhan_die",function (event)
+		        if event == "finish" then
+		        	self:_updateCenterSpine()
+		        	self:_updateTopKnightState()
+		        end
+			end)
+			effectNode:play()
+			effectNode:setAutoRelease(true)
+			effectNode:setPosition(display.cx,display.cy)
+			self._csbNode:addChild(effectNode)
+			return
+		end
+	end
+	self:_updateCenterSpine()
+end
+
+--中间spine展示
+function FlameCaveMainLayer:_updateCenterSpine( ... )
+	--显示中间对手spine
+	local defeated = G_Me.flameCaveData:getMaxEnemyPos() >= FlameCaveConst.ENEMYNUM
+	if self._curEnemyPos <= #self._enemyDatas then
+		local nodeKnight = self._csbNode:getSubNodeByName("Node_knight")
+		local knightData = rawget(self._enemyDatas[self._curEnemyPos],"enemy_data") or {}
+		local simpleUser = GlobalFunc.parseSimpleUser(knightData)
+		local curKnightData = {}
+		curKnightData.simpleUser = simpleUser
+		curKnightData.defeated = defeated
+		curKnightData.index = self._curEnemyPos
+
+		if self._knightNode == nil then
+			local FlameCaveKnightNode = require("app.scenes.flameCave.FlameCaveKnightNode")
+			self._knightNode = FlameCaveKnightNode.new(handler(self, self._onClickBattle))
+			nodeKnight:addChild(self._knightNode)
+			--长屏设置中心位置，ipad等默认皮肤设定位置
+			if not GlobalFunc.isIpadPx() then
+				nodeKnight:setPositionY(display.height/2)
+			end
+		end
+
+		self._knightNode:setKnightData(curKnightData)
+		if not defeated then
+			--入场动画
+			self._knightNode:setVisible(false)
+			self._knightNode:runAction(cc.Sequence:create(
+				cc.DelayTime:create(0.2),
+				cc.CallFunc:create(function()
+		            self._knightNode:setInfoVisible(false)
+					self._knightNode:setVisible(true)
+		        end),
+				cc.DelayTime:create(0.4),
+				cc.CallFunc:create(function()
+		            self._knightNode:setInfoVisible(true)
+		        end)
+		    ))
+			local effectNode = EffectNode.new("effect_dazhan_ren_1")
+			effectNode:play()
+			effectNode:setAutoRelease(true)
+			effectNode:setScaleX(-1)
+			effectNode:setPositionY(-120)
+			nodeKnight:addChild(effectNode)
+		end
+	end
+end
+
+--角色信息
+function FlameCaveMainLayer:_updateUserInfo( ... )
+	-- body
+	local roleNode = self._csbNode:getSubNodeByName("ProjectNode_role")
+	local knight = G_Me.teamData:getKnightDataByPos(1) --主角
+	-- 先更新通用的
+	UpdateNodeHelper.updateCommonIconNode(roleNode, {
+		type = TypeConverter.TYPE_KNIGHT,
+		value = knight.cfgData.knight_id,
+		iconScale = 1,
+		dressId = G_Me.userData.dressId,
+		avatar = G_Me.userData.avatar,
+		disableTouch = true,
+		nameVisible = true,
+	})
+	-- 出战选中框
+	local imgSel = roleNode:getSubNodeByName("Image_selected")
+	imgSel:setScale(1.1)
+	imgSel:setVisible(true)
+	roleNode:getSubNodeByName("Image_pos"):setVisible(false)
+	roleNode:getSubNodeByName("Text_pos"):setVisible(false)
+	roleNode:getSubNodeByName("Image_vip"):setVisible(G_Me.vipData:getVipLevel() > 0)
+end
+
+--属性信息
+function FlameCaveMainLayer:_updateAttr( ... )
+	--炼体和爆发
+	--千分比属性参数(1515打败一个自增属性，1516购买全程属性，1517单场增加属性)
+	local increase = tonumber(G_ConfigHelper.getParameterValue(1515))
+	local attribute = tonumber(G_ConfigHelper.getParameterValue(1516))
+	local attributeTemp = tonumber(G_ConfigHelper.getParameterValue(1517))
+	local maxEnemyPos = G_Me.flameCaveData:getMaxEnemyPos()
+	local nodeAtr = self._csbNode:getSubNodeByName("Node_attr")
+	local value = {(maxEnemyPos*increase+self._attrNum*attribute)/10, self._curAttrNum*attributeTemp/10}
+	for i=1,2 do
+		nodeAtr:updateLabel("Text_info"..i,G_lang.get("lang_flame_cave_attr_add"..i))
+		nodeAtr:updateLabel("Text_info_attr"..i,G_lang.get("lang_flame_cave_attr_value"..i,{num=value[i]}))
+	end
+end
+
+--血量信息
+function FlameCaveMainLayer:_updateHpInfo( isFull )
+	local percent = isFull and 100 or self:_getTotalPecentHp()
+	self._csbNode:getSubNodeByName("LoadingBar_hp"):setPercent(percent)
+	--大于0小于0.01情况下默认显示0.01
+	local minPercent = percent
+	if percent > 0 and percent < 0.01 then
+		minPercent = 0.01
+	end
+	self._csbNode:getSubNodeByName("Text_hp"):updateTxtValue(string.format("%0.2f",minPercent).."%")
+end
+
+--对手点击直接查询阵容
+function FlameCaveMainLayer:_onClickKnightIcon(simpleUser)
+	-- G_HandlersManager.subtitleHandler:sendGetCrossBattleTeam(param.sid, param.uid, param.userName)
+	G_Popup.showUserInfo(simpleUser, nil, true)
+end
+
+--挑战对手
+function FlameCaveMainLayer:_onClickBattle( data )
+	if self:_checkAllPass() then
+		return
+	end
+	local params = {
+		hpPercent = self._knightHps,
+		pos = self._curEnemyPos,
+		textDesc = G_lang.get("lang_flame_cave_lineup_text")
+	}
+	G_Popup.newPopup(function()
+        return require("app.scenes.flameCave.FlameCaveBattlePop").new(data,params)
+    end)
+end
+
+--宝箱领取
+function FlameCaveMainLayer:_onRewardCallClick(boxId)
+	--过期判断
+	if G_Me.flameCaveData:isExpired() then
+		G_Popup.tip(G_lang.get("common_data_expired"))
+		G_HandlersManager.flameCaveHandler:sendFlameCaveGetInfo()
+		return
+    end
+	if boxId and boxId >0 then
+		G_HandlersManager.flameCaveHandler:sendFlameCaveGetBox(boxId)
+	end
+end
+
+-- 返回
+function FlameCaveMainLayer:_onBackClick( ... )
+	G_ModuleDirector:popModule()
+end
+
+-- 帮助
+function FlameCaveMainLayer:_onHelpClick( ... )
+	local subtitles = {}
+	local contents = {}
+
+	for i=1,3 do
+		table.insert(subtitles,G_lang.get("lang_flame_cave_help_sub" .. i))
+		table.insert(contents, G_lang.get("lang_flame_cave_help_content" .. i))
+	end
+
+	G_Popup.newHelpPopupWithSubTitle(nil, subtitles, contents)
+end
+
+-- 加血操作
+function FlameCaveMainLayer:_onAddHpClick( ... )
+	if self:_checkAllPass() then
+		return
+	end
+	--不用加血
+	local curPercent = self._csbNode:getSubNodeByName("LoadingBar_hp"):getPercent()
+	if curPercent >= 100 then
+		G_Popup.tip(G_lang.get("lang_flame_cave_hp_full"))
+		return
+	end
+	--价格
+	local CommonBuyCount = require("app.common.CommonBuyCount")
+    local goldCost,limit = CommonBuyCount.getCostNumByFunType(G_VipConst.FUNC_TYPE_FLAME_CAVE_HP,self._hpNum)
+    --已达最高次数
+    if limit then
+    	G_Popup.tip(G_lang.get("common_item_buy_limit"))
+    	return
+    end
+	G_Popup.newPopup(function()
+        return require("app.scenes.flameCave.FlameCaveBuyHpPop").new(goldCost)
+    end)
+end
+
+-- 加属性操作
+function FlameCaveMainLayer:_onAddAttrClick( ... )
+	if self:_checkAllPass() then
+		return
+	end
+	--价格
+	local CommonBuyCount = require("app.common.CommonBuyCount")
+    local goldCost,limit = CommonBuyCount.getCostNumByFunType(G_VipConst.FUNC_TYPE_FLAME_CAVE_ATTR,self._attrNum)
+	--已达最高次数
+    if limit then
+    	G_Popup.tip(G_lang.get("common_item_buy_limit"))
+    	return
+    end
+	G_Popup.newPopup(function()
+        return require("app.scenes.flameCave.FlameCaveBuyAttrPop").new(goldCost)
+    end)
+end
+
+--购买回血
+function FlameCaveMainLayer:_onBuyHp( data )
+	G_Popup.tip(G_lang.get("lang_flame_cave_buy_hp"))
+	self._hpNum = G_Me.flameCaveData:getHpNum()
+	local formationData = G_Me.teamData:getMyFormationIDList() or {}
+	for pos=1,6 do
+		local knightId = formationData[pos] or 0
+		if knightId > 0 then
+			self._knightHps[pos] = 100
+		end
+	end
+	self:_updateHpInfo(true)
+end
+
+--购买属性
+function FlameCaveMainLayer:_onBuyAttr( data )
+	G_Popup.tip(G_lang.get("lang_flame_cave_buy_attr"))
+	self._curAttrNum = G_Me.flameCaveData:getCurAttrNum()
+	self._attrNum = G_Me.flameCaveData:getAttrNum()
+	self:_updateAttr()
+end
+
+--宝箱领取
+function FlameCaveMainLayer:_onGetBox( data )
+	local awards = rawget(data,"award") or {}
+    G_Popup.awardTips(awards)
+    self:_updateBoxAwards()
+    self:_updateTopBar()
+end
+
+--攻打
+function FlameCaveMainLayer:_onAttackEnemy( data )
+	if type(data) ~= "table" then
+		return
+	end
+	self._lastEnemyPos = -1
+	self._reportData = data
+	self:_showBattleAnni()
+    local knightHp = rawget(data, "knight_hp") or nil
+    self:_setKnightHpInfo(knightHp)
+end
+
+--布阵成功
+function FlameCaveMainLayer:_onKnightPosChange( )
+	self:_updateHpInfo()
+end
+
+-- 场景特效
+function FlameCaveMainLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local effect = EffectNode.new("effect_bg_hs")
+		local bg = self._csbNode:getSubNodeByName('Image_bg')
+		bg:addChild(effect)
+		effect:setPosition(bg:getContentSize().width / 2, bg:getContentSize().height / 2)
+		effect:play()
+	end
+end
+
+return FlameCaveMainLayer

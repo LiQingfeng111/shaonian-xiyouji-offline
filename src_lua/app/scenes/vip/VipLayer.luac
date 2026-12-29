@@ -1,0 +1,348 @@
+
+---=====================================
+---VIP 面板
+---=====================================
+
+local VipLayer = class("VipLayer", function ()
+	return display.newLayer("VipLayer")
+end)
+
+local VipRechargeLayer = require "app.scenes.vip.VipRechargeLayer"
+local VipPrivilegeLayer = require "app.scenes.vip.VipPrivilegeLayer"
+local VipLevelInfo = require "app.cfg.vip_level_info"
+local FixedShopConfigConst = require "app.const.FixedShopConfigConst"
+
+VipLayer.TAB_INDEX_RECHARGE = 1 --充值
+VipLayer.TAB_INDEX_PRIVILEGE = 2 --特权
+
+--======================
+--@initTabIndex 初始下标值(可选)
+--@isOnShopScene 是否为商城界面打开(可选)
+--@roundEffectList需要添加流光特效的商品
+--@extraParam 额外参数，以后扩展用，不然每次都加很难维护
+--======================
+function VipLayer:ctor(initTabIndex, isOnShopScene, roundEffectList, extraParam)
+
+	self._tabIndex = VipLayer.TAB_INDEX_RECHARGE
+	self._isOnShopScene = isOnShopScene
+	self._view = nil
+	self._privilegeNode = nil
+	self._privilegePageView = nil
+	self._rechargeView = nil
+	self._extraParam = extraParam or nil
+	self._roundEffectList = roundEffectList
+	self:setNodeEventEnabled(true)
+end
+
+function VipLayer:onEnter()
+	self:_initView()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOP_INFO_NTF, self._updateBuyState, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_VIP_STATE_CHANGE, self._updateView ,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BUY_SHOP_RESULT, self._onBuySuccess, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_VIP_GET_VIP_GIFT_ITEMS, self._useItemSuccess,self) --获得VIP礼包的奖励。
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_VIP_SWITCH_2_RECHARGE_PANEL, self._onSwitch2Recharge,self) --跳转到充值界面
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_VIP_AUTH_POP, self._updateVipAuthInfo,self)
+
+	G_Me.shopCommonData:requestShopData(FixedShopConfigConst.FIXED_SHOP_ID)
+
+end
+
+function VipLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	self:removeChild(self._view)
+	self._view = nil
+	self._privilegePageView = nil
+	self._rechargeView = nil
+end
+
+function VipLayer:_initView()
+	self._view = cc.CSLoader:createNode(G_Url:getCSB("VipLayer", "vip"))
+	self:addChild(self._view)
+	self:setPosition(display.cx, display.cy)
+
+    --调整层级
+    local btnClose = self._view:getSubNodeByName("Button_close")
+    btnClose:removeFromParent()
+    self._view:addChild(btnClose)
+    btnClose:pos(285,345)
+
+	self._view:updateButton("Button_close", function ()
+		self:removeFromParent()
+	end)
+
+	-- self._view:updateButton("Button_switch", function ()
+	-- 	self._tabIndex = self._tabIndex == VipLayer.TAB_INDEX_RECHARGE and VipLayer.TAB_INDEX_PRIVILEGE or VipLayer.TAB_INDEX_RECHARGE
+	-- 	self:_doSwitch()
+	-- end)
+
+	self._view:updateLabel("Text_next_gold_title", G_lang.get("lang_vip_next_gold_title"))
+	self._view:updateLabel("Text_next_level_title", G_lang.get("lang_vip_next_level_title"))
+
+	self._view:updateButton("Button_turn_left", function ()
+		local currentPage = self._privilegePageView:getCurPageIndex()
+		self._privilegePageView:scrollToPage(currentPage - 1)
+	end)
+
+	self._view:updateButton("Button_turn_right", function ()
+		local currentPage = self._privilegePageView:getCurPageIndex()
+		self._privilegePageView:scrollToPage(currentPage + 1)
+	end)
+
+	self._view:updateButton("Button_skip", function ()
+		if self._isOnShopScene then
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SWITCH_TAB_GIFT,nil,false)
+		else
+			G_ModuleEntranceHelper.enterEntranceByFuncId(G_FunctionConst.FUNC_RECHARGE_GIFT)
+		end
+		self:removeFromParent(true)
+	end)
+
+	self._privilegeNode = self._view:getSubNodeByName("Node_privilege")
+	self._privilegeNode:setVisible(false)
+
+	self:_updateTitleBg()
+
+	self:_doSwitch()
+	self:_updateView()
+end
+
+--HD提审包差异化
+function VipLayer:_updateTitleBg()
+	if G_GameSetting:isAppHDTsPackage() then
+		self._view:updateImageView("Image_title_2", G_Url:getUI_common("img_com_title02c"))
+		self._view:updateImageView("Image_bg", G_Url:getUI_common("img_board_battlereward_01"))
+		self._view:updateImageView("Image_title_3", {visible=false})
+		self._view:updateImageView("Image_title_4", {visible=false})
+	end
+end
+
+
+---更新vip认证按钮相关信息
+function VipLayer:_updateVipAuthInfo()
+
+	--VIP认证 所有平台都可见 暂时修改为31级
+	local vipAuthVisible = not G_GameSetting:isCloseVipAuth() and
+						   G_Me.vipData:getVipLevel() >= 31 and
+						   not G_Me.coolNameData:isVipCoolNameActived() and 
+						   not G_GameSetting:isASOPackage()
+
+	local authButton = self._view:updateButton("Button_auth", {
+		--VIP等级达到18级并且没有没有激活过称号
+		--新增非ASO分包条件
+		visible = vipAuthVisible,
+		callback = handler(self, self._onOpenAuth)
+	})
+
+	local vipText = self._view:getSubNodeByName("Node_viptext")
+	vipText:setPositionY(vipAuthVisible and -36 or -66)
+
+	local settingData = G_Me.userBehaviorData:getVipAuthSetting()
+	local vipRedpointVisble = not settingData.show_red_point
+    authButton:updateImageView("Image_red_dot",{visible = vipRedpointVisble})
+
+    --认证过了只显示文字提示 暂时修改为31级
+    self:updateLabel("Text_vip_auth_tip",{
+    	text = G_lang.get("lang_vip_qq_tips"),
+    	visible = G_Me.vipData:getVipLevel() >= 31 and G_Me.coolNameData:isVipCoolNameActived()
+    })
+
+	-- local switchButton = self._view:getSubNodeByName("Button_switch")
+    -- --调整位置
+    -- if authButton:isVisible() then
+    -- 	switchButton:setPositionY(authButton:getPositionY() + 58)
+    -- else
+    -- 	switchButton:setPositionY(authButton:getPositionY() + 30)
+    -- end
+
+    local opId = G_PlatformProxy:getOpId()
+    --华为的特殊要求,需要把认证隐藏
+    if opId == "2123" or opId == "2692" or opId == "2693"  then
+	    self._view:updateButton("Button_auth", {visible = false})
+	    self._view:updateLabel("Text_vip_auth_tip", {visible = false})
+	end
+
+end
+
+---顶部基础信息
+function VipLayer:_updateView()
+	local maxVipLv = G_Me.vipData:getShowMaxLevel()
+	local currentVipLv = G_Me.vipData:getVipLevel()
+	local currentVipExp = G_Me.vipData:getVipExp()
+	local nextVipLv = currentVipLv == maxVipLv and maxVipLv or currentVipLv + 1
+	local nextVipLvInfo = VipLevelInfo.get(nextVipLv)
+	local imageGold = self._view:getSubNodeByName("Image_gold")
+	local nextGoldValueText = self._view:getSubNodeByName("Text_next_gold_value")
+
+	self._view:getSubNodeByName("Node_level_not_full"):setVisible(maxVipLv ~= currentVipLv)
+	local vipText = self._view:getSubNodeByName("Node_viptext")
+	nextGoldValueText:setString(nextVipLvInfo.low_value - currentVipExp)
+	self._view:updateLabel("Text_next_level_value", G_lang.get("lang_vip_value", {num = nextVipLv}))
+	if nextVipLv > 20 then
+		self._view:updateLabel("Text_next_level_value", G_lang.get("lang_vip_value1", {num = nextVipLv - 20}))
+	end
+	if currentVipLv > 20 then
+		self._view:updateLabel("BitmapFontLabel_vip_level", currentVipLv - 20)
+		vipText:updateImageView("Image_13",G_Url:getText_system("txt_sys_svip"))
+		vipText:getSubNodeByName("Image_13"):setScale(0.65)
+	else
+		self._view:updateLabel("BitmapFontLabel_vip_level", currentVipLv)
+		vipText:updateImageView("Image_13",G_Url:getText_system("txt_sys_vip_txt"))
+		vipText:getSubNodeByName("Image_13"):setScale(0.65)
+	end
+	self._view:updateLabel("Text_vip_progress", tostring(currentVipExp) .. "/" .. tostring(nextVipLvInfo.low_value))
+	self._view:updateLabel("Text_level_full", {
+		text = G_lang.get("lang_level_full"),
+		visible = maxVipLv == currentVipLv
+	})
+
+	imageGold:setPositionX(nextGoldValueText:getPositionX() + nextGoldValueText:getContentSize().width + 4)
+
+	local progressBar = self:getSubNodeByName("LoadingBar_vip_progress")
+	progressBar:setPercent((currentVipExp / nextVipLvInfo.low_value) * 100)
+
+	self:_onPageViewEvent()
+
+	self:_updateVipAuthInfo()
+end
+
+--打开VIP认证弹框
+function VipLayer:_onOpenAuth()
+	G_Popup.newPopup(function()
+        return require("app.scenes.vip.VipAuthorizePop").new()
+   	end)
+end
+
+
+function VipLayer:_doSwitch()
+	if self._tabIndex == VipLayer.TAB_INDEX_RECHARGE then
+		self:_switch2Recharge()
+	elseif self._tabIndex == VipLayer.TAB_INDEX_PRIVILEGE then
+		self:_switch2Privilege()
+	end
+end
+
+--切换到充值
+function VipLayer:_switch2Recharge()
+	if self._rechargeView == nil then
+		self._rechargeView = VipRechargeLayer.new(self._roundEffectList, self._extraParam)
+		self:getSubNodeByName("Node_content"):addChild(self._rechargeView)
+	end
+
+	self._rechargeView:setVisible(true)
+	if self._privilegeNode ~= nil then
+		self._privilegeNode:setVisible(false)
+	end
+
+	self:getSubNodeByName("Image_title_recharge"):setVisible(true)
+	self:getSubNodeByName("Image_title_vip"):setVisible(false)
+	self:getSubNodeByName("PageView_privilege"):setVisible(false)
+	self:getSubNodeByName("Image_button_privilege"):setVisible(true)
+	self:getSubNodeByName("Image_button_recharge"):setVisible(false)
+end
+
+--切换到特权
+function VipLayer:_switch2Privilege()
+	if self._privilegePageView == nil then ---创建并添加显示到pageview
+		self._privilegePageView = self._view:getSubNodeByName("PageView_privilege")
+		self._privilegePageView:setCustomScrollThreshold(100)
+		local vipUnitList = G_Me.vipData:getVipList()
+		local currentVipLv = G_Me.vipData:getVipLevel()
+		local currentDataIndex = currentVipLv + 1 ---VIP等级从0开始，数据从1开始
+		local pageNum = 0
+		for i = currentDataIndex - 1, currentDataIndex + 1 do ---一开始最多创建三个页签，后面需要时继续加载
+			local vipUnit = vipUnitList[i]
+			if vipUnit ~= nil then
+				local vipPrivilegeLayer = VipPrivilegeLayer.new(vipUnit)
+				self._privilegePageView:addPage(vipPrivilegeLayer)
+				pageNum = pageNum + 1
+			end
+		end
+		local jumpIndex = 0 ---设置初始跳转的位置
+		if pageNum == 3 then
+			jumpIndex = 1
+		else
+			jumpIndex = currentVipLv == 0 and 0 or 1
+		end
+
+		self._privilegePageView:scrollToPage(jumpIndex)
+    	self._privilegePageView:addEventListener(handler(self, self._onPageViewEvent))
+	end
+
+	self._privilegeNode:setVisible(true)
+	if self._rechargeView ~= nil then
+		self._rechargeView:setVisible(false)
+	end
+
+	self:getSubNodeByName("Image_title_recharge"):setVisible(false)
+	self:getSubNodeByName("Image_title_vip"):setVisible(true)
+	self:getSubNodeByName("PageView_privilege"):setVisible(true)
+	self:getSubNodeByName("Image_button_privilege"):setVisible(false)
+	self:getSubNodeByName("Image_button_recharge"):setVisible(true)
+end
+
+---pageview页码变化
+function VipLayer:_onPageViewEvent(sender, eventType)
+    if eventType == ccui.PageViewEventType.turning then
+    	local vipUnitList = G_Me.vipData:getVipList()
+        local newPageIndex = self._privilegePageView:getCurPageIndex()
+        local currentPage = self._privilegePageView:getPage(newPageIndex)
+        local currentPageLevel = currentPage:getVipLevel()
+        ---判断当前是否是边界
+        local totalPages = self._privilegePageView:getPages()
+        if newPageIndex == #totalPages - 1 then
+        	if currentPageLevel < G_Me.vipData:getShowMaxLevel() then
+        		local vipUnit = vipUnitList[currentPageLevel + 1 + 1] --下一个没显示的VIP等级
+        		local vipPrivilegeLayer = VipPrivilegeLayer.new(vipUnit)
+        		self._privilegePageView:addPage(vipPrivilegeLayer)
+        	end
+        elseif newPageIndex == 0 then
+        	if currentPageLevel > 0 then
+        		local vipUnit = vipUnitList[currentPageLevel - 1 + 1] ---上一个没显示的VIP等级
+        		local vipPrivilegeLayer = VipPrivilegeLayer.new(vipUnit)
+        		self._privilegePageView:insertPage(vipPrivilegeLayer, 0)
+        		self._privilegePageView:scrollToPage(1)
+        	end
+        end
+    end
+end
+
+function VipLayer:_onClose()
+	self:removeFromParent()
+end
+
+---购买礼包成功之后自动使用
+function VipLayer:_onBuySuccess(data)
+	---更新特权显示
+	local pages = self._privilegePageView:getPages()
+	for i = 1, #pages do
+		local page = pages[i]
+		if data.goods_id == page:getVipGiftPropId() then
+			page:updateBuyState()
+			break
+		end
+	end
+end
+
+---使用VIP礼包成功监听
+function VipLayer:_useItemSuccess(awards)
+	if not self._isOnShopScene then
+		G_Popup.awardSummary(awards)
+	end
+end
+
+---切换到充值界面
+function VipLayer:_onSwitch2Recharge()
+	self:_switch2Recharge()
+end
+
+function VipLayer:_updateBuyState()
+	if self._privilegePageView ~= nil then
+		local pages = self._privilegePageView:getPages()
+		for i = 1, #pages do
+			local page = pages[i]
+			page:updateBuyState()
+		end
+	end
+end
+
+return VipLayer

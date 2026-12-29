@@ -1,0 +1,481 @@
+--========================
+--仙界副本数据
+--========================
+local BaseData = require "app.data.BaseData"
+local FairyLandData = class("FairyLandData", BaseData)
+local FairyLandInfo = require "app.cfg.fairyland_info"
+local FairyLandStageInfo = require "app.cfg.fairyland_stage_info"
+local FairyLandChapterUnit = require "app.data.FairyLandChapterUnit"
+local FairyLandStageUnit = require "app.data.FairyLandStageUnit"
+local ParameterInfo = require "app.cfg.parameter_info"
+
+FairyLandData.TYPE_BOSS = 3
+FairyLandData.TYPE_GUARD = 4
+
+FairyLandData.VIP_FUNC_INFO_KEY = 13001
+
+function FairyLandData:ctor()
+	FairyLandData.super.ctor(self)
+    self._serverData = nil
+    self._chapterList = {}
+    self._battleStageData = nil
+    self._oldStarCache = {}
+    self._lastEnterIndex = nil ---记录玩家上次进入的浮岛位置
+    self._isNewChapterJustOpen = false
+	self._challengedNum = 0 --今日已挑战次数
+	self._lastBattleGuardIndex = 0--点击挑战的岛屿守卫信息
+	self._extraNum = 0 --额外挑战次数
+	self._oneKeyEnd = false			--一键挑战结束
+	self._crossDay = false			--是否跨天了
+end
+
+--仙界副本重置为可以挑战五次。
+function FairyLandData:setReset()
+	self._challengedNum = 0
+	self:reset()
+end
+
+function FairyLandData:setServerData(data)
+	self:_initLocalData()
+	self._serverData = data
+	self._challengedNum = self._serverData.use_count
+	self._extraNum = self._serverData.extra_count
+	----将服务器数据同步到本地
+	local fairyLands = data.fairylands
+	for i = 1, #fairyLands do
+		local fairyLand = fairyLands[i]
+		for j = 1, #self._chapterList do
+			local chapterUnit = self._chapterList[j]
+			if chapterUnit:getId() == fairyLand.id then
+				chapterUnit:setServerData(fairyLand)
+				break
+			end
+		end
+	end
+
+	self:_checkChapterOpen()
+	self:reset()
+end
+
+---更新关卡状态
+function FairyLandData:updateStageState(decodeBuffer)
+	local isWin = decodeBuffer.battle.is_win or decodeBuffer.is_win
+	if not isWin then return end ---没有胜利不更新数据
+
+	local chapterUnit, index = self:_getChapterUnitByStageId(decodeBuffer.stage_id)
+	if decodeBuffer.type == FairyLandData.TYPE_BOSS then
+		local count = rawget(decodeBuffer,"count") or 1
+		count = count <= 0 and 1 or count
+		self._challengedNum = self._challengedNum + count
+		chapterUnit:updateStageState(decodeBuffer) ---更新当前章节的关卡数据
+
+		---如果通关，更新下一个关卡的数据
+		if chapterUnit:isClear() then
+			local nextChapter = self._chapterList[index + 1]
+			if nextChapter ~= nil and not nextChapter:isOpen() then
+				chapterUnit:setOpen()
+				self:setNewChapterJustOpen()
+			end
+		end
+
+		self:_checkChapterOpen()
+	elseif decodeBuffer.type == FairyLandData.TYPE_GUARD then ---更新仙界守卫状态
+		chapterUnit:setGuardClear()
+	end
+end
+
+---更新本地章节宝箱数据
+function FairyLandData:updateChapterBoxState(decodeBuffer)
+	local chapterId = decodeBuffer.chapter_id
+	local boxType = decodeBuffer.box_type
+
+	for i = 1, #self._chapterList do
+		local chapterUnit = self._chapterList[i]
+		if chapterUnit:getId() == chapterId then
+			chapterUnit:setBoxStateBeenGot(boxType)
+		end
+	end
+end
+
+----更新本地关卡宝箱数据
+function FairyLandData:updateStageBoxState(decodeBuffer)
+	local stageUnit = self:getStageDataByStageId(decodeBuffer.stage_id)
+
+	stageUnit:setBoxBeenGot()
+end
+
+---当前仙界副本挑战次数是否满
+function FairyLandData:hasFullChallengCount()
+	return self._challengedNum == 0
+end
+
+----获取今日剩余挑战次数和总次数
+function FairyLandData:getChallengeNum()
+	return self:_getChallengeLeftTime(), self:_getChallengeNumTotal()
+end
+
+--获取当前剩余的挑战次数
+function FairyLandData:_getChallengeLeftTime()
+	return self:_getChallengeNumTotal() - self._challengedNum + self._extraNum
+end
+
+function FairyLandData:_getChallengeNumTotal()
+	local currentTime,_ = G_Me.vipData:getVipTimesByFuncId(FairyLandData.VIP_FUNC_INFO_KEY)
+
+	return currentTime
+end
+
+--获取仙界的章节列表
+function FairyLandData:getChapterList()
+	return self._chapterList
+end
+
+--获取当前最高的可攻打关卡
+function FairyLandData:getMaxStageToFight()
+	local chapterInfo = nil
+	for i = 1, #self._chapterList do
+		local chapter = self._chapterList[i]
+		local stages = chapter:getStages()
+		if chapter:getTotalStar() >= 3 then
+			chapterInfo = chapter
+		else
+			break
+		end
+	end
+	if chapterInfo == nil then
+		return nil
+	end
+	local order = chapterInfo:getOrder()
+	while self:getMaxStageInfoInChapter(chapterInfo) == nil do
+		order = order - 1
+		if order >= 1 then
+			chapterInfo = self:getChapterByOrder(order)
+		else
+			return nil
+		end
+	end
+	local stageInfo = self:getMaxStageInfoInChapter(chapterInfo)
+	return stageInfo
+end
+
+--获取某章节中最大的三星关卡信息
+function FairyLandData:getMaxStageInfoInChapter(chapterInfo)
+	local stages = chapterInfo:getStages()
+	local finalStage = nil
+	for j = 1, #stages do
+		local stage = stages[j]
+		if stage:getTotalStar() >= 3 then --	满星3星
+			finalStage = stage
+		end
+	end
+	return finalStage
+end
+
+function FairyLandData:getChapterByOrder(order)
+	local chapterInfo = nil
+	for i = 1, #self._chapterList do
+		chapterInfo = self._chapterList[i]
+		local curOrder = chapterInfo:getOrder()
+		if curOrder == order then
+			return chapterInfo
+		end
+	end
+	return nil
+end
+
+---获取所有的章节总星数
+function FairyLandData:getTotalStarOfChapter()
+	local totalStar = 0
+	for i = 1, #self._chapterList do
+		local chapterUnit = self._chapterList[i]
+		totalStar = totalStar + chapterUnit:getTotalStar()
+	end
+
+	return totalStar
+end
+
+--============
+--传入新的关卡数据，来获取战斗结算面板的星数变化报告
+--retrun {{disc = "", oldClear = false, newClear = true}}数组
+--============
+function FairyLandData:getStarReport(decodeBuffer)
+	---仙界守卫没有星级
+	if decodeBuffer.type == FairyLandData.TYPE_GUARD then
+		return nil
+	end
+
+	local oldStageData = self:getStageDataByStageId(decodeBuffer.stage_id)
+	local reports = {}
+	reports[#reports + 1] = {
+		disc = oldStageData:getInfo().info_a,
+		oldClear = oldStageData:getConditionAState(),
+		newClear = decodeBuffer.star_a == 1
+	}
+	reports[#reports + 1] = {
+		disc = oldStageData:getInfo().info_b,
+		oldClear = oldStageData:getConditionBState(),
+		newClear = decodeBuffer.star_b == 1
+	}
+	reports[#reports + 1] = {
+		disc = oldStageData:getInfo().info_c,
+		oldClear = oldStageData:getConditionCState(),
+		newClear = decodeBuffer.star_c == 1
+	}
+
+	return reports
+end
+
+---获取指定ID的章节数据
+function FairyLandData:getChapterDataById(chapterId)
+	for i=1, #self._chapterList do
+		local chapterUnit = self._chapterList[i]
+		if chapterUnit:getId() == chapterId then
+			return chapterUnit
+		end
+	end
+
+	assert(false, "can't find chapterUnit of id " .. tostring(chapterId))
+end
+
+function FairyLandData:getStageDataByStageId(stageId)
+	local chapterUnit, _ = self:_getChapterUnitByStageId(stageId)
+	local stages = chapterUnit:getStages()
+
+	for i = 1, #stages do
+		local stage = stages[i]
+		if stage:getId() == stageId then
+			return stage
+		end
+	end
+
+	assert(false, "can't find stage of stageId " .. tostring(stageId))
+end
+
+--缓存战斗之前的关卡星数
+function FairyLandData:setOldStageStarValue(stageId)
+	local stageUnit = self:getStageDataByStageId(stageId)
+	self._oldStarCache[stageId] = stageUnit:getTotalStar()
+end
+
+function FairyLandData:getOldStageStarValue(stageId)
+	return self._oldStarCache[stageId]
+end
+
+----缓存进行战斗的关卡数据
+function FairyLandData:setBattleStageId(stageId)
+	local stageUnit = self:getStageDataByStageId(stageId)
+	self._battleStageData = clone(stageUnit)
+end
+
+function FairyLandData:getBattleStageData()
+	local temp = self._battleStageData ---调用一次之后清楚缓存的数据
+	self._battleStageData = nil
+	return temp
+end
+
+function FairyLandData:setLastEnterIndex(value)
+	self._lastEnterIndex = value
+end
+
+function FairyLandData:getLastEnterIndex()
+	return self._lastEnterIndex
+end
+
+--存下正在攻打的岛屿守卫序号
+function FairyLandData:setLastBattleGuardIndex(index)
+	self._lastBattleGuardIndex = index
+end
+
+function FairyLandData:getLastBattleGuardIndex()
+	return self._lastBattleGuardIndex
+end
+
+---设置新关卡刚刚开启
+function FairyLandData:setNewChapterJustOpen()
+	self._isNewChapterJustOpen = true
+end
+
+--是否有新关卡刚刚开启
+function FairyLandData:isNewChapterJustOpen()
+	local temp = self._isNewChapterJustOpen
+	self._isNewChapterJustOpen = false
+	return temp
+end
+
+---仙界是否有红点
+function FairyLandData:hasRedPoint()
+	for i = 1, #self._chapterList do
+		local chapter = self._chapterList[i]
+		if chapter:hasRedPoint() then
+			return true
+		end
+	end
+	
+	---判断还有没有可以挑战的次数
+	if G_Responder.funcIsOpened(G_FunctionConst.FUNC_FAIRYLAND) then
+		return self:_getChallengeLeftTime() > 0
+	else
+		return false
+	end
+end
+
+---检查是否有可以开启的章节
+function FairyLandData:_checkChapterOpen()
+	---默认第一个章节是开启的
+	local firstChapter = self._chapterList[1]
+	firstChapter:setOpen()
+
+	local isPreClear = false
+	for i = 1 , #self._chapterList do
+		local chapterUnit = self._chapterList[i]
+		local isOpen = chapterUnit:isOpen()
+		if isPreClear and not isOpen and chapterUnit:isLvEnough2Open() then
+			chapterUnit:setOpen()
+			break
+		end
+		isPreClear = chapterUnit:isClear()
+	end 
+end
+
+function FairyLandData:_getChapterUnitByStageId(stageId)
+	local stageInfo = FairyLandStageInfo.get(stageId)
+	local chapterId = stageInfo.chapter_id
+
+	for i = 1, #self._chapterList do
+		local chapterUnit = self._chapterList[i]
+		if chapterId == chapterUnit:getId() then
+			return chapterUnit, i
+		end
+	end
+
+	assert(false, "can't find ChapterUnit of stageId " .. tostring(stageId))
+end
+
+----初始化本地数据
+function FairyLandData:_initLocalData()
+	self._chapterList = {}
+	
+	local length = FairyLandInfo.getLength()
+
+	for i = 1, length do
+		local chapterInfo = FairyLandInfo.indexOf(i)
+		local chapterUnit = FairyLandChapterUnit.new(chapterInfo.id)
+		chapterUnit:setInfo(chapterInfo)
+		self._chapterList[#self._chapterList + 1] = chapterUnit
+	end
+
+	table.sort(self._chapterList, function (a, b)
+		if a:getInfo().next_chapter_id == 0 then ---最后一个章节的next_chapter_id是0
+			return false
+		elseif b:getInfo().next_chapter_id == 0 then
+			return true
+		else
+			return a:getInfo().next_chapter_id < b:getInfo().next_chapter_id
+		end
+	end)
+
+	local guardList = {}
+	local stageList = {}
+	local length = FairyLandStageInfo.getLength()
+	---获取关卡BOSS和仙界守卫的数据
+	for i = 1, length do
+		local stageInfo = FairyLandStageInfo.indexOf(i)
+		if stageInfo.type == FairyLandData.TYPE_BOSS then
+			local stageUnit = FairyLandStageUnit.new(stageInfo.id)
+			stageUnit:setInfo(stageInfo)
+			stageList[#stageList + 1] = stageUnit
+		elseif stageInfo.type == FairyLandData.TYPE_GUARD then
+			guardList[#guardList + 1] = stageInfo
+		end
+	end
+	
+	--将关卡添加到相应的章节中
+	for i = 1, #self._chapterList do
+		local chapterUnit = self._chapterList[i]
+		for j = 1, #stageList do
+			local stageUnit = stageList[j]
+			if stageUnit:getInfo().chapter_id == chapterUnit:getId() then
+				chapterUnit:addStage(stageUnit)
+			end
+		end
+		chapterUnit:sortStages()
+	end
+
+	---将守卫数据添加到相应的章节中
+	for i = 1, #guardList do
+		local guardInfo = guardList[i]
+		for j = 1, #self._chapterList do
+			local chapterUnit = self._chapterList[j]
+			if chapterUnit:getId() == guardInfo.chapter_id then
+				chapterUnit:setGuardInfo(guardInfo)
+				break
+			end
+		end
+	end
+
+	---给每个章节一个序号
+	for i = 1, #self._chapterList do
+		local chapter = self._chapterList[i]
+		chapter:setOrder(i)
+	end
+end
+
+---获取一个可以领取奖励的仙界副本
+function FairyLandData:getAwardChapter()
+	-- dump(self._chapterList[1])
+	-- print(#self._chapterList)
+	for i = 1, #self._chapterList do
+		local chapter = self._chapterList[#self._chapterList - i + 1]
+		if chapter:hasRedPoint() then
+			local stages = chapter:getStages()
+			local stage = self:getStageDataByStageId(stages[4]:getId())
+			if stage:getBoxState() == FairyLandStageUnit.BOX_STATE_OPEN then
+				return stage,10
+			end
+			if chapter:hasCopperBox() then
+				if chapter:getCopperBoxState() == FairyLandChapterUnit.BOX_STATE_OPEN then
+					return chapter,FairyLandChapterUnit.BOX_TYPE_COPPER
+				end
+			end
+			if chapter:hasSilverBox() then
+				if chapter:getSilverBoxState() == FairyLandChapterUnit.BOX_STATE_OPEN then
+					return chapter,FairyLandChapterUnit.BOX_TYPE_SILVER
+				end
+			end
+			if chapter:hasGoldBox() then
+				if chapter:getGoldBoxState() == FairyLandChapterUnit.BOX_STATE_OPEN then
+					return chapter,FairyLandChapterUnit.BOX_TYPE_GOLD
+				end
+			end
+		end
+		if chapter:getGuardInfo() then
+			if chapter:isGuardOpen() and not chapter:isGuardClear() then
+				return chapter,4
+			end
+		end
+	end
+	
+	return nil
+end
+
+--一键结束
+function FairyLandData:setOneKeyEnd(key)
+	self._oneKeyEnd = key
+end
+
+function FairyLandData:getOneKeyEnd()
+	return self._oneKeyEnd
+end
+
+--跨天了
+function FairyLandData:setIsCrossDay(cross)
+	self._crossDay = cross
+end
+
+function FairyLandData:getIsCrossDay()
+	return self._crossDay
+end
+
+
+return FairyLandData
+

@@ -1,0 +1,754 @@
+--
+-- Author: Wangqiang
+-- Date: 2017-10-17 18:14:39
+--
+local ThunderTempleData = class("ThunderTempleData", require("app.data.BaseData"))
+
+ThunderTempleData.AWARD_TYPE_PRE 		= 1 	--预赛阶段领奖
+ThunderTempleData.AWARD_TYPE_FINAL 		= 2		--决赛阶段领奖
+
+
+function ThunderTempleData:ctor( ... )
+	ThunderTempleData.super.ctor(self)
+
+
+	--阵容信息
+	self._saveSession = {}
+	self._saveFormation = {}
+	self._awardState = {}
+
+	self._myScore = 0 -- 积分
+	self._myRank = 0 -- 排名
+	self._myType = 0 -- 类型，1预赛 2决赛
+	self._mySession = 0 -- 当前所在场次
+	self._startTime = 0
+	self._endTime = 0
+	self._state = 1  --1 战斗期间20-20:30， 2 展示 20:30 - 24:00 3 准备 00-20
+	self._hasEnroll = true --默认已报名
+	self._finalCanReward = false
+	self._totalWin = 0
+	self._totalLose = 0
+
+	self._preReports = {}
+	self._timeInfoCfg = nil
+
+
+	self._finalMatches = {}
+	self._finalUsers = {}
+
+	self._serverknight = {}
+	self._powers = {} --快照战力
+	self._stars = {} --星级
+	self._hasFinalData = false
+	--2.5.5 添加预赛领奖判断
+	self._hasPreData = false
+	self._preCanReward = false
+	self._sday = 1
+
+	--2.8.5 昨日领奖优化
+	self._isHaveAwardInYesterday = false --昨日是否有奖励没领
+end
+
+function ThunderTempleData:reset( ... )
+	ThunderTempleData.super.reset(self)
+	self._preReports = {}
+
+	--有奖励没领取，设置昨日奖励状态
+	local awards = G_Me.thunderTempleData:getAwardState(1)
+	self._isHaveAwardInYesterday = false
+	for i = 1,6 do
+		if awards[i] ~= true then
+			self._isHaveAwardInYesterday = true
+			break
+		end
+	end
+
+	self._awardState = {}
+	self._finalUsers = {}
+	self._finalMatches = {}
+end
+
+-- 获取排名奖励
+function ThunderTempleData:getRewardByRank( rank )
+	if rank == nil then
+		return nil
+	end
+
+	local thunder_temple_rank = require("app.cfg.thunder_temple_rank")
+
+	local loopCount = thunder_temple_rank.getLength()
+	for i=1,loopCount do
+		local cfgData = thunder_temple_rank.indexOf(i)
+
+		if rank >= cfgData.high and rank <= cfgData.low then
+			return cfgData
+		end
+	end
+
+	return nil
+end
+function ThunderTempleData:getHasEnroll( ... )
+	return self._hasEnroll
+end
+
+function ThunderTempleData:setHasEnroll( bool )
+	self._hasEnroll = checkbool(bool)
+end
+function ThunderTempleData:getFinalCanReward( ... )
+	return self._finalCanReward
+end
+function ThunderTempleData:setPreCanReward( bool )
+	self._preCanReward = checkbool(bool)
+end
+
+function ThunderTempleData:setFinalCanReward( bool )
+	self._finalCanReward = checkbool(bool)
+end
+function ThunderTempleData:getTotalWinLose( ... )
+	return self._totalWin,self._totalLose
+end
+
+function ThunderTempleData:setTotalWinLose( win,lose )
+	self._totalWin = win or 0
+	self._totalLose = lose or 0
+end
+function ThunderTempleData:updateFinalAwardState( order,round )
+	local key = order .. "_" .. round
+	self._finalAwardState[key] = true
+end
+function ThunderTempleData:getFinalAwardState(order,round )
+	local key = order .. "_" .. round
+	-- dump(self._finalAwardState)
+	return self._finalAwardState[key]
+end
+function ThunderTempleData:setFinalAwardState( stateMap)
+	self._finalAwardState = {}
+	stateMap = stateMap or {}
+    for i = 1, #stateMap do
+	    local usedMap = stateMap[i]
+	    local key = usedMap.Key .. "_" .. usedMap.Value
+	    self._finalAwardState[key] = true
+    end
+end
+function ThunderTempleData:updateAwardState( session )
+	self._awardState[self._myType] = self._awardState[self._myType] or {}
+	self._awardState[self._myType][session] = true
+end
+function ThunderTempleData:getAwardState(mtype )
+	return self._awardState[mtype] or {}
+end
+function ThunderTempleData:setAwardState( awardState ,mtype)
+	mtype = mtype or 1
+	awardState = awardState or {}
+	self._awardState[mtype] = {}
+	for k,v in pairs(awardState) do
+		self._awardState[mtype][v] = true
+	end
+	self._hasPreData = true
+end
+function ThunderTempleData:getPowerByKid(kid)
+	return self._powers[kid] or 0
+end
+
+function ThunderTempleData:getStarByKid(kid)
+	return self._stars[kid] or 0
+end
+
+function ThunderTempleData:getServerKnight()
+	return self._serverknight
+end
+function ThunderTempleData:setServerKnight( knights)
+	knights = knights or {}
+	self._serverknight = {}
+	self._powers = {}
+	for i=1,#knights do
+		local kId = rawget(knights[i],"knight_id")
+		local power = rawget(knights[i],"power")
+		local star = rawget(knights[i],"star_lv")
+		if kId and power then
+			self._powers[kId] = power
+			table.insert(self._serverknight,kId)
+		end
+		if star then
+			self._stars[kId] = star
+		end
+	end
+end
+
+function ThunderTempleData:getNowWinLose( ... )
+	local win = 0
+	local lose = 0
+	for k,v in pairs(self._preReports) do
+		local attUser = rawget(v,"attack_user")
+		local defUser = rawget(v,"defense_user")
+		if attUser and attUser.uid == G_Me.userData.id then
+			if v.win then
+				win = win + 1
+			else
+				lose = lose + 1
+			end
+		end
+		if defUser and defUser.uid == G_Me.userData.id then
+			if v.win then
+				lose = lose + 1
+			else
+				win = win + 1
+			end
+		end
+	end
+	return win,lose
+end
+---决赛玩家和比赛信息
+function ThunderTempleData:getFinalUsers(  )
+    return self._finalUsers
+end
+function ThunderTempleData:getFinalUsersData(  )
+    return self._finalUsersData or {}
+end
+function ThunderTempleData:getFinalMatches( )
+    return self._finalMatches
+end
+function ThunderTempleData:udpateFinalMatches( match )
+	if not match then return end
+	self._finalMatches[match.order] = self:_createMatchUnit(match)
+	--改为列表形式
+	-- for i=1,#data do
+	-- 	local match = data[i]
+	-- 	self._finalMatches[match.order] = self:_createMatchUnit(match)
+	-- end
+end
+function ThunderTempleData:setFinalBattleInfo( data )
+	self._serverUsers = {}
+	self._finalUsersData = {}
+	local finalUsers = rawget(data,"users") or {}
+    if #finalUsers > 0 then
+        for i=1,#finalUsers do
+        	finalUsers[i].index = i
+            self._serverUsers[i] = finalUsers[i].user
+            self._finalUsersData[finalUsers[i].user.uid] = finalUsers[i].user
+
+        end
+    end
+
+    self._finalMatches = {}
+    self._finalUsers = {}
+    local finalMatchs = rawget(data,"final_battles")
+    -- dump(finalMatchs)
+    if finalMatchs and #finalMatchs > 0 then
+        for i=1,#finalMatchs do
+            local match = finalMatchs[i]
+            self._finalMatches[match.order] = self:_createMatchUnit(match)
+
+        end
+    end
+    for i = 1,4 do
+    	self:_updateUsers(self._finalMatches[i])
+    end
+    local stateMap = rawget(data,"reward_sessions")  or {}
+    self:setFinalAwardState(stateMap)
+    self._hasFinalData  = true
+
+
+end
+function ThunderTempleData:_updateUsers( match )
+	if match then
+		local userPos1 = (match.order-1)*2 + 1
+		local userPos2 = (match.order-1)*2 + 2
+		local user1 = self._finalUsersData[match.attId]
+		local user2 = self._finalUsersData[match.defId]
+		if user1 then user1.index = userPos1 end
+		if user2 then user2.index = userPos2 end
+		self._finalUsers[userPos1] = user1
+		self._finalUsers[userPos2] = user2
+		self._finalUsersData[match.attId] = user1
+		self._finalUsersData[match.defId] = user2
+	end
+end
+function ThunderTempleData:_createMatchUnit( match )
+	local users = self:getFinalUsersData()
+
+	local itemMatch = {}
+	itemMatch["attId"] = match.attack_userid or 0
+    itemMatch["defId"] = match.defense_userid or 0
+    itemMatch["attUser"] = users[match.attack_userid]
+    itemMatch["defUser"] = users[match.defense_userid]
+    itemMatch["order"] = match.order
+    local sessions = {}
+    local battle_sessions = rawget(match,"battle_sessions")  or {}
+    local winNum = 0
+
+    for j=1,#battle_sessions do
+    	local session = self:_createSessionUnit(battle_sessions[j])
+    	session.order = j
+    	if session.win then winNum = winNum + 1 end
+    	if match.order == 3 then
+    		-- print(j,session.win)
+    	end
+    	table.insert(sessions,session)
+    end
+
+    itemMatch["sessions"] = sessions
+    itemMatch["win"] = winNum > 1
+     -- print(winNum,match.order,itemMatch["win"])
+    -- dump(itemMatch["attUser"])
+    return itemMatch
+end
+function ThunderTempleData:_createSessionUnit( sessionData )
+	local session = {}
+
+	local attackKnights = rawget(sessionData,"attack_knights") or {}
+	session.attKnights = {}
+	for i=1,#attackKnights do
+		table.insert(session.attKnights,attackKnights[i])
+	end
+	local defKnights = rawget(sessionData,"defense_knights") or {}
+	session.defKnights = {}
+	for i=1,#defKnights do
+		table.insert(session.defKnights,defKnights[i])
+	end
+
+	local attackStars = rawget(sessionData,"attack_stars") or {}
+	session.attackStars = {}
+	for i = 1, #attackStars do
+		table.insert(session.attackStars,#session.attackStars + 1,attackStars[i])
+	end
+
+	local defStars = rawget(sessionData,"defense_stars") or {}
+	session.defStars = {}
+	for i = 1, #defStars do
+		table.insert(session.defStars,#session.defStars + 1,defStars[i])
+	end
+
+	session.reportId = rawget(sessionData,"report_id")
+	session.win = sessionData.win
+	session.session = sessionData.session
+	session.attPower = sessionData.attack_team_power
+	session.defPower = sessionData.defense_team_power
+	return session
+end
+function ThunderTempleData:getMatchOrderByUser( uid )
+	for i = 1 ,#self._finalMatches do
+		local match = self._finalMatches[i]
+		if match then
+			if match.attId == uid or match.defId == uid then
+				return match.order
+			end
+		end
+	end
+	return 0
+end
+--预赛赛程
+function ThunderTempleData:getPreReports( ... )
+	return self._preReports
+end
+function ThunderTempleData:addPreReport( report )
+	self._preReports[report.session] = report
+end
+function ThunderTempleData:setPreReports( reports )
+	reports = reports or {}
+	self._preReports = {}
+	for k,v in pairs(reports) do
+		self._preReports[v.session] = v
+	end
+end
+function ThunderTempleData:getMysessionAndFormation( ... )
+	local serverSession = self:getSessions()
+	local myselfSession = {}
+	for i = 1,36 do
+		--场次
+		local session = serverSession[i] or 0
+		if session > 0 then
+			--神将位
+			local index = math.ceil(i/6)
+			if not myselfSession[session] then myselfSession[session] = {} end
+			table.insert(myselfSession[session],index)
+		end
+	end
+	return myselfSession
+end
+function ThunderTempleData:getSessions( ... )
+	return self._saveSession
+end
+
+function ThunderTempleData:setSessions( session )
+	self._saveSession = session or {}
+end
+
+function ThunderTempleData:getFormations( ... )
+	return self._saveFormation
+end
+
+function ThunderTempleData:setFormations( formation )
+	self._saveFormation = formation or {}
+end
+-- 积分
+function ThunderTempleData:setMyScore( score )
+	self._myScore = score or 0
+end
+
+function ThunderTempleData:getMyScore( ... )
+	return self._myScore
+end
+
+-- 排名
+function ThunderTempleData:setMyRank( rank )
+	self._myRank = rank or 0
+end
+function ThunderTempleData:getMyRank( ... )
+	return self._myRank
+end
+
+function ThunderTempleData:setHaveAwardInYesterday(isHaveAwardInYesterday)
+	self._isHaveAwardInYesterday = isHaveAwardInYesterday
+end
+
+function ThunderTempleData:isHaveAwardInYesterday()
+	return self._isHaveAwardInYesterday
+end
+
+-- type
+function ThunderTempleData:setMyTypeByDay( day )
+	if day == 0 then
+		self._myType = 2
+	else
+		self._myType = 1
+	end
+end
+function ThunderTempleData:setMyType( ctype )
+	self._myType = ctype or 1
+end
+function ThunderTempleData:getMyType( ... )
+	return self._myType
+end
+
+--1-6   1-3   0
+function ThunderTempleData:setMySession( session )
+	self._mySession = session or 0
+end
+function ThunderTempleData:getMySession( ... )
+	return self._mySession
+end
+
+
+function ThunderTempleData:setState(state)
+	--1-3 战斗，展示，报名
+	self._state = state== 0 and 1 or state
+end
+function ThunderTempleData:getState( ... )
+	return self._state
+end
+function ThunderTempleData:setLastSynTime()
+	--1-3 战斗，展示，报名
+	self._lastSynTime = G_ServerTime:getTime()
+end
+function ThunderTempleData:getLastSynTime( ... )
+	return self._lastSynTime or 0
+end
+
+--获得自己的信息
+function ThunderTempleData:getMyselfdata(index  )
+	local attackPlayer ={}
+	attackPlayer.power = G_Me.userData.power
+	attackPlayer.name = G_Me.userData.name
+	local serverId = G_PlatformProxy:getLoginServer().id
+	local server = G_ServerList:getServerById(serverId)
+	attackPlayer.server_name = server.name
+	attackPlayer.sid = serverId
+	attackPlayer.base_id = G_Me.teamData:getMyData().serverData.knightId
+	attackPlayer.dress_id = G_Me.userData.dressId
+	attackPlayer.avatar = G_Me.userData.avatar
+	attackPlayer.uid = G_Me.userData.id
+	local attackKnights = {}
+	local mySession = self:getMysessionAndFormation()
+	local session = mySession[index] or {}
+	local formationData = self:getServerKnight()
+	for i=1,#session do
+		local sid = session[i]
+		if formationData[sid] >0 then
+			--local data = G_Me.teamData:getKnightDataByID(formationData[sid])
+			table.insert(attackKnights,formationData[sid])
+		end
+	end
+
+	return attackPlayer,attackKnights
+end
+function ThunderTempleData:getMyselfPowers(index  )
+	local knights = self:getMyselfKnights(index)
+	local power = 0
+	for i= 1,#knights do
+		local kid = knights[i]
+		power = power + self:getPowerByKid(kid)
+	end
+
+	return power
+end
+--阵容index 1-6
+function ThunderTempleData:getMyselfKnights(index  )
+	local knights = {}
+	local formationData = self:getServerKnight()
+	local session = self:getSessions()
+	for i=1,36 do
+		local curSession = session[i] or 0
+		if curSession > 0 then
+			local id = formationData[math.ceil(i/6)] or 0
+			--local knightData = G_Me.teamData:getKnightDataByID(id)
+			if id > 0  then
+				if knights[curSession]  == nil then
+					knights[curSession] = {}
+				end
+				table.insert(knights[curSession],id)
+			end
+		end
+	end
+	return knights[index] or {}
+end
+
+function ThunderTempleData:getMyselfStars(index)
+	local result = {}
+	local myselfKnights = self:getMyselfKnights(index)
+	for i = 1, #myselfKnights do
+		if myselfKnights[i] and type(myselfKnights[i]) == "number" and myselfKnights[i] > 0 then
+			local starNum = self:getStarByKid(myselfKnights[i])
+			table.insert(result,#result + 1,starNum)
+		end
+	end
+	return result
+end
+
+function ThunderTempleData:initTimeCfg(  )
+	self._timeInfoCfg = {}
+	local time_Info = require("app.cfg.thunder_temple_time")
+    local len = time_Info.getLength()
+    for i=1, len do
+        local timeInfo = time_Info.indexOf(i)
+        local key = timeInfo.type .. "_" .. timeInfo.session
+        self._timeInfoCfg[key] = timeInfo.time + G_ServerTime:getTimestampByHMS(0)
+    end
+    --时间做个数据
+    local finalSpan = tonumber(require("app.cfg.parameter_info").get(1324).content)
+    local tmpData = clone(self._timeInfoCfg)
+    for i = 1,3 do
+    	local key = "2_" .. i
+    	local baseTimeStr = tmpData[key]
+    	for j=1,3 do
+	    	local key1 = "2_" .. (i-1)*3+j
+	    	self._timeInfoCfg[key1] = baseTimeStr + (j-1)*finalSpan
+    	end
+    end
+end
+function ThunderTempleData:getTimeByTypeAndSession(ctype,session )
+	if self._timeInfoCfg == nil then self:initTimeCfg() end
+	if self._myType == 2 then
+		session = session == 10 and 0 or session
+	else
+		session = session == 7 and 0 or session
+	end
+	local key = ctype .. "_" .. session
+	return self._timeInfoCfg[key]
+end
+function ThunderTempleData:getMyday( )
+	return self._sday
+end
+function ThunderTempleData:setMyday( sday )
+	self._sday = sday or 0
+end
+function ThunderTempleData:resetData( )
+	--预赛信息需要每天清除：方便测试
+	self._preReports = {}
+	self._awardState = {}
+	self._awardState[ThunderTempleData.AWARD_TYPE_PRE] = {}
+	self._awardState[ThunderTempleData.AWARD_TYPE_FINAL] = {}
+	self._finalAwardState = {}
+	self._finalCanReward = false
+	self._preCanReward = false
+
+	self._finalUsers = {}
+	self._finalMatches = {}
+	self:initTimeCfg()
+end
+function ThunderTempleData:setStageInfo( stageInfo )
+    if stageInfo then
+        self:setMySession(stageInfo.session)
+        self:setMyTypeByDay(stageInfo.day)
+        if stageInfo.day ~= self:getMyday() then
+        	self:resetData()
+        end
+        self:setMyday(stageInfo.day)
+        self:setState(stageInfo.state)
+    end
+end
+
+----------------------------红点
+---------可以报名未报名,主城入口
+function ThunderTempleData:isInSignstate()
+	local ThunderTempleHelper = require("app.scenes.thunderTemple.ThunderTempleHelper")
+	local parameter_info = require("app.cfg.parameter_info")
+	local signTime = tonumber(parameter_info.get(1320).content) +  G_ServerTime:getTimestampByHMS(0)
+	local now = ThunderTempleHelper.getTestNow()
+	if self._state == 1 and now -signTime < 0 and self._sday ~= 0 then
+		return true
+	else
+		return false
+	end
+end
+function ThunderTempleData:isMainShowRed( ... ) --主城红点和主城入口同时显示
+	return self:isMainEntryVisible()
+end
+function ThunderTempleData:isMainEntryVisible()
+	local isNotAppStoreVer = G_Setting.get("appstore_version") ~= "1"
+
+	return isNotAppStoreVer and self:isInSignstate() and not self:getHasEnroll()
+end
+function ThunderTempleData:_isThunderTempleOpen()
+	return G_Responder.funcIsOpened(G_FunctionConst.FUNC_THUNDERTEMPLE)
+end
+--预赛战斗阶段
+function ThunderTempleData:isInBattleState()
+	return self:getState() == 2 and self:getMyday() ~= 0 and self:_isThunderTempleOpen()
+end
+function ThunderTempleData:isPreBattleShowRed( ... )
+	return self:isInBattleState() and self:getHasEnroll()
+end
+--决赛战斗阶段
+function ThunderTempleData:isInFinalBattleState()
+	return self:getState() == 2 and self:getMyday() == 0 and self:_isThunderTempleOpen()
+end
+function ThunderTempleData:isFinalBattleShowRed( ... )
+	return self:isInFinalBattleState()
+end
+--决赛和预赛预告
+function ThunderTempleData:isInThunderPreStage()
+	return self:isInThunderPreStageByType(1) or self:isInThunderPreStageByType(2)
+end
+function ThunderTempleData:isInThunderPreStageByType(ctype)
+	-- return false
+	local isWeek = G_ServerTime:getWeekDay() == 0
+	local timeStr = self:getTimeByTypeAndSession(ctype,1)
+	local ThunderTempleHelper = require("app.scenes.thunderTemple.ThunderTempleHelper")
+	local diff = timeStr - ThunderTempleHelper.getTestNow()
+	if ctype == 1 then
+		return diff > 0 and diff < 300 and self:getHasEnroll() and not isWeek and self:_isThunderTempleOpen()
+	else
+		return diff > 0 and diff < 300 and isWeek and self:_isThunderTempleOpen()
+	end
+end
+----预赛领奖
+function ThunderTempleData:hasAwardToGet()
+	--增加功能开启限制
+	if not self:_isThunderTempleOpen() then return false end
+	if not self:getHasEnroll() then return false end
+	if self:getMyday() == 0 then return false end
+	if not self._hasPreData then
+		return self._preCanReward
+	else
+
+		--预赛箱子
+		local award = G_Me.thunderTempleData:getAwardState(1)
+		local maxSession = self:getMySession()
+		maxSession = self._state == 3 and 6 or maxSession
+
+		for i=1,maxSession do
+			if not checkbool(award[i]) then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+---决赛领奖
+function ThunderTempleData:hasFinalAwardToGetByOrder(order)
+	--增加功能开启限制
+	if not self:_isThunderTempleOpen() then return false end
+	local ThunderTempleHelper = require("app.scenes.thunderTemple.ThunderTempleHelper")
+	local match = self._finalMatches[order]
+	if not match then return false end
+	-- if order == 3 then
+	-- 	dump(match)
+	-- 	print(match.attId, G_Me.userData.id , match.defId  )
+
+	-- end
+	local base = 0
+	if order == 5 or order == 6 then base = 3 end
+	if order == 7 then base = 6 end
+	local curSession = ThunderTempleHelper.getFinalCurSession()
+	-- print(match.attId,match.defId,G_Me.userData.id)
+	if match.attId == G_Me.userData.id or match.defId == G_Me.userData.id then
+		for i =1,3 do
+			local session = match.sessions[i]
+			if session then
+				local sNum = session.session + i -1 + base
+				local round = i
+				local timeStr = G_Me.thunderTempleData:getTimeByTypeAndSession(2,sNum) or 0
+				if (ThunderTempleHelper.getTestNow() - timeStr) >0 then --已结束
+					local award = G_Me.thunderTempleData:getFinalAwardState(order,round)
+					if not award then return true end
+				end
+			end
+		end
+	end
+	return false
+end
+function ThunderTempleData:hasFinalAwardToGet()
+	if self._sday ~= 0 then return false end
+	--后端加个字段
+	local ThunderTempleHelper = require("app.scenes.thunderTemple.ThunderTempleHelper")
+	 -- print("1111111",self._hasFinalData,self._finalCanReward)
+	 -- assert(nil)
+	if not self._hasFinalData then
+		return self._finalCanReward
+	else
+		--后端加个字段
+		if not self:getHasEnroll() then return false end
+		--决赛箱子
+		for order =1,7 do
+			if self:hasFinalAwardToGetByOrder(order)  then return true end
+		end
+	end
+	return false
+end
+-----冒险红点
+function ThunderTempleData:isShowRed( ... )
+	--return true
+	return self:isHaveAwardInYesterday() or self:isMainEntryVisible() or
+		   self:isPreBattleShowRed() or self:isFinalBattleShowRed()
+end
+
+--通过昨日战报来更新昨日奖励
+function ThunderTempleData:updateYesterdayPreBattle(decodeBuffer)
+	local rewardSessions = rawget(decodeBuffer, "reward_sessions") or {}
+	local battleinfos = rawget(decodeBuffer, "battle_infos") or {}
+	local awardIds = {}
+	for _,id in pairs(rewardSessions) do
+		awardIds[id] = true
+	end
+	for i = 1,6 do
+		--有比赛数据
+		if battleinfos[i] ~= nil and awardIds[i] ~= true then
+			self:setHaveAwardInYesterday(true)
+			return
+		end
+	end
+	self:setHaveAwardInYesterday(false)
+end
+
+--一键领取箱子后的回调
+function ThunderTempleData:updateAllAwardState( decodeBuffer )
+	local isToday = rawget(decodeBuffer,"is_today")
+	local session = rawget(decodeBuffer,"session") or {}
+
+	local awardState = self._awardState[ThunderTempleData.AWARD_TYPE_PRE] or {}
+
+	if isToday then
+		for _,id in ipairs(session) do
+			awardState[id] = true
+		end
+		self._awardState[ThunderTempleData.AWARD_TYPE_PRE] = awardState
+	elseif isToday == false then
+		self:setHaveAwardInYesterday(false)
+	else
+		assert(nil,"S2C_ThunderTempleOneKeyGetBattleBoxAward [is_today] is nil")
+	end
+end
+
+return ThunderTempleData

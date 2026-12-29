@@ -1,0 +1,851 @@
+--[[
+
+    by:蓝翼柯
+    [5.4.0]-充值界面优化
+
+]]
+
+local ShopVipLayer = class("ShopVipLayer",function ()
+    return display.newLayer()
+end)
+
+local UpdateButtonHelper = require ("app.common.UpdateButtonHelper")
+local RoundEffectHelper = require ("app.common.RoundEffectHelper")
+local ItemConst = require("app.const.ItemConst")
+local TypeConverter = require("app.common.TypeConverter")
+local VipLevelInfo = require ("app.cfg.vip_level_info")
+local FixedShopConfigConst = require ("app.const.FixedShopConfigConst")
+local EffectNode = require("app.effect.EffectNode")
+
+ShopVipLayer.RES_TYPE_1 =  TypeConverter.TYPE_GOLD
+ShopVipLayer.RES_VALUE_1 =  0
+ShopVipLayer.RES_TYPE_2 =  TypeConverter.TYPE_NEW_RES
+ShopVipLayer.RES_VALUE_2 =  127
+ShopVipLayer.RES_TYPE_3 =  TypeConverter.TYPE_NEW_RES
+ShopVipLayer.RES_VALUE_3 =  9
+ShopVipLayer.MONTH_CARD_BENEFIT_NUM = 3--添加一条新的文字
+ShopVipLayer.FOREVER_CARD_BENEFIT_NUM = 5--当前用的说明条数为5了
+function ShopVipLayer:ctor(rechargeParams)
+    self._csbNode = nil
+	self._rechargeList = nil
+	self._rechargeViewList = nil
+	self._extraParam = rechargeParams and rechargeParams.extraParam or nil
+	--充值环绕特效id
+	self._roundEffectList = rechargeParams and rechargeParams.roundEffectList or nil
+
+	self._boxEffect = nil
+	self._vipBoxsprit = nil
+    self:setNodeEventEnabled(true)
+end
+
+function ShopVipLayer:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECHARGE_GET_INFO, self._updateView, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECHARGE_SUCCESS, self._rechargeSuccess, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOP_DAILY_INFO_NTF, self._updateRechargeList, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_MONTH_CARD_REWARD, self._onRecveMonthCardAward, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVNET_USE_ITEM_SUCCESS, self._useItemSuccess,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_VIP_AUTH_POP, self._updateVipAuthInfo,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_VIP_STATE_CHANGE, self._updateView ,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ACTIVITY_VIP_REWARD_GET, self._onGetVipAwards, self)
+
+	G_Me.shopCommonData:requestShopData(FixedShopConfigConst.FIXED_SHOP_ID)
+    if G_Me.rechargeData:needRequestFlag() then
+		--与flush消息返回同一条协议，需要加以区分
+		G_Me.rechargeData:setRequestFlag(1)
+		G_HandlersManager.rechargeHandler:sendGetRechargeInfo()
+	end
+
+	--先初始化数据，再初始化UI
+    self:_initData()
+	self:_initUI()
+end
+
+function ShopVipLayer:_initData()
+    self._rechargeList = {}
+    if G_Me.monthCardData:isExpired() then
+		G_Me.monthCardData:resetData()
+    end
+    G_Me.rechargeData:init()
+	G_Me.monthCardData:init()
+	self._rechargeList = G_Me.rechargeData:getShopRechargeList()
+	-- table.remove(self._rechargeList,#self._rechargeList)
+end
+
+function ShopVipLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ShopVipLayer", "shop"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(self:getContentSize())
+	self:setPosition(display.cx, display.cy)
+	ccui.Helper:doLayout(self._csbNode)
+	if GlobalFunc.isIpadPx() then
+		self:_initIpadView()
+	end
+
+
+	self._csbNode:getSubNodeByName("Image_content_bg"):setSwallowTouches(true)
+
+	local rechargeListCon = self:getSubNodeByName("Panel_recharge_content")
+	local listSize = rechargeListCon:getContentSize()
+	self._rechargeViewList = require("app.ui.WListView").new(listSize.width, listSize.height, listSize.width, 260,true)
+	self._rechargeViewList:setCreateCell(function(view,idx)
+        local cell = require("app.scenes.shop.ShopRechargeTabCell").new(handler(self, self._onBuyProduct))
+        return cell
+    end)
+	self._rechargeViewList:setUpdateCell(function(view,cell,idx)
+		local showRecharges = self._rechargeList or {}
+    	local list = {} 				---一行显示 RECHARGE_CELL_COUNT 个
+    	local startIndex = idx * FixedShopConfigConst.RECHARGE_CELL_COUNT + 1
+    	for i = startIndex, startIndex + FixedShopConfigConst.RECHARGE_CELL_COUNT do
+			if i < #showRecharges then
+    			list[#list + 1] = showRecharges[i]
+			end
+    	end
+        cell:updateCell(list, self._roundEffectList)
+	end)
+	local cellNum = math.ceil(#self._rechargeList/FixedShopConfigConst.RECHARGE_CELL_COUNT)
+    self._rechargeViewList:setCellNums(cellNum)
+    self:_setRechargeLocation()--移到需要充值的价格
+    rechargeListCon:addChild(self._rechargeViewList)
+
+    self:_updateView()
+end
+
+--ipad屏幕适配调整
+function ShopVipLayer:_initIpadView()
+	self._csbNode:setPositionY(0)
+	local monthCardNode = self._csbNode:getSubNodeByName("Node_month_card_content")
+	monthCardNode:setPositionY(monthCardNode:getPositionY()+48)
+	local rechargePanelNode = self._csbNode:getSubNodeByName("Panel_recharge_content")
+	local nodeSize = rechargePanelNode:getContentSize()
+	rechargePanelNode:setContentSize(nodeSize.width,nodeSize.height+100)
+	local nodeX,nodeY = rechargePanelNode:getPosition()
+	rechargePanelNode:setScale(0.9)
+	rechargePanelNode:setPosition(nodeX+35,nodeY-17)
+end
+
+function ShopVipLayer:_updateView()
+    --初始化数据
+    self:_initData()
+
+	self:_updateMonthCards()
+    self:_updateRechargeList()
+    self:_updateVipAuthInfo()
+	self:_updateHead()
+	self:_updateVipBox()
+end
+
+function ShopVipLayer:initUISize(layerSize)
+    self:setContentSize(layerSize)
+end
+
+function ShopVipLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	self:_resetEffect()
+	if self._vipBoxsprit ~= nil then
+		self._vipBoxsprit:removeFromParent(true)
+		self._vipBoxsprit = nil
+	end
+    if self._csbNode ~= nil then
+	    self:removeChild(self._csbNode)
+        self._csbNode = nil
+    end
+	self._rechargeViewList = nil
+	self._rechargeList = nil
+	self._extraParam = nil
+	self._roundEffectList = nil
+end
+
+--使用成功时的反馈飘字，
+function ShopVipLayer:_useItemSuccess(msg)
+	if type(msg) ~= "table" then return end
+
+	local itemId = msg.id
+    local itemInfo = G_ConfigHelper.get("item_info",itemId)
+	if rawget(msg, "awards") then
+		local awards = msg.awards or {}
+		--充值红包
+		if #awards > 0 then
+			--作假，增加一项充值额度，size为VIP经验/10，
+			--如果掉落个数调整了，这里可能也要调整
+			if itemInfo.item_type == ItemConst.ITEM_TYPE_RED_PACKET then
+				table.insert(awards,{
+					type=TypeConverter.TYPE_NEW_RES,
+					value=require("app.const.ResTypeConst").RECHARGE_LIMIT_ID,
+					size=awards[1].size/10
+				})
+			end
+		end
+		-- 这里对红包以外的东西不处理
+		if itemInfo.item_type == ItemConst.ITEM_TYPE_RED_PACKET then
+            G_Popup.awardTips(awards)
+        end
+	end
+	-- 月卡
+	if itemInfo.item_type == ItemConst.ITEM_TYPE_RECHARGE_MONTHCARD then
+        local rechargeCfg = G_ConfigHelper.get("recharge_info",itemInfo.item_value)
+        -- local awards = {{type = ShopVipLayer.RES_TYPE_1,value = ShopVipLayer.RES_VALUE_1,size = rechargeCfg.base_gold}}
+        -- if rechargeCfg.base_spar > 0 then
+        -- 	local award = {type = ShopVipLayer.RES_TYPE_2,value = ShopVipLayer.RES_VALUE_2,size = rechargeCfg.base_spar}
+        -- 	awards[#awards + 1] = award
+        -- end
+		local awards = {}
+		awards[#awards + 1] = {type = rechargeCfg.reward_type1,value = rechargeCfg.reward_value1,size = rechargeCfg.reward_size1}
+		-- awards[#awards + 1] = {type = rechargeCfg.reward_type2,value = rechargeCfg.reward_value2,size = rechargeCfg.reward_size2}
+		G_Popup.awardTips(awards,nil,nil,true)
+    end
+end
+
+--================
+--      充值相关
+--================
+
+--充值元宝
+function ShopVipLayer:_onBuyProduct(cellInfo)
+	if not cellInfo then return end
+	if self:_checkShowMonthfundTip(cellInfo) then
+		return
+	else
+		self:_doRecharge(cellInfo)
+	end
+end
+
+----充值成功回调
+function ShopVipLayer:_rechargeSuccess(decodeBuffer)
+	local rechargeItems = self._rechargeViewList:getCreatedCells()
+	local productId = rawget(decodeBuffer,"product_id") or 0
+	--使用代金券成功的情况, 后端没有给product_id， 只给了gold
+	local price = rawget(decodeBuffer,"gold") or 0
+	local rechargeInfo = nil
+
+	-- dump(decodeBuffer)
+
+	if productId ~= 0 and productId ~= "" then
+		rechargeInfo = G_Me.rechargeData:getRechargeUnitByProductId(productId)
+	elseif price ~= 0 then
+		rechargeInfo = G_Me.rechargeData:getRechargeUnitByPrice(price)
+	end
+
+	local isBuyGold = false
+
+	if rechargeInfo then
+		for i = 1, #rechargeItems do
+			local rechargeItem = rechargeItems[i]:getNodeById(rechargeInfo:getInfo().price)
+			if rechargeItem then
+				rechargeItem:updateView(rechargeInfo)
+				isBuyGold = true
+				G_Popup.awardTips({{type = ShopVipLayer.RES_TYPE_1,value = ShopVipLayer.RES_VALUE_1,size = rechargeInfo:getInfo().base_gold}},nil,nil,true)
+				break
+			end
+		end
+	end
+
+	if not isBuyGold then
+		--此处要提示购买月卡的金额
+		local monthCardList = G_Me.monthCardData:getMonthCardList()
+		for i = 1, #monthCardList do
+			local monthCard = monthCardList[i]
+			local info = monthCard:getInfo()
+			if info.product_id == productId or tonumber(info.price) == price then
+				if info.product_id == "com.uuzu.snxyj.year68" then
+					G_Popup.awardTips({--{type = info.reward_type1,value = info.reward_value1,size = info.reward_size1},--奖励只显示一个了，另外一个走邮件
+					{type = ShopVipLayer.RES_TYPE_3,value = ShopVipLayer.RES_VALUE_3,size = info.base_spar}},nil,nil,true)
+				else
+					G_Popup.awardTips({--{type = info.reward_type1,value = info.reward_value1,size = info.reward_size1},--奖励只显示一个了，另外一个走邮件
+						{type = ShopVipLayer.RES_TYPE_2,value = ShopVipLayer.RES_VALUE_2,size = info.base_spar}},nil,nil,true)
+				end
+				break
+			end
+		end
+	end
+
+	self:_updateMonthCards()
+end
+
+--移动到需要充值的价格
+function ShopVipLayer:_setRechargeLocation()
+	if self._roundEffectList and #self._roundEffectList > 0 then
+		local topValue = self._roundEffectList[1]
+		local rechargeList = G_Me.rechargeData:getShopRechargeList()
+		for i, value in ipairs(rechargeList) do
+			local cmpPrice = tonumber(value:getInfo().price)
+			if cmpPrice == topValue then
+				local pos = (i-1)/3
+				pos = pos - pos%1
+				self._rechargeViewList:setLocation(pos,true)
+				break
+			end
+		end
+	end
+end
+
+--检查是否要提示激活月基金
+function ShopVipLayer:_checkShowMonthfundTip( cellInfo )
+
+	local isRecharge168 = cellInfo.price == "168"  --普通月基金
+	local isRecharge268 = cellInfo.price == "268"  --豪华月基金
+
+	--没有激活双双卡，在月基金激活时间内，如果没有激活双月卡提示玩家先激活双月卡
+	if (isRecharge168 or isRecharge268) and G_Me.activityMonthFundData:isAtActivateTime() and
+		not G_Me.activityMonthFundData:haveMonthCardAndForerverCard() then
+		local ActivityConst = require("app.const.ActivityConst")
+		--0-268档位，1-168档位
+		local fundType = isRecharge168 and ActivityConst["MONTH_FUND_TYPE_TAB1"] or ActivityConst["MONTH_FUND_TYPE_TAB2"]
+
+		--没有激活对应的月基金
+		if not G_Me.activityMonthFundData:isActiveByType(fundType) then
+			require("app.common.ConfirmAlert").createConfirmWithCheckBoxToday(nil,
+				G_lang.get("activity_month_fund_active_tip"),
+				function ( )
+					self:_doRecharge(cellInfo)
+				end,
+				nil,
+				"show_month_fund_active_tip"
+			)
+			return true
+		end
+	end
+
+	return false
+end
+
+function ShopVipLayer:_doRecharge(cellInfo)
+	if not cellInfo then return end
+
+	-- 检查是否有福利红包
+	if self:_checkHasEnvelopes(cellInfo) then
+		return
+	end
+
+	-- 充值限制，30元以下
+	if tonumber(cellInfo.price) <= 30 and G_Me.rechargeData:isLimitedRecharge() then
+		G_Popup.tip(G_lang.get("lang_recharge_tiny_recharge_limit_desc"))
+		return
+	end
+
+	local extraType = 0   --默认充值
+	local param 	= 0   --具体直充id
+
+	--如果有传购买类型，2：回归西充值（BackServerReturnLayer：line 622)
+	if self._extraParam and self._extraParam.extraType then
+		extraType = tonumber(self._extraParam.extraType)
+	end
+
+	if self._extraParam and self._extraParam.param then
+		param = tonumber(self._extraParam.param)
+	end
+
+    local payExtra = json.encode({
+    	extratype = extraType,
+    	extraappid = tonumber(cellInfo.appid),
+    	param = param
+    })
+
+    G_PlatformProxy:recharge(
+    	cellInfo.price,
+    	cellInfo.product_id,
+    	cellInfo.name,
+    	payExtra
+    )
+end
+
+--检查是否使用福利月卡
+function ShopVipLayer:_checkHasMonthCard( cardUnit )
+	local info = cardUnit:getInfo()
+	if info then
+
+		local itemValue = 0
+		if checknumber(info.price) == 25 then
+			itemValue = ItemConst.ITEM_RECHARGE_MONTH_CARD
+		elseif checknumber(info.price) == 68 then
+			itemValue = ItemConst.ITEM_RECHARGE_FOEVER_CARD
+		else
+			return false
+		end
+
+		local itemCfg = G_ConfigHelper.get("item_info", itemValue)
+
+		if itemCfg.item_type == ItemConst.ITEM_TYPE_RECHARGE_MONTHCARD then
+			local itemNum = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM, itemValue)
+			if itemNum > 0 then
+				--打开弹窗
+				require("app.common.ConfirmAlert").createRichConfirmWithCheckBox(nil,
+					G_lang.get("lang_recharge_ticket_context",{
+						num = info.price == "25" and G_lang.get("lang_recharge_month_card") or G_lang.get("lang_recharge_forever_card"),
+						ticketNum = itemNum
+					}),
+					function ( )
+						local itemNumNow = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM, itemValue)
+						if itemNumNow > 0 then
+							G_HandlersManager.PropsHandler:sendUseItem(itemValue, 1)
+						end
+					end, nil, "go_ticket_recharge_month", true, false
+				)
+
+				return true
+			end
+		end
+	end
+	return false
+end
+
+--检查是否使用福利红包
+function ShopVipLayer:_checkHasEnvelopes( cellInfo )
+
+	local price = cellInfo.price
+	local itemValue = ItemConst["ITEM_RECHARGE_ENVELOPES_" .. price]
+	if not itemValue then
+		return false
+	end
+
+	local itemCfg = G_ConfigHelper.get("item_info", itemValue)
+	if itemCfg.item_type == ItemConst.ITEM_TYPE_RED_PACKET then
+		local itemNum = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM, itemValue)
+		if itemNum > 0 then
+			--打开弹窗
+			require("app.common.ConfirmAlert").createRichConfirmWithCheckBox(nil,
+				G_lang.get("lang_recharge_ticket_context",{
+					num = G_lang.get("lang_recharge_money",{num = price}),
+					ticketNum = itemNum
+				}),
+				function ( )
+					local itemNumNow = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM, itemValue)
+					if itemNumNow > 0 then
+						G_HandlersManager.PropsHandler:sendUseItem(itemValue, 1)
+					end
+				end, nil, "go_ticket_recharge_envelopes", true, false
+			)
+
+			return true
+		end
+	end
+
+	return false
+end
+
+
+function ShopVipLayer:_updateRechargeList()
+	if not self._rechargeViewList then return end
+	local cellNum = math.ceil(#self._rechargeList/FixedShopConfigConst.RECHARGE_CELL_COUNT)
+	self._rechargeViewList:updateCellNums(cellNum)
+end
+
+--================
+--     head  贵族信息相关
+--================
+
+function ShopVipLayer:_updateHead()
+    self._csbNode:updateLabel("Text_next_gold_title", G_lang.get("lang_vip_next_gold_title"))
+    self._csbNode:updateLabel("Text_next_level_title", G_lang.get("lang_vip_next_level_title"))
+
+    local  view = self._csbNode:getSubNodeByName("Image_VIP_bg")
+    view:updateButton("Button_skip", function ()
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SWITCH_TAB_GIFT,nil,false)
+	end)
+
+    local maxVipLv = G_Me.vipData:getShowMaxLevel()
+	local currentVipLv = G_Me.vipData:getVipLevel()
+	local currentVipExp = G_Me.vipData:getVipExp()
+	local nextVipLv = currentVipLv == maxVipLv and maxVipLv or currentVipLv + 1
+	local nextVipLvInfo = VipLevelInfo.get(nextVipLv)
+	local imageGold = view:getSubNodeByName("Image_gold")
+	local nextGoldValueText = view:getSubNodeByName("Text_next_gold_value")
+
+	view:getSubNodeByName("Node_level_not_full"):setVisible(maxVipLv ~= currentVipLv)
+	local costnum = (nextVipLvInfo.low_value - currentVipExp) * 200
+	local TextHelper 				= require("app.common.TextHelper")
+	if costnum > 9999999 then
+		costnum = TextHelper.getAmountText(costnum)
+	end
+	nextGoldValueText:setString(costnum)
+    view:updateLabel("Text_next_level_value", G_lang.get("lang_vip_value", {num = nextVipLv}))
+	if nextVipLv > 20 then
+		view:updateLabel("Text_next_level_value", G_lang.get("lang_vip_value1", {num = nextVipLv - 20}))
+	end
+	view:updateLabel("Text_vip_progress", tostring(currentVipExp) .. "/" .. tostring(nextVipLvInfo.low_value))
+	view:updateLabel("BitmapFontLabel_vip_level", currentVipLv)
+	local vipText = view:getSubNodeByName("Node_viptext")
+	if currentVipLv > 20 then
+		view:updateLabel("BitmapFontLabel_vip_level", currentVipLv - 20)
+		vipText:updateImageView("Image_text_vip",G_Url:getText_system("txt_sys_svip"))
+		vipText:getSubNodeByName("Image_text_vip"):setScale(0.65)
+	else
+		view:updateLabel("BitmapFontLabel_vip_level", currentVipLv)
+		vipText:updateImageView("Image_text_vip",G_Url:getText_system("txt_sys_vip_txt"))
+		vipText:getSubNodeByName("Image_text_vip"):setScale(0.75)
+	end
+	view:updateLabel("Text_level_full", {
+		text = G_lang.get("lang_level_full"),
+		visible = maxVipLv == currentVipLv
+	})
+
+	imageGold:setPositionX(nextGoldValueText:getPositionX() + nextGoldValueText:getContentSize().width + 4)
+
+	local progressBar = self:getSubNodeByName("LoadingBar_vip_progress")
+	progressBar:setPercent((currentVipExp / nextVipLvInfo.low_value) * 100)
+end
+
+---更新vip认证按钮相关信息
+function ShopVipLayer:_updateVipAuthInfo()
+    local  view = self._csbNode:getSubNodeByName("Image_VIP_bg")
+	--VIP认证 所有平台都可见  暂时修改为31级
+	local vipAuthVisible = not G_GameSetting:isCloseVipAuth() and
+						   G_Me.vipData:getVipLevel() >= 31 and
+						   not G_Me.coolNameData:isVipCoolNameActived() and
+						   not G_GameSetting:isASOPackage()
+
+	local authButton = view:updateButton("Button_auth", {
+		--VIP等级达到18级并且没有没有激活过称号
+		--新增非ASO分包条件
+		visible = vipAuthVisible,
+		callback = handler(self, self._onOpenAuth)
+	})
+
+	local vipText = view:getSubNodeByName("Node_viptext")
+	vipText:setPositionY(vipAuthVisible and -48 or -64)
+
+	local settingData = G_Me.userBehaviorData:getVipAuthSetting()
+	local vipRedpointVisble = not settingData.show_red_point
+    authButton:updateImageView("Image_red_dot",{visible = vipRedpointVisble})
+
+    --认证过了只显示文字提示
+    -- self:updateLabel("Text_vip_auth_tip",{
+    -- 	text = G_lang.get("lang_vip_qq_tips"),
+    -- 	visible = G_Me.vipData:getVipLevel() >= 12 and G_Me.coolNameData:isVipCoolNameActived()
+    -- })
+
+    local opId = G_PlatformProxy:getOpId()
+    --华为的特殊要求,需要把认证隐藏
+    if opId == "2123" or opId == "2692" or opId == "2693"  then
+	    view:updateButton("Button_auth", {visible = false})
+	    --view:updateLabel("Text_vip_auth_tip", {visible = false})
+	end
+end
+
+--打开VIP认证弹框
+function ShopVipLayer:_onOpenAuth()
+	G_Popup.newPopup(function()
+        return require("app.scenes.vip.VipAuthorizePop").new()
+   	end)
+end
+
+function ShopVipLayer:_updateVipBox()
+	local newListData = G_Me.vipRewardData:getShowItems()
+	local passButton = self._csbNode:getSubNodeByName("Panel_vip_level_reward")
+	local canGetCount = 0
+	local canGetData = {}
+	local boxState = 3	--1不显示 2未领取 3已领取
+	if G_Me.vipData:getVipLevel() < 1 then
+		boxState = 1
+		passButton:setVisible(false)
+		return
+	end
+
+	for k,v in pairs(newListData) do
+		if not v.hasBeenGot and G_Me.vipData:getVipLevel() == v.vipLevel  then
+			boxState = 2
+			canGetData = v
+			canGetCount = canGetCount + 1
+			break
+		end
+	end
+	if self._vipBoxsprit ~= nil then
+		self._vipBoxsprit:removeFromParent(true)
+		self._vipBoxsprit = nil
+	end
+	self:_resetEffect()
+	if boxState == 2 then
+		if self._boxEffect == nil then
+			self._boxEffect = EffectNode:create("effect_ui_lbzh")
+			self._boxEffect:setAutoRelease(true)
+			self._boxEffect:play()
+			self._boxEffect:setScale(0.8)
+			self._boxEffect:setPosition(display.width - 262,display.top - 568)
+			self._csbNode:addChild(self._boxEffect)
+		end
+		passButton:addTouchEventListenerEx(function(sender,state)
+			if state == ccui.TouchEventType.ended then
+				if boxState == 2 then
+					G_HandlersManager.activityHandler:sendGetVipReward(canGetData.id)
+				end
+			end
+		end)
+		passButton:setVisible(true)
+	elseif boxState == 3 then
+		if self._vipBoxsprit == nil then
+			self._vipBoxsprit = cc.Sprite:create(G_Url:getUI_icon("box_vip_01kai"))
+			self._csbNode:addChild(self._vipBoxsprit)
+			self._vipBoxsprit:setScale(0.8)
+			self._vipBoxsprit:setPosition(display.width - 63,display.top - 240)
+		end
+		passButton:setVisible(false)
+	end
+end
+
+function ShopVipLayer:_onGetVipAwards(awards)
+	self:_resetEffect()
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RED_POINT_UPDATE,nil,false)
+	if self._boxEffect == nil then
+		if self._vipBoxsprit == nil then
+			self._vipBoxsprit = cc.Sprite:create(G_Url:getUI_icon("box_vip_01kai"))
+			self._csbNode:addChild(self._vipBoxsprit)
+			self._vipBoxsprit:setScale(0.8)
+			self._vipBoxsprit:setPosition(display.width - 63,display.top - 240)
+		end
+		local effect = EffectNode:create("effect_baozha01_ui_lbzh_1",function ()
+			G_Popup.awardTips(awards)
+			self:_updateVipBox()
+		end)
+		effect:setAutoRelease(true)
+		effect:play()
+		effect:setPosition(display.width - 63,display.top - 240)
+		effect:setScale(0.3)
+		self._csbNode:addChild(effect)
+	end
+end
+
+function ShopVipLayer:_resetEffect()
+	if self._boxEffect ~= nil then
+		self._boxEffect:removeFromParent(true)
+		self._boxEffect = nil
+	end
+end
+
+--================
+--      月卡相关
+--================
+
+function ShopVipLayer:_updateMonthCards()
+    local monthCardList = G_Me.monthCardData:getMonthCardList()
+	for i = 1, #monthCardList do
+		self:_updateMonthCardNode(self._csbNode:getSubNodeByName("Node_monthCard_" .. tostring(i)), monthCardList[i], i)
+	end
+
+	if G_GameSetting:isAppHDTsPackage() then
+        self:updateImageView("Text_month_card_tips",{visible=false})
+    end
+end
+
+---更新单个月卡条目显示
+function ShopVipLayer:_updateMonthCardNode(node, monthCardUnit, index)
+	if not monthCardUnit then return end
+	--判断是否永久卡
+	local isForverCard = monthCardUnit:isUnlimited()
+	---更新未购买表现
+	local firstTimeNode = node:getSubNodeByName("Node_first_time")
+	local benefitNum = isForverCard and ShopVipLayer.FOREVER_CARD_BENEFIT_NUM or ShopVipLayer.MONTH_CARD_BENEFIT_NUM
+	-- firstTimeNode:setVisible(not monthCardUnit:hasBeenBought())
+	firstTimeNode:updateLabel("Text_tips", {
+		text=G_lang.get("lang_recharge_first_time_get"),
+		outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	firstTimeNode:updateLabel("Text_gold_num", {
+		text = G_lang.get("lang_vip_gold_num", {num = monthCardUnit:getInfo().base_gold}),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	local isCardDescShow = true
+	local monthCardDesc = G_lang.get("lang_vip_monthcard_benefits")
+	--判断内容显示
+	if not isForverCard and monthCardUnit:hasBeenBought()  then
+		monthCardDesc = G_lang.get("lang_month_card_left_days", {num = monthCardUnit:getExpireDays()})
+	end
+	local cardImageStr = isForverCard and "vip_icon_02" or "vip_icon_01"
+	node:updateImageView("Image_card", G_Url:getUI_vip(cardImageStr))
+
+	--判断是否隐藏节点
+	if isForverCard and monthCardUnit:hasBeenBought() then
+		isCardDescShow = false
+	end
+	---剩余天数
+	node:updateLabel("Text_days_left", {
+		text = monthCardDesc,
+		fontSize = 18,
+	})
+	node:getSubNodeByName("Node_des"):setVisible(isCardDescShow)
+
+	local infoNode = node:getSubNodeByName("Node_info")
+	infoNode:updateLabel("Text_tips", {
+		text = G_lang.get("lang_month_card_tips"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	infoNode:updateLabel("Text_gold_num", {
+		text = G_lang.get("lang_vip_gold_num", {num = monthCardUnit:getInfo().day_gold}),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	node:updateLabel("Text_vip_des_num",{
+		text = G_lang.get("lang_vip_monthcard_benefits_num", {num = benefitNum}),
+		outlineColor = true,
+		fontSize = 16,
+	})
+
+	if index == 2 then
+		--更新获取的资源
+	self:_updateAwardResnode(node:getSubNodeByName("Node_res1"),ShopVipLayer.RES_TYPE_3, ShopVipLayer.RES_VALUE_3,monthCardUnit:getInfo().base_spar)
+	--添加单个图片的信息展示功能
+	node:getSubNodeByName("Node_res1"):getSubNodeByName("Image_res_icon"):addClickEventListenerEx(function()
+		local itemSize = G_Responder.getNumByTypeAndValue(ShopVipLayer.RES_TYPE_3, ShopVipLayer.RES_VALUE_3)
+		G_Popup.newPopup(function()
+
+			return require("app.scenes.common.itemPop.ItemPopup").new({
+				itemType = TypeConverter.TYPE_NEW_RES, 
+				itemValue = ShopVipLayer.RES_VALUE_3,
+				itemSize = itemSize
+			})
+		end, false, nil, true)
+	end)
+	self:_updateAwardResnode(node:getSubNodeByName("Node_res2"),ShopVipLayer.RES_TYPE_3,ShopVipLayer.RES_VALUE_3,monthCardUnit:getInfo().base_spar)
+	node:getSubNodeByName("Node_res2"):getSubNodeByName("Image_res_icon"):addClickEventListenerEx(function()
+		local itemSize = G_Responder.getNumByTypeAndValue(ShopVipLayer.RES_TYPE_3, ShopVipLayer.RES_VALUE_3)
+		G_Popup.newPopup(function()
+			return require("app.scenes.common.itemPop.ItemPopup").new({
+				itemType = ShopVipLayer.RES_TYPE_3, 
+				itemValue = ShopVipLayer.RES_VALUE_3,
+				itemSize = itemSize
+			})
+		end, false, nil, true)
+	end)
+	node:getSubNodeByName("Node_res2"):setVisible(false)
+	self:_updateAwardResnode(node:getSubNodeByName("Node_res3"),monthCardUnit:getInfo().reward_type2,monthCardUnit:getInfo().reward_value2,monthCardUnit:getInfo().reward_size2)
+	node:getSubNodeByName("Node_res3"):getSubNodeByName("Image_res_icon"):addClickEventListenerEx(function()
+		local itemSize = G_Responder.getNumByTypeAndValue(monthCardUnit:getInfo().reward_type2,monthCardUnit:getInfo().reward_value2)
+		G_Popup.newPopup(function()
+			return require("app.scenes.common.itemPop.ItemPopup").new({
+				itemType = monthCardUnit:getInfo().reward_type2, 
+				itemValue = monthCardUnit:getInfo().reward_value2,
+				itemSize = itemSize
+			})
+		end, false, nil, true)
+	end)
+	else
+		--更新获取的资源
+		self:_updateAwardResnode(node:getSubNodeByName("Node_res1"),ShopVipLayer.RES_TYPE_2, ShopVipLayer.RES_VALUE_2,monthCardUnit:getInfo().base_spar)
+		--添加单个图片的信息展示功能
+		node:getSubNodeByName("Node_res1"):getSubNodeByName("Image_res_icon"):addClickEventListenerEx(function()
+			local itemSize = G_Responder.getNumByTypeAndValue(ShopVipLayer.RES_TYPE_2, ShopVipLayer.RES_VALUE_2)
+			G_Popup.newPopup(function()
+
+				return require("app.scenes.common.itemPop.ItemPopup").new({
+					itemType = TypeConverter.TYPE_NEW_RES, 
+					itemValue = ShopVipLayer.RES_VALUE_2,
+					itemSize = itemSize
+				})
+			end, false, nil, true)
+		end)
+		self:_updateAwardResnode(node:getSubNodeByName("Node_res2"),ShopVipLayer.RES_TYPE_2,ShopVipLayer.RES_VALUE_2,monthCardUnit:getInfo().base_spar)
+		node:getSubNodeByName("Node_res2"):getSubNodeByName("Image_res_icon"):addClickEventListenerEx(function()
+			local itemSize = G_Responder.getNumByTypeAndValue(ShopVipLayer.RES_TYPE_2, ShopVipLayer.RES_VALUE_2)
+			G_Popup.newPopup(function()
+				return require("app.scenes.common.itemPop.ItemPopup").new({
+					itemType = ShopVipLayer.RES_TYPE_2, 
+					itemValue = ShopVipLayer.RES_VALUE_2,
+					itemSize = itemSize
+				})
+			end, false, nil, true)
+		end)
+		node:getSubNodeByName("Node_res2"):setVisible(false)
+		self:_updateAwardResnode(node:getSubNodeByName("Node_res3"),monthCardUnit:getInfo().reward_type2,monthCardUnit:getInfo().reward_value2,monthCardUnit:getInfo().reward_size2)
+		node:getSubNodeByName("Node_res3"):getSubNodeByName("Image_res_icon"):addClickEventListenerEx(function()
+			local itemSize = G_Responder.getNumByTypeAndValue(monthCardUnit:getInfo().reward_type2,monthCardUnit:getInfo().reward_value2)
+			G_Popup.newPopup(function()
+				return require("app.scenes.common.itemPop.ItemPopup").new({
+					itemType = monthCardUnit:getInfo().reward_type2, 
+					itemValue = monthCardUnit:getInfo().reward_value2,
+					itemSize = itemSize
+				})
+			end, false, nil, true)
+		end)
+	end
+	--添加点击功能
+	---更新按钮
+	local buyButton = node:getSubNodeByName("Button_buy")
+	local awardButton = node:getSubNodeByName("Button_get_award")
+	local showAwardButton = monthCardUnit:hasBeenBought() and monthCardUnit:hasGoldReward()
+
+	buyButton:setScale(0.8)
+	awardButton:setScale(0.8)
+
+	UpdateButtonHelper.updateNormalButton(buyButton,{
+		desc = G_lang.get("lang_recharge_money", {num = monthCardUnit:getInfo().price}),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		visible = not monthCardUnit:hasBeenBought(),
+		callback = function ()
+			self:_onBuyMonthCard(monthCardUnit:getId())
+		end
+	})
+
+	UpdateButtonHelper.updateNormalButton(awardButton,{
+		desc = G_lang.get("common_btn_get_award"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		visible = showAwardButton,
+		callback = function ()
+			self:_onGetMonthCardAward(monthCardUnit:getId())
+		end
+	})
+	--打开权益弹窗
+	node:getSubNodeByName("Button_buff_info"):addClickEventListenerEx(function()
+       	G_Popup.newPopup(function ()
+			return require("app.scenes.shop.ShopBenefitPop").new(isForverCard,benefitNum)
+		end)
+    end)
+	if awardButton.awardEffect then
+		awardButton.awardEffect:removeFromParent()
+		awardButton.awardEffect = nil
+	end
+
+	if showAwardButton then
+		awardButton.awardEffect = RoundEffectHelper.addNormalBtnRoundEffect(awardButton)
+	end
+
+	node:getSubNodeByName("Image_been_got"):setVisible(monthCardUnit:hasBeenBought() and not monthCardUnit:hasGoldReward())
+end
+
+function ShopVipLayer:_updateAwardResnode(node,resType,resValue,resSize)
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	UpdateNodeHelper.updateCommonResNode(node,{
+        type            = resType,
+        value           = resValue,
+        size            = resSize,
+        amountColor     = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        amountSize      = 18,
+        outlineColor    = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+end
+
+--领取月卡奖励
+function ShopVipLayer:_onGetMonthCardAward(monthCardId)
+	G_HandlersManager.monthCardHandler:sendUseMonthCard(monthCardId)
+end
+
+--购买月卡
+function ShopVipLayer:_onBuyMonthCard(monthCardId)
+	local monthCardUnit = G_Me.monthCardData:getMonthCardUnitById(monthCardId)
+	if not monthCardUnit then return end
+
+	if self:_checkHasMonthCard(monthCardUnit) then
+		return
+	end
+
+	local monthCardInfo = monthCardUnit:getInfo()
+	local payExtra = json.encode({
+		extratype = 0,
+		--extraid = monthCardInfo.id,
+		extraappid = tonumber(monthCardInfo.appid),
+		param = monthCardInfo.id
+	})
+	G_PlatformProxy:recharge(monthCardInfo.price, monthCardInfo.product_id, monthCardInfo.name, payExtra)
+end
+
+function ShopVipLayer:_onRecveMonthCardAward(monthCardData)
+	--飘字告诉玩家，获得了元宝。
+	local monthCardUnit = G_Me.monthCardData:getMonthCardUnitById(monthCardData.id)
+	if not monthCardUnit then return end
+	print("222222222222itemInfo.item_type--------------------------")
+	local rechargeCfg = G_ConfigHelper.get("recharge_info",monthCardData.id)
+	G_Popup.awardTips({{type = rechargeCfg.reward_type2,value = rechargeCfg.reward_value2,size = rechargeCfg.reward_size2}},nil,nil,true)
+	-- G_Popup.awardTips({{type = rechargeCfg.reward_type1,value = rechargeCfg.reward_value1,size = rechargeCfg.reward_size1},
+	-- 	{type = rechargeCfg.reward_type2,value = rechargeCfg.reward_value2,size = rechargeCfg.reward_size2}},nil,nil,true)
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RED_POINT_UPDATE,nil,false)--底部导航的商店入口红点需要更新
+	self:_updateMonthCards()
+end
+
+return ShopVipLayer

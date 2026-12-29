@@ -1,0 +1,612 @@
+--
+-- Author: QYQ
+-- Date: 2017-08-24 15:12:49
+--
+-- 珍宝阁主界面
+local RareMainLayer = class("RareMainLayer", function ( ... )
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local SchedulerHelper = require("app.common.SchedulerHelper")
+local SceneEffectHelper = require("app.common.SceneEffectHelper")
+
+local EffectNode = require("app.effect.EffectNode")
+
+RareMainLayer.offsetY = 50
+function RareMainLayer:ctor( ... )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil -- 布局
+	self._boxList = {} -- 箱子列表
+	self._effect = nil -- 飘字特效
+	self._sceneEffect = nil
+
+	self._lastLevel = G_Me.rareData:getCurrLevel() -- 当前等级，做升级判断用
+
+	self._updateHandler = nil -- timer
+	self._hasOffset = false							--用来判断ipad下是否偏移
+end
+
+function RareMainLayer:onEnter( ... )
+	self:_initUI()
+
+	-- 接收到过数据直接更新
+	if G_Me.rareData:getReceiveData() then
+		self:_onGetInfo()
+
+	-- 没有的话请求一次
+	else
+		G_HandlersManager.rareHandler:sendGetRareshopPrayUI()
+	end
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RARE_MAININFO,	self._onGetInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RARE_VISIT,	self._onVisit, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_ACHIEVEMENT_AWARD, self._onGetAchievement, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RARE_OPENBOX,	self._onOpenBox, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RARE_LEVELUP,	self._onLevelup, self)
+end
+
+function RareMainLayer:onExit( ... )
+	self:_unInitUI()
+
+	self:_stopHandler()
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	-- package.loaded["app.scenes.rare.RareMainLayer"] = nil
+	-- package.loaded["app.scenes.rare.RareAchievementPopup"] = nil
+	-- package.loaded["app.scenes.rare.RareAchievementCell"] = nil
+	-- package.loaded["app.scenes.rare.RareRightPopup"] = nil
+	-- package.loaded["app.scenes.rare.RareShopLayer"] = nil
+	-- package.loaded["app.scenes.rare.RareShopItemCell"] = nil
+	-- package.loaded["app.scenes.rare.RareBoxRewardPopup"] = nil
+	-- package.loaded["app.scenes.rare.RareLevelUpPopup"] = nil
+
+	-- package.loaded["app.data.RareData"] = nil
+	-- package.loaded["app.lang.LangTemplate"] = nil
+	-- package.loaded["app.lang.Lang"] = nil
+
+	-- G_Me.rareData = require("app.data.RareData").new()
+	-- G_lang = require("app.lang.Lang")
+end
+
+function RareMainLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("RareMainLayer","rare"))
+	self:addChild(self._csbNode)
+
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+    UpdateNodeHelper.addFuncImageTitle(self._csbNode, "txt_sys_title_shop",true,-10)
+
+	-- 箱子模板加入列表
+	local boxNode = self._csbNode:getSubNodeByName("Panel_box")
+	boxNode:updateLabel("Text_box", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	boxNode:addClickEventListenerEx(handler(self, self._onBoxClick))
+	table.insert(self._boxList, boxNode)
+
+	-- 进度条末箱子
+	local boxFinNode = self._csbNode:getSubNodeByName("Panel_box_fin")
+	boxFinNode:addClickEventListenerEx(handler(self, self._onBoxClick))
+
+	-- 描边
+	self._csbNode:updateLabel("Text_box_fin", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_left_count", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_recover_time", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	-- 气泡
+	self._bubbleNode = self._csbNode:getSubNodeByName("Panel_talk")
+	self._bubbleNode:setLocalZOrder(1)
+
+	local backNode = self._csbNode:getSubNodeByName("ProjectNode_back")
+	backNode:updateButton("Button_back", handler(self, self._onBackClick))
+
+	local helpNode = self._csbNode:getSubNodeByName("ProjectNode_help")
+	helpNode:updateButton("Button_help", handler(self, self._onHelpClick))
+
+	--成就和特权按钮变更
+	local nodeAchievement = self._csbNode:getSubNodeByName("Node_achievement")
+	nodeAchievement:updateLabel("Text_title", {
+		text = G_lang.get("lang_rare_title_achievement"),
+		color = G_Colors.COLOR_POPUP_TITLE_TINY
+	})
+	nodeAchievement:getSubNodeByName("Button_click"):addClickEventListenerEx(handler(self, self._onAchievementClick))
+	self._csbNode:getSubNodeByName("Button_achievement"):addClickEventListenerEx(handler(self, self._onAchievementClick))
+
+
+	local nodeRight = self._csbNode:getSubNodeByName("Node_right")
+	nodeRight:updateLabel("Text_title", {
+		text = G_lang.get("lang_rare_title_right"),
+		color = G_Colors.COLOR_POPUP_TITLE_TINY
+	})
+	nodeRight:getSubNodeByName("Button_click"):addClickEventListenerEx(handler(self, self._onRightClick))
+	self._csbNode:getSubNodeByName("Button_right"):addClickEventListenerEx(handler(self, self._onRightClick))
+
+	local panelMiddle = self._csbNode:getSubNodeByName("Panel_middle")
+	panelMiddle:setLocalZOrder(2)
+
+	local btnShop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(btnShop, {
+		texture = G_Url:getUI_icon("main_lv2_shop_rare"),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").RARE_SHOP),
+		callback = handler(self, self._onShopClick),
+		redPoint =  G_Me.rareData:hasRedPointInShop()
+	})
+
+	local btnVisit = self._csbNode:getSubNodeByName("ProjectNode_visit")
+	UpdateButtonHelper.updateBigButton(btnVisit, {
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("lang_rare_visit"),
+		callback = handler(self, self._onVisitClick),
+	})
+
+	self:_addSceneEffect()
+	self:_updateKnightNode()
+	self:_playTalk()
+	self:_offectInIpad()
+end
+
+function RareMainLayer:_offectInIpad(  )
+	if GlobalFunc.isIpadPx() and not self._hasOffset then
+		self._hasOffset = true
+		local bottonVisit = self._csbNode:getSubNodeByName("ProjectNode_visit")
+		bottonVisit:setPositionY(bottonVisit:getPositionY() + RareMainLayer.offsetY )
+		local textLeftCount = self._csbNode:getSubNodeByName("Text_left_count")
+		textLeftCount:setPositionY(textLeftCount:getPositionY() + RareMainLayer.offsetY )
+		local textRecoverTime = self._csbNode:getSubNodeByName("Text_recover_time")
+		textRecoverTime:setPositionY(textRecoverTime:getPositionY() + RareMainLayer.offsetY )
+	end
+end
+
+function RareMainLayer:_unInitUI( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	if self._effect ~= nil then
+		self._effect:removeFromParent()
+		self._effect = nil
+	end
+
+	self._sceneEffect = nil
+	self._boxList = {}
+	self._hasOffset = false
+end
+
+function RareMainLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local imgBg = self._csbNode:getSubNodeByName("Image_bg")
+		local bgSize = imgBg:getContentSize()
+		self._sceneEffect = EffectNode.new("effect_ui_jiemian_zbg")
+		self._sceneEffect:setPosition(bgSize.width / 2, bgSize.height / 2  )
+		self._sceneEffect:play()
+		self._sceneEffect:setScale(0.65)
+		imgBg:addChild(self._sceneEffect)
+		self._sceneEffect:setLocalZOrder(1)
+	end
+end
+
+-- 更新声望值
+function RareMainLayer:_updateFame( isAni )
+	isAni = isAni or false
+
+	local fameValue = G_Me.rareData:getFame()
+
+	if isAni then
+		local valueUI = self._csbNode:getSubNodeByName("Text_info_value1")
+		valueUI:updateTxtValue(fameValue)
+	else
+		self._csbNode:updateLabel("Text_info_value1", G_Me.rareData:getFame())
+	end
+
+	local currLevel = G_Me.rareData:getCurrLevel()
+	local levelCfg = G_Me.rareData:getLevelCfg(currLevel)
+	self._csbNode:updateLabel("Text_info_value2", levelCfg.name)
+end
+
+-- 更新拜访次数
+function RareMainLayer:_updateVisitCount( ... )
+	self._csbNode:updateLabel("Text_left_count", G_lang.get("lang_rare_visit_count", {count = G_Me.rareData:getVisitCount()}))
+end
+
+-- 更新恢复时间
+function RareMainLayer:_updateRecoverTime( ... )
+	local visitCount = G_Me.rareData:getVisitCount()
+	local maxCount = G_Me.rareData:getMaxVisitCount()
+
+	-- 未到达上限，更新时间
+	if maxCount > visitCount then
+		local nextTime = G_Me.rareData:getNextRecoverTime()
+		self._csbNode:updateLabel("Text_recover_time", G_lang.get("lang_rare_recover_time", {time = G_ServerTime:getLeftHMSFormat(nextTime)}))
+
+		self:_startHandler()
+		self:_updateVisitCount()
+
+	-- 到达上限，隐藏时间，停止计时
+	else
+		self._csbNode:updateLabel("Text_recover_time", "")
+
+		self:_stopHandler()
+		self:_updateVisitCount()
+	end
+end
+
+-- 更新进度条信息
+function RareMainLayer:_updateProgressInfo( ... )
+	-- 获取等级
+	local currLevel = G_Me.rareData:getBoxNotGetLevel()
+	local nextLevel = G_Me.rareData:getNextLevel(currLevel)
+
+	-- 如果达到上限，显示上一级信息
+	if nextLevel == 0 then
+		nextLevel = currLevel
+		currLevel = G_Me.rareData:getLastLevel(currLevel)
+	end
+
+	-- 获取配置
+	local currCfg = G_Me.rareData:getLevelCfg(currLevel)
+	local nextCfg = G_Me.rareData:getLevelCfg(nextLevel)
+
+	-- 更新等级名字
+	self._csbNode:updateLabel("Text_cur_level", {
+		text = currCfg.name,
+		outlineColor = true
+	})
+	self._csbNode:updateLabel("Text_next_level", {
+		text = nextCfg.name,
+		outlineColor = true,
+	})
+
+	-- 获取声望最大最小值
+	local minExp = G_Me.rareData:getLevelMinExp(currLevel)
+	local maxExp = G_Me.rareData:getLevelMaxExp(currLevel)
+	local curExp = G_Me.rareData:getFame()
+
+	-- 更新进度条
+	local progress = self._csbNode:getSubNodeByName("LoadingBar_progress")
+	progress:setPercent((curExp - minExp) / (maxExp - minExp) * 100)
+end
+
+-- 更新宝箱
+function RareMainLayer:_updateBoxList( ... )
+	-- 先隐藏
+	self:_hideAllBox()
+
+	-- 根据有未获取宝箱的等级显示进度条
+	local currLevel = G_Me.rareData:getBoxNotGetLevel()
+	local nextLevel = G_Me.rareData:getNextLevel(currLevel)
+
+	if nextLevel == 0 then
+		currLevel = G_Me.rareData:getLastLevel(currLevel)
+	end
+
+	local currMaxExp = G_Me.rareData:getLevelMaxExp(currLevel)
+	-- 获取宝箱列表
+	local boxDataList = G_Me.rareData:getLevelBoxList(currLevel)
+
+	self:_updateFinBox(nil)
+
+	-- 更新个数减1，最后一个特别处理
+	for i=1,#boxDataList do
+		local boxData = boxDataList[i]
+		if boxData.cfgData.exp == currMaxExp then
+			self:_updateFinBox(boxData)
+		else
+			self:_updateMidBox(boxData, i)
+		end
+	end
+
+	-- 最后一个
+end
+
+-- 更新角色信息
+function RareMainLayer:_updateKnightNode( ... )
+
+	local salerNode = self._csbNode:getSubNodeByName("Node_saler")
+	local salerImg = require("app.common.KnightImg").new(92001)
+	salerImg:setScale(1.5)
+	salerImg:setPositionY(-20)
+	salerNode:addChild(salerImg)
+end
+
+-- 气泡动画显示
+function RareMainLayer:_showKnightTalk( talk )
+	self._bubbleNode:stopAllActions()
+	self._bubbleNode:setScaleY(0)
+
+	self._bubbleNode:updateLabel("Text_talk", talk)
+
+	self._bubbleNode:runAction(cc.Sequence:create(cc.EaseBackOut:create(cc.ScaleTo:create(0.2, 1))))
+end
+
+-- 隐藏箱子
+function RareMainLayer:_hideAllBox( ... )
+	for i,box in ipairs(self._boxList) do
+		box:setVisible(false)
+	end
+end
+
+-- 非最后一个箱子的更新
+function RareMainLayer:_updateMidBox( boxData, index )
+	local boxNode = self:_getBoxByIndex(index)
+	local cfgData = boxData.cfgData
+
+	local currLevel = G_Me.rareData:getBoxNotGetLevel()
+	local nextLevel = G_Me.rareData:getNextLevel(currLevel)
+
+	if nextLevel == 0 then
+		currLevel = G_Me.rareData:getLastLevel(currLevel)
+	end
+
+	local minExp = G_Me.rareData:getLevelMinExp(currLevel)
+	local maxExp = G_Me.rareData:getLevelMaxExp(currLevel)
+
+	boxNode:setVisible(true)
+	-- 记录数据，点击时使用
+	boxNode.boxData = boxData
+
+	boxNode:updateLabel("Text_box", cfgData.exp)
+
+	-- 更新箱子状态
+	boxNode:removeChildByName("effect_box_light")
+	if boxData.isGet then
+		boxNode:updateImageView("Image_box", {
+			texture = G_Url:getUI_icon("box_common_02kong"),
+			ignoreContentAdaptWithSize = false
+		})
+	elseif boxData.isReach then
+		local img = boxNode:updateImageView("Image_box", {
+			texture = G_Url:getUI_icon("box_common_02kai"),
+			ignoreContentAdaptWithSize = false
+		})
+		local effect = require("app.effect.EffectNode").new("effect_box_light")
+		effect:play()
+		effect:setName("effect_box_light")
+		effect:setPosition(img:getPositionX() + 10, img:getPositionY() + 50)
+		effect:setScale(0.5)
+		boxNode:addChild(effect)
+	else
+		boxNode:updateImageView("Image_box", {
+			texture = G_Url:getUI_icon("box_common_02guan"),
+			ignoreContentAdaptWithSize = false
+		})
+	end
+
+	-- 计算箱子的位置
+	local progress = self._csbNode:getSubNodeByName("LoadingBar_progress")
+	local percent = (cfgData.exp - minExp) / (maxExp - minExp)
+	local posG = progress:convertToWorldSpace(cc.p(progress:getContentSize().width * percent, 0))
+	local posL = boxNode:getParent():convertToNodeSpace(posG)
+
+	boxNode:setPositionX(posL.x - 1)
+end
+
+-- 获取宝箱
+function RareMainLayer:_getBoxByIndex( index )
+	-- 没有，新建一个
+	if self._boxList[index] == nil then
+		local box = self._boxList[1]:clone()
+		box:updateLabel("Text_box", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+		box:addClickEventListenerEx(handler(self, self._onBoxClick))
+
+		self._boxList[index] = box
+		self._boxList[1]:getParent():addChild(box)
+	end
+
+	return self._boxList[index]
+end
+
+-- 更新最后一个宝箱，基本同上
+function RareMainLayer:_updateFinBox( boxData )
+	local boxNode = self._csbNode:getSubNodeByName("Panel_box_fin")
+	if boxData == nil then
+		boxNode:setVisible(false)
+		return
+	end
+
+	boxNode:setVisible(true)
+	boxNode.boxData = boxData
+
+	local cfgData = boxData.cfgData
+
+	local text = boxNode:updateLabel("Text_box_fin", cfgData.exp)
+
+	boxNode:removeChildByName("effect_box_light")
+	if boxData.isGet then
+		boxNode:updateImageView("Image_box_fin", {
+			texture = G_Url:getUI_icon("box_common_03kong"),
+			ignoreContentAdaptWithSize = false
+		})
+	elseif boxData.isReach then
+		local img = boxNode:updateImageView("Image_box_fin", {
+			texture = G_Url:getUI_icon("box_common_03kai"),
+			ignoreContentAdaptWithSize = false
+		})
+		local effect = require("app.effect.EffectNode").new("effect_box_light")
+		effect:play()
+		effect:setName("effect_box_light")
+		effect:setPosition(img:getPositionX() + 10, img:getPositionY() + 50)
+		effect:setScale(0.5)
+		boxNode:addChild(effect)
+	else
+		boxNode:updateImageView("Image_box_fin", {
+			texture = G_Url:getUI_icon("box_common_03guan"),
+			ignoreContentAdaptWithSize = false
+		})
+	end
+end
+
+-- 展示气泡内容
+function RareMainLayer:_playTalk( ... )
+	local rareshop_description = require("app.cfg.rareshop_description")
+	local index = math.random(1, rareshop_description.getLength())
+
+	local cfg = rareshop_description.indexOf(index)
+
+	self:_showKnightTalk(cfg.description)
+end
+
+-- 声望上涨飘字动画
+function RareMainLayer:_playAddFame( ... )
+	local btnGet = self._csbNode:getSubNodeByName("ProjectNode_visit")
+	local fameNode = self._csbNode:getSubNodeByName("Text_info_value1")
+	self._effect = SceneEffectHelper.getNewResEffectByNode(btnGet, fameNode, nil, function ( ... )
+		self:_updateFame(true)
+	end)
+
+	self:addChild(self._effect)
+end
+
+-- 更新成就红点
+function RareMainLayer:_updateAchievementRed( ... )
+	local btnAchievement = self._csbNode:getSubNodeByName("Node_achievement")
+	local isRed = G_Me.rareData:isRareAchievementRed()
+	btnAchievement:getSubNodeByName("Image_red_dot"):setVisible(isRed)
+end
+
+-- 检测升级
+function RareMainLayer:_checkLevelUp( ... )
+	local currLevel = G_Me.rareData:getCurrLevel()
+	if currLevel > self._lastLevel then
+		self._lastLevel = currLevel
+
+		self:_onLevelup()
+	end
+end
+
+function RareMainLayer:_startHandler( ... )
+	if self._updateHandler == nil then
+		self._updateHandler = SchedulerHelper.newSchedule(handler(self,self._updateSchedule),1)
+		self:_updateSchedule()
+	end
+end
+
+function RareMainLayer:_stopHandler( ... )
+	if self._updateHandler ~= nil then
+		SchedulerHelper.cancelSchedule(self._updateHandler)
+		self._updateHandler = nil
+	end
+end
+
+function RareMainLayer:_updateSchedule( dt )
+	self:_updateRecoverTime()
+end
+
+-- Button Callback
+------------------------------------------------------------------------
+
+-- 点击箱子
+function RareMainLayer:_onBoxClick( sender )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.rare.RareBoxRewardPopup").new(sender.boxData, handler(self, self._onGetBoxClick))
+	end, false, nil, true)
+end
+
+-- 点击返回
+function RareMainLayer:_onBackClick( ... )
+	G_ModuleDirector:popModule()
+end
+
+-- 点击帮助
+function RareMainLayer:_onHelpClick( ... )
+	local subtitles = {}
+	local contents = {}
+
+	for i=1,4 do
+		table.insert(subtitles,G_lang.get("lang_rare_help_subtitle" .. i))
+		table.insert(contents, G_lang.get("lang_rare_help_content" .. i))
+	end
+
+	G_Popup.newHelpPopupWithSubTitle(nil, subtitles, contents)
+end
+
+-- 点击成就
+function RareMainLayer:_onAchievementClick( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.rare.RareAchievementPopup").new(), handler(self, self._updateAchievementRed)
+	end)
+end
+
+-- 点击特权
+function RareMainLayer:_onRightClick( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.rare.RareRightPopup").new()
+	end)
+end
+
+-- 点击商店
+function RareMainLayer:_onShopClick( ... )
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_RARE_SHOP,function ( ... )
+		return require("app.scenes.rare.RareShopScene").new(true)
+	end)
+end
+
+-- 点击拜访
+function RareMainLayer:_onVisitClick( ... )
+	local count = G_Me.rareData:getVisitCount()
+	if count <= 0 then
+		G_Popup.tip(G_lang.get("lang_rare_no_visit"))
+		return
+	end
+
+	G_HandlersManager.rareHandler:sendUserPrayRareshop()
+end
+
+-- 点击获取宝箱奖励
+function RareMainLayer:_onGetBoxClick( boxData )
+	G_HandlersManager.rareHandler:sendGetRareshopPrayexpReward(boxData.cfgData.id)
+end
+
+-- Server Callback
+------------------------------------------------------------------------
+
+function RareMainLayer:_onGetInfo( ... )
+	self:_updateFame()
+	self:_updateProgressInfo()
+	self:_updateBoxList()
+	self:_updateVisitCount()
+	self:_updateRecoverTime()
+	self:_updateAchievementRed()
+end
+
+function RareMainLayer:_onVisit( decodeBuffer )
+	self:_playAddFame()
+	self:_updateProgressInfo()
+	self:_updateBoxList()
+	self:_updateVisitCount()
+	self:_updateRecoverTime()
+
+	self:_playTalk()
+	self:_checkLevelUp()
+
+	local awards = rawget(decodeBuffer, "award") or {}
+	G_Popup.awardTips(awards)
+end
+
+function RareMainLayer:_onGetAchievement( ... )
+	self:_updateFame(true)
+	self:_updateProgressInfo()
+	self:_updateBoxList()
+	self:_updateAchievementRed()
+
+	self:_checkLevelUp()
+end
+
+function RareMainLayer:_onOpenBox( decodeBuffer )
+	self:_updateBoxList()
+	self:_updateProgressInfo()
+
+	local awards = rawget(decodeBuffer, "award") or {}
+	G_Popup.awardTips(awards)
+end
+
+function RareMainLayer:_onLevelup( decodeBuffer )
+	G_Popup.newPopup(function ( ... )
+		local currLevel = G_Me.rareData:getCurrLevel()
+		return require("app.scenes.rare.RareLevelUpPopup").new(G_Me.rareData:getLastLevel(currLevel), currLevel)
+	end, true)
+end
+
+return RareMainLayer

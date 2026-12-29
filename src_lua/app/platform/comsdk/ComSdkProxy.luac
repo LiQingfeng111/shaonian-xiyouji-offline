@@ -1,0 +1,1062 @@
+--sdk 接口代理类， 线上包用到的
+
+local ComSdkProxy = class("ComSdkProxy", require("app.platform.PlatformProxy"))
+
+local GAMEDATA_SERVERID = "serverId"
+local GAMEDATA_ROLENAME = "roleName"
+local GAMEDATA_SERVERNAME = "serverName"
+local GAMEDATA_ACCOUNT = "accountId"
+local GAMEDATA_LEVEL = "roleLevel"
+local GAMEDATA_ROLEID = "roleId"
+local GAMEDATA_LOGINDATA = "loginData"
+local GAMEDATA_SANDBOX = "sandbox"
+local GAMEDATA_ROLECREATETIME = "roleCreateTime"
+
+local ComSdkUtils = require("upgrade.ComSdkUtils")
+--
+function ComSdkProxy:ctor(...)
+    ComSdkProxy.super.ctor(self, ...)
+    if patchMe and patchMe("ComSdkProxy", self) then return end
+
+    self._openFloatWindow = false
+
+    self._loginData = ""
+    self._enterGameEvent = false
+
+   --是否显示直播ICON
+    self._isShowLiveSdk = true
+
+    --是否初始化bugly
+    self._isInitBugly = false
+
+    ComSdkUtils.registerNativeCallback(function(data) self:_onNativeComSdkCallback(data) end)
+
+    self:_init()
+end
+
+--
+function ComSdkProxy:_init()
+    if G_Setting.get("useSpecialPay") == "1" then
+        ComSdkUtils.call("useSpecialPay")
+    end
+end
+
+--初始化sdk
+function ComSdkProxy:initSDK()
+    ComSdkUtils.call("init")
+    ComSdkUtils.call("onGameEvent", {{event="GameInitEnd"}})
+end
+
+--初始化分享sdk
+function ComSdkProxy:initShareSDK()
+    --if ComSdkUtils.getComSdkVersion() >= 2 then
+        if G_NativeProxy.platform == "android" then
+            --先不管有没有分享，sharesdk要初始化，否则h5sdk没法分享
+            --if cc.FileUtils:getInstance():isFileExist("ShareSDK.xml") then
+                ComSdkUtils.call("initShareSDK", {{json = ""}})
+            --end
+        else     
+            local shareJson = cc.FileUtils:getInstance():getStringFromFile("share.json")
+            --越狱ios包没有share.json，h5sdk不能调用分享功能
+            --shareJson = '{"weixin": {"appKey": "wx925cecd5b2c93365", "appSecret": "4ba9809522768c60a596bfae650fb568"}, "platform": [997], "appid": "171a23b8bfed3"}'
+            if shareJson ~= nil and shareJson ~= "" then
+                ComSdkUtils.call("initShareSDK", {{json = shareJson}})
+            end
+        end
+    --end
+end
+
+--
+-- function ComSdkProxy:_onNativeCallback(data)
+
+--     local event = data.event
+--     local ret = data.ret
+--     local paramStr = data.param
+--     -- print("## ComSdkProxy CALLBACK, " ..tostring(event) .. "," .. tostring(ret) .. "," .. tostring(info))
+
+--     if event == "onPause" then
+--         --ComSdkUtils.call("onGameEvent", {{event="pauseGame"}})
+--         return true
+--     elseif event == "onResume" then
+--         --ComSdkUtils.call("onGameEvent", {{event="resumeGame"}})
+--         local hasNetwork = G_NativeProxy.hasNetwork()
+--         if hasNetwork == false then
+--             uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_NETWORK_DEAD, nil, false, nil)
+--         end
+
+--         return true
+
+--     end
+--     return false
+-- end
+
+function ComSdkProxy:getDeviceId()
+    local str = "unknown_device"
+    local deviceID = ComSdkUtils.call("getDeviceId", nil, "string")
+    if deviceID ~= nil and deviceID ~= "" then
+        str = tostring(deviceID)
+    end
+
+    str = str .. "####" .. G_NativeProxy.model
+
+    return str
+end
+
+--
+function ComSdkProxy:getAdDeviceId()
+    local str = "unknown_device"
+    local deviceID = ComSdkUtils.call("getDeviceId", nil, "string")
+    if deviceID ~= nil and deviceID ~= "" then
+        str = tostring(deviceID)
+    end
+
+    -- str = str .. "####" .. G_NativeProxy.model
+
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = "1.2.0"
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+
+    local content = {
+        device = str,
+        moblie = G_NativeProxy.model,
+        ad = compare >= 0 and ComSdkUtils.call("getCollectionData", nil, "string") or ""
+    }
+
+    str = json.encode(content)
+    dump(str)
+
+    return str
+end
+
+--
+function ComSdkProxy:getChanelId()
+    if G_NativeProxy.platform == "android" then
+        local ret, ok = ComSdkUtils.call("getMeta", {{metaKey="yzsdk_channelid"}}, "string")
+        if ok then
+            return ret
+        end
+    elseif G_NativeProxy.platform == "ios" then
+        -- ios的channel_id是后加的，是放在supersdk打包工具的扩展参数1里的，和android不一样
+        return ComSdkUtils.getChannelId()
+    end
+
+    return ""
+end
+
+--
+function ComSdkProxy:_onNativeComSdkCallback(data)
+    if not data then return false end
+
+    local event = data.event
+    local ret = data.ret
+    local paramStr = data.param
+
+    self:showDebugInfo("ComSdkProxy:_onNativeComSdkCallback event = " .. event .. ", ret = " .. ret)
+    
+    -- local param = json.decode(paramStr)
+    -- if param then
+    --     self:showDebugInfo("ComSdkProxy:_onNativeComSdkCallback param = " .. param)
+    -- end
+
+    if event == "OPCheckVersion" then
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SDK_CHECKVERSION, nil, false, ret, nil)
+
+    elseif event == "OPInitFinish" then
+        --初始化sdk失败
+        if ret == -1 then
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SDK_INIT_FAIL, nil, false, nil)
+            require("app.common.ConfirmAlert").createSingleConfirmText(nil, G_lang.get("login_init_platform_fail"),
+                function()
+                    self:_exitGame()
+                end)
+        --初始化sdk成功
+        elseif ret == 1 then
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SDK_INIT_OK, nil, false, nil)
+        end
+    elseif event =="OPLoginPlatform" then
+        if ret ==1 then
+            -- self:showDebugInfo("OPLoginPlatform login ok!!!!")
+            local param = json.decode(paramStr)
+            --
+            if param and param.osdk_ticket then
+                self._osdk_ticket = param.osdk_ticket
+                local ticket = require("framework.crypto").decodeBase64(param.osdk_ticket)
+                if ticket then
+                    local ticketInfo = json.decode(ticket) 
+                    if ticketInfo and ticketInfo.osdk_user_id then
+                        self._osdk_user_id = tostring(ticketInfo.osdk_user_id)
+                    end
+                end
+            end
+
+            --
+            if param and param.userinfo then
+                -- self:showDebugInfo("OPLoginPlatform uid = "..param.userinfo.user_id)
+                self:setUid(tostring(param.userinfo.user_id) ) -- 这个uid是平台返回的， 用户登陆游戏后可能会被修改
+            end
+            --for tw supsersdk fix
+            if param and param.data then
+                self._loginData = json.encode(param.data)
+            else
+                self._loginData = ""
+            end
+
+            self:_onGetToken(param.osdk_ticket)
+
+            --百度华为要求sdk登陆后就显示悬浮Icon
+            local opid = self:getOpId()
+            if opid == "2102" or opid == "2123" or opid == "2240" then
+                self:_showFloatWindow()
+            end
+
+            self:_checkInitBugly()
+
+            --请求防沉迷信息
+            self:requestFcmStatus()
+
+            --请求防拉人信息
+            self:checkFlrState()
+
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_PLATFORM_LOGIN_OK, nil, true) 
+        
+        else
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_PLATFORM_LOGIN_FAIL, nil, true, ret) 
+        end
+        return true
+    elseif event == "OPLogout" then
+        if ret ==1 then
+            self._token = ""
+            self._platform_uid = ""
+            self._osdk_user_id = ""
+            local scene = display.getRunningScene()
+            self:signOutLiveSdk()
+            if scene.name and scene.name == "LoginScene" then
+                self:setUid("")
+            else
+                self:setUid("")
+                self:returnToLogin()
+            end
+        end
+        return true
+    elseif event == "OPExitGame" then
+        if ret ==1 then
+            --sdk has exite page already
+            self:_exitGame()
+        elseif  ret == 3 then
+            --sdk doesenot have exit game  page
+            self:_defaultExitGame()
+        end
+        return true
+    elseif event == "OPPayResult" then
+        if ret ==1 then
+            G_NetworkManager:checkConnection()
+
+            if G_Setting.get('showRechargeTip') == '1' then
+                G_Popup.tip(G_lang.get("sdk_platform_recharge"))
+            end
+        -- 苹果支付，单独处理一下错误内容
+        elseif self:getOpId() == "2107" then
+            -- 老包才需要弹提示，新包不用
+            local packageVersion = G_NativeProxy.getAppVersion()
+            if G_NativeProxy.versionCompare(packageVersion, "1.8.11") <= 0 then
+                local errorMsg = json.decode(paramStr)
+                if errorMsg and errorMsg.msg then
+                    G_Popup.tip(tostring(errorMsg.msg))
+                end
+            end
+        -- 实名认证充值限制
+        elseif ret == 20 then
+            local errorMsg = json.decode(paramStr)
+            if errorMsg and errorMsg.msg then
+                G_Popup.tip(tostring(errorMsg.msg))
+            end
+        end
+        return true
+    elseif event == "GSGetRoleListFromServer" then
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_UPDATE_ROLE_LIST, nil, false)
+        return true
+    elseif event == "ShareResult" then
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SHARE_RESULT_STATUS,nil,false,ret)
+        return true
+    elseif event == "ImageNoticeClick" then
+        if paramStr ~= "" and paramStr ~= nil then
+            local functionId = tonumber(paramStr)
+            local function_level_info = require("app.cfg.function_level_info")
+            local functionCfg = function_level_info.get(functionId)
+            if functionCfg == nil then
+                -- G_Popup.tip("No functionId:" .. functionId)
+                return false
+            end
+            G_ModuleEntranceHelper.enterEntranceByFuncId(functionId)
+        end
+        return true
+
+    elseif event == "LiveStateChange" then
+        local LiveConst = require("app.const.LiveConst")
+        --打开游族直播间
+        if ret == LiveConst.YOOZOO_LIVE_OPEN_STUDIO then
+            G_AudioManager:stopBGM()
+            self._isShowLiveSdk = false
+        --直播停止，恢复游戏声音
+        elseif ret == LiveConst.YOOZOO_LIVE_CLOSED then
+            G_AudioManager:playDefaultBGM()
+            self._isShowLiveSdk = true
+        --关闭直播首页
+        elseif ret == LiveConst.YOOZOO_LIVE_CLOSE_CAROUSEL then
+            self._isShowLiveSdk = true
+        --打开直播首页
+        elseif ret == LiveConst.YOOZOO_LIVE_OPEN_CAROUSEL then
+            G_AudioManager:stopBGM()
+            self._isShowLiveSdk = false
+            G_Me.userBehaviorData:setCommonCheck("youzu_live",true)
+        elseif ret == LiveConst.YOOZOO_LIVE_LOGIN_FAILURE or 
+               ret == LiveConst.YOOZOO_LIVE_LOGOUT then
+            self._isShowLiveSdk = false
+        elseif ret == LiveConst.YOOZOO_LIVE_LOGGED_IN then
+            self._isShowLiveSdk = true
+        end
+
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_LIVE_STATE_CHANGE, nil, false, ret)
+        return true
+    elseif event == "ExtendCallBack" then
+        self:_onExtendCallBack(paramStr)
+    end
+    
+    return false
+end
+
+function ComSdkProxy:_onExtendCallBack(paramStr)
+    local param = json.decode(paramStr)
+
+    self:showDebugInfo("ComSdkProxy:_onExtendCallBack param funcName = " .. param.funcName)
+
+    --实名认证
+    if param.funcName == "doGetVerifiedInfo" then
+        local paramOrther = json.decode(param.result)
+        --实名认证成功
+        if paramOrther.code == 1 then
+            if not G_Me.userData:isGotIdentityAward() then
+                G_HandlersManager.coreHandler:sendGetIdentityAward()
+            end
+        end
+    --是否允许隐私数据上报回调
+    elseif param.funcName == "checkPAStatus" then
+        local paramOrther = json.decode(param.result)
+        --可上报
+        --self:showDebugInfo("ComSdkProxy:_onExtendCallBack paramOrther.code="..paramOrther.code)
+        if tonumber(paramOrther.code) == 1 then
+            self:_initBugly()
+        end
+    else
+        if ComSdkProxy["_onExtendCallBack_"..param.funcName] then
+            ComSdkProxy["_onExtendCallBack_"..param.funcName](self,param)
+        end
+    end
+   
+end
+
+--5.4.50以后的整包修改了打包脚本，不在AppDelegate中初始化bugly
+function ComSdkProxy:_initBugly( ... )
+  
+    if self._isInitBugly then
+        return
+    end
+    
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = "5.4.50"  --整包版本号
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+    
+    --新的整包
+    if compare <= 0 then
+        return
+    end
+
+    local buglyId = "900028886"  --默认混服安卓bugly
+    local bundleId = G_NativeProxy.getPackageName()
+
+
+    if G_NativeProxy.platform == "android" then
+        --分支qa包
+        if bundleId == "com.youzu.wgame2" then
+            buglyId = "900019845"
+        --主干测试包
+        elseif bundleId == "com.uuzu.snxy.test" then
+            buglyId = "900019847"
+        --永测android包
+        elseif bundleId == "com.youzu.snxyj.yongce" then
+            buglyId = "900028697"
+        --硬核安卓包
+        elseif bundleId == "com.youzu.snxyj.mi" or bundleId == "com.youzu.snxyj.huawei" or bundleId == "com.youzu.snxyj.am" or
+            bundleId == "com.youzu.snxyj.lenovo" or bundleId == "com.youzu.snxyj.vivo" or bundleId == "com.snxyj.apk.nearme.gamecenter" or
+            bundleId == "com.youzu.snxyj.coolpad" then
+            buglyId = "900035468"
+        else
+            buglyId = "900028886"
+        end
+    elseif G_NativeProxy.platform == "ios" then
+        --分支qa包
+        if bundleId == "com.youzu.wgame.tag" then
+            buglyId = "900019900"
+        --主干测试包
+        elseif bundleId == "com.youzu.wgame.test" or bundleId == "com.youzu.wgame" then
+            buglyId = "900019317"
+        --永测ios包
+        elseif bundleId == "com.youzu.snxyj.yongce" then
+            buglyId = "900028699"
+        --appstore包
+        elseif bundleId == "com.uuzu.snxyj" or bundleId == "com.uuzu.snxyjhd" then
+            buglyId = "900032842"
+        --其他越狱包
+        else
+            buglyId = "900027100"
+        end
+    end
+
+
+    if buglyInitCrashReport then
+        self:showDebugInfo("ComSdkProxy:_initBugly buglyId = " .. buglyId)
+        buglyInitCrashReport(buglyId)
+        self._isInitBugly = true
+    end
+
+end
+
+
+--5.4.50以后的安卓整包更新了隐私sdk
+function ComSdkProxy:_checkInitBugly()
+
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = "5.4.50"  --整包版本号
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+    
+    --新的整包
+    if compare <= 0 then
+        return
+    end
+
+    --主动请求下隐私状态，游戏启动的时候sdk返回状态的是，ComSdkProxy还没有初始化
+    if G_NativeProxy.platform == "android" then
+        ComSdkUtils.call("checkPAStatus")
+    elseif G_NativeProxy.platform == "ios" then
+        self:_initBugly()
+    end
+end
+
+--处理sdk防沉迷信息
+function ComSdkProxy._onExtendCallBack_fcmStatistics(self,param)
+    local paramOrther = json.decode(param.result)
+    local isNeedReturnLogin = false
+    if paramOrther.code == 1 then
+        local msg
+        local data = paramOrther.data
+        if data.is_fcm == 1 then
+            msg = G_lang.get("lang_anti_addiction_ban_loging_tip_default4")--G_lang.get("lang_anti_addiction_ban_loging_tip0"..data.fcm_status)
+            isNeedReturnLogin = true
+
+            --应用宝特殊需求
+            if self:isQQPlatform() then 
+                msg = data.fcm_status == 4 and G_lang.get("lang_anti_addiction_ban_loging_tip_qq2") or G_lang.get("lang_anti_addiction_ban_loging_tip_qq1") 
+            end
+        elseif data.is_fcm == 0 and data.is_warning == 1 then
+            msg = G_lang.get("lang_anti_addiction_time_tip3")
+        end
+        if msg then
+            if isNeedReturnLogin then
+                require("app.ui.OffLinePop").create(msg,true)
+            else
+                return require("app.common.ConfirmAlert").createSingleConfirmText(nil,msg)
+            end
+        end
+    end
+end
+
+function ComSdkProxy._onExtendCallBack_checkFlrState(self, param)
+    local paramOrther = json.decode(param.result)
+    if paramOrther.code == 1 then
+        local data = paramOrther.data
+        if tonumber(data.flrCode) == 26 then
+            require("app.ui.OffLinePop").create(G_lang.get("handler_flr_error"),true)
+            self._isFlrState = true
+        end
+    end
+end
+
+
+--处理h5sdk页面关闭回调,add on 2021.6.23 by kaka
+function ComSdkProxy._onExtendCallBack_H5ViewDidClose(self,param)
+    --恢复游戏背景音
+    G_AudioManager:playDefaultBGM()
+end
+
+
+function ComSdkProxy:isShowLiveSdk()
+    return self._isShowLiveSdk
+end
+
+function ComSdkProxy:getOsdkTicket()
+    return self._osdk_ticket
+end
+
+--
+function ComSdkProxy:beforeLogin()
+    if self._platform_uid == "" then
+        self._wantAutoEnterGame = false
+        -- self:showDebugInfo("ComSdkProxy:beforeLogin")
+        ComSdkUtils.call("showLoginMode2")
+    end
+end
+
+-- 连接上游戏服务器后开始登陆游戏,
+function ComSdkProxy:loginGame()
+    ComSdkProxy.super.loginGame(self)
+    -- 发现有极少数玩家充值订单的服务器id不对，少西与少三sdk相关代码基本一样，
+    -- 少三也存在此问题，所以先放在发送登陆协议时设置服务器id观察一段时间
+    local serverId = self:getLoginServer().id
+    local serverName = self:getLoginServer().name
+
+    -- self:showDebugInfo("ComSdkProxy:loginGame self._platform_uid = "..self._platform_uid)
+
+    ComSdkUtils.call("setGameData", {{name=GAMEDATA_SERVERID},      {value=tostring(serverId)}})
+    ComSdkUtils.call("setGameData", {{name=GAMEDATA_SERVERNAME},    {value=tostring(serverName)}})
+
+    self._enterGameEvent = false
+end
+
+-- 登陆平台
+function ComSdkProxy:loginPlatform()
+    self._wantAutoEnterGame = false
+    self:_loginPlatform()
+end
+
+--
+function ComSdkProxy:_loginPlatform()
+    --硬弹出平台的login
+    if self._platform_uid == "" then
+        ComSdkUtils.call("showLoginMode2")
+        -- self:showDebugInfo("ComSdkProxy:_loginPlatform 111 no self._platform_uid")
+    else
+        local logoutType, ok =  ComSdkUtils.call("getLogoutType", nil, "int")
+        --115表示SDK内部有确认弹框
+        if ok and logoutType == 115 then
+            ComSdkUtils.call("logout")
+        else
+            require("app.common.ConfirmAlert").createConfirmText(G_lang.get("sdk_title_tishi"), G_lang.get("sdk_exit_message"), function()
+                ComSdkUtils.call("logout")
+            end)
+        end
+    end
+end
+
+function ComSdkProxy:logoutPlatform()
+    local logoutType, ok = ComSdkUtils.call("getLogoutType", nil, "int")
+    print("logoutType = " .. logoutType)
+    --115表示SDK内部有确认弹框
+    if ok and logoutType == 115 then
+        ComSdkUtils.call("logout")
+    else
+        require("app.common.ConfirmAlert").createConfirmText(G_lang.get("sdk_title_tishi"), G_lang.get("sdk_exit_message"), function()
+            ComSdkUtils.call("logout")
+        end)
+    end
+end
+
+--
+function ComSdkProxy:_onLoginedGame()
+    ComSdkProxy.super._onLoginedGame(self)
+    self:_setGameData()
+    if self._enterGameEvent == false then
+        self._enterGameEvent = true
+        ComSdkUtils.call("onGameEvent", {{event="EnterGame"}})
+    end
+
+    -- self:showDebugInfo("ComSdkProxy:_onLoginedGame self._platform_uid="..self._platform_uid)
+
+    -- appstore push
+    local opid = self:getOpId()
+    if opid == "2107" then
+        local accountId = self:getSdkUserID()
+        local param = {
+            {user_id    = tostring(accountId)},
+            {game_id    = "156"}
+        }
+        ComSdkUtils.call("UPushSetUserId", param)
+    end
+
+    --android push
+    if G_NativeProxy.platform == "android" and ComSdkUtils.getComSdkVersion() >= 3 then
+        local accountId = self:getSdkUserID()
+        local param = {
+            {user_id    = tostring(accountId)},
+            {game_id    = "156"}
+        }
+        ComSdkUtils.call("UPushSetUserId", param)
+        ComSdkUtils.call("UPushSetState", {{state=1}})
+    end
+   --初始化直播
+    self:initLiveSdk()
+    --登录直播
+    self:signLiveSdk()
+end
+
+--
+function ComSdkProxy:_exitGame()
+    ComSdkUtils.call("onGameEvent", {{event="ExitGame"}})
+    if G_NativeProxy.platform == "android" then
+        --退出游戏activity
+        G_NativeProxy.native_call("onExitGame",{})
+    end
+end
+
+--
+function ComSdkProxy:wantExitGame()
+    print("ComSdkProxy:wantExitGame")
+    self:_setGameData()
+    ComSdkUtils.call("exitGame")
+end
+
+--
+function ComSdkProxy:_setGameData()
+    
+    if not self:getLoginServer() then return end
+
+    local serverId = self:getLoginServer().id
+    local serverName = self:getLoginServer().name
+    local roleName = G_Me.userData.name
+    local roleLevel = G_Me.userData.level
+    local roleId = G_Me.userData.id
+    local account = self:getPlatformUid() --不带前缀
+    local sdkUserId = self:getSdkUserID() --带前缀
+    local createTime = G_Me.userData.create_time
+
+    --ComSdkUtils.call("setGameData", {{name=GAMEDATA_SERVERID},          {value=tostring(serverId)}})
+    ComSdkUtils.call("setGameData", {{name=GAMEDATA_ROLENAME},          {value=tostring(roleName)}})
+    --ComSdkUtils.call("setGameData", {{name=GAMEDATA_SERVERNAME},        {value=tostring(serverName)}})
+    ComSdkUtils.call("setGameData", {{name=GAMEDATA_ACCOUNT},           {value=tostring(account)}})
+    ComSdkUtils.call("setGameData", {{name=GAMEDATA_LEVEL},             {value=tostring(roleLevel)}})
+    ComSdkUtils.call("setGameData", {{name=GAMEDATA_ROLEID},            {value=tostring(roleId)}})
+    ComSdkUtils.call("setGameData", {{name=GAMEDATA_LOGINDATA},         {value=tostring(self._loginData)}})
+    ComSdkUtils.call("setGameData", {{name=GAMEDATA_ROLECREATETIME},    {value=tostring(createTime)}})
+
+    ComSdkUtils.call("setGameData", {{name="sdkUserId"},                {value=tostring(sdkUserId)}})
+
+    
+    --sandbox
+    if G_Setting.get("appstore_sandbox") ~= "" and G_Setting.get("appstore_sandbox") == "true" then
+        ComSdkUtils.call("setGameData", {{name=GAMEDATA_SANDBOX}, {value=tostring(G_Setting.get("appstore_sandbox"))}})
+    end
+
+    local accountData = {
+        {account        = tostring(account)}, 
+        {server_id      = tostring(serverId)},
+        {role_id        = tostring(roleId)}, 
+        {role_name      = tostring(roleName)},
+        {server_name    = tostring(serverName)}
+    }
+    ComSdkUtils.call("stAccountInfo", accountData)
+
+    -- 上传玩家信息
+    if buglyRemoveUserData ~= nil then
+        buglyRemoveUserData("name")
+        buglyRemoveUserData("server")
+        buglyRemoveUserData("version")
+    end
+    if buglyPutUserData ~= nil then
+        buglyPutUserData("name", tostring(roleName))
+        buglyPutUserData("server", tostring(serverId))
+        buglyPutUserData("version", tostring(VERSION_RES))
+    else
+        if buglyAddUserValue ~= nil then
+            buglyAddUserValue("name", tostring(roleName))
+            buglyAddUserValue("server", tostring(serverId))
+            buglyAddUserValue("version", tostring(VERSION_RES))
+        end
+    end
+
+    -- 渠道的数据统计
+    self:_setChannelGameData()
+
+end
+
+function ComSdkProxy:_setChannelGameData()
+
+    -- 目前只有360有
+    if self:getOpId() == "2105" then
+        -- 性别
+        local knightData = G_Me.teamData:getKnightDataByPos(1)
+        if not knightData then return end
+
+        ComSdkUtils.call("setGameData", {{name="gender"}, {value = knightData.cfgData.sex == 1 and "男" or "女"}})
+        -- 战力
+        ComSdkUtils.call("setGameData", {{name="power"}, {value = tostring(G_Me.userData.power)}})
+        -- VIP
+        ComSdkUtils.call("setGameData", {{name="vip"}, {value = tostring(G_Me.vipData:getVipLevel())}})
+        -- 帮派ID
+        if G_Me.userData.guild_id and G_Me.userData.guild_id ~= 0 then
+            ComSdkUtils.call("setGameData", {{name="partyid"}, {value = tostring(G_Me.userData.guild_id)}})
+        end
+        -- 帮派名称
+        if G_Me.userData.guildName and G_Me.userData.guildName ~= "" then
+            ComSdkUtils.call("setGameData", {{name="partyname"}, {value = tostring(G_Me.userData.guildName)}})
+        end
+        -- 帮派职位
+        if G_Me.userData.guildPosition and G_Me.userData.guildPosition ~= 0 then
+            -- ID
+            ComSdkUtils.call("setGameData", {{name="partyroleid"}, {value = tostring(G_Me.userData.guildPosition)}})
+            -- 名称
+            ComSdkUtils.call("setGameData", {{name="partyrolename"}, {
+                value = G_lang.get("lang_guild_txt_position"..tostring(G_Me.userData.guildPosition))
+            }})
+        end
+        -- 好友
+        local friendList = G_Me.friendData:getFriendList()
+        if #friendList > 0 then
+            local list = {}
+            for i=1, #friendList do
+                local friendUnit = friendList[i]
+                list[#list + 1] = {
+                    id = friendUnit:getId()
+                }
+            end
+            ComSdkUtils.call("setGameData", {{name="friendlist"}, {
+                value = json.encode(list)
+            }})
+        end
+
+    end
+
+end
+
+--
+function ComSdkProxy:_onCreatedRole()
+    self:_setGameData()
+    if self._enterGameEvent == false then
+        self._enterGameEvent = true
+        ComSdkUtils.call("onGameEvent", {{event="EnterGame"}})
+    end
+    ComSdkUtils.call("onGameEvent", {{event="CreateRole"}})
+    --广告
+    local accountId = self:getPlatformUid()
+    ComSdkUtils.call("startAd", {{event="ad_createrole"}, {event_value=tostring(accountId)}})
+end
+
+--
+function ComSdkProxy:_onLevelUp()
+
+    self:_setGameData()
+
+    ComSdkUtils.call("setGameData", {{name=GAMEDATA_LEVEL}, {value=tostring(G_Me.userData.level)}})
+    ComSdkUtils.call("onGameEvent", {{event="LevelUp"}})
+    --广告
+    if G_Me.userData.level <= 6 then
+        ComSdkUtils.call("startAd", {{event="ad_effectivelevel"}, {event_value=tostring(G_Me.userData.level)}})
+    end
+end
+
+--场景切换
+function ComSdkProxy:_onChangeScene()
+    local scene = display.getRunningScene()
+    if scene.name and scene.name == "MainCityScene" then
+        ComSdkUtils.call("onGameEvent", {{event="OpenMainPage"}})
+        self:_showFloatWindow()
+    else
+        if G_Setting.get("open_always_show_float") == "0" then
+            self:_hideFloatWindow()
+        else
+            if scene.name and scene.name == "LoginScene" then
+                self:_hideFloatWindow()
+            end
+        end
+    end
+end
+
+--显示悬浮ICON
+function ComSdkProxy:_showFloatWindow()
+    if self._openFloatWindow == false then
+        local has = ComSdkUtils.call("hasFloatWindow", nil, "boolean")
+        if has then
+            ComSdkUtils.call("openFloatWindow", {{x=0}, {y=240}})
+            self._openFloatWindow = true
+        end
+    end
+end
+
+--隐藏悬浮ICON
+function ComSdkProxy:_hideFloatWindow()
+    if self._openFloatWindow == true then
+        local has = ComSdkUtils.call("hasFloatWindow", nil, "boolean")
+        if has then
+            ComSdkUtils.call("closeFloatWindow")
+            self._openFloatWindow = false
+        end
+    end
+end
+
+--论坛
+function ComSdkProxy:hasForum()
+    return ComSdkUtils.call("hasForum", nil, "boolean")
+end
+
+--打开论坛
+function ComSdkProxy:openForum()
+    ComSdkUtils.call("openForum")
+end
+
+--用户中心
+function ComSdkProxy:hasPersonalCenter()
+    return ComSdkUtils.call("hasPlatformCenter", nil, "boolean")
+end
+
+--打开用户中心
+function ComSdkProxy:openPersonalCenter()
+    ComSdkUtils.call("openPlatformCenter")
+end
+
+--客服中心
+function ComSdkProxy:hasCustomerService()
+    return ComSdkUtils.call("hasCustomerService", nil, "boolean")
+end
+
+--打开客服中心
+function ComSdkProxy:openCustomerService()
+    ComSdkUtils.call("openCustomerService")
+end
+
+--充值
+function ComSdkProxy:recharge(price, productId, productName, payExtra)
+
+    if G_GameSetting:needAuthorize() then
+        require("app.common.ConfirmAlert").createConfirmText(
+            G_lang.get("sdk_title_tishi"),
+            G_lang.get("lang_user_authorize_recharge_tip"),
+            function()
+                G_Popup.newPopup(function ()
+                    local SystemSettingAuthPop = require("app.scenes.systemSetting.SystemSettingAuthPop")
+                    return SystemSettingAuthPop.new(function(event)
+                        if event == SystemSettingAuthPop.RET_AUTHOR then
+                            G_HandlersManager.coreHandler:sendGetIdentityAward()
+                        end
+                    end, false)
+                end)
+            end
+        )
+        return
+    end
+    --官方渠道会禁充
+    if self:isYouZuOpId() and self:getRechageStatus() == 0 then
+        G_Popup.tip(G_lang.get("lang_anti_addiction_ban_rechage_tip"))
+        return
+    end
+    if ComSdkProxy.super.recharge(self, price, productId, productName, payExtra) == 0 then
+        self:pay(price, productId, productName, payExtra)
+    end
+end
+
+
+function ComSdkProxy:pay(price, productId, productName, payExtra)
+    local order = {}
+    local pointRate = 10
+    local pointName = "元宝"
+    local productDesc = productName
+    local orderTitle = "购买"..productDesc
+
+    table.insert(order, {price = tonumber(price)})
+    table.insert(order, {productId = productId})
+    table.insert(order, {productName = productName})
+    table.insert(order, {productDesc = productDesc})
+    table.insert(order, {pointRate = pointRate})
+    table.insert(order, {pointName = pointName})
+    table.insert(order, {orderTitle = orderTitle})
+    table.insert(order, {payExtra = payExtra})
+
+    ComSdkUtils.call("pay", order)
+end
+
+--是否有分享功能
+function ComSdkProxy:hasShare()
+    if ComSdkUtils.getComSdkVersion() < 2 then
+        return false
+    end
+
+    if G_Setting.get('openShare') ~= '1' then
+        return false
+    end
+
+    if G_NativeProxy.platform == "android" then
+        if cc.FileUtils:getInstance():isFileExist("ShareSDK.xml") == false then
+            return false
+        end
+    elseif G_NativeProxy.isNewShareVersion() and self:getOpId() == "2107" then
+        return true
+    elseif cc.FileUtils:getInstance():isFileExist("share.json") == false then
+        return false
+    end
+
+    return true
+end
+
+--
+--QQ空间
+--platform = 6,
+--QQ好友
+--platform = 24,
+--微信好友
+--platform = 22,
+--微信朋友圈
+--platform = 23,
+
+--文本链接 content = 1
+--图片分享 content = 2，不支持QQ空间
+function ComSdkProxy:share(platform, content, title, text, image, url)
+    if self:hasShare() then
+        image = image or ""
+        url = url or ""
+        local shareData = {
+            {platform   = tostring(platform)},
+            {content    = tostring(content)},
+            {title      = title}, 
+            {text       = text},
+            {image      = image},
+            {url        = url}
+        }
+        ComSdkUtils.call("share", shareData)
+    end
+end
+--QQ空间
+function ComSdkProxy:shareQZone(content, title, text, image, url)
+    if self:hasShare() then
+        self:share(6, content, title, text, image, url)
+    end
+end
+--QQ好友
+function ComSdkProxy:shareQQFriend(content, title, text, image, url)
+    if self:hasShare() then
+        local platform = G_NativeProxy.isNewShareVersion() and 5 or 24
+        self:share(platform, content, title, text, image, url)
+    end
+end
+--微信好友
+function ComSdkProxy:shareWechatSession(content, title, text, image, url)
+    if self:hasShare() then
+        local platform = G_NativeProxy.isNewShareVersion() and 2 or 22
+        self:share(platform, content, title, text, image, url)
+    end
+end
+--微信朋友圈
+function ComSdkProxy:shareWechatTimeline(content, title, text, image, url)
+    if self:hasShare() then
+        --新老整包，sharesdk参数定义不一致
+        local platform = G_NativeProxy.isNewShareVersion() and 3 or 23
+        self:share(platform, content, title, text, image, url)
+    end
+end
+
+
+------------------直播sdk  begin -------------------
+--关掉直播 3.4.60关掉
+function ComSdkProxy.isSupportLive()
+    -- local op = self:getOpId()
+
+    -- --只支持游族官方渠道 2106游族安卓  2107app主包  2120游族越狱（暂时没接入sdk）
+    -- if op == "2106" then -- or op == "2107" then  app主包也暂时不兼容
+    --     local curAppVersion = G_NativeProxy.getAppVersion()
+    --     local tarAppVersion = "2.9.50"   --整包版本号
+    --     local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+    --     --整包版本号大于这个值才支持
+    --     if compare > 0 then
+    --         --ios7系统以下不显示
+    --         if op == "2107" and not ComSdkUtils.call("isLiveAvailable",nil,"boolean") then
+    --             return false
+    --         end
+
+    --         return true
+    --     end
+    -- end  
+
+    return false
+end
+
+--初始化直播sdk模块
+function ComSdkProxy:initLiveSdk()
+    if ComSdkProxy.isSupportLive() then
+        local appKey = "LXck86aYuxVpYjxG"
+        local appSecret = "5bRCYKYLQ1qH8xMkVp5t"
+        local param = {
+            {appkey = appKey},
+            {appSecret = appSecret},
+            {gameId = tostring(self:getGameId())},
+            {opId = self:getOpId()},
+            {debugState = "3"}   --1：国内QA, 2：国内预发布，3：正式线上环境，  4：国外QA环境
+        }
+        ComSdkUtils.call("initLiveSdk",param)
+    end
+end
+
+--登录直播sdk
+function ComSdkProxy:signLiveSdk()
+    if ComSdkProxy.isSupportLive() then
+        local param = {
+            {ticket = tostring(self:getTokenTicket())},
+            {odkUserId = tostring(self:getSdkUserID())},
+            {serverId = tostring(self:getLoginServer().id)},
+            {roleId = tostring(G_Me.userData.id)}
+        }
+        self._isShowLiveSdk = false
+        ComSdkUtils.call("signLiveSdk",param)
+    end
+end
+
+--打开直播（首页）
+function ComSdkProxy:openLive()
+    if ComSdkProxy.isSupportLive() then
+        ComSdkUtils.call("openLive",nil)
+    end
+end
+
+--停止正在访问的直播间
+function ComSdkProxy:closeLiveStudio()
+    if ComSdkProxy.isSupportLive() then
+        ComSdkUtils.call("closeLiveStudio",nil)
+    end
+end
+
+--恢复正在播放中的直播间ID
+function ComSdkProxy:resumeLiveStudio()
+    if ComSdkProxy.isSupportLive() then
+        ComSdkUtils.call("resumeLiveStudio",nil)
+    end
+end
+
+--使用测试环境调试
+-- function ComSdkProxy:enableLiveDebug()
+--     if ComSdkProxy.isSupportLive() then
+--         ComSdkUtils.call("enableLiveDebug",nil)
+--     end
+-- end
+
+--注销直播
+function ComSdkProxy:signOutLiveSdk()
+    if ComSdkProxy.isSupportLive() then
+        ComSdkUtils.call("signOutLiveSdk",nil)
+    end
+end
+
+------------------直播sdk  end -------------------
+
+------------------是否支持直充 -------------------
+function ComSdkProxy:isSupportRechagePartion()
+    local op = self:getOpId()
+
+    --app主包要3.1版本以后才支持
+    if op == "2107" then 
+        local curAppVersion = G_NativeProxy.getAppVersion()
+        local isHDPackage = G_NativeProxy.getPackageName() == "com.uuzu.snxyjhd"  --hd包整包版本号不同
+        local tarAppVersion = isHDPackage and "3.0.0" or "3.1.0"   --整包版本号
+        local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+        --整包版本号大于这个值才支持
+        return compare > 0
+    end  
+
+    return true
+end
+
+return ComSdkProxy

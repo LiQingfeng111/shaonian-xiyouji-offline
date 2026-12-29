@@ -1,0 +1,847 @@
+--[[
+	Author:				Mol
+	Data:				2018年8月27日
+	Version:			3.2.0
+]]
+--	Description:		方寸山问道主界面
+local SquareInchMainLayer = class("SquareInchMainLayer",function()
+	return display.newLayer("SquareInchMainLayer")
+end)
+
+local UpdateNodeHelper 		= require "app.common.UpdateNodeHelper"
+local SquareInchConst 		= require "app.const.SquareInchConst"
+local SquareInchHelper 		= require "app.scenes.squareInch.SquareInchHelper"
+local SquareInchUIHelper 	= require "app.scenes.squareInch.SquareInchUIHelper"
+local EffectNode 			= require "app.effect.EffectNode"
+local SchedulerHelper 		= require("app.common.SchedulerHelper")
+local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+
+function SquareInchMainLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode 			= nil
+	self._scoresList 		= {}		--每个节点对应的积分，存下来减少计算次数
+	self._operatorList 		= {}		--当前公式
+	self._rivalNodeList		= {}		--对手节点
+	self._operatorNodeList	= {}		--符号节点
+	self._offest 			= nil		--上次滚动的位置
+	self._isShowEffect 		= true		--是否显示落雷特效
+	self._isFromBattleIndex = 0			--从战斗返回后的战败节点
+	self._countDowm 		= nil
+	self._lockEffect		= nil 		--方寸山禁地的锁，是个特效
+	self._forbiddenNode 	= nil
+end
+--
+function SquareInchMainLayer:onEnter()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_SI_RIVAL_LIST,		self._onGetRivalInfo,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_SI_BASE_INFO,		self._onGetBaseInfo,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_SI_CHALLENGE_END,	self._onChallengeEnd,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_SI_CLEAR_AWARD,		self._onGetClearAward,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_SI_REFRESH,			self._onRefresh,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_SI_GIVE_UP,			self._onGiveUp,				self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_SI_GET_DAY_BOX,		self._updateRes,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_SI_USE_TICKET,		self._onUseTicket,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_SI_OPEN_FORBIDDEN,	self._onOpenForbidden,		self)
+
+	self:_initUI()
+	self:_requireData()
+end
+
+-->>Function
+--	Destription:	请求服务器数据
+function SquareInchMainLayer:_requireData()
+
+	--一旦进入某个玩法就清空后端对红点的计算标识
+	G_Me.squareInchData:setServerRedpoint(false)
+	if G_Me.squareInchData:isExpired() or G_Me.squareInchData:getLuckyNumber() == nil then
+		--如果过期或者说数据异常了
+		G_Me.squareInchData:reset()
+		G_HandlersManager.squareInchHandler:sendGetInfo()
+	elseif not G_Me.squareInchData:isRecvData() then
+		G_HandlersManager.squareInchHandler:sendGetRivalInfo()
+	else
+		self:_onGetRivalInfo()
+		self:_updateForbidden()
+	end
+end
+
+-->>Function
+--	Destription:	初始化UI
+function SquareInchMainLayer:_initUI()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SquareInchMainLayer","squareInch"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addFuncImageTitle( self._csbNode, "txt_sys_title_square_inch" ,false)--5.8.0优化，使用代码创建-方寸山
+	UpdateNodeHelper.addHelpAndBackNode( self._csbNode,handler(self,self._onHelpClick) )
+
+	--更新顶部文本
+	local panelInfo = self._csbNode:getSubNodeByName("panel_info")
+	panelInfo:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	panelInfo:updateLabel("txt_title_clear",G_lang.get("common_clear_award_drops"))
+	panelInfo:updateLabel("txt_title_lucky_number",G_lang.get("lang_si_title_lucky"))
+	--排行榜
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("node_rank"),{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onRankClick),
+		text = G_lang.get("lang_si_rank"),
+	})
+	--商店
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("node_shop"),{
+		texture = G_Url:getUI_icon("icon_lv1_shop"),
+		callback = handler(self, self._onShopClick),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").SQUARE_INCH_SHOP),
+	})
+	self._csbNode:updateButton("btn_refresh",handler(self, self._onRefreshClick))--刷新
+	--对手列表
+	for i = 1,SquareInchConst.RIVAL_NUM do
+		self._rivalNodeList[i] = self._csbNode:getSubNodeByName("node_rival_"..i)
+	end
+	-- 禁地
+	self._forbiddenNode = self._csbNode:getSubNodeByName("Node_forbidden")
+	self._forbiddenNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	local item 	= require("app.common.TypeConverter").convert({
+		type 	= SquareInchConst.FORBIDDEN_TICKET_TYPE,
+		value 	= SquareInchConst.FORBIDDEN_TICKET_VALUE
+	})
+	self._forbiddenNode:updateImageView("Image_forbidden_ticket", {
+		texture = item.icon_mini,
+		ignoreContentAdaptWithSize = false,
+		visible = false,
+	})
+	self._forbiddenNode:updateLabel("Text_forbidden_title", G_Responder.getFunctionName(G_FunctionConst.FUNC_SQUARE_INCH_FORBIDDEN))
+	--幸运数字
+	self._csbNode:updateLabel("txt_lucky_number",G_Me.squareInchData:getLuckyNumber() or "")
+	self:_intiBgEffect()
+	self:_initOperatorUI()
+	self:_initClearBox()
+	self:_initClearAward()
+	self:_initDaysBox()
+	self:_updateRes()
+	self:_initScrollUI()
+	self:_updateRefreshCountUI()
+end
+-->>Function
+--	Destription:	0点重置后，重新拉取数据的刷新
+--	这里涉及到重新刷新的数据有 公式符号，幸运数字，通关奖励，刷新次数，对手列表
+function SquareInchMainLayer:_onGetBaseInfo()
+	self._isShowEffect = true
+	self._csbNode:updateLabel("txt_lucky_number",G_Me.squareInchData:getLuckyNumber() or "")
+	self:_initOperatorUI()
+	self:_updateRefreshCountUI()
+	self:_onGetRivalInfo()
+	self:_updateForbidden()
+end
+
+-->>Function
+--	Destription:	初始化通关宝箱
+function SquareInchMainLayer:_initClearBox()
+	local panelBoxTouch = self._csbNode:getSubNodeByName("panel_clear_award_touch")
+	panelBoxTouch:setSwallowTouches(false)
+	panelBoxTouch:updatePanel("panel_clear_award_touch",{
+		callback = handler(self,self._onClearBoxClick)
+	})
+end
+
+
+-->>Function
+--	Destription:	初始化背景特效
+function SquareInchMainLayer:_intiBgEffect()
+	if G_GameSetting:isEffectEnabled() then
+		--下半部分
+		local nodeEffect = self._csbNode:getSubNodeByName("Node_bg_effect")
+		local effectbg = EffectNode.new("effect_square_inch_bg")
+		effectbg:play()
+		effectbg:setPosition(0,350)
+		nodeEffect:addChild(effectbg)
+	end
+end
+-->>Function
+--	Destription:	通关奖励
+function SquareInchMainLayer:_initClearAward()
+	--更新通关奖励
+	local clearAwards = SquareInchHelper.getClearAward()
+	for i=1,2 do
+		UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("node_clear_res_"..i),{
+			type 			= clearAwards[i].type,
+			value 			= clearAwards[i].value,
+			size 			= clearAwards[i].size,
+			amountColor 	= G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor	= G_Colors.COLOR_SCENE_OUTLINE,
+			withNumAni		= false
+		})
+	end
+end
+
+function SquareInchMainLayer:_initDaysBox( ... )
+	---宝箱
+    local dayBox = require("app.scenes.squareInch.SquareInchDayBoxNode").new()
+    self._csbNode:getSubNodeByName("Node_day_box"):addChild(dayBox)
+    dayBox:setPositionY(-35)
+end
+
+-->>Function
+--	Destription:	滚动效果
+function SquareInchMainLayer:_initScrollUI( ... )
+
+	local scrollView 		= self._csbNode:getSubNodeByName("scroll_view")
+	local imgBg 	 		= self._csbNode:getSubNodeByName("img_main_bg")
+	local conHeight  		= imgBg:getContentSize().height - display.height
+	--重置上次滚动的位置
+	if self._offest == nil then
+		--定位到一个没有打的对象
+		for i = 1,SquareInchConst.RIVAL_NUM do
+			if G_Me.squareInchData:getRivalState(i) == false then
+				local posY = self._csbNode:getSubNodeByName("node_rival_"..i):getPositionY()
+				local percent = 100 - posY/imgBg:getContentSize().height*100
+				--计算的percent
+				percent = percent + (percent -50)*math.abs(percent -50) / percent
+				scrollView:jumpToPercentVertical(percent)
+				return
+			end
+		end
+	else
+		--定位到上次的位置
+		local curRatio 	= (conHeight + self._offest) / conHeight
+		scrollView:jumpToPercentVertical(curRatio*100)
+	end
+end
+
+
+-->>Function
+--	Destription:	初始化符号显示
+function SquareInchMainLayer:_initOperatorUI()
+	self._operatorList = SquareInchHelper.getAirthmeticaFormula(
+		G_Me.squareInchData:getFormula()
+	)
+	for i = 1,SquareInchConst.RIVAL_NUM do
+		local url = nil
+		if i == 1 then
+			--把“=”设为第一个
+			self._operatorNodeList[i] = self._csbNode:getSubNodeByName("img_bg_equal")
+			url = SquareInchConst.IMG_URL_EQU
+		else
+			url = SquareInchHelper.disOperator(self._operatorList[i],
+				SquareInchConst.IMG_URL_ADD,
+				SquareInchConst.IMG_URL_SUB,
+				SquareInchConst.IMG_URL_MUL,
+				SquareInchConst.IMG_URL_DIV
+			)
+			self._operatorNodeList[i] = self._csbNode:getSubNodeByName("img_bg_operator_"..i)
+		end
+		--添加特效
+		self._operatorNodeList[i]:removeAllChildren()
+ 		local effectOperator = require("app.effect.EffectMovingNode").new("moving_square_inch_symbol",
+            function(effect)
+                if effect == "buffEffect" then
+                	local effect1 = EffectNode.new("effect_jct_buff_zi")
+                    return effect1
+                elseif effect == "card" then
+                	local sprite = display.newSprite(G_Url:getUIUrl("square_inch",url))
+                    return sprite
+                end
+            end
+        )
+        effectOperator:setPosition(45,70)
+        effectOperator:setScale(0.6)
+        effectOperator:play()
+        self._operatorNodeList[i]:addChild(effectOperator)
+	end
+end
+
+-->>Function
+--	Destription:	更新资源显示
+function SquareInchMainLayer:_createLock(lockEffect)
+
+	if lockEffect == nil then
+		lockEffect = EffectNode.new("effect_square_inch_forbidden_unlock_1")
+		self._csbNode:getSubNodeByName("Node_lockeffect"):addChild(lockEffect)
+	end
+	self._lockEffect = lockEffect
+end
+
+-->>Function
+--	Destription:	更新资源显示
+function SquareInchMainLayer:_updateRes()
+
+	-- 4.4.0 应美术需求临时调整底板
+	local imgBoard = self._csbNode:getSubNodeByName("Image_res_bg_right")
+	-- 方寸石，满分券，空间石头
+	UpdateNodeHelper.updateCommonSysResNode(self._csbNode:getSubNodeByName("node_res"),
+		SquareInchConst.RES_TYPE,
+		SquareInchConst.RES_VALUE,
+		G_Me.userData:getUserRes(SquareInchConst.RES_VALUE),
+		true,true
+	)
+
+	local forbiddenRes = self._csbNode:getSubNodeByName("node_res_forbidden_ticket")
+	local ticketRes = self._csbNode:getSubNodeByName("node_res_ticket")
+	if G_Responder.funcIsOpened(G_FunctionConst.FUNC_SQUARE_INCH_FORBIDDEN) then
+		-- 调换位置
+		UpdateNodeHelper.updateCommonSysResNode(ticketRes,
+			SquareInchConst.FORBIDDEN_HOLY_TYPE,
+			SquareInchConst.FORBIDDEN_HOLY_VALUE,
+			G_Me.userData:getUserRes(SquareInchConst.FORBIDDEN_HOLY_VALUE),
+			true,true
+		)
+		UpdateNodeHelper.updateCommonSysResNode(forbiddenRes,
+			SquareInchConst.PAPER_TYPE,
+			SquareInchConst.PAPER_VALUE,
+			G_Me.propsData:getPropItemNum(SquareInchConst.PAPER_VALUE),
+			true,true
+		)
+
+		forbiddenRes:show()
+		self:_updateForbiddenRes()
+		imgBoard:setContentSize(200,110)
+	else
+		UpdateNodeHelper.updateCommonSysResNode(ticketRes,
+			SquareInchConst.PAPER_TYPE,
+			SquareInchConst.PAPER_VALUE,
+			G_Me.propsData:getPropItemNum(SquareInchConst.PAPER_VALUE),
+			true,true
+		)
+		forbiddenRes:hide()
+		imgBoard:setContentSize(200,80)
+	end
+	ccui.Helper:doLayout(imgBoard)
+end
+
+-->>Function
+--	Destription:	初始化刷新次数
+function SquareInchMainLayer:_updateRefreshCountUI()
+
+	local freeCount = G_Me.squareInchData:getLeftRefreshCount()
+
+	self._csbNode:updatePanel("panel_free",{visible = freeCount >  0 })
+	self._csbNode:updatePanel("panel_cost",{visible = freeCount <= 0 })
+	if freeCount > 0 then
+		self._csbNode:updateLabel("txt_left_count",{
+			text = G_lang.get("lang_si_refresh_left_conut",{count = freeCount}),
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	else
+		UpdateNodeHelper.updateCommonFullResNode(self._csbNode:getSubNodeByName("node_res_refresh_cost"),{
+			type 			= require("app.common.TypeConverter").TYPE_GOLD,
+			value 			= 0,
+			size 			= SquareInchHelper.getRefreshCost(G_Me.squareInchData:getBuyRefreshCount()),
+			desc 			= G_lang.get("common_refresh_cost"),
+			amountColor 	= G_Colors.COLOR_SCENE_TIP,
+			descColor 		= G_Colors.COLOR_SCENE_TIP,
+		})
+	end
+end
+
+
+-->>Function
+--	Destription:	是否通关，如果通关还没有领取过幸运奖励则展示
+function SquareInchMainLayer:_showClearPop( )
+	if G_Me.squareInchData:isCanGetLuckyAward() then
+		G_Popup.newPopupWithTouchEnd(function ()
+			return require("app.scenes.squareInch.SquareInchClearPopup").new(self._scoresList,self._operatorList),
+			function ( event )
+				if event == G_Popup.EVENT_POPUP_CLOSE then
+					local scrollView = self._csbNode:getSubNodeByName("scroll_view")
+					scrollView:jumpToTop()
+				end
+			end
+		end)
+	end
+end
+
+-->>Function
+--	Destription:	更新UI显示
+function SquareInchMainLayer:_updateUI()
+
+	--更新最终积分的显示
+	self._curTotal = math.floor(SquareInchHelper.getAirthmeticaResult(self._scoresList,self._operatorList))
+	local textFormula = self._csbNode:updateLabel("txt_formula",
+		G_lang.get("lang_si_total_title")..SquareInchHelper.getExpression(self._scoresList,self._operatorList)
+	)
+	--self._curTotal
+    self._csbNode:getSubNodeByName("img_formula"):setVisible(true)
+	local luckyNumList,numList 	= SquareInchHelper.findLuckyNumber(self._curTotal,G_Me.squareInchData:getLuckyNumber())
+	local richTxt = SquareInchHelper.getResultJson(luckyNumList,numList,true,G_Colors.COLOR_SCENE_DESC_NOTE,G_Colors.getColor(7))
+    local richTxt2 = SquareInchHelper.getResultJson(luckyNumList,numList,false,G_Colors.COLOR_SCENE_TIP,G_Colors.COLOR_SCENE_NOTE,20)
+    self._csbNode:getSubNodeByName("txt_total_scores"):removeAllChildren()
+    self._csbNode:getSubNodeByName("txt_total_scores"):addChild(richTxt)
+    textFormula:removeAllChildren()
+    textFormula:addChild(richTxt2)
+    richTxt2:setPosition(textFormula:getContentSize().width+35,12)
+	self._csbNode:updateLabel("txt_total_scores","")
+	--给最终结果一个特效
+	richTxt2:stop()
+	richTxt2:setScale(1)
+	local action = cc.Sequence:create(cc.ScaleTo:create(0.2,1.3),cc.ScaleTo:create(0.2,1))
+	richTxt2:runAction(action)
+	--给通关宝箱增加特效
+	self:_updateClearBoxState()
+end
+
+-->>Function
+--	Destription:	积分排行榜
+function SquareInchMainLayer:_onRankClick( ... )
+	G_Popup.newPopup(function ()
+		return require("app.scenes.squareInch.SquareInchRankPopup").new()
+	end)
+end
+
+-->>Function
+--	Destription:	显示通关宝箱奖励内容
+function SquareInchMainLayer:_onClearBoxClick( ... )
+
+	local state = G_Me.squareInchData:getClearBoxState()
+	G_Popup.newPopupFromTarget(function ( ... )
+		return require("app.scenes.squareInch.SquareInchClearBoxPop").new(state)
+	end,self._csbNode:getSubNodeByName("panel_clear_award_touch"),true)
+end
+
+-->>Function
+--	Destription:	得到对手信息
+function SquareInchMainLayer:_onGetRivalInfo()
+	--更新对手列表
+	for i = 1,SquareInchConst.RIVAL_NUM do
+		self._scoresList[i] = SquareInchUIHelper.updateRivalNode(
+			self._rivalNodeList[i],
+			i,
+			self._operatorList[i],
+			self._isShowEffect,
+			self._isFromBattleIndex
+		)
+	end
+	self._isFromBattleIndex = 0
+	self:_updateUI()
+	self:_showClearPop()
+end
+
+-->>Function
+--	Destription:	挑战回调
+function SquareInchMainLayer:_onChallengeEnd( decodeBuffer )
+	if type(decodeBuffer) ~= "table" then
+		return
+	end
+    local battleReport 	= rawget(decodeBuffer, "battle_report") or nil
+    local index 		= rawget(decodeBuffer, "challenge_index") or nil
+    --有战报进入战斗
+    if battleReport then
+		self._isFromBattleIndex = index
+
+		local isSkipBattle = G_Me.userBehaviorData:getLocalCommonCheck("squareInch_skip_setting")
+		if isSkipBattle then
+			--跳过战斗
+			local report = rawget(decodeBuffer,"battle_report")
+			-- 如果后端传了附加条件
+			local condition = rawget(decodeBuffer,"win_param")
+			local result = rawget(decodeBuffer,"result_param")
+			local descriptions = {{
+				content = G_lang.get("lang_si_get_number_title")..(rawget(decodeBuffer,"enemy_score") or 0)/100
+			}}
+			local failTip
+			if condition and result then
+				local cfgInfo = G_ConfigHelper.tryGet("square_inch_forbidden_challenge",condition)
+				if cfgInfo then
+					failTip = G_lang.getTxt(cfgInfo.des,{
+						num = result
+					})
+					descriptions[#descriptions + 1] = {
+						content = failTip
+					}
+				end
+			end
+			local battleResultLayer  = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_SQUARE_INCH,{
+				isWin 		= rawget(report,"is_win"),
+				awards 	    = rawget(decodeBuffer, "awards") or {},
+				tips 		= {G_lang.get("lang_si_battle_fail"),failTip},
+				desc        = descriptions,
+				report 		= report
+			},
+			function(node)
+				node:removeFromParent()
+				if index == 0 then
+					return
+				end
+				self._scoresList[index] = SquareInchUIHelper.updateRivalNode(
+					self._rivalNodeList[index],
+					index,
+					self._operatorList[index],
+					false,
+					index
+				)
+				self:_updateRes()
+				self:_updateUI()
+				self:_showClearPop()
+			end)
+			G_Popup.newPopup(function()
+				return battleResultLayer
+			end,nil,0)
+		else
+			G_ModuleDirector:pushModuleWithAni(nil, function()
+				return require("app.scenes.squareInch.SquareInchBattleScene").new(decodeBuffer)
+			end)
+		end
+    end
+end
+
+-->>Function
+--	Destription:	领取通关宝箱奖励
+function SquareInchMainLayer:_onGetClearAward( decodeBuffer )
+	local awards = rawget(decodeBuffer,"pass_award") or {}
+	G_Popup.awardSummary(awards)
+	self:_updateClearBoxState()
+	self:_updateRes()
+end
+
+-->>Function
+--	Destription:	商店
+function SquareInchMainLayer:_onShopClick( ... )
+	local ShopConst = require("app.const.ShopConst")
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SQUARE_INCH_SHOP, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.SQUARE_INCH_SHOP)
+	end)
+end
+
+-->>Function
+--	Destription:	给通关宝箱添加一个特效
+function SquareInchMainLayer:_updateClearBoxState()
+
+	local nodeBoxEffect 	= self._csbNode:getSubNodeByName("node_clear_effect")
+	local imgBox 			= self._csbNode:getSubNodeByName("img_clear_award")
+	local state 			= G_Me.squareInchData:getClearBoxState()
+	nodeBoxEffect:removeAllChildren(true)
+
+	if state == SquareInchConst.CLEAR_AWARD_STATE_NOT then
+		imgBox:updateImageView("img_clear_award", {
+			texture = G_Url:getUI_icon("mission_box_c"),
+			visible = true
+		})
+	elseif state == SquareInchConst.CLEAR_AWARD_STATE_CAN then
+		imgBox:setVisible(false)
+        local effectBox = require("app.effect.EffectMovingNode").new("moving_bxtd",
+            function(effect)
+                if effect == "effect_bxtd_1_1" or effect == "effect_bxtd_1_2" then
+                	local effect1 = EffectNode.new("effect_bxtd_1")
+                	effect1:play()
+                    return effect1
+                elseif effect == "effect_bxtd_2_1" or effect == "effect_bxtd_2_2"
+                	or effect == "effect_bxtd_2_3" or effect == "effect_bxtd_2_4"
+                	or effect == "effect_bxtd_2_5" then
+
+                    local effect2 = EffectNode.new("effect_bxtd_2")
+                	effect2:play()
+                	return effect2
+                elseif effect == "card" then
+                    local boxImg = display.newSprite(G_Url:getUI_icon("mission_box_c"))
+                    boxImg:setAnchorPoint(0.5, 0.5)
+                    return boxImg
+                end
+            end
+        )
+        effectBox:play()
+        effectBox:setPosition(5,30)
+        nodeBoxEffect:addChild(effectBox)
+    elseif state == SquareInchConst.CLEAR_AWARD_STATE_END then
+		imgBox:updateImageView("img_clear_award", {
+			texture = G_Url:getUI_icon("mission_box_o"),
+			visible = true
+		})
+	end
+end
+
+-->>Function
+--	Destription:	更新禁地资源
+function SquareInchMainLayer:_updateForbiddenRes( notCheck )
+	-- 有时候不必检查
+	if notCheck ~= true then
+		if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_SQUARE_INCH_FORBIDDEN) then
+			return
+		end
+
+		if G_Me.squareInchData:getForbiddenIsOpen() then
+			return
+		end
+	end
+	local node = self._forbiddenNode
+	-- 需要的石头和拥有的石头
+	local count,need 	= G_Me.squareInchData:getForbiddenOpenCount()
+	local label1 		= node:updateLabel("Text_forbidden",G_lang.get("lang_si_forbidden_ticket"))
+
+	local lang 		= G_lang.get("common_text_progress_value",{
+		num 		= count,
+		totalNum 	= need
+	})
+
+	local imageRes 	= node:updateLabel("Image_forbidden_ticket", {visible = true})
+	local label2 	= nil
+	if count >= need then
+		label2 = node:updateLabel("Text_forbidden_count", {
+			text 	= lang,
+			color 	= G_Colors.COLOR_SCENE_ADD_PROPERTY,
+		})
+		-- 增加一个效果
+		self:_createLock(self._lockEffect)
+		self._lockEffect:play()
+	else
+		label2 = node:updateLabel("Text_forbidden_count", {
+			text 	= lang,
+			color 	= G_Colors.COLOR_POPUP_NOTE,
+		})
+	end
+
+	--根据文字内容调整位置
+	local width1 	= label1:getContentSize().width
+	local width2 	= imageRes:getContentSize().width
+	local width3 	= label2:getContentSize().width
+	local width 	= width1 + width2 + width3
+	label1:setPositionX(width1 / 2 - width / 2)
+	imageRes:setPositionX((width1 + width2 / 2 ) - width / 2)
+	label2:setPositionX((width1 + width2)  - width / 2)
+end
+
+-->>Function
+--	Destription:	更新禁地
+function SquareInchMainLayer:_updateForbidden(  )
+	local node = self._forbiddenNode
+	node:updateButton("Button_entrance",handler(self, self._onForbiddenClick))
+
+	-- 先判断级别
+	local isFuncOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SQUARE_INCH_FORBIDDEN)
+	local lockEffect = self._lockEffect
+	if not isFuncOpen then
+		self:_createLock(lockEffect)
+		node:updateLabel("Text_forbidden","")
+		node:updateLabel("Text_forbidden_count","")
+		node:updateLabel("Image_forbidden_ticket", {visible = false})
+	else
+		if G_Me.squareInchData:getForbiddenIsOpen() then
+			if lockEffect then
+				lockEffect:removeSelf()
+				self._lockEffect = nil
+			end
+			local effect = EffectNode.new("effect_square_inch_forbidden_unlock_3")
+			node:addChild(effect)
+			node:setName("effect_squareinch_forbidden_open")
+			effect:play()
+			-- 开启一个计时器显示倒计时
+			self:_startTimer()
+			node:updateLabel("Image_forbidden_ticket", {visible = false})
+			node:updateLabel("Text_forbidden_count","")
+		else
+			node:updateLabel("Image_forbidden_ticket", {visible = true})
+			self:_createLock(lockEffect)
+
+			local effect = node:getChildByName("effect_squareinch_forbidden_open")
+			if effect then
+				effect:removeSelf()
+				effect = nil
+			end
+			-- 关闭定时器
+			if self._countDowm ~= nil then
+				SchedulerHelper.cancelCountdown(self._countDowm)
+				self._countDowm = nil
+			end
+			self:_updateForbiddenRes( true )
+		end
+	end
+end
+
+-->>Function
+--	Destription:	定时器更新时间
+function SquareInchMainLayer:_startTimer()
+	-- 计时器已经启动就不管了
+	if self._countDowm ~= nil then
+		return
+	end
+
+	local nextTime = G_Me.squareInchData:getForbiddenCloseTime()
+
+	--先初始化一个时间
+	self._csbNode:updateLabel("Text_forbidden",G_lang.get("lang_si_forbidden_time2")..G_ServerTime:getLeftDHMSFormat(nextTime))
+		:setPositionX(0)
+	--开启计时器
+	self._countDowm = SchedulerHelper.newCountdown(G_ServerTime:getLeftSeconds(nextTime),
+		1,
+		function ()
+			self._csbNode:updateLabel("Text_forbidden",G_lang.get("lang_si_forbidden_time2")..G_ServerTime:getLeftDHMSFormat(nextTime))
+		end,function ()
+			G_Popup.langTip("lang_si_forbidden_close_tip",nil,nil,nil)
+			self:_updateForbidden()
+		end
+	)
+end
+
+-->>Function
+--	Destription:	开启禁地回调
+function SquareInchMainLayer:_onOpenForbidden(  )
+	if self._lockEffect then
+		self._lockEffect:removeSelf()
+		self._lockEffect = nil
+	end
+
+	local openEffect = EffectNode.new("effect_square_inch_forbidden_unlock_2",function ( event )
+		if event == "finish" then
+			G_Popup.langTip("lang_si_forbidden_will_close")
+			self:_updateForbidden(  )
+		end
+	end)
+	self._forbiddenNode:getSubNodeByName("Node_lockeffect"):addChild(openEffect)
+	openEffect:play()
+	openEffect:setAutoRelease(true)
+end
+
+-->>Function
+--	Destription:	使用通关券
+function SquareInchMainLayer:_onUseTicket( decodeBuffer )
+	local index  = rawget(decodeBuffer,"index") or 0
+	local awards = rawget(decodeBuffer,"award") or {}
+	G_Popup.awardSummary(awards,nil,nil,function ( )
+		if index == 0 then
+			return
+		end
+		self._scoresList[index] = SquareInchUIHelper.updateRivalNode(
+			self._rivalNodeList[index],
+			index,
+			self._operatorList[index],
+			false,
+			index
+		)
+		self:_updateRes()
+		self:_updateUI()
+		self:_showClearPop()
+	end)
+end
+
+-->>Function
+--	Destription:	放弃
+function SquareInchMainLayer:_onGiveUp( decodeBuffer )
+	local index  = rawget(decodeBuffer,"index") or 0
+	local awards = rawget(decodeBuffer,"awards") or {}
+	G_Popup.awardSummary(awards,nil,nil,function ( )
+		if index == 0 then
+			return
+		end
+		self._scoresList[index] = SquareInchUIHelper.updateRivalNode(
+			self._rivalNodeList[index],
+			index,
+			self._operatorList[index],
+			false,
+			index
+		)
+		self:_updateRes()
+		self:_updateUI()
+		self:_showClearPop()
+	end)
+end
+
+-->>Function
+--	Destription:	刷新对手
+function SquareInchMainLayer:_onRefreshClick( ... )
+	if G_Me.squareInchData:isClear() then
+		G_Popup.tip(G_lang.get("lang_si_refresh_nil"))
+	elseif SquareInchHelper.isOpen() == false then
+		G_Popup.tip(G_lang.get("lang_si_close"))
+	else
+		G_HandlersManager.squareInchHandler:sendRefresh()
+	end
+end
+
+-->>Function
+--	Destription:	刷新对手回调
+function SquareInchMainLayer:_onRefresh( decodeBuffer )
+	local rivalDataDict = rawget(decodeBuffer,"enemy_datas") or {}
+	for i = 1,#rivalDataDict do
+		local index = rawget(rivalDataDict[i],"index") or nil
+		if index ~= nil then
+			self._scoresList[index] = SquareInchUIHelper.updateRivalNode(
+				self._rivalNodeList[index],
+				index,
+				self._operatorList[index],
+				true,
+				self._isFromBattleIndex
+			)
+		end
+	end
+	self._isFromBattleIndex = 0
+	self:_updateRefreshCountUI()
+	self:_updateUI()
+
+	G_Popup.tip(G_lang.get("lang_si_refresh_sucess"))
+end
+
+-->>Function
+--	Destription:	帮助
+function SquareInchMainLayer:_onHelpClick( ... )
+	local subTitles = {}
+	local contents 	= {}
+	for i = 1,4 do
+		subTitles[i] = G_lang.get("lang_si_help_title"..i)
+		if i ==	3 then
+			contents[i] = G_lang.get("lang_si_help_content"..i,{
+				level = G_Responder.getFunctionLevel(G_FunctionConst.FUNC_SQUARE_INCH_FORBIDDEN),
+				item = require("app.common.TypeConverter").getName(
+					SquareInchConst.FORBIDDEN_HOLY_TYPE,
+					SquareInchConst.FORBIDDEN_HOLY_VALUE
+				),
+				attackcount = SquareInchConst.FORBIDDEN_ATTACK_COUNT_MAX,
+			})
+		else
+			contents[i] = G_lang.get("lang_si_help_content"..i)
+		end
+	end
+	G_Popup.newHelpPopupWithSubTitle(nil, subTitles, contents)
+
+end
+
+-->>Function
+--	Destription:	点击禁地
+function SquareInchMainLayer:_onForbiddenClick(  )
+	-- 如果禁地开了什么都不判断了直接进去
+	if G_Me.squareInchData:getForbiddenIsOpen(  ) then
+		G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SQUARE_INCH_FORBIDDEN,function()
+			return require("app.scenes.squareInch.SquareInchForbiddenScene").new()
+		end)
+
+		return
+	end
+
+	-- 加个级别判断
+	local isOpen,msg = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SQUARE_INCH_FORBIDDEN)
+	if not isOpen then
+		G_Popup.tip(msg)
+		return
+	end
+
+	if G_Me.squareInchData:getForbiddenCanOpen() then
+	-- 未开启则开开启
+		G_HandlersManager.squareInchHandler:sendOpenForbidden()
+	else
+	-- 道具不足提示
+		G_Popup.langTip("lang_si_forbidden_getway")
+	end
+
+end
+
+-->>Function
+--	Destription:	清除退出时的数据
+function SquareInchMainLayer:_clearData()
+	self._isShowEffect 	= false		--是否显示落雷特效
+end
+--
+function SquareInchMainLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	self:_clearData()
+	if self._countDowm ~= nil then
+		SchedulerHelper.cancelCountdown(self._countDowm)
+		self._countDowm = nil
+	end
+	if self._csbNode ~= nil then
+		self._offest = self._csbNode:getSubNodeByName("scroll_view"):getInnerContainer():getPositionY()--记录滑动的位置
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._lockEffect = nil
+	self._forbiddenNode = nil
+end
+--
+return SquareInchMainLayer

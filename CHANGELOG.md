@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-29 · P1 完成：原版 Lua 驱动主城构造与 369 入口场景加载
+- **原版启动链全绿**：`src.config` → `app.MyApp` → `uf.init` → `app.global.GlobalFunc` → `app.global.GlobalVar`，749 个原版模块 0 报错；`runtime/offline-stub.lua` 仅补 `G_PlatformProxy:getLoginServer()` 等服务端/原生返回值。
+- **原版主城真实构造**：`MainCityLayer.new()` 由原版 `_initUI()` 执行成功，创建原版 CSB 节点树（`Panel_con` / `Panel_more`）并递归展开 `ProjectNode` 外链 CSB；原版 `EffectNode` 读到 `assets/effect/` 真实 plist/json 帧数据。
+- **引擎桥接按真实报错逐项落位**：`cc.CSLoader`、`cc.FileUtils:getStringFromFile/getValueMapFromFile`、`cjson`（JS JSON 双向转换）、`cc.Node`/`ccui.*` 节点树与样式方法、`cc.Label`/`cc.SpriteLighten`/`sp.SpineCache`、`zlib`/`protobuf`/`lpeg` C 模块桩、`io.open` 内存 VFS、`tolua.*`、`LuaJavaBridge` 设备桩；业务 Lua 一字未改。
+- **按需入仓**：`tools/sync_original_lua.py` 从真实 require 闭包同步 1469 份原版明文 Lua 到 `src_lua/`（33MB）。
+- **验收**：`tools/lua_runtime_e2e.html` **8/8**；`node tools/lua_probe.js --scan` **369/369 入口场景 0 失败**（1471 原版模块）；全量 19 项回归 0 失败。
+
 ## 2026-12-29 · P0 路线升级：让原版明文 Lua 在浏览器直接执行
 - **路线纠偏**：此前逐屏手写 JS 近似，等于把 7084 份原版明文 Lua 晾着重写一遍；改为「只做一次 cocos2d-x C++ 引擎桥接，业务 Lua 一字不改」。计划见 `TODO/1to1-parity/LUA-RUNTIME-PLAN.md`（P0–P4）。
 - **P0 已落地**：`vendor/fengari.js`（浏览器 Lua 5.3 VM，506KB）+ `runtime/lua-runtime.js`（Lua 5.1 兼容垫片、按模块名从 `/luac/` 加载原版明文 Lua 的 `package.loaders`、按原版真实报错逐项补齐的 `cc.*` / `LuaJavaBridge` 桥接桩）。

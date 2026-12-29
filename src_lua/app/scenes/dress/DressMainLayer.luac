@@ -1,0 +1,828 @@
+
+-- DressMainLayer.lua
+
+--[===========================[
+
+	时装养成主界面
+
+]===========================]
+
+local DressMainLayer = class("DressMainLayer", function()
+	return cc.Layer:create()
+end)
+
+-- 六个页签的常量
+DressMainLayer.TAB_DRESS 	= 1
+DressMainLayer.TAB_ENHANCE 	= 2
+DressMainLayer.TAB_REBORN 	= 3
+DressMainLayer.TAB_BLESS 	= 4
+DressMainLayer.TAB_HANDBOOK = 5
+DressMainLayer.TAB_SPIRITMARKS = 6
+local DressConst = require("app.const.DressConst")
+function DressMainLayer:ctor(dressType)
+
+	self._dressType = dressType
+
+	-- 布局layer
+	self._csbNode = nil
+	-- tab的句柄
+	self._tabHandler = nil
+	-- 上一次页签的index，默认为空
+	self._lastIndex = nil
+	-- 页签数组
+	self._tabNodes = {}
+	-- 当前页面
+	self._curTabLayer = nil
+
+	-- 六个页签，时装、强化、重铸、护佑、图鉴、灵纹，直接用数组存储数据并且决定顺序
+	local tabParams = {
+		{tabType = DressMainLayer.TAB_DRESS, desc = G_lang.get("lang_dress_tab_desc1")},
+		{tabType = DressMainLayer.TAB_ENHANCE, desc = G_lang.get("lang_dress_tab_desc2")},
+		{tabType = DressMainLayer.TAB_REBORN, desc = G_lang.get("lang_dress_tab_desc3")},
+		{tabType = DressMainLayer.TAB_BLESS, desc = G_lang.get("lang_dress_bless_tab")},
+		{tabType = DressMainLayer.TAB_HANDBOOK, desc = G_lang.get("lang_dress_tab_desc4")},
+		{tabType = DressMainLayer.TAB_SPIRITMARKS, desc = G_lang.get("lang_dress_tab_desc5")},
+	}
+
+	self._tabParams = tabParams
+
+	-- 时装数据列表
+	self._dressDataList = nil
+	-- 本地时装表的数据列表
+	self._cfgDressList = nil
+
+	-- 是否需要隐藏主角
+	self._hideMain = false
+
+	-- 当前选中第几个时装
+	self._curSelectDressIdx = 1
+
+	-- 初次进入
+	self._isFirst = true
+
+	-- self:setNodeEventEnabled(true)
+	self:registerScriptHandler(function(event)
+        if event == "enter" then
+            self:onEnter()
+        elseif event == "exit" then
+            self:onExit()
+        elseif event == "cleanup" then
+            self:onCleanup()
+        end
+    end)
+
+end
+
+function DressMainLayer:onEnter()
+
+	-- 创建布局
+	local csbNode = cc.CSLoader:createNode(G_Url:getCSB("DressMainLayer", "dress"))
+	self:addChild(csbNode)
+	self._csbNode = csbNode
+
+	-- 适配
+	csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(csbNode)
+
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	UpdateNodeHelper.addBgAndEffect(self._csbNode, {
+		imgUrl = "bg_weapon_loft",
+		alignType = display.CENTER,
+		effect = "effect_zhengrong_baitian",
+	})
+
+	-- 初始化时装列表
+	self:_initDressList()
+
+	if self._isFirst then
+
+		self._isFirst = false
+		-- 有时装且当前穿戴的是主角，则自动切换到第一个时装
+		if G_Me.dressData:hasDress() then
+			for i=1, #self._dressDataList do
+				local dressData = self._dressDataList[i]
+				-- 如果是主角穿的，则自动切换到下一个
+				if dressData.selfIsUsed then
+					self._curSelectDressIdx = 2
+				elseif dressData.server and dressData.server.isUsed then
+					self._curSelectDressIdx = i
+					break
+				end
+			end
+		end
+	end
+
+	-- 初始化页签
+	self:_initTab()
+
+	-- 更新界面
+	self:_updateView()
+
+	self:_updateEnhanceRedPoint()
+
+	-- 事件注册
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRESS_USE_NOTIFY, self._onUseDress, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRESS_LEVEL_UP_NOTIFY, self._onDressLevelUp, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRESS_STAR_UP_NOTIFY, self._onDressStarUp, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRESS_REBORN_NOTIFY, self._onDressReborn, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_AVATAR_USE_CARD, self._updateDressList, self)
+
+end
+
+function DressMainLayer:onExit()
+
+	self._csbNode:removeFromParent()
+	self._csbNode = nil
+
+	self._curTabLayer = nil
+
+	-- 这里直接置成nil，没有销毁函数？
+	self._tabHandler = nil
+	-- listview在前面的csbNode已经被移除了
+	self._listView = nil
+
+	-- 清空当前页面引用
+	self._curTabLayer = nil
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+end
+
+function DressMainLayer:onCleanup()
+
+	for k, layer in pairs(self._tabNodes) do
+		layer:release()
+	end
+
+	self._tabNodes = {}
+
+end
+
+--[=====================[
+
+	获取当前选中的时装的id
+
+	@return 返回当前玩家选中的时装id，可能为空，即是主角的时装
+
+]=====================]
+
+function DressMainLayer:getSelectedDressId()
+
+	if self._dressDataList then
+		local dressData = self._dressDataList[self._curSelectDressIdx]
+		return dressData.server and dressData.server.id or nil
+	end
+
+	return nil
+
+end
+
+--[=====================[
+
+	切换页签
+
+	@param 页签类型
+
+]=====================]
+
+function DressMainLayer:selectTabChange(tabType, dressId)
+
+	for i=1, #self._dressDataList do
+		local dressData = self._dressDataList[i]
+		if dressData.server and dressData.server.id == dressId then
+			self._curSelectDressIdx = i
+			break
+		end
+	end
+
+	if self._tabHandler then
+		self._tabHandler.setSelected(self:_getTabIndexByType(tabType))
+	end
+
+end
+
+-- 初始化页签
+
+function DressMainLayer:_initTab()
+
+	local TabButtonsHelper = require "app.common.TabButtonsHelper"
+
+	-- 页签参数
+	local params = {
+		defaultIndex = self._lastIndex or self._dressType,
+		isBig = true,
+		scrollRect = {x=15,width=460}
+	}
+
+	for i=1, #self._tabParams do
+
+		local tabParam = self._tabParams[i]
+		params.tabs = params.tabs or {}
+
+		local noOpen, noOpenTips = false, ""
+
+		if tabParam.tabType == DressMainLayer.TAB_ENHANCE or tabParam.tabType == DressMainLayer.TAB_REBORN then
+			-- 时装强化有开放等级
+			local enhanceIsOpened, enhanceErrMsg = G_Responder.funcIsOpened(G_FunctionConst.FUNC_DRESS_ENHANCE)
+			local hasDress, noDressErrMsg = G_Me.dressData:hasDress(), G_lang.get(tabParam.tabType == DressMainLayer.TAB_ENHANCE and "lang_dress_no_dress_tab_desc" or "lang_dress_no_dress_reborn_tab_desc")
+			-- 如果没有时装，则也不开启
+			if not enhanceIsOpened then
+				noOpen, noOpenTips = not enhanceIsOpened, enhanceErrMsg
+			else
+				noOpen, noOpenTips = not hasDress, noDressErrMsg
+			end
+		elseif DressMainLayer.TAB_SPIRITMARKS == tabParam.tabType then
+			-- 灵纹刻印有开放等级
+			noOpen, noOpenTips = self:_updateSpritMarksOpen()
+		elseif DressMainLayer.TAB_BLESS == tabParam.tabType then
+			-- 护佑功能开放条件
+			noOpen, noOpenTips = self:_updateBlessOpen()
+		end
+
+		params.tabs[#params.tabs + 1] = {
+			text = self._tabParams[i].desc,
+			noOpen = noOpen,
+			noOpenTips = noOpenTips,
+		}
+
+	end
+
+	local tabHandler = TabButtonsHelper.updateTabButtons(
+		self._csbNode:getSubNodeByName("ProjectNode_tab"),
+		params,
+		handler(self, self._onTabChange)
+	)
+	-- 保存tab的句柄
+	self._tabHandler = tabHandler
+
+end
+
+-- 获取灵纹刻印是否开启  self:getSelectedDressId()
+function DressMainLayer:_updateSpritMarksOpen()
+	local noOpen,noOpenTips = false, ""
+	local selectDressId = self:getSelectedDressId()
+	-- 判断是否穿戴天金时装
+	local isWear,noWearErrMsg = G_Me.userData.dressId == selectDressId,  G_lang.get("lang_dress_mark_no_open_bycolor_nowear_desc")
+	local isOpen = G_Me.dressData:getMarkIsOpen(selectDressId)
+	local markIsOpened, markErrMsg = G_Responder.funcIsOpened(G_FunctionConst.FUNC_DRESS_HOLLYMARK)
+	local hasDress, noDressErrMsg = G_Me.dressData:getMarkIsOpenByColor(selectDressId), G_lang.get("lang_dress_mark_no_open_bycolor_desc")
+	local OpenTime, noOpenTimeErrMsg = G_Me.dressData:getMarkIsOpenByTime(), G_lang.get("lang_dress_mark_no_open_bytime_desc")
+	local hasUserDress = G_Me.dressData:getMarkIsOpenByColor(G_Me.userData.dressId)
+	if not OpenTime then
+		noOpen, noOpenTips = not isOpen, noOpenTimeErrMsg
+	elseif not markIsOpened then
+		noOpen,noOpenTips = not isOpen,markErrMsg
+	elseif not isWear and not hasUserDress then
+		-- 没有穿戴符合条件品质的时装
+		noOpen, noOpenTips = not isWear, noWearErrMsg
+	elseif not hasDress and not isWear then
+		noOpen, noOpenTips = not isOpen, noDressErrMsg
+	elseif isWear and not hasUserDress then
+		noOpen, noOpenTips = not hasUserDress, noWearErrMsg
+	end
+	return noOpen,noOpenTips
+end
+
+-- 获取时装护佑是否开启
+function DressMainLayer:_updateBlessOpen()
+	local noOpen, noOpenTips = false, ""
+	local selectDressId = self:getSelectedDressId()
+	
+	-- 检查功能是否开启
+	local funcIsOpened, funcErrMsg = G_Responder.funcIsOpened(G_FunctionConst.FUNC_DRESS)
+	if not funcIsOpened then
+		return true, funcErrMsg
+	end
+	
+	-- 检查时装品质是否达到要求（幻金品质）
+	local dressInfo = require("app.cfg.dress_info").get(selectDressId)
+	if not dressInfo or dressInfo.color < DressConst.BLESS_MIN_QUALITY then
+		return true, G_lang.get("lang_dress_bless_no_open_bycolor_desc")
+	end
+	
+	-- 检查是否拥有该时装
+	if not G_Me.dressData:hasDressById(selectDressId) then
+		return true, G_lang.get("lang_dress_bless_no_dress_desc") 
+	end
+	
+	return false, ""
+end
+
+function DressMainLayer:_updateEnhanceRedPoint( ... )
+	self._tabHandler.updateRedPoint(DressMainLayer.TAB_ENHANCE, G_Me.dressData:isDressEnhanceRed())
+	local dressId = self:getSelectedDressId()
+	self._tabHandler.updateRedPoint(DressMainLayer.TAB_SPIRITMARKS, G_Me.dressData:hasDressSpiritMarksRedPoint(dressId))
+	self._tabHandler.updateRedPoint(DressMainLayer.TAB_BLESS, G_Me.dressBlessData:hasDressBlessRedPoint(dressId))
+	local noOpen,noOpenTips = self:_updateSpritMarksOpen()
+	if noOpen then
+		self._tabHandler.updateNoOpen(DressMainLayer.TAB_SPIRITMARKS,noOpen,noOpenTips)
+		self._tabHandler.updateLock(DressMainLayer.TAB_SPIRITMARKS,noOpen)
+	end
+
+end
+
+
+
+-- 页签切换响应函数
+
+function DressMainLayer:_onTabChange(index)
+
+	if index == self._lastIndex and self._curTabLayer then
+		return
+	end
+
+	-- 根据页签索引查找功能索引
+	local tabType = self:_getTabTypeByIndex(index)
+
+	-- 查找容器里是否已经存储了
+	local layer = self._tabNodes[tabType]
+	-- 没有则创建
+	if not layer then
+		layer = self:_createTabLayer(tabType)
+		layer:retain()
+		self._tabNodes[tabType] = layer
+	else
+		if tabType == 4 then
+			layer = self:_createTabLayer(tabType)
+			layer:retain()
+			self._tabNodes[tabType] = layer
+		end
+	end
+
+	-- 页签切换前的准备
+    self:_willTabChange(tabType, layer)
+
+	local parent = self._csbNode:getSubNodeByName("Panel_content")
+	parent:addChild(layer)
+
+	-- 其他页签不显示，同时清理动画
+	for tab, layer in pairs(self._tabNodes) do
+		if tab ~= tabType then
+			layer:removeFromParent(true)
+		end
+	end
+
+	-- 记录一下上一次的标签页的index
+	self._lastIndex = index
+
+	-- 记录当前页签
+	self._curTabLayer = layer
+
+end
+
+-- 页签页面切换前的通知方法
+-- @param tabType 要切换的页签类型
+-- @param layer 要切换的layer
+
+function DressMainLayer:_willTabChange(tabType, layer)
+
+	-- 几个特殊的处理
+    -- 强化和重生是没有主角时装的，如果当前选择的是主角时装，切页签的时候要重新调整一下时装列表，并且如果当前是选择主角
+    -- 则强制更换成第一个时装
+
+    if self._listView then
+
+	    if tabType == DressMainLayer.TAB_ENHANCE or tabType == DressMainLayer.TAB_REBORN then--or tabType == DressMainLayer.TAB_BLESS 
+	    	-- 隐藏主角
+	    	self._hideMain = true
+	    	-- 如果当前选择的是主角，则切换到第一个时装
+	    	if self._curSelectDressIdx == 1 then
+	    		self._curSelectDressIdx = 2
+	    	end
+	    else
+	    	-- 恢复主角显示
+	    	self._hideMain = false
+	    end
+
+	   	self:_updateDressList()
+	    -- 更新选中框
+		if tabType ~= DressMainLayer.TAB_SPIRITMARKS and tabType ~= DressMainLayer.TAB_BLESS then --
+			self:_updateDressIconSelected(self._curSelectDressIdx)
+		end
+
+	end
+
+    if tabType == DressMainLayer.TAB_HANDBOOK or tabType == DressMainLayer.TAB_SPIRITMARKS or tabType == DressMainLayer.TAB_BLESS then
+    	self._csbNode:updatePanel("Panel_dress", {visible = false})
+    else
+    	self._csbNode:updatePanel("Panel_dress", {visible = true})
+    end
+
+end
+
+-- 根据页签索引查找功能索引
+
+function DressMainLayer:_getTabTypeByIndex(index)
+
+	assert(self._tabParams[index], "Unknown index: "..tostring(index))
+
+	return self._tabParams[index].tabType
+
+end
+
+-- 根据页签索引查找功能索引
+
+function DressMainLayer:_getTabIndexByType(tabType)
+
+	assert(tabType == DressMainLayer.TAB_DRESS or
+	 	tabType == DressMainLayer.TAB_ENHANCE or
+	 	tabType == DressMainLayer.TAB_REBORN or
+	 	tabType == DressMainLayer.TAB_BLESS or
+	 	tabType == DressMainLayer.TAB_HANDBOOK or
+	 	tabType == DressMainLayer.TAB_SPIRITMARKS, "Unknown tabType: "..tostring(tabType))
+
+	for i=1, #self._tabParams do
+		local tabParams = self._tabParams[i]
+		if tabParams.tabType == tabType then
+			return i
+		end
+	end
+
+	return 1
+
+end
+
+-- 创建具体页签界面
+
+function DressMainLayer:_createTabLayer(tabType)
+
+	if tabType == DressMainLayer.TAB_DRESS then
+		return require("app.scenes.dress.DressTabLayer").new(self)
+	elseif tabType == DressMainLayer.TAB_ENHANCE then
+		return require("app.scenes.dress.DressEnhanceLayer").new(self)
+	elseif tabType == DressMainLayer.TAB_REBORN then
+		return require("app.scenes.dress.DressRebornLayer").new(self)
+	elseif tabType == DressMainLayer.TAB_BLESS then
+		return require("app.scenes.dress.DressBlessLayer").new(self,self:getSelectedDressId())
+	elseif tabType == DressMainLayer.TAB_HANDBOOK then
+		return require("app.scenes.dress.DressHandbookLayer").new(self)
+	elseif tabType == DressMainLayer.TAB_SPIRITMARKS then
+		return require("app.scenes.dress.DressSpiritMarksLayer").new(self)
+	else
+		assert(false, "Unknown dress tab type: "..tostring(tabType))
+	end
+
+	return nil
+
+end
+
+-- 初始化时装列表
+
+function DressMainLayer:_initDressList()
+
+	-- 生成时装数据
+	self:_initDressDataList()
+
+	-- 先看看是否有时装，如果没有，则隐藏列表，否则显示列表
+	if not G_Me.dressData:hasDress() then
+		-- 隐藏时装列表，显示去获取
+		self._csbNode:updatePanel("Panel_goto", {visible = true})
+		self._csbNode:updatePanel("Panel_dress_list", {visible = false})
+
+		return
+	end
+
+	self._csbNode:updatePanel("Panel_goto", {visible = false})
+	self._csbNode:updatePanel("Panel_dress_list", {visible = true})
+
+	-- 创建时装列表
+	local panelList = self:getSubNodeByName("Panel_dress_list")
+	local listSize = panelList:getContentSize()
+	local listWidth, listHeight = listSize.width, listSize.height
+
+    local listView = require("app.ui.WListView").new(listWidth, listHeight, 96, 140, false)
+    panelList:addChild(listView)
+    self._listView = listView
+
+    listView:setCreateCell(function(view, idx)
+        local cell = cc.TableViewCell:new()
+        local iconNode = cc.CSLoader:createNode(G_Url:getCSB("DressSuitIconNode", "dress"))
+        cell:addChild(iconNode)
+        iconNode:setPosition(54, 87)
+        iconNode:setScale(0.8)
+        return cell
+    end)
+
+	-- 更新时装列表
+    self:_updateDressList()
+
+end
+
+-- 更新时装列表
+
+function DressMainLayer:_updateDressList()
+
+	-- 生成时装数据
+	self:_initDressDataList()
+
+	local hideMain = self._hideMain
+
+	local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+	local TypeConverter = require "app.common.TypeConverter"
+
+	local listView = self._listView
+
+    listView:setUpdateCell(function(view, cell, idx)
+    	-- idx从0开始计
+    	local index = idx + (hideMain and 2 or 1)
+    	local data = self._dressDataList[index]
+    	local info = data.cfg
+    	local server = data.server
+    	-- 时装icon
+        UpdateNodeHelper.updateCommonIconNode(
+        	cell:getSubNodeByName("ProjectNode_icon"),
+	        {
+	        	type = data.isSelf and TypeConverter.TYPE_KNIGHT or TypeConverter.TYPE_DRESS,
+	        	value = data.isSelf and info.knight_id or info.id,
+	        	nameVisible = true,
+	        	-- ignoreContentSize = true,
+	        	isDark = not data.isSelf and not checkbool(server) or false,
+				showFrameEffect = true
+	        },
+	        function()
+	        	-- icon头像响应
+	        	self:_onDressIconClick(
+	        		cell:getSubNodeByName("ProjectNode_icon"),
+	        		data,
+	        		index
+	        	)
+	        end
+	    )
+        -- 是否已获取
+        cell:updateLabel("Text_goto", {
+        	-- 判断标准是是否有服务器的数据
+        	visible = not data.isSelf and not checkbool(server) or false,
+        	text = G_lang.get("common_btn_to_get"),
+        	outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+        })
+
+        local isWear = server and server.isUsed or checkbool(data.selfIsUsed)
+        cell:updateImageView("Image_wear", {visible = isWear})
+		if server and data.cfg.avatar_id == G_Me.userData.avatar and not server.isUsed then
+			cell:updateImageView("Image_wear", {visible = true,texture = G_Url:getText_signet("w_img4_signet00x")})
+		end
+        -- 是否选中
+        cell:updateImageView("Image_selected", {visible = self._curSelectDressIdx == index})
+
+        -- 等级
+        cell:updateLabel("Text_dress_level", {
+        	text = server and string.format("+%s", tostring(server.level)) or "",
+        	color = G_Colors.COLOR_SCENE_ICON_NUM,
+        	outlineColor = G_Colors.COLOR_SCENE_ICON_NUM_OUTLINE,
+        	visible = server and server.level > 0 or false
+        })
+
+        local star = server and server.star or 0
+        local starNodes = {}
+        for i=1, 6 do
+        	local isVisible = i <= star
+        	local starNode = cell:updateImageView("Image_star"..tostring(i), {visible = isVisible})
+        	if isVisible then
+        		starNodes[#starNodes + 1] = starNode
+        	end
+        end
+
+        if star < 6 then
+        	UpdateNodeHelper.updateNodeAlign(starNodes, UpdateNodeHelper.ALIGN_CENTER, -13)
+        else
+        	UpdateNodeHelper.updateNodeAlign(starNodes, UpdateNodeHelper.ALIGN_CENTER, -17)
+        end
+
+    end)
+
+	-- 如果要隐藏主角，就少一个
+	listView:setCellNums(#self._dressDataList - (hideMain and 1 or 0), false, 0)
+
+end
+
+-- 更新界面
+
+function DressMainLayer:_updateView()
+
+	-- 返回按钮
+	self._csbNode:updateButton("Button_back", function()
+		G_ModuleDirector:popModule()
+	end)
+
+	-- 少年，你现在还没有任何时装呦···
+	self._csbNode:updateLabel("Text_goto_desc", {
+		text = G_lang.get("lang_dress_no_dress_desc"),
+		color = G_Colors.COLOR_SCENE_TIP,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	-- 时装预览
+	self._csbNode:updateButton("Button_dress_preview", function()
+		if self._tabHandler then
+			self._tabHandler.setSelected(self:_getTabIndexByType(DressMainLayer.TAB_HANDBOOK))
+		end
+	end)
+
+	-- 去获取
+	self._csbNode:updateButton("Button_goto", function()
+		if self._cfgDressList then
+			local TypeConverter = require "app.common.TypeConverter"
+			G_Popup.newPopup(function()
+				-- 取第一个时装的参数，也就是黑无常
+	            return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_DRESS, self._cfgDressList[1].id, false)
+	        end)
+	    end
+	end)
+
+end
+
+-- 获取时装列表数据，这里获取的是icon列表用的数据
+
+function DressMainLayer:_initDressDataList()
+
+	-- 如果本地有数据，并且时装数据没有发生变化，则不需要重新生成数据，直接返回缓存
+	if self._dressDataList and not G_Me.dressData:hasChanged() then
+		return
+	end
+
+	-- 时装服务器数据，这里取的是字典的形式，方便检索
+	-- getKeyFunc是一个匿名函数，用来生成一个key，来检索字典的，这个方法接收表数据作为参数
+	local dressDict, getKeyFunc = G_Me.dressData:getDressDict()
+
+	-- 时装本地数据，只取一次
+	self._cfgDressList = self._cfgDressList or require("app.common.ConfigHelper").pack("dress_info")
+
+	-- 合并
+	local list = {}
+	-- 被穿的时装id
+	local useDressId = nil
+	for i=1, #self._cfgDressList do
+		local dress = self._cfgDressList[i]
+		local serverDress = dressDict[getKeyFunc(dress)]
+		if serverDress and serverDress.isUsed then
+			useDressId = useDressId or serverDress.id
+		end
+		if serverDress or dress.is_show == 1 or device.platform == "windows" then
+			list[#list + 1] = {
+				cfg = dress,
+				server = serverDress
+			}
+		end
+	end
+
+	-- 排序，按照已穿戴>已拥有>id的顺序
+	table.sort(list, function(a, b)
+		if a.server and b.server then
+			if a.server.isUsed then
+				return true
+			elseif b.server.isUsed then
+				return false
+			else
+				if a.cfg.color ~= b.cfg.color then
+					return a.cfg.color > b.cfg.color
+				end
+				return a.cfg.id > b.cfg.id
+			end
+		elseif a.server or b.server then
+			return a.server and true or false
+		else
+			if a.cfg.color ~= b.cfg.color then
+				return a.cfg.color > b.cfg.color
+			end
+			return a.cfg.id > b.cfg.id
+		end
+	end)
+
+	-- 还有主角的icon也要加进去，并且是第一个
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+
+	table.insert(list, 1, {
+		cfg = knightData.cfgRankData,
+		server = nil,	-- 主角没有服务器数据
+		isSelf = true,	-- 主角加个标识
+		selfIsUsed = not useDressId -- 主角时装穿戴标识，如果其他时装没有被穿那就是主角了
+	})
+
+	-- 保存起来
+	self._dressDataList = list
+
+end
+
+-- 时装icon点击响应
+
+function DressMainLayer:_onDressIconClick(icon, data, index)
+
+	if not data.isSelf and not data.server then
+		-- 去获取
+		local TypeConverter = require "app.common.TypeConverter"
+		G_Popup.newPopup(function()
+            return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_DRESS, data.cfg.id, false)
+        end)
+	else
+        -- 更新选中框
+        self:_updateDressIconSelected(index)
+		-- 通知当前页面更新时装信息
+		if self._curTabLayer then
+			self._curTabLayer:onSelectedDress(self:getSelectedDressId())
+		end
+	end
+
+end
+
+-- 更新选中框
+-- @param index lua的索引，从1开始 tabType 传入选择的TAB
+
+function DressMainLayer:_updateDressIconSelected(index)
+
+    local cells = self._listView:getCreatedCells()
+    for i=1, #cells do
+    	local cell = cells[i]
+    	local cellIndex = cell:getIdx()
+    	cell:updateImageView("Image_selected", {visible = not ((cellIndex + (self._hideMain and 2 or 1)) ~= index)})
+    end
+
+	-- 记录一下当前选中第几个时装
+	self._curSelectDressIdx = index
+
+	if self._tabHandler then
+		local noOpen,noOpenTips = self:_updateSpritMarksOpen()
+		self._tabHandler.updateNoOpen(DressMainLayer.TAB_SPIRITMARKS,noOpen,noOpenTips)
+		self._tabHandler.updateLock(DressMainLayer.TAB_SPIRITMARKS,noOpen)
+		
+		-- 护佑页签开放检查
+		local blessNoOpen, blessNoOpenTips = self:_updateBlessOpen()
+		self._tabHandler.updateNoOpen(DressMainLayer.TAB_BLESS, blessNoOpen, blessNoOpenTips)
+		self._tabHandler.updateLock(DressMainLayer.TAB_BLESS, blessNoOpen)
+		
+		local dressId = self:getSelectedDressId()
+		self._tabHandler.updateRedPoint(DressMainLayer.TAB_SPIRITMARKS, G_Me.dressData:hasDressSpiritMarksRedPoint(dressId))
+		self._tabHandler.updateRedPoint(DressMainLayer.TAB_BLESS, G_Me.dressBlessData:hasDressBlessRedPoint(dressId))
+	end
+
+end
+
+-- 穿戴时装通知
+
+function DressMainLayer:_onUseDress()
+
+	-- 更新列表
+	self:_updateDressList()
+	self:_updateEnhanceRedPoint()
+
+	local selfData = self._dressDataList[1]
+	-- 如果是自己穿戴，就是第一个，否则是第2个
+	if selfData.selfIsUsed then
+		self:_updateDressIconSelected(1)
+	else
+		self:_updateDressIconSelected(2)
+	end
+
+	-- 战力飘字
+	G_Popup.newPowerAddEffect(nil, display.cy + 30, 0.4)
+
+end
+
+-- 时装强化通知
+
+function DressMainLayer:_onDressLevelUp(params)
+
+	self:_updateDressList()
+	self:_updateEnhanceRedPoint()
+
+end
+
+-- 时装升星通知
+
+function DressMainLayer:_onDressStarUp(params)
+
+	self:_updateDressList()
+	self:_updateEnhanceRedPoint()
+
+end
+
+-- 时装重生通知
+
+function DressMainLayer:_onDressReborn(params)
+
+	self:_updateDressList()
+
+end
+
+function DressMainLayer:lock()
+
+	local layer = cc.Layer:create()
+	layer:setTouchEnabled(true)
+    layer:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    layer:registerScriptTouchHandler(function(event,x,y)
+    	if event == "began" then
+    		return true
+    	end
+    end)
+
+    self:addChild(layer)
+    layer:setName("LockLayer")
+
+end
+
+function DressMainLayer:unlock()
+
+	self:removeChildByName("LockLayer")
+
+end
+
+return DressMainLayer

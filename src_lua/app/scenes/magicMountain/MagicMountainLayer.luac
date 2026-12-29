@@ -1,0 +1,625 @@
+--
+-- Author: lgr
+-- Date: 2024-4-9 
+--
+
+local LayerBase = require("app.common.LayerBase")
+local MagicMountainLayer=class("MagicMountainLayer",LayerBase)
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local MagicMountainKnightNode = require("app.scenes.magicMountain.MagicMountainKnightNode")
+local MagicMountainHelper = require("app.scenes.magicMountain.MagicMountainHelper")
+local EffectNode = require("app.effect.EffectNode")
+MagicMountainLayer.ON_TIME_SEND_MSG = 2 --指定秒数发送消息
+MagicMountainLayer.MATCH_FAILD_TIME = 6 --超过该秒则失败退出
+MagicMountainLayer.UPDATE_OTHER_PLAEYR_TIME = 0.25 --刷新机器人间隔时间
+local TOP_BTN_INFO =
+{
+	[1] = {
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv2c_01jj"),
+		text = G_lang.get("lang_magic_mountain_btn3"),
+	},
+	[2] = {
+		img =  G_Url:getUIUrl("uiicon/icon","icon_activity_lingshandoufa_shop"),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").MAGIC_MOUNTAIN_SHOP),
+	},
+	[3] = {
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv1_rank"),
+		text = G_lang.get("lang_magic_mountain_btn2"),
+	},
+	[4] ={
+		img =  G_Url:getUIUrl("uiicon/icon","icon_activity_zhizuntai"),
+		text = G_lang.get("lang_magic_mountain_btn1"),
+	},
+}
+
+function MagicMountainLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._pvpPlayerNode = nil -- 玩家显示节点
+	self._intervalTime = 0
+	self._updateOtherPlayerTime = 0
+	self._lastServerTime = 0 --上一次记录的服务器时间戳
+	self._usedTime = 0
+	self._errorMatch = false
+	-- self._isContine = true
+end
+
+------------------------------------------------------------------------------------------------------------------------------
+function MagicMountainLayer:onEnter()
+    self:_initUI()
+
+	G_Me.magicMountainData:setAutoBattle(false)--每次进来，自动挑战取消勾选
+	--是否是赛季刚开始
+	if G_Me.magicMountainData:isNewBeGodStart() then
+		local currLevel = G_Me.magicMountainData:getPlayerStage()
+		if currLevel > 1 then--初始段位必须大于1
+			G_Popup.newPopup(function ( ... )
+				return require("app.scenes.magicMountain.MagicMountainBattleLevelNode").new(1, currLevel, function() end)
+			end)
+		end
+	else
+		local isStageChanged, oldLevel, currLevel = G_Me.magicMountainData:isPlayerStageChanged()
+		currLevel = currLevel or 1
+		oldLevel = oldLevel or 1
+
+		if isStageChanged == true then
+			if currLevel ~= oldLevel then
+				G_Popup.newPopup(function ( ... )
+					return require("app.scenes.magicMountain.MagicMountainBattleLevelNode").new(oldLevel, currLevel, function() end)
+				end)
+			end
+		end
+	end
+
+	G_HandlersManager.magicMountainHandler:sendGetLingShanPlayInfo()
+	G_HandlersManager.magicMountainHandler:sendGetLingShanPlay()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LINGSHAN_RED_POINT_UPDATE,self._onRedPointUpdate , self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LINGSHAN_MATCH_INFO,self._onStageChange , self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LINGSHAN_UPDATE_FORMATION,self._onUpdateFormation , self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LINGSHAN_GET_HONNER,				self._onGetHonnerInfo,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LINGSHAN_GET_PLAY_MSG,self._updateCurrLevel , self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LINGSHAN_PVP_MATCH,			self._onGetMatchInfo,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LINGSHAN_PVP_MATCH_ERROR,			self._onGetMatchError,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LINGSHAN_AUTO_BATTLE,			self.startAutoBattle,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LINGSHAN_CLOSE_AUTO_BATTLE,			self.closeAutoBattle,		self)
+
+end
+
+
+function MagicMountainLayer:onExit()
+
+	self:unscheduleUpdate()
+	uf_eventManager:removeListenerWithTarget(self)
+	--清理csb文件
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._panelCurrLevel =nil
+	self._pvpPlayerNode = nil
+end
+
+function MagicMountainLayer:startAutoBattle()
+	-- self._isContine = true
+    self._usedTime = 0
+	self:scheduleUpdateWithPriorityLua(handler(self,self._onUpdate), 0)
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_btn_PVP"), {
+		state = UpdateButtonHelper.STATE_NORMAL,
+	})
+end
+
+function MagicMountainLayer:closeAutoBattle()
+	print("--->>>>finishAutoBattle")
+	local checkNode = self._csbNode:getSubNodeByName("CheckBox_auto_battle")
+	checkNode:setSelected(checkbool(G_Me.magicMountainData:getAutoBattle()))
+end
+------------------------------------------------------------------------------------------------------------------------------
+
+function MagicMountainLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("MagicMountainLayer","magicMountain") )
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	local BeGodConst = require("app.const.BeGodConst")
+	local battleType = G_Me.magicMountainData:getBattleType()
+	local imgUrl = "bg_lingshandoufa"
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl=imgUrl,alignType=display.CENTER})
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_lingshandoufa",false)
+    --返回按钮
+	local nodeBack = self._csbNode:getSubNodeByName("ProjectNode_back")
+	local btnBack = nodeBack:getSubNodeByName("Button_back")
+
+	btnBack:addClickEventListenerEx(function()
+		G_ModuleDirector:popModule()
+	end)
+
+	self._csbNode:getSubNodeByName("Text_endInfo1"):setVisible(false)
+	self._csbNode:getSubNodeByName("Text_endInfo2"):setVisible(false)
+
+
+	local btnHelp  = self._csbNode:getSubNodeByName("ProjectNode_help"):getSubNodeByName("Button_help")
+	btnHelp:addClickEventListenerEx(handler(self,self._onHelpBtn))
+
+	self._panelCurrLevel = self._csbNode:getSubNodeByName("Panel_curr_level")
+	self._panelCurrLevel:addClickEventListenerEx(handler(self,self._onClickLevelInfo))
+
+	local typeImgUrl = battleType == BeGodConst.BATTLE_TYPE_2V2 and "img_com_title13e" or "img_com_title13d"
+
+	local posNodeY = self._csbNode:getSubNodeByName("Node_2"):getPositionY()
+	self._csbNode:getSubNodeByName("Node_2"):setPositionY(display.height/2 - 60)
+	self._pvpOtherList = G_Me.magicMountainData:getRobotRandomList()
+	self._panelPlayer = self._csbNode:getSubNodeByName("KnightNode_1")
+	-----------------------
+	self:_initBtns()
+	self:_initTopInfo()
+	self:_updateTopNum()
+	self:_updateCurrLevel()
+	self:_updatePVPPlayer()
+
+	local random = math.random(4)
+	self:_refreshOtherPlayer(self._pvpOtherList[random])
+end
+
+function MagicMountainLayer:_updatePVPPlayer( ... )
+	local knightNode = self._panelPlayer
+	knightNode:removeAllChildren(true)
+	local userData = G_Me.magicMountainData:getPlayerInfo()
+	local myPlayer = knightNode:getChildByName("MyPlayer")
+
+	if myPlayer == nil then
+		myPlayer = MagicMountainKnightNode.new()
+		knightNode:addChild(myPlayer)
+		knightNode:setName("MyPlayer")
+	end
+	myPlayer:setInfo(userData,false,true)
+
+end
+--初始化按钮
+function MagicMountainLayer:_initBtns()
+	--顶部按钮
+	for i = 1, 4 do
+		local imgPath = TOP_BTN_INFO[i].img
+		local button = self._csbNode:updateButton("Button_top"..i, {
+			normalTexture = imgPath,
+			callback = handler(self, self.onTopBtnClick)
+		})
+		local labelText = TOP_BTN_INFO[i].text
+
+		button:updateLabel("Text_button_title", {
+			text = labelText,
+			color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	end
+
+
+	--底部按钮
+	self._csbNode:getSubNodeByName("Node_btn_PVP"):setVisible(true)
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_btn_PVP"), {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_be_god_battle_match"),
+		callback = handler(self,self.onPVPMatchClick)
+	})
+
+	--十连挑战
+	local autoBattleIsOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_MAGIC_MOUNTAIN_PEEK_AUTO_BATTLE)
+	local checkNode = self._csbNode:getSubNodeByName("Node_checkBox"):setVisible(autoBattleIsOpen)
+
+	--赛季结束， 显示文字信息，隐藏按钮
+	if G_Me.magicMountainData:isInTheGame() == false then
+
+		self._csbNode:getSubNodeByName("Node_btn_PVP"):setVisible(false)
+		checkNode:setVisible(false)
+
+		self._csbNode:updateLabel("Text_endInfo1",{
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			visible = true,
+			text = G_lang.get("lang_be_god_battle_over1"),
+		})
+		local currScore = G_Me.magicMountainData:getNextScore()
+		self._csbNode:updateLabel("Text_endInfo2",{
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			visible = true,
+			text = G_lang.get("lang_be_god_battle_over2",{score = currScore}),
+		})
+	end
+
+	--十连挑战
+	checkNode:updateCheckBox("CheckBox_auto_battle", {
+        callback = handler(self,self._onClickCheckBox),
+        select = G_Me.magicMountainData:getAutoBattle(),
+	})
+	checkNode:updateLabel("Text_auto_battle_tip",{
+		-- text = G_lang.get("lang_magic_mountain_escape_battle"),
+		text = G_lang.get("lang_magic_mountain_auto_battle_tip",
+		{
+			count = G_ConfigHelper.getParameterValue("mountainmagic_challenge_times"),
+		}),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+end
+
+
+--初始化时间
+function MagicMountainLayer:_initTopInfo()
+	local topInfoText = {}
+	topInfoText[1] = G_lang.get("lang_be_god_battle_over_time")
+	topInfoText[2] = G_lang.get("lang_be_god_battle_server_rank")
+	topInfoText[3] = G_lang.get("lang_be_god_battle_area_rank")
+	topInfoText[4] = G_lang.get("lang_be_god_battle_all_rank")
+
+	for i=2, 4 do
+		self._csbNode:updateLabel("Text_info"..i.."_num", {
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			text = "",
+		})
+		self._csbNode:updateLabel("Text_info"..i, {
+			text =  topInfoText[i],
+			color = G_Colors.COLOR_SCENE_TIP,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2
+		})
+	end
+end
+
+function MagicMountainLayer:_onClickCheckBox( sender, state )
+	G_Me.magicMountainData:setAutoBattle(state == 0)
+end
+
+--避免服务器返回数据在初始化之后，所以在服务器返回数据时调用一次更新
+--更新当前段位信息
+function MagicMountainLayer:_updateCurrLevel( )
+	 --更新当前段位
+	local currLevel = G_Me.magicMountainData:getPlayerStage()
+	local stageName = MagicMountainHelper.convertStageToStr(currLevel)
+	local currScore = G_Me.magicMountainData:getScore()
+	local nextLevel = G_Me.magicMountainData:getPlayerLevelInfoByStage(currLevel+1)
+	local nextStageName = MagicMountainHelper.convertStageToStr(currLevel+1)
+
+	local panelCurrLevel = self._csbNode:getSubNodeByName("Panel_curr_level")
+	if panelCurrLevel then
+
+		local projNodeIcon = panelCurrLevel:getSubNodeByName("ProjectNode_icon")
+		local projNodeNextIcon = panelCurrLevel:getSubNodeByName("Image_level1")
+		local projNodeLastIcon = panelCurrLevel:getSubNodeByName("Image_level2")
+		MagicMountainHelper.updateLevelIcon(projNodeIcon,currLevel)
+		MagicMountainHelper.updateNextLevelIcon(projNodeNextIcon,1,currLevel)
+		MagicMountainHelper.updateNextLevelIcon(projNodeLastIcon,2,currLevel)
+
+		panelCurrLevel:updateLabel("Text_levelInfo2",{
+			text = G_lang.get("lang_be_god_level_score"),
+		})
+		panelCurrLevel:updateLabel("Text_levelInfo2_num",{
+			text = currScore,
+		})
+
+		self._csbNode:getSubNodeByName("Text_levelInfo1"):updateLabel("Text_levelInfo1",{
+			color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			text = stageName,
+		})
+
+		if nextLevel == nil then
+			local nextInfo1 = panelCurrLevel:updateLabel("Text_maxLevelInfo",{
+				color = G_Colors.COLOR_SCENE_NOTE,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2,
+				text = G_lang.get("lang_be_god_max_level"),
+				visible = true,
+			})
+
+			panelCurrLevel:updateLabel("Text_nextInfo1",{
+				visible = false
+			})
+			panelCurrLevel:updateLabel("Text_nextInfo2",{
+				visible = false
+			})
+			nextInfo1:setPositionY(52)
+		else
+
+			panelCurrLevel:updateLabel("Text_maxLevelInfo",{
+				visible = false
+			})
+
+			local nextInfo1 = panelCurrLevel:updateLabel("Text_nextInfo1",{
+				color = G_Colors.COLOR_SCENE_ICON_HEAD_FRAME,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2,
+				text =  G_lang.get("lang_be_god_pvp_next_stage_info1",{stageName = nextStageName}),
+			})
+			local nextInfo2 = panelCurrLevel:updateLabel("Text_nextInfo2",{
+				color = G_Colors.COLOR_SCENE_ICON_HEAD_FRAME,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2,
+				text =  G_lang.get("lang_be_god_pvp_next_stage_info2",{score = nextLevel.score}),
+				visible = true,
+			})
+
+		end
+
+	end
+	self:_updatePVPPlayer()
+	self:_updateTopNum()
+end
+
+--点击显示段位信息
+function MagicMountainLayer:_onClickLevelInfo(sender)
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.magicMountain.MagicMountainLevelPopup").new()
+	end)
+end
+
+function MagicMountainLayer:_updateTopNum()
+	local timeText = MagicMountainHelper.getEndTimeDesc()
+
+	local function getValueDesc(value)
+		if value == nil then
+			return G_lang.get("mission_not_borad")
+		end
+		if value > 0 then
+			return value
+		end
+		return G_lang.get("mission_not_borad")
+	end
+
+	local numList = {}
+	numList[1] = timeText
+	numList[2] = getValueDesc( G_Me.magicMountainData:getServerRank() )
+	numList[3] = getValueDesc( G_Me.magicMountainData:getAreaRank() )
+	numList[4] = getValueDesc( G_Me.magicMountainData:getAllRank() )
+
+	for i=2, 4 do
+		self._csbNode:updateLabel("Text_info"..i.."_num", {
+			text = tostring(numList[i]),
+		})
+	end
+
+end
+
+
+function MagicMountainLayer:onPVPMatchClick( sender )
+
+	if G_Me.magicMountainData:isInTheGame() == false then
+		G_Popup.tip(G_lang.get("lang_be_god_over"))
+		return
+	end
+	self._errorMatch = false
+
+	--按钮变成灰态
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_btn_PVP"), {
+		state = UpdateButtonHelper.STATE_GRAY,
+	})
+	self:scheduleUpdateWithPriorityLua(handler(self,self._onUpdate), 0)
+end
+
+function MagicMountainLayer:_onGetMatchError(decodeBuffer)
+	self._errorMatch = true
+end
+
+function MagicMountainLayer:_onGetMatchInfo(decodeBuffer)
+	if(decodeBuffer == nil)then return end
+
+	local matchUser = rawget(decodeBuffer, "match_user") or nil
+	local updateUser = G_Me.magicMountainData:converKingUserData(matchUser)
+
+	self:_refreshOtherPlayer(updateUser)
+	--暂停时间更新
+   	self:unscheduleUpdate()
+	-- self._isContine = false
+	-- if G_Me.magicMountainData:getAutoBattle() == true then
+   		display.getRunningScene():addToPopupLayer(require("app.scenes.magicMountain.MagicMountainUIHelper").getBattleSummaryLayer(decodeBuffer))
+    -- else
+	-- 	local battleReport = rawget(decodeBuffer,"report") or {}
+	-- 	G_ModuleDirector:pushModuleWithAni(nil, function()
+	-- 		return require("app.scenes.magicMountain.MagicMountainBattleReportScene").new(battleReport)
+	-- 	end)
+	-- 	display.getRunningScene():addToPopupLayer(require("app.scenes.magicMountain.MagicMountainUIHelper").getBattleSummaryLayer(decodeBuffer))
+   	-- end
+
+	--按钮变成常态
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_btn_PVP"), {
+		state = UpdateButtonHelper.STATE_NORMAL,
+	})
+
+	G_HandlersManager.magicMountainHandler:sendGetLingShanPlayInfo()
+	G_HandlersManager.magicMountainHandler:sendGetLingShanPlay()
+end
+
+--定时刷新出对手玩家
+function MagicMountainLayer:_onUpdate(dt)
+	-- if not self._isContine  then return end
+	local serverDt = 0 --服务器变化时间
+	if 0 == self._lastServerTime then
+		self._lastServerTime = G_ServerTime:getTime()
+	else
+		serverDt = G_ServerTime:getTime() - self._lastServerTime
+		if serverDt >= 1 then
+			self._lastServerTime = G_ServerTime:getTime()
+		end
+	end
+
+	if self._intervalTime >= 1 then
+		self._intervalTime = 0
+		self._usedTime = self._usedTime + 1
+		-- self:_updateTimeInfo()
+		
+		if self._usedTime == MagicMountainLayer.ON_TIME_SEND_MSG then
+			--匹配失败处理
+			if self._errorMatch == true then
+				G_Popup.tip(G_lang.get("lang_magic_mountain_error_match"))
+				self:unscheduleUpdate()
+				G_Me.magicMountainData:setAutoBattle(false)
+				G_Me.magicMountainData:resetAutoBattleCount()
+                return
+			end
+			--TODO 发送协议
+			if G_Me.magicMountainData:isInTheGame() == false then
+                G_Popup.tip(G_lang.get("lang_be_god_over"))
+                return
+	        end
+			G_HandlersManager.magicMountainHandler:sendLingShanPlayMatch()
+			self._usedTime = 0
+		end
+
+		if self._usedTime >= MagicMountainLayer.MATCH_FAILD_TIME then
+    		G_Popup.tip(G_lang.get("lang_be_god_level_rank_match_fail"))
+			self:unscheduleUpdate()
+			G_Me.magicMountainData:setAutoBattle(false)
+			G_Me.magicMountainData:resetAutoBattleCount()
+			G_ModuleDirector:popModule()
+		end
+
+	end
+
+	if self._updateOtherPlayerTime > MagicMountainLayer.UPDATE_OTHER_PLAEYR_TIME then
+		self:_updateOtherPlayer()
+		self._updateOtherPlayerTime = 0
+	end
+	self._intervalTime = self._intervalTime + serverDt
+	self._updateOtherPlayerTime = self._updateOtherPlayerTime + dt
+end
+
+--刷新对手玩家信息
+function MagicMountainLayer:_refreshOtherPlayer( userData )
+	local knightNode = self._csbNode:getSubNodeByName("KnightNode_2")
+	local OtherPlayer = knightNode:getChildByName("OtherPlayer")
+	if OtherPlayer then
+		OtherPlayer:removeFromParent(true)
+		OtherPlayer = nil
+	end
+	if OtherPlayer == nil then
+		OtherPlayer = MagicMountainKnightNode.new()
+		knightNode:addChild(OtherPlayer)
+		OtherPlayer:setName("OtherPlayer")
+	end
+	OtherPlayer:setInfo(userData)
+end
+
+--定时器更新随机出的玩家信息
+function MagicMountainLayer:_updateOtherPlayer()
+	if #self._pvpOtherList > 0 then
+		local userData = self._pvpOtherList[1]
+		local knightNode = self._csbNode:getSubNodeByName("KnightNode_2")
+		
+		local OtherPlayer = knightNode:getChildByName("OtherPlayer")
+		if OtherPlayer then
+			OtherPlayer:removeFromParent(true)
+			OtherPlayer = nil
+		end
+		if OtherPlayer == nil then
+			OtherPlayer = MagicMountainKnightNode.new()
+			knightNode:addChild(OtherPlayer)
+			OtherPlayer:setName("OtherPlayer")
+		end
+		OtherPlayer:setInfo(userData, nil, nil, true)
+
+		table.remove(self._pvpOtherList,1)
+	else
+		--没player数据了从头来过
+		self._pvpOtherList = G_Me.magicMountainData:getRobotRandomList()
+	end
+end
+
+function MagicMountainLayer:onTopBtnClick(sender)
+	 if sender:getName() == "Button_top2" then --奖励弹窗
+		G_ModuleDirector:pushModule(nil,function()
+			return require("app.scenes.magicMountain.MagicMountainShopScene").new()
+		end)
+	 end
+
+	 if sender:getName() == "Button_top3" then
+	 	G_Popup.newPopup(function ( ... )
+			return require("app.scenes.magicMountain.MagicMountainRankPopup").new()
+		end)
+	 end
+
+	 if sender:getName() == "Button_top4" then --至尊台界面
+		G_HandlersManager.magicMountainHandler:sendGetLingShanPlayHonor()
+	 end
+	 if sender:getName() == "Button_top1" then --日志界面
+	 	G_Popup.newPopup(function ( ... )
+			return require("app.scenes.magicMountain.MagicMountainLogPopup").new()
+		end)
+	 end
+end
+
+-- 帮助按钮
+function MagicMountainLayer:_onHelpBtn( ... )
+	require("app.scenes.magicMountain.MagicMountainUIHelper").openHelpPop()
+end
+
+
+-- 红点更新
+function MagicMountainLayer:_updateBtnRedPoint( btn, redShow )
+	btn:updateImageView("Image_red_dot", {visible = redShow})
+end
+
+function MagicMountainLayer:_updateLogRedPoint()
+	local btnTemp = self._csbNode:getSubNodeByName("Button_top1")
+	self:_updateBtnRedPoint(btnTemp, G_Me.magicMountainData:isLogRed())
+end
+
+-- 商店按钮红点更新
+function MagicMountainLayer:_updateShopRedPoint( ... )
+	local btnTemp = self._csbNode:getSubNodeByName("Button_top2")
+	self:_updateBtnRedPoint(btnTemp, G_Me.magicMountainData:isShopRed())
+end
+
+---收到服务端的红点刷新消息
+function MagicMountainLayer:_onRedPointUpdate()
+    self:_updateLogRedPoint()
+	self:_updateShopRedPoint()
+end
+
+--段位发生变化播放特效
+function MagicMountainLayer:_onStageChange()
+	self:_updateTopNum()
+	self:_updateCurrLevel()
+	self:_updatePVPPlayer()
+
+	local nodeEffect =  self._panelCurrLevel:getSubNodeByName("Node_effect")
+	local change = nodeEffect:getChildByName("effect_duanwei_change")
+	if change then
+		change:stopAllActions()
+		change:removeFromParent(true)
+	end
+
+
+	local effectPlay = EffectNode.new("effect_duanwei_change")
+	effectPlay:play()
+	effectPlay:setName("effect_duanwei_change")
+	nodeEffect:addChild(effectPlay)
+
+end
+
+
+function MagicMountainLayer:_onUpdateFormation()
+	G_Popup.langTip("lang_be_god_update_formation")
+end
+
+function MagicMountainLayer:_onGetHonnerInfo( decodeBuffer )
+	--这里如果封神殿没数据，则直接弹提示信息
+	local honnerList = rawget(decodeBuffer,"honor") or {}
+	if #honnerList <= 0 then
+		G_Me.magicMountainData:setEnterHonner()
+		G_Popup.tip(G_lang.get("lang_be_god_battle_over3"))
+		return
+	end
+
+	G_ModuleDirector:pushModule(nil,function()
+		return require("app.scenes.magicMountain.MagicMountainHonnerScene").new(honnerList)
+	end)
+end
+
+return MagicMountainLayer

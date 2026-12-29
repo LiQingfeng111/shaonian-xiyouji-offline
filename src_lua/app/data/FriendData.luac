@@ -1,0 +1,397 @@
+
+-----------------------------
+--处理好友数据
+local BaseData = require "app.data.BaseData"
+local FriendData = class("FriendData", BaseData)
+local FriendUnit = require "app.data.FriendUnit"
+
+local ParameterInfo = require "app.cfg.parameter_info"
+local BasicFigureInfo = require "app.cfg.basic_figure_info"
+local RoleInfo = require("app.cfg.role_info")
+
+---好友的类型
+FriendData.TYPE_FRIEND = 1
+FriendData.TYPE_BLACK = 2
+
+function FriendData:ctor()
+	FriendData.super.ctor(self)
+	self._friendList = nil ---包含friendUnit的数组,好友列表
+	self._blackList = nil --好友黑名单
+	self._applyList = nil --好友请求列表
+	self._friendRecommandList = nil --好友推荐列表
+	self._friendRecommandLastTime = 0 --上次获取推荐好友的时间戳
+	self._recivedPresentNum = 0 --已经收到好友赠送礼物的数量。
+	self._recommandTimeStamp = 0
+	self._pkFullCoolTime = tonumber(ParameterInfo.get(114).content) --从参数表获取好友PK的冷却CD
+	self._recommandFriendFullCoolTime = tonumber(ParameterInfo.get(117).content) + 1 --从参数表获取好友推荐的冷却CD，后端要求+1
+	self._pkTimeStamp = 0 --上次好友PK的时间戳
+end
+
+---根据好友ID，初始化好友数据
+function FriendData:initFriendListById(decodeBuffer)
+
+	local friendIds = rawget(decodeBuffer,"friend") or {}
+	local balckIds = rawget(decodeBuffer,"blacklist") or {}
+
+	if self._friendList ~= nil or self._blackList ~= nil then return end
+
+	self._friendList = {}
+	self._blackList = {}
+
+	for i = 1, #friendIds do
+		local friendUnit = FriendUnit.new(friendIds[i])
+		self._friendList[#self._friendList + 1] = friendUnit
+	end
+
+	for i = 1 ,#balckIds do
+		local blackUnit = FriendUnit.new(balckIds[i])
+		self._blackList[#self._blackList + 1] = blackUnit
+	end
+end
+
+---根据好友信息初始化好友数据
+function FriendData:initFriendList(decodeBuffer)
+	local ignoreValue = rawget(decodeBuffer,"ignore") or 0
+	--大于0，忽略此数据
+	if ignoreValue > 0 then return end
+
+	local friends = rawget(decodeBuffer,"friend") or {}
+	local blacks = rawget(decodeBuffer,"blacklist") or {}
+
+	self._friendList = {}
+	self._blackList = {}
+
+	for i = 1, #friends do
+		local data = friends[i]
+		local friendUnit = FriendUnit.new(data.simple_user.simple_user.uid)
+		friendUnit:setData(data)
+		self._friendList[#self._friendList + 1] = friendUnit
+	end
+
+	for i = 1, #blacks do
+		local data = blacks[i]
+		local blackUnit = FriendUnit.new(data.simple_user.simple_user.uid)
+		blackUnit:setData(data)
+		self._blackList[#self._blackList + 1] = blackUnit
+	end
+
+	self._recivedPresentNum = rawget(decodeBuffer,"get_present_num") or 0
+
+	self:reset()
+end
+
+--设置推荐好友列表
+function FriendData:initRecommandFriendList(decodeBuffer)
+	local friends = rawget(decodeBuffer,"friends") or {}
+	self._friendRecommandList = {}
+	for i = 1, #friends do
+		local data = friends[i]
+		local friendUnit = FriendUnit.new(data.id)
+		friendUnit:setData(data)
+		self._friendRecommandList[#self._friendRecommandList + 1] = friendUnit
+	end
+end
+
+--设置好友请求列表
+function FriendData:initApplyFriendList(decodeBuffer)
+	local friends = rawget(decodeBuffer,"friend") or {}
+	self._applyList = {}
+	for i = 1, #friends do
+		local data = friends[i]
+		local friendUnit = FriendUnit.new(data.id)
+		friendUnit:setData(data)
+		self._applyList[#self._applyList + 1] = friendUnit
+	end
+end
+
+--获取当前好友列表
+--noSort是否排序
+function FriendData:getFriendList(noSort)
+	if not self._friendList then return {} end
+	if not noSort then
+		self:_sortFriendList(self._friendList) --对列表进行排序之后，再提供
+	end
+	return self._friendList
+end
+
+--获取可以领取奖励的好友列表
+function FriendData:getFriendPresentList()
+	if not self._friendList then return {} end
+	local list = {}
+	for i = 1, #self._friendList do
+		local friendUnit = self._friendList[i]
+		if friendUnit:canGetPresent() then
+			list[#list + 1] = friendUnit
+		end
+	end
+
+	self:_sortPresentList(list)
+	return list
+end
+
+---获取好友请求列表
+function FriendData:getFriendApplyList()
+	if not self._applyList then return {} end
+	self:_sortFriendList(self._applyList)
+	return self._applyList
+end
+
+--获取黑名单列表
+function FriendData:getBlackList()
+	if not self._blackList then return {} end
+	self:_sortFriendList(self._blackList)
+	return self._blackList
+end
+
+---获得推荐好友的列表
+function FriendData:getRecommandList()
+	if not self._friendRecommandList then return {} end
+	self:_sortFriendList(self._friendRecommandList)
+	return self._friendRecommandList
+end
+
+---删除好友成功
+function FriendData:onDelFriend(decodeBuffer)
+	local friendId = decodeBuffer.id
+	local delList
+	if decodeBuffer.friend_type == FriendData.TYPE_FRIEND then
+		delList = self._friendList
+	elseif decodeBuffer.friend_type == FriendData.TYPE_BLACK then
+		delList = self._blackList
+	end
+
+	for i = 1, #delList do
+		local friendUnit = delList[i]
+		if friendUnit:getId() == friendId then
+			table.remove(delList, i)
+			break
+		end
+	end
+end
+
+---更新好友请求列表
+function FriendData:onUpdateApplyList(decodeBuffer)
+	if decodeBuffer.is_all then
+		self._applyList = {}
+	end
+
+	for i = 1, #self._applyList do
+		local friendUnit = self._applyList[i]
+		if friendUnit:getId() == decodeBuffer.id then
+			table.remove(self._applyList, i)
+			break
+		end
+	end
+end
+
+---更新好友赠送礼物的情况
+function FriendData:updatePresentSendedState(friendId)
+	if self._friendList == nil then return end 
+	for i = 1, #self._friendList do
+		local friendUnit = self._friendList[i]
+		if friendUnit:getId() == friendId then
+			friendUnit:setBeenSendPresent()
+			break
+		end
+	end
+end
+
+---更新领取好友礼物的情况
+function FriendData:updatePresentGetState(friendIds)
+	if self._friendList == nil then return end
+	for i = 1, #self._friendList do
+		local friendUnit = self._friendList[i]
+		for j = 1, #friendIds do
+			local friendId = friendIds[j]
+			if friendUnit:getId() == friendId then
+				friendUnit:setBeenGetPresent()
+				self._recivedPresentNum = self._recivedPresentNum + 1
+				break
+			end
+		end
+	end
+end
+
+--设置推荐好友请求的时间戳
+function FriendData:setRecommandFriendTimeStamp()
+	self._recommandTimeStamp = G_ServerTime:getTime()
+end
+
+---获取推荐好友的冷却时间
+function FriendData:getRecommandFriendCoolTime()
+	local coolTime = 0
+	local currentTime = G_ServerTime:getTime()
+	local passTime = currentTime - self._recommandTimeStamp
+	coolTime = self._recommandFriendFullCoolTime - passTime
+	coolTime = coolTime < 0 and 0 or coolTime
+	return coolTime
+end
+
+function FriendData:getFriendsCount()
+	if self._friendList == nil then return 0 end
+
+	return #self._friendList
+end
+
+---获取已领取的礼物数量
+function FriendData:getRecivedPresentNum()
+	return self._recivedPresentNum
+end
+
+---是否为好友
+function FriendData:isFriend(uid)
+	if not self._friendList then return false end
+
+	for i = 1, #self._friendList do
+		local friendUnit = self._friendList[i]
+		if friendUnit:getId() == uid then
+			return true
+		end
+	end
+
+	return false
+end
+
+--是否在黑名单
+function FriendData:isBlack(uid)
+	--断线重连的情况下，有可能没收到flush数据的时候，先收到玩家的聊天信息。此时，作为未连上处理。不做显示。
+	if self._blackList == nil then return true end
+
+	for i = 1, #self._blackList do
+		local friendUnit = self._blackList[i]
+		if friendUnit:getId() == uid then
+			return true
+		end
+	end
+
+	return false
+end
+
+function FriendData:isApply(uid)
+	if self._applyList then
+		for i = 1 , #self._applyList do
+			local friendUnit = self._applyList[i]
+			if friendUnit:getId() == uid then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+---获取当前好友切磋的冷却时间
+function FriendData:getPkCoolTime()
+	if DEBUG_FPS then
+		return 0
+	else
+		local coolTime = 0
+		local currentTime = G_ServerTime:getTime()
+		local passTime = currentTime - self._pkTimeStamp
+		coolTime = self._pkFullCoolTime - passTime
+		coolTime = coolTime < 0 and 0 or coolTime
+		return coolTime
+	end
+end
+
+---设置当前好友切磋的冷却时间
+function FriendData:setPkCoolTime()
+	self._pkTimeStamp = G_ServerTime:getTime()
+end
+
+---获取好友切磋的冷却CD
+function FriendData:getPkFullCoolTime()
+	return self._pkFullCoolTime
+end
+
+---更新好友推荐列表
+function FriendData:updateRecommandList(friendId)
+	if self._friendRecommandList == nil then return end
+	for i = 1, #self._friendRecommandList do
+		local friendUnit = self._friendRecommandList[i]
+		if friendUnit:getId() == friendId then
+			table.remove(self._friendRecommandList, i)
+			break
+		end
+	end
+end
+
+---返回领取奖励的提示，如果是nil说明可以领取奖励
+function FriendData:getPresentTips()
+	local tips = nil
+	local roleInfo = RoleInfo.get(G_Me.userData.level)
+	local presentList = self:getFriendPresentList()
+	local maxNum = BasicFigureInfo.get(2).max_limit
+
+    assert(roleInfo, "Could not find the Role_info  with id: "..tostring(G_Me.userData.level))
+    if self:getRecivedPresentNum() >= roleInfo.max_earn_from_friend then
+       tips = G_lang.get("friend_award_count_max")
+    elseif #presentList == 0 then
+    	tips = G_lang.get("friend_award_no")
+    elseif G_Me.userData.spirit >= maxNum then
+    	tips = G_lang.get("friend_award_full")
+    end
+
+    return tips
+end
+
+function FriendData:getMaxFriendNum()
+	local roleInfo = RoleInfo.get(G_Me.userData.level)
+    assert(roleInfo, "Could not find the RoleInfo  with id:"..tostring(G_Me.userData.level))
+    return roleInfo.max_friend_num
+end
+
+--好友列表的排序规则
+function FriendData:_sortFriendList(list)
+    table.sort(list, function(a, b)
+        if a:canSendPresent() ~= b:canSendPresent() then
+            return a:canSendPresent()
+        elseif a:isOnLine() ~= b:isOnLine() then
+        	return a:isOnLine()
+        elseif a:getFriendship() ~= b:getFriendship() then
+        	return a:getFriendship() > b:getFriendship()
+        elseif a:getOffLineSeconeds() ~= b:getOffLineSeconeds() then
+            return a:getOffLineSeconeds() > b:getOffLineSeconeds()
+        elseif a:getId() ~= b:getId() then
+            return a:getId() > b:getId()
+        end
+    end)
+end
+
+---领取礼物列表的排序规则
+function FriendData:_sortPresentList(list)
+	table.sort(list, function(a, b)
+        if a:canGetPresent() ~= b:canGetPresent() then
+            return a:canGetPresent()
+        elseif a:isOnLine() ~= b:isOnLine() then
+        	return a:isOnLine()
+        elseif a:getOffLineSeconeds() ~= b:getOffLineSeconeds() then
+            return a:getOffLineSeconeds() > b:getOffLineSeconeds()
+        elseif a:getId() ~= b:getId() then
+            return a:getId() > b:getId()
+        end
+    end)
+end
+
+function FriendData:getFriends(id)
+	if not self._friendList then return nil end
+
+	for i = 1,#self._friendList do
+		local friend = self._friendList[i]
+		if friend:getId() == id then
+			return friend
+		end
+	end
+	return nil
+end
+
+
+--跨服好友是否开启
+function FriendData:isCrossFriendOpen()
+
+    return G_Responder.funcIsOpened(G_FunctionConst.FUNC_CROSS_FRIEND )
+        and G_Me.userBehaviorData:getCrossFriendSetting().show_effect == true
+
+end
+
+return FriendData

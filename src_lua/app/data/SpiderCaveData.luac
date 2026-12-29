@@ -1,0 +1,301 @@
+--[[
+	Author:			shuihuo
+	Data:			2018.10.8
+	Description:	盘丝洞数据
+	Version:		3.3.0
+]]
+
+local BaseData = require("app.data.BaseData")
+local SpiderCaveData = class("SpiderCaveData", BaseData)
+local SpiderCaveConst = require("app.const.SpiderCaveConst")
+
+function SpiderCaveData:ctor()
+	SpiderCaveData.super.ctor(self)
+
+	self._maxChapter = {}       --最高章节
+    self._buyInfoList = {
+        {},
+        {},
+        {},
+    }--当前可挑战次数,购买次数信息
+	self._awardRecord = {}     --章节奖励领取记录
+    self._stageRecord = {}     --章节成就等级
+    self._isCrossDay = false       --是否是一键挑战时的跨天更新
+end
+
+function SpiderCaveData:initData(data)
+    self:_setReset()
+    local ids = rawget(data,"max_stage_id") or {}
+    for i = 1,#ids do
+        local val = ids[i]
+        self._maxChapter[val.Key] = val.Value
+    end
+
+    local dailyCount = rawget(data,"daily_count") or {}
+    for i = 1,#dailyCount do
+        local countInfo = dailyCount[i]
+        local info = self._buyInfoList[i]
+        info.leftCount = rawget(countInfo,"left_count")
+        info.buyCount  = rawget(countInfo,"buy_count")
+    end
+
+    local award = rawget(data,"award_record") or {}  --数组类型
+    for i=1,#award do
+        self._awardRecord[award[i]] = true
+    end
+    local stages = rawget(data,"stage_record") or {}  --map类型
+    for i=1,#stages do
+        local stageInfo = stages[i]
+        self._stageRecord[stageInfo.Key] = stageInfo.Value
+    end
+end
+
+function SpiderCaveData:hasRedPoint()
+    if self:hasServerRedpoint() then return true end
+
+	-- body
+	local isRed = false
+    isRed = isRed or self:hasCountRedpoint()
+	isRed = isRed or self:hasRedPointAward()
+
+	return isRed
+end
+
+function SpiderCaveData:hasCountRedpoint(stageType)
+    if stageType == nil then
+        for i = 1,#self._buyInfoList do
+            if self:getChallengeNumber(i) > 0 and self:isUnLockSpiderCave(i)  then
+                return true
+            end
+        end
+        return false
+    else
+        return self:getChallengeNumber(stageType) > 0 and self:isUnLockSpiderCave(stageType)
+    end
+end
+
+--是否有未领取章节成就信息红点
+function SpiderCaveData:hasRedPointAward(stageType)
+	-- body
+    local chapterInfos = require("app.cfg.spider_cave_stage_info")
+    local len = chapterInfos.getLength()
+    for i=1,len do
+        local chapterInfo = chapterInfos.indexOf(i) or {}
+        local chapterId = chapterInfo.id
+        if stageType == nil or chapterInfo.stage_type == stageType then
+            if not self:isChapterAwardReceived(chapterId) and self:canGetAwardByChapterId(chapterId) and self:isUnLockSpiderCave(chapterInfo.stage_type) then
+                return true
+            end
+        end
+    end
+	return false
+end
+
+--是否可获得奖励
+function SpiderCaveData:canGetAwardByChapterId(chapterId)
+    -- body
+    chapterId = chapterId or 0
+    local score = self:getStageReceivedScore(chapterId)
+    local evaluate = tonumber(G_ConfigHelper.getParameterValue("spider_cave_evaluate1"))
+    local cfg = G_ConfigHelper.get("spider_cave_stage_info",chapterId)
+    return chapterId <= self:getMaxChapter(cfg.stage_type) and score >= evaluate
+end
+
+--获取通过评价
+function SpiderCaveData:getStageReceivedScore(chapterId)
+    return self._stageRecord[chapterId] or 0 --万分比伤害值
+end
+
+--是否已领取的章节id
+function SpiderCaveData:isChapterAwardReceived(chapterId)
+    return self._awardRecord[chapterId] or false
+end
+
+--获取购买指定次数花费
+function SpiderCaveData:getBuyCountTotalCost(count,stageType)
+    stageType = stageType or SpiderCaveConst.COMMON_TYPE
+    local buyCount = self:getBuyCount(stageType)
+    local startIdx = buyCount+ 1
+    local endIdx = startIdx + count - 1
+    local CommonBuyCount = require("app.common.CommonBuyCount")
+    --价格累加
+    local totalPrice = 0
+    for i=startIdx, endIdx do
+        local cost = CommonBuyCount.getFuncCostPrice(G_VipConst["FUNC_TYPE_SPIDER_CAVE"..stageType],i)
+        totalPrice = totalPrice + cost
+    end
+    return totalPrice
+end
+
+--获取已购买挑战次数
+function SpiderCaveData:getBuyCount(stageType)
+    stageType = stageType or SpiderCaveConst.COMMON_TYPE
+    return self._buyInfoList[stageType].buyCount or 0
+end
+
+function SpiderCaveData:setBuyCount(buyCount,stageType)
+    stageType = stageType or SpiderCaveConst.COMMON_TYPE
+    self._buyInfoList[stageType].buyCount = buyCount
+end
+
+--更新章节评价
+function SpiderCaveData:updateSpiderCaveResultInfo(data)
+    local stageId = rawget(data,"stage_id")
+    local stageValue = rawget(data,"dec_value")
+
+    local report = rawget(data,"battle_report") or {}
+    local isWin = report.is_win
+
+    --挑战boss胜利才会记录评价值
+    if isWin == true then
+        local rValue = self._stageRecord[stageId]
+        if rValue ~= nil then
+            if stageValue > rValue then
+                self._stageRecord[stageId] = stageValue
+            end
+        else
+            self._stageRecord[stageId] = stageValue
+        end
+    end
+    self:updateChallengeNumber(isWin,stageId)
+end
+
+--更新已挑战次数
+function SpiderCaveData:updateChallengeNumber(ret,stageId)
+	if ret == true then  
+        stageId = stageId or 0
+        local cfg = G_ConfigHelper.get("spider_cave_stage_info",stageId)
+        if stageId > self:getMaxChapter(cfg.stage_type) then  --章节解锁
+            self:setMaxChapter(cfg.stage_type,stageId)
+        end
+
+        local challengeNum = self:getChallengeNumber(cfg.stage_type) - 1
+        challengeNum = math.max(0,challengeNum)
+        self:setLeftChallengeNumber(cfg.stage_type,challengeNum)
+    end
+end
+
+--购买成功更新挑战次数
+function SpiderCaveData:updateBuyChallengeNumber(data)
+    if type(data) ~= "table" then 
+        return
+    end
+    local stageType = rawget(data,"stage_type")
+    if stageType then
+        self:setLeftChallengeNumber(stageType,rawget(data,"left_count"))
+        self:setBuyCount(rawget(data,"purchase_count"),stageType)
+    end
+end
+
+function SpiderCaveData:setLeftChallengeNumber(stageType,count)
+    stageType = stageType or SpiderCaveConst.COMMON_TYPE
+    local info = self._buyInfoList[stageType]
+    info.leftCount = count
+end
+
+--成就领奖更新
+function SpiderCaveData:updateAwardRecord(data)
+	local stageId = rawget(data,"stage_id")
+	if stageId then
+		self._awardRecord[stageId] = true
+	end
+end
+
+--获取已挑战次数
+function SpiderCaveData:getChallengeNumber(stageType)
+    stageType = stageType or SpiderCaveConst.COMMON_TYPE
+	return self._buyInfoList[stageType].leftCount or 0
+end
+
+--获取最大章节
+function SpiderCaveData:getMaxChapter(stageType)
+    stageType = stageType or SpiderCaveConst.COMMON_TYPE
+	return self._maxChapter[stageType or 1] or 0
+end
+
+function SpiderCaveData:getMaxChallengeChapter(stageType)
+    stageType = stageType or SpiderCaveConst.COMMON_TYPE
+    local maxChapter = self:getMaxChapter(stageType)
+    if maxChapter == 0 then
+        return require("app.scenes.spiderCave.SpiderCaveHelper").getInitIdByType(stageType)
+    else
+        local cfg = G_ConfigHelper.get("spider_cave_stage_info",maxChapter)
+        if cfg.next_id > 0 then
+            return cfg.next_id
+        else
+            return maxChapter
+        end
+    end
+end
+
+function SpiderCaveData:setMaxChapter(stageType,maxChapter)
+    stageType = stageType or SpiderCaveConst.COMMON_TYPE
+    self._maxChapter[stageType] = maxChapter or 0
+end
+
+--购买挑战次数重置
+function SpiderCaveData:_setReset()
+    for i = 1,SpiderCaveConst.TYPE_COUNT do
+        local costCfg = G_ConfigHelper.get("function_cost_info",G_VipConst["FUNC_TYPE_SPIDER_CAVE"..i])
+        local info = self._buyInfoList[i] or {}
+        info.leftCount = costCfg.init_count
+        info.buyCount = 0
+        self._buyInfoList[i] = info
+    end
+    self:reset()
+end
+
+--数据过期重置
+function SpiderCaveData:setReset()
+	if self:isExpired() then
+        self:_setReset()
+    end
+end
+
+--是否解锁盘丝洞
+function SpiderCaveData:isUnLockSpiderCave(stageType)
+    stageType = stageType or SpiderCaveConst.COMMON_TYPE
+    if stageType == SpiderCaveConst.COMMON_TYPE then
+        return self:isUnLockCommonSpiderCave()
+    elseif stageType == SpiderCaveConst.SPECIL_TYPE then
+        --精英
+        return self:isUnLockSpecilSpiderCave()
+    elseif stageType == SpiderCaveConst.NIGHTMARE_TYPE then
+        --噩梦
+        return self:isUnLockNightmareSpiderCave()
+    end
+end
+
+--是否解锁普通盘丝洞
+function SpiderCaveData:isUnLockCommonSpiderCave()
+    return G_Responder.funcIsOpened(G_FunctionConst.FUNC_SPIDER_CAVE)
+end
+
+--是否解锁精英盘丝洞
+function SpiderCaveData:isUnLockSpecilSpiderCave()
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_SPIDER_CAVE_EX) then
+        return false
+    end
+    --通关普通100层才解锁精英关卡
+    return self:getMaxChapter(SpiderCaveConst.COMMON_TYPE) >= 100
+end
+
+--是否解锁噩梦盘丝洞
+function SpiderCaveData:isUnLockNightmareSpiderCave()
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_SPIDER_CAVE_NIGHTMARE) then
+        return false
+    end
+    --通关普通100层才解锁精英关卡
+    return self:getMaxChapter(SpiderCaveConst.SPECIL_TYPE) >= 99100
+end
+
+function SpiderCaveData:getIsCrossDay()
+    return self._isCrossDay
+end
+--设置一键盘丝秘境是否是跨天了
+function SpiderCaveData:setIsCrossDay(cross)
+    self._isCrossDay = cross
+end
+
+
+return SpiderCaveData

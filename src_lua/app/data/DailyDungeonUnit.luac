@@ -1,0 +1,456 @@
+
+-- DailyDungeonUnit
+
+--[===========================[
+
+	日常副本各个关卡数据单元
+
+]===========================]
+
+local ConfigHelper = require "app.common.ConfigHelper"
+local Responder = require "app.responder.Responder"
+
+local DailyDungeonLevelUnit = class("DailyDungeonLevelUnit")
+
+function DailyDungeonLevelUnit:ctor(info)
+
+    -- 关卡数据信息（本地配置表）
+    self._daliyDungeonInfo = info
+
+    -- 下一个关卡id
+    self._nextLevelId = nil
+
+    -- 是否开启
+    self._isOpened = false
+
+    -- 是否通过
+    self._isPassed = false
+
+    self._isNewPassed = false
+end
+
+function DailyDungeonLevelUnit:getDungeonId() return self._daliyDungeonInfo.id end
+function DailyDungeonLevelUnit:getLevelLimit() return self._daliyDungeonInfo.degree_limit_level end
+
+-- 是否是最后一个关卡
+function DailyDungeonLevelUnit:isEndLevel() return not checkbool(self._nextLevelId) end
+-- 关卡是否准备好（新开启的关卡）
+function DailyDungeonLevelUnit:isReady() return G_Me.userData.level >= self._daliyDungeonInfo.degree_limit_level end
+
+function DailyDungeonLevelUnit:setNextLevelId(levelId) self._nextLevelId = levelId end
+function DailyDungeonLevelUnit:getNextLevelId() return self._nextLevelId end
+
+function DailyDungeonLevelUnit:getPrevLevelId() return self._daliyDungeonInfo.pre_id end
+
+function DailyDungeonLevelUnit:isOpened() return self._isOpened end
+function DailyDungeonLevelUnit:setIsOpened(opened) self._isOpened = opened end
+
+function DailyDungeonLevelUnit:isPassed() return self._isPassed end
+function DailyDungeonLevelUnit:setIsPassed(pass) 
+	if pass == false then
+		return
+	end
+	if self._isPassed == false then
+		self._isPassed = pass
+		self._isNewPassed = true
+	end
+end
+
+function DailyDungeonLevelUnit:isNewPassed()
+	local newPass = self._isNewPassed
+	self._isNewPassed = false
+	return newPass
+end
+
+--[===========================[
+
+	日常副本各个副本数据单元
+
+]===========================]
+
+local DailyDungeonUnit = class("DailyDungeonUnit")
+
+function DailyDungeonUnit:ctor(data)
+
+	-- 这里初始化用的data是服务器的数据DailyDungeon
+
+    -- 关卡列表
+    self._dailyDungeonList = {
+    	-- DailyDungeonLevelUnit.new()
+	}
+
+	-- 剩余次数
+	self._remainCount = data.remain_count
+	-- cd时间，其实是最后一次战斗服务器的时间
+	self._lastBattleTime = rawget(data, "last_battle_time")
+	-- 进入到的最高关卡的id
+	self._firstEnterMaxLevel = rawget(data, "first_enter_max_level") or 0
+	-- 已经通关的最高关卡
+	self._finishMaxLevel = rawget(data, "max_level")
+	
+	if self._firstEnterMaxLevel and self._finishMaxLevel and self._firstEnterMaxLevel < self._finishMaxLevel then
+		self._firstEnterMaxLevel = self._finishMaxLevel
+	end
+	-- 关卡类型
+	self._dungeonType = data.type
+
+	-- 判断本地记录，如果本地比服务器记录通关更远，本地为准
+	local localEnterMax = G_Me.dailyDungeonData:getOpenDgn(self._dungeonType)
+	if self._firstEnterMaxLevel == nil then
+		if localEnterMax ~= 0 then
+			self._firstEnterMaxLevel = localEnterMax
+		end
+	elseif self._firstEnterMaxLevel < localEnterMax then
+		self._firstEnterMaxLevel = localEnterMax
+	end
+
+	-- 单独保存第一关卡，方便索引
+	self._firstLevelUnit = nil
+
+	-- 搜索所有符合关卡类型的数据
+	local dungeonInfo = ConfigHelper.find("daily_dungeon_type_info", "id", self._dungeonType)
+	-- 保存关卡信息
+	self._dungeonInfo = dungeonInfo
+
+	local infos = {ConfigHelper.find("daily_dungeon_info", "dungeon_type_id", self._dungeonType)}
+
+	-- cd持续时间
+
+	-- 因为表里配的是每一个关卡的cd，但是同一类型是一样的
+	-- 所以这里取某一类型副本的第一关卡的cd时间
+	-- 单位为分钟，直接换算成秒
+
+	self._cdDuration = dungeonInfo.dungeon_cd_time * 60
+
+	-- 开放时间
+	self._openDays = {}
+	for i = 1,string.len(dungeonInfo.week_open_queue) do
+		self._openDays[i] = string.byte(dungeonInfo.week_open_queue,i) == 49
+	end
+
+	-- 由于搜索出来的字段按照数组排序，我们要改成按照id-value键值对的方式
+	local tmpInfos = {}
+	for i=1, #infos do
+		assert(not tmpInfos[infos[i].id], "The data has same dungeon id: "..tostring(infos[i].id))
+		tmpInfos[infos[i].id] = infos[i]
+	end
+
+	infos = tmpInfos
+
+	-- 先找出谁是最后一个关卡
+	local finalLevelId = nil
+
+	local matches = {}
+	for id, info in pairs(infos) do
+		matches[info.id] = false
+	end
+
+	for id, info in pairs(infos) do
+		if info.pre_id ~= 0 then
+			matches[info.pre_id] = true
+		end
+	end
+
+	for id, match in pairs(matches) do
+		if match == false then
+			finalLevelId = id
+			break
+		end
+	end
+
+	assert(finalLevelId, "Could not find the final level with daily dungeon type: "..tostring(data.type))
+
+	-- 然后初始化关卡数据
+
+	local info = nil
+	local lastLevelId = finalLevelId
+	-- 下一个关卡
+	local nextLevelUnit = nil
+
+	repeat
+
+		info = infos[lastLevelId]
+
+		local levelUnit = DailyDungeonLevelUnit.new(info)
+
+		if info.pre_id == 0 then
+			assert(not self._firstLevelUnit, 
+				"There is a first level with id: "..tostring(self._firstLevelUnit and self._firstLevelUnit:getDungeonId()).." BUT now this is another one: "..tostring(info.pre_id))
+			self._firstLevelUnit = levelUnit
+		end
+
+		-- 设置一下下一个关卡id
+		if nextLevelUnit then
+			levelUnit:setNextLevelId(nextLevelUnit:getDungeonId())
+		end
+
+		lastLevelId = info.pre_id
+		nextLevelUnit = levelUnit
+		
+		self._dailyDungeonList[info.id] = levelUnit
+
+	until lastLevelId == 0
+
+	-- 设置是否开启，是否通过等信息
+	-- 这里查找是链式的
+
+	-- 是否通过
+	local levelUnit = self._firstLevelUnit
+
+	repeat
+
+		local dungeonId = levelUnit:getDungeonId()
+
+		if self._finishMaxLevel then
+			levelUnit:setIsPassed(true)
+			levelUnit:isNewPassed()
+			if dungeonId == self._finishMaxLevel then
+				break
+			end
+		else
+			levelUnit:setIsPassed(false)
+		end
+
+		local nextLevelId = levelUnit:getNextLevelId()
+		levelUnit = self._dailyDungeonList[nextLevelId]
+
+	until not levelUnit
+
+	-- 是否开启
+	local levelUnit = self._firstLevelUnit
+
+	repeat
+
+		local dungeonId = levelUnit:getDungeonId()
+
+		-- 是否通过
+		if self._firstEnterMaxLevel and self._firstEnterMaxLevel ~= 0 then
+			if levelUnit:getLevelLimit() > G_Me.userData.level then
+				levelUnit:setIsOpened(false)
+				self._firstEnterMaxLevel = levelUnit:getPrevLevelId()
+				break
+			else
+				levelUnit:setIsOpened(true)
+			end
+			if dungeonId == self._firstEnterMaxLevel then
+				break
+			end
+		else
+			levelUnit:setIsOpened(false)
+		end
+
+		local nextLevelId = levelUnit:getNextLevelId()
+		levelUnit = self._dailyDungeonList[nextLevelId]
+
+	until not levelUnit
+
+end
+
+-- 设置最后一次战斗时间
+
+function DailyDungeonUnit:setLastBattleTime(time) self._lastBattleTime = time end
+
+-- 当前副本剩余次数
+
+function DailyDungeonUnit:getRemainCount()
+	if self:isOpenToday() and G_Me.userData.level >= self:getLevelLimit() then
+		return self._remainCount 
+	end
+
+	return 0
+end
+function DailyDungeonUnit:setRemainCount(count) self._remainCount = count end
+
+-- 是否处在cd当中
+
+function DailyDungeonUnit:isCalmdown()
+	if self._lastBattleTime then
+		return (G_ServerTime:getTime() - self._lastBattleTime) < self._cdDuration
+	else
+		return false
+	end
+end
+
+-- 今天是否开放
+function DailyDungeonUnit:isOpenToday()
+	if G_Me.dailyDungeonData:getIsFirstOpen() then
+		return true
+	end
+
+	local data = G_ServerTime:getDateObject()
+	return self._openDays[data.wday]
+end
+
+-- 所有开放日期
+function DailyDungeonUnit:getOpenDays( )
+	local openDays = {}
+	for i,open in ipairs(self._openDays) do
+		if open then
+			table.insert(openDays,i)
+		end
+	end
+
+	return openDays
+end
+
+-- 获取当前副本类型
+
+function DailyDungeonUnit:getDungeonType() return self._dungeonType end
+
+-- 是否有新关卡开启
+
+function DailyDungeonUnit:isNewLevelOpened()
+
+	-- 判断是否开启的关键在于，最近一次近的关卡是否已经通关
+	-- 如果是，并且有下一关，并且等级达到，则表示关卡开启，否则没有关卡开启
+
+	-- 先判断是否达到日常副本开启等级
+	if not Responder.funcIsOpened(G_FunctionConst.FUNC_DAILY_DUNGEON) then return false end
+
+	if not self:isOpenToday() then return false end
+
+	-- 没有曾进入过的最高关卡的id，则表示有新关卡开启，并且是第一个关卡
+	if not self._firstEnterMaxLevel or self._firstEnterMaxLevel == 0 then
+
+		return true, self._firstLevelUnit:getDungeonId()
+
+	-- 判断通关的最高关卡id是不是最后一个进入的关卡id
+	elseif self._finishMaxLevel and self._firstEnterMaxLevel == self._finishMaxLevel then
+
+		-- 如果已经是最后一个关卡，则直接返回false
+		local levelUnit = self._dailyDungeonList[self._finishMaxLevel]
+		assert(levelUnit, "Invalid finish max level: "..tostring(self._finishMaxLevel))
+
+		if levelUnit:isEndLevel() then
+			return false
+		end
+
+		local nextLevelId = levelUnit:getNextLevelId()
+		local nextLevelUnit = self._dailyDungeonList[nextLevelId]
+
+		if not nextLevelUnit:isOpened() and nextLevelUnit:isReady() then
+			return true, nextLevelId
+		end
+	end
+
+	return false
+
+end
+
+-- 是否有新关开通关
+
+function DailyDungeonUnit:isNewLevelPassed()
+	local levelUnit = self._dailyDungeonList[self._finishMaxLevel] or self._firstLevelUnit
+	local isNewPassed = levelUnit:isNewPassed()
+
+	if isNewPassed then
+		return true, levelUnit:getDungeonId()
+	end
+	return false
+end
+
+-- 某个关卡是否开启了
+
+function DailyDungeonUnit:isLevelOpened(dungeonId)
+
+	assert(self._dailyDungeonList[dungeonId], "Invalid dungeonId: "..tostring(dungeonId))
+
+	return self._dailyDungeonList[dungeonId]:isOpened()
+
+end
+
+-- 设置某一个关卡开启了
+
+function DailyDungeonUnit:setOpenedDungeon(dungeonId)
+
+	assert(self._dailyDungeonList[dungeonId], "Invalid dungeonId: "..tostring(dungeonId))
+
+	-- 标记一下当前那个关卡
+	self._dailyDungeonList[dungeonId]:setIsOpened(true)
+
+	-- 同时标记一下最高进入的关卡
+	self._firstEnterMaxLevel = dungeonId
+
+end
+
+function DailyDungeonUnit:isLevelPassed(dungeonId)
+
+	assert(self._dailyDungeonList[dungeonId], "Invalid dungeonId: "..tostring(dungeonId))
+
+	return self._dailyDungeonList[dungeonId]:isPassed()
+end
+
+-- 设置某一个关卡通过了
+
+function DailyDungeonUnit:setPassedDungeon(dungeonId, isPass)
+
+	assert(self._dailyDungeonList[dungeonId], "Invalid dungeonId: "..tostring(dungeonId))
+
+	-- 标记一下当前那个关卡
+	self._dailyDungeonList[dungeonId]:setIsPassed(isPass)
+
+	-- 这里认为关卡id按照从小到大的顺序排列
+	if isPass then
+		self._finishMaxLevel = math.max(self._finishMaxLevel or dungeonId, dungeonId)
+	end
+
+end
+
+-- 获取进入过的最高关卡
+
+function DailyDungeonUnit:getFirstEnterMaxLevel() return self._firstEnterMaxLevel end
+
+-- 获取进入关卡的等级限制
+function DailyDungeonUnit:getLevelLimit()
+	return self._firstLevelUnit:getLevelLimit()
+end
+
+function DailyDungeonUnit:getTimesLimit()
+	if self._dungeonInfo then
+		return self._dungeonInfo.daily_limit_times
+	end
+
+	return 0
+end
+
+-- 重置副本
+
+function DailyDungeonUnit:reset()
+
+	-- 重置次数即可
+	self._remainCount = self._dungeonInfo.daily_limit_times
+
+end
+
+function DailyDungeonUnit:getFinishMaxLevel()
+	return self._finishMaxLevel
+end
+
+function DailyDungeonUnit:getFirstLevel()
+	if self._firstLevelUnit then 
+		return self._firstLevelUnit:getDungeonId()
+	end
+	return nil
+end
+
+function DailyDungeonUnit:isNewLevelAttack()
+	if self._finishMaxLevel then
+		local nextid = self._dailyDungeonList[self._finishMaxLevel]:getNextLevelId()
+		local nextUnit = self._dailyDungeonList[nextid]
+		if nextUnit then
+			local isNew = nextUnit:isReady() and not nextUnit:isPassed()
+
+			return isNew,nextid
+		end
+
+		return false,nextid
+	end
+
+	return true,self:getFirstLevel()
+end
+
+function DailyDungeonUnit:getDugeonLevelUnit(dId)
+	return self._dailyDungeonList[dId]
+end
+
+return DailyDungeonUnit

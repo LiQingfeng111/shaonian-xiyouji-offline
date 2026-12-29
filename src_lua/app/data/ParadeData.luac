@@ -1,0 +1,754 @@
+--ParadeData.lua
+
+--[====================[
+
+    巡游天地数据类
+    作者：kaka
+
+]====================]
+
+local BaseData = require("app.data.BaseData")
+
+local ParadeData = class("ParadeData", BaseData)
+
+ParadeData.EVENT_TYPE_AWARD             = 1   --  奇遇奖励
+ParadeData.EVENT_TYPE_KNIGHT            = 2   --  奇遇神将
+ParadeData.EVENT_TYPE_BAGUA             = 3   --  奇遇转盘
+ParadeData.EVENT_TYPE_PACKAGE           = 4   --  奇遇礼包（商人）
+ParadeData.EVENT_TYPE_GOLDBOY           = 5   --  善财童子
+ParadeData.EVENT_TYPE_CARDCHANGE        = 6   --  魂卡置换
+ParadeData.EVENT_TYPE_SIMPLERECHARGE    = 7   --  直购礼包
+
+ParadeData.EVENT_STATE_DEFAULT          = 0   --  奇遇事件初始状态
+ParadeData.EVENT_STATE_REACH            = 1   --  奇遇事件达成状态
+ParadeData.EVENT_STATE_DONE             = 2   --  奇遇事件已处理状态
+
+function ParadeData:ctor( ... )
+
+    ParadeData.super.ctor(self)
+
+    self._initedData = false        --数据初始化过
+
+    self._mapCfgList = nil          --地图配置列表
+    self._eventList = {}            --奇遇事件列表
+
+    self._dailyRechargeInfo = nil     --每日充值信息 <id, 状态(0 未触发 1 可领取 2已领取)>
+    self._showRechargeRed = true
+
+    self._lastEventId = -1   --最后遇到的奇遇id
+
+    self._godBoyLog = {}    --招财日志
+
+    --5.1.0 魂卡拓展
+    self._seniorBuyCount = nil      --高级巡游购买次数
+
+    self._goldBoyCfg = nil
+    self._seniorGoldBoyCfg = nil
+
+    self._seniorTimes = 0   --下次高级巡游的次数(后端那里发过来是真实次数加过1的,所以是下次,用于计算保底)
+end
+
+
+function ParadeData:isExpired(resetTime)
+    if ParadeData.super.isExpired(self, resetTime) then
+        self._showRechargeRed = true
+        return true
+    end
+
+    return false
+end
+
+--是否需要重新请求数据
+function ParadeData:needRequestData()
+    if not self._initedData then
+        return true
+    end
+
+    return self:isExpired()
+end
+
+--获取每日充值信息
+function ParadeData:getDailyRechargeInfo()
+    return self._dailyRechargeInfo
+end
+
+--设置充值按钮红点
+function ParadeData:setRechargeRed(showRed)
+    self._showRechargeRed = checkbool(showRed)
+end
+
+--获取所有奇遇
+function ParadeData:getAllEventList( )
+    return self._eventList
+end
+
+function ParadeData:getLastEventId( )
+    return self._lastEventId
+end
+
+function ParadeData:resetLastEvent( )
+    self._lastEventId = -1
+end
+
+
+--获取奇遇界面中的奇遇事件列表
+function ParadeData:getEventList( )
+
+    local eventList = {}
+
+    for id, event in pairs(self._eventList) do
+        --不是所有奇遇事件都要在奇遇列表显示
+        if self:_isEventShowInList(event) then
+            table.insert(eventList, event)
+        end
+    end
+
+    --按照时间顺序排序
+    table.sort(eventList, function ( a, b )
+        return a.startTime < b.startTime
+    end)
+
+    return eventList
+end
+
+--eventId 服务器标记唯一id
+function ParadeData:getEventById( eventId )
+
+    if type(eventId) ~= "number" then return nil end
+
+    return self._eventList["id_"..eventId] or nil
+end
+
+
+--根据地图id获取最新触发的奇遇
+-- function ParadeData:getLatestEventByMapId( mapId )
+
+--     if type(mapId) ~= "number" then return nil end
+
+--     local startTime = 0
+--     local latestEvent = nil
+
+--     for id, event in pairs(self._eventList) do
+--         --对应地图、初始状态、未过期
+--         if mapId == event.mapId and event.state == ParadeData.EVENT_STATE_DEFAULT then
+--             if not self:isEventExpired(event) then
+--                 --取最新触发的奇遇
+--                 if event.startTime > startTime then
+--                     startTime = event.startTime
+--                     latestEvent = event
+--                 end
+--             end
+--         end
+--     end
+
+--     return latestEvent
+-- end
+
+--根据奇遇id获取有效的奇遇事件
+function ParadeData:getValidEventById( eventId, mapId)
+    if type(eventId) ~= "number" or type(mapId) ~= "number" then return nil end
+
+    local event = self:getEventById(eventId)
+
+    --初始状态、未过期
+    if event and event.state == ParadeData.EVENT_STATE_DEFAULT then
+        if mapId == event.mapId and not self:isEventExpired(event) then
+            return event
+        end
+    end
+
+    return nil
+
+end
+
+--删除一个奇遇
+function ParadeData:removeOneEvent( eventId )
+
+    if type(eventId) ~= "number" then return end
+
+    self._eventList["id_"..eventId] = nil
+
+end
+
+--获取地图列表
+function ParadeData:getMapList( )
+    -- body
+    self:_initMapList()
+    return self._mapCfgList
+end
+
+function ParadeData:_initMapList()
+    -- body
+    if self._mapCfgList ~= nil then return end
+
+    self._mapCfgList = {}
+
+    local parade_map_info = require("app.cfg.parade_map_info")
+    local len = parade_map_info.getLength()
+    for i=1, len do
+        local mapInfo = parade_map_info.indexOf(i)
+        self._mapCfgList[i] = mapInfo
+    end
+
+end
+
+--获取事件结束时间(秒)
+function ParadeData:getEventEndTime(event)
+    if type(event) ~= "table" then return 0 end
+    --3.8.0所有时间固定为一个小时
+    return G_ConfigHelper.getParameterValue("parade_event_limit") + event.startTime
+
+end
+
+--是否需要在奇遇列表显示
+function ParadeData:_isEventShowInList(event)
+    if type(event) ~= "table" then return false end
+
+    --普通奖励和神将奇遇不显示
+    if event.eventType > ParadeData.EVENT_TYPE_KNIGHT then
+        if event.state == ParadeData.EVENT_STATE_DEFAULT and
+            not self:isEventExpired(event) then
+            return true
+        end
+    end
+
+    return false
+
+end
+
+--奇遇是否过期
+function ParadeData:isEventExpired(event)
+    if type(event) ~= "table" then return true end
+
+    local nowTime = G_ServerTime:getTime()
+    local endTime = self:getEventEndTime(event)
+
+    return nowTime >= endTime
+
+end
+
+--有未完成的奇遇
+function ParadeData:hasUnfinishedEvent()
+
+    for id, event in pairs(self._eventList) do
+        if self:_isEventShowInList(event) then
+            return true
+        end
+    end
+
+    return false
+end
+
+--有礼包显示红点
+function ParadeData:hasEventRedPoint()
+    for id, event in pairs(self._eventList) do
+        if self:_isEventShowInList(event) then
+            if event.eventType == ParadeData.EVENT_TYPE_PACKAGE then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+--有转盘，招财显示流光特效
+function ParadeData:hasEventRoundEffect()
+    for id, event in pairs(self._eventList) do
+        if self:_isEventShowInList(event) then
+            if event.eventType == ParadeData.EVENT_TYPE_BAGUA or event.eventType == ParadeData.EVENT_TYPE_GOLDBOY then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+function ParadeData:hasRedPointInAdventure()
+    if self:hasRechargeRoundEffect() then
+        return true
+    end
+
+    if self:hasEventRoundEffect() then
+        return true
+    end
+
+    return false
+end
+
+--有充值奖励未领取
+function ParadeData:hasRechargeRed()
+    if not self._dailyRechargeInfo then return false end
+
+    if self._showRechargeRed and self._dailyRechargeInfo.state ~= ParadeData.EVENT_STATE_DONE then
+        return true
+    end
+
+    if self:hasRechargeRoundEffect() then
+        return true
+    end
+
+    return false
+end
+
+function ParadeData:hasRechargeRoundEffect()
+    if not self._dailyRechargeInfo then return false end
+
+    if self._dailyRechargeInfo.state == ParadeData.EVENT_STATE_REACH then
+        return true
+    end
+
+    return false
+end
+
+-- 是否显示红点(主城魂卡红点有此处的调用)
+function ParadeData:hasRedPoint()
+
+    --巡游次数 >10 提示红点
+    if G_Me.userData.paradeCount > 10 then
+        return true
+    end
+
+    --有可执行的奇遇
+    if self:hasUnfinishedEvent() then
+        return true
+    end
+
+    --有奖励可领取
+    if self:hasRechargeRed() then
+        return true
+    end
+
+
+    --有任意图鉴可激活
+    if G_Me.knightCardData:isAnyHandbookEnableActive() then
+        return true
+    end
+
+    return false
+
+end
+
+--获取奇遇商店礼包列表
+--eventId奇遇id
+function ParadeData:isEventPackageAllBought( eventId )
+
+    if type(eventId) ~= "number" then return true end
+
+    local event = self:getEventById(eventId)
+    if event then
+        for i=1, #event.items do
+            if not self:isEventPackageBought(eventId, event.items[i]) then
+                return false
+            end
+        end
+    end
+    return true
+
+end
+
+
+--获取奇遇商店礼包列表
+function ParadeData:getEventPackageList( eventId )
+    if type(eventId) ~= "number" then return {} end
+    local event = self:getEventById(eventId)
+
+    local list = {}
+
+    if event then
+        local items = event.items
+        for i, itemId in ipairs(items) do
+            local package = require("app.common.ConfigHelper").get("parade_package_info",itemId)
+            package["hasBought"] = self:isEventPackageBought(eventId, itemId)
+            table.insert(list,package)
+        end
+        table.sort(list,function ( a, b )
+            if a.hasBought ~= b.hasBought then
+                return not a.hasBought
+            else
+                return a.id < b.id
+            end
+        end)
+    end
+
+    return list
+end
+
+--奇遇商店物品是否购买
+--baseId礼包id
+function ParadeData:isEventPackageBought( eventId, baseId )
+
+    if type(eventId) ~= "number" or type(baseId) ~= "number" then return true end
+
+    local event = self:getEventById(eventId)
+    if event then
+        return event.buyItems["id_"..baseId] ~= nil
+    end
+
+    return true
+
+end
+
+--组装转盘数据
+--BaGuaActivityWheelItem需要的结构类型
+function ParadeData:getBaGuaGoodList( eventInfo )
+	-- body
+	local goodList = {}
+
+	if type(eventInfo) == "table" then
+		for i=1, #eventInfo.items do
+			local id = eventInfo.items[i]
+    		local cfgData = require("app.common.ConfigHelper").get("parade_zp_info",id)
+			local good = {
+				id = id,
+				type = cfgData.type,
+				value = cfgData.value,
+				size = cfgData.size,
+				performance = cfgData.effect,
+				percent = 0,
+			}
+			table.insert(goodList, good)
+		end
+	end
+
+	return goodList
+
+end
+
+--------------------缓存服务器数据------------------------
+
+
+--缓存基本数据
+function ParadeData:setServerData(data)
+
+    if type(data) ~= "table" then return end
+
+    self:reset()  --重置数据
+
+    self._initedData = true
+
+    self:setRechargeInfo(data)
+
+    self:_setEventList(data)
+
+    local commonBuyCount = rawget(data, "common_count") or {}
+    self:updateCommonCount(commonBuyCount)
+
+    self._seniorTimes = rawget(data, "senior_times") or self._seniorTimes
+end
+
+--缓存奇遇事件
+function ParadeData:_setEventList(data)
+
+    if type(data) ~= "table" then return end
+
+    local events = rawget(data, "parade_events") or {}
+    for i=1, #events do
+        self:_addOneEvent(events[i])
+    end
+end
+
+--添加一个奇遇事件
+-- message StParadeEvent{
+--     required uint32  type = 1; //事件类型 转盘3 商人4
+--     required uint32  base_id = 2;
+--     required uint32  start_time = 3;
+--     repeated uint32  event_items = 4; //全是转盘的
+--     required uint32  event_id = 5;          //服务器标记
+--     required uint32  map_id = 6;
+-- }
+function ParadeData:_addOneEvent( data )
+    if type(data) ~= "table" then return end
+
+    local eventId = rawget(data,"event_id") or 0
+
+    local event = {
+        id = eventId, --奇遇id，服务器唯一标记
+        eventType = rawget(data,"type") or 0,  --奇遇时间类型
+        baseId = rawget(data,"base_id") or 0,  --对应各事件表中的id
+        mapId = rawget(data, "map_id") or 0,   --地图id
+        startTime = rawget(data,"start_time") or 0,  --触发时间
+        items = rawget(data,"event_items") or {},       --道具列表 转盘或者商店礼包id
+        leftCount = rawget(data,"left_count") or 0,       --剩余执行的次数
+        eventBaseId = rawget(data,"event_base_id") or 0,       --对应每个事件自己在表中的Id
+        paradeType = rawget(data,"parade_type") or 0,       --对应每个事件自己在表中的Id
+        buyItems = {},       --用于商店礼包：购买过的礼包id
+        state = ParadeData.EVENT_STATE_DEFAULT,  --状态用于界面显示
+    }
+
+    --奇遇商店特殊处理
+    local buyItems = rawget(data,"buy_items") or {}
+    for i=1, #buyItems do
+        local buyId = buyItems[i]
+        event.buyItems["id_"..buyId] = buyId
+    end
+
+    self._eventList["id_"..event.id] = event
+
+    if event.eventType == ParadeData.EVENT_TYPE_PACKAGE then
+        if self:isEventPackageAllBought(event.id) then
+            self._eventList["id_"..event.id].state = ParadeData.EVENT_STATE_DONE
+        end
+    end
+    if event.eventType == ParadeData.EVENT_TYPE_GOLDBOY or
+        event.eventType == ParadeData.EVENT_TYPE_CARDCHANGE then
+        --剩余次数为0就认为活动结束了
+        if event.leftCount == 0 then
+            event.state = ParadeData.EVENT_STATE_DONE
+        end
+    end
+    --不管是不是flush推过来的，当添加一个事件后，重置日志
+    if self._godBoyLog[eventId] ~= nil then
+        self._godBoyLog[eventId] = nil
+    end
+    return event
+end
+
+
+--执行巡游返回
+function ParadeData:setExecuteResult(data)
+
+    if type(data) ~= "table" then return end
+
+    local eventType = rawget(data, "type") or 0
+
+    self:resetLastEvent()
+
+    --普通奖励和神将奇遇事件不缓存
+    if eventType > ParadeData.EVENT_TYPE_KNIGHT then
+        local event = self:_addOneEvent(data)
+        if event then
+            self._lastEventId = event.id
+        end
+    end
+    local paradeType = rawget(data, "parade_type") or 0
+    local refreshCount = rawget(data, "refresh_count") or nil
+    local refreshCountTime = rawget(data, "refresh_count_time") or nil
+    local ParadeConst = require("app.const.ParadeConst")
+    if paradeType == ParadeConst.SENIOR_PARADE and refreshCount and type(refreshCount) == "number" then
+        G_Me.userData:setSeniorParadeCount(refreshCount)
+    end
+    if paradeType == ParadeConst.SENIOR_PARADE and refreshCountTime and type(refreshCountTime) == "number" then
+        G_Me.userData:setRefreshSeniorParade(refreshCountTime)
+    end
+
+    self._seniorTimes = rawget(data, "senior_times") or self._seniorTimes
+
+    local commonBuyCount = rawget(data, "common_count") or {}
+    self:updateCommonCount(commonBuyCount)
+
+end
+
+--执行事件返回
+function ParadeData:setExecuteEventResult(data)
+
+    if type(data) ~= "table" then return end
+
+    local eventId = rawget(data, "event_id") or 0
+    local event = self:getEventById(eventId)
+
+    --设置成已执行状态
+    if eventId > 0 and event then
+        if event.eventType == ParadeData.EVENT_TYPE_PACKAGE then
+            --巡游商店
+            local baseId = rawget(data,"base_id") or 0
+            if baseId > 0 then
+                event.buyItems["id_"..baseId] = baseId
+            end
+
+            --购买了全部礼包才设置
+            if self:isEventPackageAllBought(eventId) then
+                event.state = ParadeData.EVENT_STATE_DONE
+            end
+        elseif event.eventType == ParadeData.EVENT_TYPE_GOLDBOY or
+                event.eventType == ParadeData.EVENT_TYPE_CARDCHANGE then
+
+            local leftCount = rawget(data, "left_count") or 0
+            event.leftCount = leftCount
+            local paradeType = rawget(data, "parade_type") or 0
+            event.paradeType = paradeType
+            --这个事件可以多次执行，执行完了设置这个标志位
+            if leftCount == 0 then
+                event.state = ParadeData.EVENT_STATE_DONE
+            end
+        else
+            event.state = ParadeData.EVENT_STATE_DONE
+        end
+
+        --记录招财日志
+        if event.eventType == ParadeData.EVENT_TYPE_GOLDBOY then
+            self:_recordGoldBoyLog(data)
+        end
+    end
+end
+
+--记录招财日志
+function ParadeData:_recordGoldBoyLog( data )
+    local eventId = rawget(data,"event_id") or 0
+    if eventId == 0 then
+        return
+    end
+    if self._godBoyLog[eventId] == nil then
+        self._godBoyLog[eventId] = {}
+    end
+
+    local logData = self._godBoyLog[eventId]
+
+    --这里不做计算，只缓存服务器发回来的数据
+    logData[#logData + 1] = {
+        award = rawget(data, "awards") or {},
+        leftCount = rawget(data,"left_count") or 0,
+    }
+end
+
+--获取招财日志
+function ParadeData:getGoldBoyLog( eventId )
+    if tonumber(eventId) == 0 then
+        return {}
+    end
+    return self._godBoyLog[eventId]
+end
+
+--更新每日单笔充值信息
+-- message ParadeRecharge{
+--     required uint32 state = 1;    //状态 0未触发 1可领取 2已领取
+--     required uint32 base_id  =2  ;
+-- }
+function ParadeData:setRechargeInfo( data )
+
+    if type(data) ~= "table" then return end
+
+    local recharge = rawget(data, "parade_recharge") or nil
+
+    if recharge ~= nil then
+        self._dailyRechargeInfo = {id = recharge.base_id, state = recharge.state}
+    end
+
+end
+
+function ParadeData:setGetRechargeAward( data )
+    if type(data) ~= "table" then return end
+
+    if not self._dailyRechargeInfo then return end
+
+    --设置状态
+    local id = rawget(data, "base_id") or 0
+    if id == self._dailyRechargeInfo.id then
+        self._dailyRechargeInfo.state = ParadeData.EVENT_STATE_DONE  --已领取
+    end
+end
+
+function ParadeData:getMaxMapInfo()
+    local mapList = G_Me.paradeData:getMapList()
+    local level = 0
+    local maxMapInfo = nil
+    for i = 1, #mapList do
+        local mapInfo = mapList[i]
+        if G_Me.userData.level >= mapInfo.level and mapInfo.level >= level and G_Me.userData:getUserRes(require("app.const.ResTypeConst").KNIGHT_CARD_BOOK_SCORE) >= mapInfo.handbook then
+            level = mapInfo.level
+            maxMapInfo = mapInfo
+        end
+    end
+    return maxMapInfo
+end
+
+-->>Function
+--  Destription:    通用道具恢复次数
+function ParadeData:updateCommonCount(commonBuyCount)
+    if type(commonBuyCount) ~= "table" then return end
+    local funCostId = rawget(commonBuyCount,"func_id") or 0
+    if funCostId == G_VipConst.FUNC_TYPE_SENIOR_PARADE_BUY then
+        self._seniorBuyCount = commonBuyCount
+    end
+end
+
+function ParadeData:getSeniorBuyCount()
+    return self._seniorBuyCount
+end
+
+--获取剩余可购买次数
+function ParadeData:getSeniorLeftBuyCount()
+    local costInfo = G_ConfigHelper.get("function_cost_info", G_VipConst.FUNC_TYPE_SENIOR_PARADE_BUY)
+    local buyCount = self._seniorBuyCount and self._seniorBuyCount.buy_count or 0
+    return costInfo.buy_max_count - (buyCount or 0)
+end
+
+-- 获取购买价格
+function ParadeData:getSeniorBuyCost( count )
+    local price = 0
+    local buyCount = self._seniorBuyCount and self._seniorBuyCount.buy_count
+    buyCount = buyCount or 0
+
+    for i = 1,count do
+        price = price + require("app.common.CommonBuyCount").getFuncCostPrice(G_VipConst.FUNC_TYPE_SENIOR_PARADE_BUY, buyCount + i)
+    end
+
+    return price
+end
+
+function ParadeData:getGoldBoyCfg()
+    if self._goldBoyCfg == nil then
+        local fortuneInfo = G_ConfigHelper.tryFind("parade_fortune_info", "parade_type", require("app.const.ParadeConst").NORMAL_PARADE, true)
+        if fortuneInfo then
+            self._goldBoyCfg = fortuneInfo
+        end
+    end
+    return self._goldBoyCfg
+end
+
+function ParadeData:getSeniorGoldBoyCfg()
+    if self._seniorGoldBoyCfg == nil then
+        local fortuneInfo = G_ConfigHelper.tryFind("parade_fortune_info", "parade_type", require("app.const.ParadeConst").SENIOR_PARADE, true)
+        if fortuneInfo then
+            self._seniorGoldBoyCfg = fortuneInfo
+        end
+    end
+    return self._seniorGoldBoyCfg
+end
+
+function ParadeData:getCfgId( event )
+    local ParadeConst = require("app.const.ParadeConst")
+    local leftCount = event.leftCount or 0
+    local paradeType = event.paradeType or 0
+    local fortuneCfg = nil
+    if paradeType == ParadeConst.NORMAL_PARADE then
+        fortuneCfg = G_Me.paradeData:getGoldBoyCfg()
+    elseif paradeType == ParadeConst.SENIOR_PARADE then
+        fortuneCfg = G_Me.paradeData:getSeniorGoldBoyCfg()
+    end
+    if leftCount == 0 then
+        --如果没有剩余次数了，则显示最后一次的消耗和奖励
+        return fortuneCfg and fortuneCfg[#fortuneCfg].id
+    end
+    local id  = fortuneCfg and fortuneCfg[#fortuneCfg - leftCount + 1].id
+    return id
+end
+
+function ParadeData:getLastCfgId( event )
+    local ParadeConst = require("app.const.ParadeConst")
+    local leftCount = event.leftCount or 0
+    local paradeType = event.paradeType or 0
+    local fortuneCfg = nil
+    if paradeType == ParadeConst.NORMAL_PARADE then
+        fortuneCfg = G_Me.paradeData:getGoldBoyCfg()
+    elseif paradeType == ParadeConst.SENIOR_PARADE then
+        fortuneCfg = G_Me.paradeData:getSeniorGoldBoyCfg()
+    end
+    if leftCount == 0 then
+        --如果没有剩余次数了，则显示最后一次的消耗和奖励
+        return fortuneCfg and fortuneCfg[#fortuneCfg].id
+    end
+    leftCount = math.min(event.leftCount, #fortuneCfg)
+    local index = math.max(#fortuneCfg - leftCount, 1)
+    local id  = fortuneCfg and fortuneCfg[index].id
+    return id
+end
+
+function ParadeData:getGuarantee(mapId)
+    local paramStr = mapId >= 6 and "senior_parade_count"..mapId or "senior_parade_count"
+    local count = tonumber(G_ConfigHelper.getParameterValue(paramStr))
+    return count - self._seniorTimes % count
+end
+
+return ParadeData

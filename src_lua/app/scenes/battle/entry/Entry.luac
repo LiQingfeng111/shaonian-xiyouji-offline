@@ -1,0 +1,409 @@
+--[[
+
+Entry 就是战斗中的时间轴，是所有战斗中【表现动画/执行函数】的基类（该类可以不用做超类直接实例化）
+
+    1.战斗的播放是基于BattleLayer中的._entryQueue队列来实现的，BattleLayer._entryQueue正是一个基础Enrty的实例化
+    2.战斗中的所有流程都是添加到BattleLayer._entryQueue，然后通过Entry:updateEntry()方法来播放的
+    3.其中addEntryXXX等方法是将需要播放/执行的内容添加到Entry的唯一途径
+    4.Entry的生命周期是由简易的计数算法管理的
+
+]]
+
+local Entry = class("Entry")
+
+-- 测试用全局标记，用来看看哪个队列没有退出
+local keyIndex = 1
+--local traceback = {}
+
+--[[
+    <<--Function-->>
+    @data            操作的数据
+    @objects         实际显示的对象，主要用于继承
+    @battleField     战斗数据，从BattleLayer获取引用
+    @eventHandler    设置Event事件监听函数
+]]
+--  Destription:     指的是每一个逻辑入口所操作的数据和对象
+function Entry:ctor(data, objects, battleField, eventHandler)
+
+    self._data              = data
+    self._objects           = objects
+    self._battleField       = battleField
+    self._eventHandler      = eventHandler
+
+    self._queue             = nil           -- 这是一个二维数组, 用来保存所有执行的队列，里面的结构类似flash里的层，依据下标来保存每一层
+    self._event             = nil           -- 事件标记
+    self._preEvent          = nil           -- 预处理事件，指在执行entry之前的事件处理
+    self._lastFrameIndex    = nil           -- 用于Update时的帧跳转
+    self._retainCount       = 0             -- 管理生命周期的引用计数
+    self.isEntry            = true          -- 当前类是否是一个Entry,主要是做一个安全标识，来标识这个类是Entry的子类
+
+    self:initEntry()
+end
+
+--[[
+    此方法用来初始化入口以及队列，主要把一些类中的标记位和安插子队列的工作放在这里
+    如果这个入口需要重新播放，则只需要调用一下此方法
+    标记位和队列即会重置
+]]
+function Entry:initEntry()
+
+    -- 先清空原有的entry
+    if self._queue then
+        for i=1, #self._queue do
+            for j=1, #self._queue[i] do
+                local curQueue = self._queue[i][j]
+                if curQueue._target and curQueue._target.isEntry and curQueue._target ~= self then
+                    curQueue._target:releaseEntry()
+                end
+            end
+        end
+    end
+    --重置这些属性
+    self._queue = {nil, nil, nil, nil, nil, nil, nil, nil,}
+    self._event = nil
+    self._preEvent = nil
+    self._lastFrameIndex = nil
+end
+
+--设置Event事件监听函数
+function Entry:setEventHandler(handler) self._eventHandler = handler end
+
+function Entry:pause()              self._event = "pause"       end
+function Entry:resume()             self._event = "resume"      end
+function Entry:stop()               self._event = "stop"        end
+function Entry:setEvent(event)      self._event = event         end
+function Entry:getEvent()
+    local event = self._event
+    self._event = nil
+    return event
+end
+
+function Entry:reset()              self._preEvent = "reset"    end
+function Entry:setPreEvent(event)   self._preEvent = event      end
+function Entry:getPreEvent()
+    local event = self._preEvent
+    self._preEvent = nil
+    return event
+end
+
+-- 增加引用计数
+function Entry:retainEntry()
+    self._retainCount = self._retainCount + 1
+end
+
+--移除计数，当计数清0时会直接销毁队列
+function Entry:releaseEntry()
+    self._retainCount = self._retainCount - 1
+    if self._retainCount == 0 then
+        self:destroyEntry()
+    end
+end
+
+-- 通常不要直接调用该方法，而是去使用releaseEntry()来通过引用计数的方式管理队列的生命周期
+function Entry:destroyEntry()
+
+    if self._queue then
+        for i=1, #self._queue do
+            for j=1, #self._queue[i] do
+                local target = self._queue[i][j]._target
+                -- 这里需要排除掉自己的子入口
+                if target and target.isEntry and target ~= self then
+                    target.releaseEntry(target)
+                end
+            end
+        end
+    end
+
+    self._queue = nil
+end
+
+-- 当前Entry是否结束
+function Entry:isDone() return not self._queue or #self._queue == 0 end
+
+-- 返回入口所操作的数据
+function Entry:getData() return self._data end
+
+-- 返回入口所操作的实际显示对象，可能是新创建的也可能是在创建入口时确定的
+function Entry:getObject() return self._objects end
+
+-- 获取Entry的总帧数，用作继承接口
+function Entry:getTotalFrame() return 1 end
+
+--[[
+    <<--Function-->>
+    @target             继承自Entry的目标对象，可以留空
+    @entry              Function，目标事件的执行函数
+    @event              Function，针对抛出Event所进行处理的目标函数
+    @key                队列的唯一标识符，默认为“default”
+    @...                剩余参数，会在队列中传递
+
+    @return             通过参数创建的队列
+]]
+--  Destription:        添加一个播放队列到当前Entry的队列末尾，如果Entry的队列中拥有Key会插入到相应队列末尾
+function Entry:addEntryToQueue(target, entry, event, key, ...)
+
+    key = key or "default"    -- default key
+
+    local queue = nil
+    for i=1, #self._queue do
+        if self._queue[i]._key == key then
+            queue = self._queue[i]
+            break
+        end
+    end
+
+    local _queue = nil
+    if queue then
+        -- 如果能找到这个队列就加入到队列末尾
+        _queue = {
+            _target         = target,
+            _entry          = entry,
+            _event          = event,
+            _frameIndex     = 1,
+            _key            = key,
+            _params         = {...}
+        }
+        queue[#queue+1] = _queue
+        if target and target.isEntry and target ~= self then
+            target:retainEntry()
+        end
+    else
+        -- 无法根据Key找到一个队列，只能创建一个新的队列
+        _queue = self:addEntryToNewQueue(target, entry, event, key, ...)
+    end
+
+    return _queue
+end
+
+--[[
+    <<--Function-->>
+    @target             继承自Entry的目标对象，可以留空
+    @entry              Function，目标事件的执行函数
+    @event              Function，针对抛出Event所进行处理的目标函数
+    @key                队列的唯一标识符，默认为“key_($index++)”
+    @...                剩余参数，会在队列中传递
+
+    @return             通过参数创建的队列
+]]
+--  Destription:        将一个新的播放队列添加到当前Entry的队列末尾
+function Entry:addEntryToNewQueue(target, entry, event, key, ...)
+
+    key = key or "key_"..keyIndex
+    -- traceback[key] = debug.traceback()
+
+    local newQueue = {
+        nil, nil, nil, nil, nil, nil, nil, nil,
+        _key = key
+    }
+
+    self._queue[#self._queue+1] = newQueue
+    keyIndex = keyIndex + 1
+
+    local queue = {
+        _target = target,
+        _entry = entry,
+        _event = event,
+        _frameIndex = 1,
+        _key = key,
+        _params = {...}
+    }
+    newQueue[#newQueue + 1] = queue
+    if target and target.isEntry and target ~= self then
+        target:retainEntry()
+    end
+
+    return queue
+end
+
+--[[
+    <<--Function-->>
+    @target             继承自Entry的目标对象，可以留空
+    @entry              Function，目标事件的执行函数
+    @event              Function，针对抛出Event所进行处理的目标函数
+    @key                队列的唯一标识符，默认为“default”
+    @...                剩余参数，会在队列中传递
+
+    @return             通过参数创建的队列
+]]
+--  Destription:        同addEntryToQueue，唯一区别是设置了_once标记
+function Entry:addOnceEntryToQueue(target, entry, event, key, ...)
+    local _queue  = self:addEntryToQueue(target, entry, event, key, ...)
+    _queue._once = true
+    return _queue
+end
+
+--[[
+    <<--Function-->>
+    @target             继承自Entry的目标对象，可以留空
+    @entry              Function，目标事件的执行函数
+    @event              Function，针对抛出Event所进行处理的目标函数
+    @key                队列的唯一标识符，默认为“default”
+    @...                剩余参数，会在队列中传递
+
+    @return             通过参数创建的队列
+]]
+--  Destription:        将一个播放队列插入Key所在的队列头部（实际上是马上要执行的第二位置），如果找不到Key，就
+function Entry:insertEntryToQueueAtTop(target, entry, event, key, ...)
+    -- default key
+    key = key or "default"
+
+    local queue = nil
+    for i=1, #self._queue do
+        if self._queue[i]._key == key then
+            queue = self._queue[i]
+            break
+        end
+    end
+
+    local _queue = nil
+    if queue then
+        _queue = {
+            _target = target,
+            _entry = entry,
+            _event = event,
+            _frameIndex = 1,
+            _key = key,
+            _params = {...}
+        }
+        -- 这里2表示是第2个队列，因为第一个可能正在执行，如果贸然加入到第一个，则可能第一个被执行一半然后执行第二个
+        table.insert(queue, 2, _queue)
+        if target and target.isEntry and target ~= self then
+            target:retainEntry()
+        end
+    else
+        _queue = self:addEntryToNewQueue(target, entry, event, key, ...)
+    end
+
+    return _queue
+end
+--[[
+    <<--Function-->>
+    @frameIndex        执行帧，（通常不要传递该参数）
+    @return
+            @1         当前Entry是否执行结束
+            @2         当前Entry抛出的事件Key
+]]
+--  Destription:       Entry 更新方法
+
+function Entry:updateEntry(frameIndex)
+
+    if self._queue and (not self._lastFrameIndex or checknumber(frameIndex) > self._lastFrameIndex) and not (self._event == "stop") then
+
+        self._lastFrameIndex = frameIndex
+
+        local index = 1
+
+        -- 开始遍历这一帧
+        while self._queue[index] do
+
+            local curQueue = nil
+            -- 重复查找直到找到当前有效的队列, 如果中途有被已经销毁的则直接移除
+            while not curQueue or curQueue._once do
+
+                -- 删除所有结束的队列
+                repeat
+                    if curQueue and curQueue._stop then
+                        if curQueue._target and curQueue._target.isEntry and curQueue._target ~= self then
+                            curQueue._target:releaseEntry()
+                        end
+                        table.remove(self._queue[index], 1)
+                    end
+                    curQueue = self._queue[index][1]
+                until not curQueue or not curQueue._stop
+
+                -- 找不到就直接跳出了
+                if not curQueue then break end
+
+                -- 最终找到，则执行调用
+                if curQueue then
+
+                    -- 预处理消息
+                    if curQueue._target and curQueue._target.getPreEvent then
+                        local preEvent = curQueue._target:getPreEvent()
+                        if preEvent == "reset" then
+                            curQueue._frameIndex = 1
+                        end
+                    end
+
+                    -- 调用当前播放队列的执行函数
+                    local finish, event, params = curQueue._entry(curQueue._target, curQueue._frameIndex, unpack(curQueue._params))
+
+                    assert(finish ~= nil, "Invalid finish value: "..tostring(finish))
+                    assert(not curQueue._once or (curQueue._once and finish), "The once entry must be executed in one frame !")
+
+                    -- 处理事件
+                    if event == "forever" then
+                        curQueue._frameIndex = 0
+                    elseif event == "pause" then
+                        curQueue._pause = true
+                    elseif event == "resume" then
+                        curQueue._pause = false
+                    elseif event == "stop" then
+                        curQueue._stop = true
+                    elseif event == "jumpTo" then
+                        curQueue._pause = false
+                        curQueue._jumpTo = params
+                    elseif event == "next" then
+                        if finish then
+                            curQueue._once = true
+                        end
+                    end
+
+                    local eventHandler = curQueue._event or self._eventHandler
+
+                    --抛出事件给Handler处理
+                    if eventHandler and event then
+                        eventHandler(event, curQueue._target, curQueue._frameIndex)
+                    end
+
+                    if not curQueue._pause and not curQueue._jumpTo then
+                        curQueue._frameIndex = curQueue._frameIndex + 1
+                    elseif curQueue._jumpTo then
+                        curQueue._frameIndex = params
+                        curQueue._jumpTo = nil
+                    end
+
+                    if finish or curQueue._stop then
+                        if curQueue._target and curQueue._target.isEntry and curQueue._target ~= self then
+                            curQueue._target:releaseEntry()
+                        end
+                        table.remove(self._queue[index], 1)
+                    end
+
+                end
+
+            end
+
+            -- 这一层完成了，登记到doneQueue，在循环外删除，因为这是循环内无法直接删除，否则会有问题
+            if #self._queue[index] == 0 then
+                table.remove(self._queue, index)
+            else
+                -- 下一帧，只有在此情况下才需要将指针往下移，因为如果完成了则使用table.remove方法会使后面的数据往前移一位
+                index = index + 1
+            end
+
+        end
+
+    end
+
+    return self:isDone(), self:getEvent()
+end
+
+
+-->>Function
+--  Destription:    调试用接口，循环打印当前Entry队列信息
+function Entry:desc()
+    local function dumpQueue(queues, space)
+        space = space or ""
+        if queues then
+            for i=1, #queues do
+                local queue = queues[i]
+                logWarn(string.format(space.."-->queue[%d]: %s", i, tostring(queue._key)))
+                dumpQueue(queue, space.."  ")
+            end
+        end
+    end
+    dumpQueue(self._queue)
+end
+
+return Entry

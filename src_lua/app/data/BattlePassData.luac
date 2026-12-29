@@ -1,0 +1,403 @@
+--[[
+    三界诏令数据类
+    au:567
+    date:2020/04/23
+    ver:4.7.6
+]]
+
+local BattlePassData = class("BattlePassData",require("app.data.BaseData"))
+local BattlePassConst = require("app.const.BattlePassConst")
+
+function BattlePassData:ctor()
+	BattlePassData.super.ctor(self)
+	self._seasonId = 0
+	self._exp = 0
+	self._passed = false
+	self._isOpenServer = BattlePassConst.EVENT_STATUS_CLOSE
+	self._tasks = {}
+	self._gottenRewards = {}
+	self._rewards = {}
+	self._level = 0
+	self._levelExp = 0
+	self._nextRewardId = 1
+	self._awardTable = {}	--本赛季相关奖励表
+	self._maxNeedExp = 0
+	self._maxExpId = 0
+
+	self._expChange = false
+end
+
+function BattlePassData:setBaseInfo( data )
+	self:reset()
+	self._seasonId = data.season_id
+	self._exp = data.exp
+	self._passed = data.open_passport
+	self._isOpenServer = data.season_status
+	self._tasks = rawget(data, "tasks") or {}
+	local gottenRewards = rawget(data, "awards") or {}
+
+	for i = 1, #gottenRewards do
+		local reward = gottenRewards[i]
+		self._gottenRewards[reward.id] = reward.passport_award
+	end
+
+	self:_initAwardTable()
+	self:_initLevel()
+	self:_initRewards()
+end
+
+function BattlePassData:setBaseInfoFromPlayBaseInfo( data )
+	if type(data) ~= "table" then return end
+
+	self._startTime 	= rawget(data,"begin_time") or self._startTime
+	self._endTime 		= rawget(data,"end_time") or self._endTime
+	self._viewEndTime 	= rawget(data,"award_time") or self._viewEndTime
+	
+	self:setServerRedpoint(rawget(data, "has_redpoint") or false)
+
+	self._hasCachedData = false
+end
+
+function BattlePassData:_initAwardTable( )
+	self._awardTable = {}
+	local AwardInfo = require("app.cfg.battlepass_award_info")
+	for i = 1, AwardInfo.getLength() do
+		local cfg = AwardInfo.indexOf(i)
+		if cfg.season_id == self._seasonId then
+			self._awardTable[#self._awardTable + 1] = cfg
+		end
+	end
+	table.sort(self._awardTable, function(a, b)
+		return a.level < b.level
+	end)
+end
+
+function BattlePassData:_initLevel( )
+	local exp = self._exp
+	local maxNeedExp, id = self:_getMaxNeedExpAndId()
+	if exp >= maxNeedExp then
+		if id == 0 then
+			self._nextRewardId = id
+			return
+		end
+		local cfg = G_ConfigHelper.get("battlepass_award_info", id)
+		self._level = cfg.level
+		self._nextRewardId = id
+		self._levelExp = exp - maxNeedExp + cfg.exp_need
+	else
+		for i = 1, #self._awardTable do
+			local cfg = self._awardTable[i]
+			if exp >= cfg.exp_need then
+				exp = exp - cfg.exp_need
+			else
+				self._levelExp = exp
+				self._level = cfg.level - 1
+				self._nextRewardId = cfg.id
+				return
+			end
+		end
+	end
+end
+
+function BattlePassData:_initRewards( )
+	self._rewards = {}
+	for i = 1, #self._awardTable do
+		local cfg = self._awardTable[i]
+		--初始化为不可领取
+		local index = #self._rewards + 1
+		self._rewards[index] = {
+			id = cfg.id,
+			status = BattlePassConst.REWARD_STATUS_DISABLE
+		}
+		if cfg.level <= self._level then
+			--满足等级时可领取
+			self._rewards[index].status = BattlePassConst.REWARD_STATUS_ENABLE
+			if self._gottenRewards[cfg.id] ~= nil then
+				--已经领取过全部奖励
+				if self._gottenRewards[cfg.id] then
+					self._rewards[index].status = BattlePassConst.REWARD_STATUS_FINISH
+				--已经领取过免费奖励且有通行证
+				elseif self._passed then
+					self._rewards[index].status = BattlePassConst.REWARD_STATUS_ENABLE_PASS
+				--已经领取过免费奖励且没有通行证
+				else
+					self._rewards[index].status = BattlePassConst.REWARD_STATUS_DISABLE_PASS
+				end
+			end
+		end
+	end
+end
+
+function BattlePassData:updateAwardsByLevel( startLevel )
+	startLevel = startLevel or 0
+	if startLevel >= self._level then
+		return
+	end
+	for i = 1, #self._rewards do
+		local cfg = G_ConfigHelper.get("battlepass_award_info", self._rewards[i].id)
+		if cfg.level > startLevel and cfg.level <= self._level then
+			--满足等级时可领取
+			self._rewards[i].status = BattlePassConst.REWARD_STATUS_ENABLE
+			if self._gottenRewards[cfg.id] ~= nil then
+				--已经领取过全部奖励
+				if self._gottenRewards[cfg.id] then
+					self._rewards[i].status = BattlePassConst.REWARD_STATUS_FINISH
+				--已经领取过免费奖励且有通行证
+				elseif self._passed then
+					self._rewards[i].status = BattlePassConst.REWARD_STATUS_ENABLE_PASS
+				--已经领取过免费奖励且没有通行证
+				else
+					self._rewards[i].status = BattlePassConst.REWARD_STATUS_DISABLE_PASS
+				end
+			end
+		end
+	end
+end
+
+function BattlePassData:updateAwards( data )
+	local id = rawget(data, "id") or 0
+	if id ~= 0 then
+		for i = 1, #self._rewards do
+			if self._rewards[i].id == id then
+				if self._rewards[i].status == BattlePassConst.REWARD_STATUS_DISABLE_PASS or
+					self._rewards[i].status == BattlePassConst.REWARD_STATUS_ENABLE_PASS or 
+					self._rewards[i].status == BattlePassConst.REWARD_STATUS_FINISH then
+					data.freeGotton = true
+				else
+					data.freeGotton = false
+				end
+				self._gottenRewards[id] = self._passed
+				--已经领取过全部奖励
+				if self._passed then
+					self._rewards[i].status = BattlePassConst.REWARD_STATUS_FINISH
+				--已经领取过免费奖励且没有通行证
+				else
+					self._rewards[i].status = BattlePassConst.REWARD_STATUS_DISABLE_PASS
+				end
+			end
+		end
+	end
+end
+
+function BattlePassData:updateTasks( data )
+	local exp = data.exp
+	local tasks = rawget(data, "tasks") or {}
+	for i = 1, #tasks do
+		local task = tasks[i]
+
+		--计算经验,等级,奖励
+		if task.status == BattlePassConst.TASK_STATUS_FINISH then
+			local level = self._level
+			self._exp = exp
+			self:_initLevel()
+			self:updateAwardsByLevel(level)
+			self._expChange = true
+		end
+
+		--更新对应任务
+		for j = 1, #self._tasks do
+			if self._tasks[j].id == task.id then
+				self._tasks[j].status = task.status
+				self._tasks[j].value = task.value
+			end
+		end
+	end
+end
+
+function BattlePassData:updateTicket( data )
+	self._passed = rawget(data, "open_passport") or self._passed
+	if self._passed then
+		self:_initRewards()
+	end
+end
+
+function BattlePassData:updateExp( data )
+	local exp = rawget(data, "exp") or self._exp
+	if exp ~= self._exp then
+		local level = self._level
+		self._exp = exp
+		self:_initLevel()
+		self:updateAwardsByLevel(level)
+		self._expChange = true
+	end
+end
+
+--是否在开放时间里
+function BattlePassData:isOpen()
+	return self._isOpenServer == BattlePassConst.EVENT_STATUS_OPEN and self._isAtTime(self._startTime, self._endTime)
+end
+
+--是否在可见的时间里
+function BattlePassData:isReward()
+	return self._isOpenServer == BattlePassConst.EVENT_STATUS_REWARD and self._isAtTime(self._startTime, self._viewEndTime)
+end
+
+function BattlePassData:isShow( )
+	return self._isAtTime(self._startTime, self._endTime) or self._isAtTime(self._startTime, self._viewEndTime)
+end
+
+function BattlePassData._isAtTime(startTime, endTime)
+	local nowTime = G_ServerTime:getTime()
+	if startTime > 0 and endTime > 0 then
+		if nowTime >= startTime and nowTime < endTime then
+			return true
+		end
+	end
+	return false
+end
+
+function BattlePassData:getStartTime()
+	return self._startTime
+end
+
+function BattlePassData:getEndTime()
+	return self._endTime
+end
+
+function BattlePassData:getViewEndTime()
+	return self._viewEndTime
+end
+
+function BattlePassData:getGottonRewards( )
+	return self._gottenRewards
+end
+
+function BattlePassData:getRewards( )
+	return clone(self._rewards)
+end
+
+function BattlePassData:getTasks( )
+	return self._tasks
+end
+
+function BattlePassData:getOrderTasks( )
+	local tasks = {}
+	local readTasks = clone(self._tasks)
+
+	for i = 1, #readTasks do
+		local serverTask = readTasks[i]
+		local cfg = G_ConfigHelper.get("battlepass_mission_info", serverTask.id)
+		local funId = cfg.function_id
+		serverTask.arrange = cfg.arrange
+		serverTask.openLevel = 0	--已经开启
+		local hasInserted = false
+		for j = 1, #tasks do
+			local task = tasks[j]
+			if task then
+				local taskCfg = G_ConfigHelper.get("battlepass_mission_info", task.id)
+				if taskCfg.id == cfg.id then
+					hasInserted = true
+				--同类型任务只显示当前的
+				elseif taskCfg.mission_type == cfg.mission_type then
+					if task.status == BattlePassConst.TASK_STATUS_FINISH and taskCfg.mission_value < cfg.mission_value then
+						local openLevel = task.openLevel
+						tasks[j] = serverTask
+						tasks[j].openLevel = openLevel
+					elseif serverTask.status == BattlePassConst.TASK_STATUS_DOING and taskCfg.mission_value > cfg.mission_value then
+						local openLevel = task.openLevel
+						tasks[j] = serverTask
+						tasks[j].openLevel = openLevel
+					end
+					hasInserted = true
+				end
+			end
+		end
+		if not hasInserted then
+			if funId ~= 0 and not G_Responder.funcIsOpened(funId) then
+				local funcLevelInfo = G_ConfigHelper.get("function_level_info", funId)
+				serverTask.openLevel = funcLevelInfo.level
+			end
+
+			tasks[#tasks + 1] = serverTask
+		end
+	end
+
+	table.sort(tasks, function(a, b)
+		if a.status ~= b.status then
+			return a.status < b.status
+		end
+		if a.openLevel ~= b.openLevel then
+			return a.openLevel < b.openLevel
+		end
+		return a.arrange < b.arrange
+	end)
+
+	return tasks
+end
+
+function BattlePassData:getLevel( )
+	return self._level
+end
+
+function BattlePassData:getLevelExp( )
+	return self._levelExp
+end
+
+function BattlePassData:getExp( )
+	return self._exp
+end
+
+function BattlePassData:getSeasonId( )
+	return self._seasonId
+end
+
+function BattlePassData:getNextRewardId( )
+	return self._nextRewardId
+end
+
+function BattlePassData:isPassed( )
+	return self._passed
+end
+
+function BattlePassData:getAwardTable( )
+	return self._awardTable
+end
+
+function BattlePassData:resetExpChange( )
+	self._expChange = false
+end
+
+function BattlePassData:getExpChange( )
+	return self._expChange
+end
+
+function BattlePassData:hasRedPoint( )
+	if self:hasServerRedpoint() then
+		return true
+	else
+		return self:hasRewardCanGet()
+	end
+end
+
+function BattlePassData:hasRewardCanGet( )
+	for i = 1, #self._rewards do
+		if self._rewards[i].status == BattlePassConst.REWARD_STATUS_ENABLE or
+			self._rewards[i].status == BattlePassConst.REWARD_STATUS_ENABLE_PASS then
+		 	return true
+		end
+	end
+	return false
+end
+
+
+function BattlePassData:getMaxLevel( )
+	local _, id = self:_getMaxNeedExpAndId()
+	if id == 0 then
+		return 0
+	end
+	local cfg = G_ConfigHelper.get("battlepass_award_info", id)
+	return cfg.level
+end
+
+function BattlePassData:_getMaxNeedExpAndId( )
+	if self._maxNeedExp == 0 or self._maxExpId == 0 then
+		for i = 1, #self._awardTable do
+			local cfg = self._awardTable[i]
+			self._maxNeedExp = self._maxNeedExp + cfg.exp_need
+			self._maxExpId = cfg.id
+		end
+	end
+	return self._maxNeedExp, self._maxExpId
+end
+
+return BattlePassData

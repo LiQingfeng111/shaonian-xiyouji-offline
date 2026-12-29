@@ -1,0 +1,750 @@
+
+-- GuideStepBase.lua
+
+--[=======================[
+
+	引导流程基类
+
+	主要负责对一些基础引导的流程的数据的整理，比如每一步可能都有的说话，最后的步数跳转等
+
+]=======================]
+
+local guideInfo = require "app.cfg.guide_info"
+
+local EffectNode = require "app.effect.EffectNode"
+local SchedulerHelper = require "app.common.SchedulerHelper"
+
+local storage = require "app.storage.storage"
+
+local GuideStepBase = class("GuideStepBase")
+
+function GuideStepBase:ctor(step)
+
+	local info = guideInfo.get(step)
+	assert(info, "Could not find the guide info with id: "..tostring(step))
+	
+	-- 保存新手引导的数据
+	self._info = info
+
+	-- 完成的流程
+	self._totalSteps = {}
+
+	-- 开头的流程
+	self._headSteps = {}
+
+	-- 结尾流程
+	self._bottomSteps = {}
+
+	-- 基础流程
+	self._baseSteps = {}
+
+	-- 对话引导流程
+	local dialogueSteps = {}
+	self._dialogueSteps = dialogueSteps
+
+	-- 添加一个异步流程，主要是为了防止一些界面时序的前后关系导致的流程不对的问题】
+	-- 这里异步有可能会导致加载csb延迟产生报错，理论上时间长会保险些，但是会影响用户体验
+	table.insert(self._dialogueSteps, function(callback)
+		SchedulerHelper.newScheduleOnce(function()
+			if callback then
+				callback()
+			end
+		end, 0.3)
+	end)
+
+	-- table.insert(self._dialogueSteps, function(callback)
+	-- 	G_Popup.tip(tostring(self._info.id))
+	-- 	if callback then
+	-- 		callback()
+	-- 	end
+	-- end)
+
+	-- 文字对话（如果有）
+	table.insert(dialogueSteps, function(callback)
+		-- 引导对话
+		G_Responder.hasGuideStory(info.text_id, nil, function()
+			if callback then
+				callback()
+			end
+		end)
+	end)
+
+	-- 跳转引导流程
+	-- local jumpSteps = {}
+	-- self._jumpSteps = jumpSteps
+
+	-- local nextInfo = guideInfo.get(info.next_step)
+
+	-- -- 如果有跳转节点，则发送跳转节点，表示
+	-- if info.jump_step ~= 0 or not nextInfo then
+	-- 	table.insert(jumpSteps, function(callback)
+	-- 		-- 发送完成的id
+	-- 		G_HandlersManager.guideHandler:sendUpdateGuideId(info.id)
+	-- 		-- 本地存存储一份，作为已经发送的本地记录，避免未发送成功导致的问题
+	-- 		-- storage.save(storage.rolePath("sendGuideId"), {curGuideId = info.id})
+			
+	-- 		if callback then
+	-- 			callback()
+	-- 		end
+	-- 	end)
+	-- end
+
+end
+
+--[=======================[
+
+	销毁当前新手引导步数数据
+
+]=======================]
+
+function GuideStepBase:destroy()
+
+	self:_clear()
+
+end
+
+--[=======================[
+
+	销毁当前新手引导步数数据
+
+]=======================]
+
+function GuideStepBase:_clear()
+
+	local NetworkManager = require "app.network.NetworkManager"
+
+	if self._oldNetwork and
+		self._oldSendFunc and
+		self._oldNetwork == NetworkManager then
+		NetworkManager.sendMsg = self._oldSendFunc
+	end
+
+	self._oldNetwork = nil
+	self._oldSendFunc = nil
+
+end
+
+--[=======================[
+
+	获得新手引导数据
+	
+	@return 返回当前的新手引导数据
+
+]=======================]
+
+function GuideStepBase:getGuideInfo()
+
+	return self._info
+
+end
+
+--[=======================[
+
+	添加流程
+	
+	@param steps 需添加的流程，可以是一组（table），也可以是一个（function)
+
+]=======================]
+
+function GuideStepBase:addStep(steps)
+
+	assert(type(steps) == "table" or type(steps) == "function",
+		"Invalid steps: "..tostring(steps))
+
+	self:_addStep(steps)
+
+end
+
+--[=======================[
+
+	添加等待流程
+
+	@param duration 等待时长
+
+]=======================]
+
+function GuideStepBase:addWaittingStep(duration)
+
+	self:addStepAsync(function(callback)
+		if callback then
+			callback()
+		end
+	end, duration)
+
+end
+
+--[=======================[
+
+	添加异步执行的流程
+	
+	@param steps 需添加的流程，可以是一组（table），也可以是一个（function)
+
+]=======================]
+
+function GuideStepBase:addStepAsync(steps, duration)
+
+	assert(type(steps) == "table" or type(steps) == "function",
+		"Invalid steps: "..tostring(steps))
+
+	if type(steps) == "function" then
+		steps = {steps}
+	end
+
+	for i=1, #steps do
+		-- 伪造一个步长，来模拟异步流程调用
+		self:addStepToTop(function(...)
+			local step = steps[i]
+			local params = {...}
+			SchedulerHelper.newScheduleOnce(function()
+				step(unpack(params))
+			end, duration or 0)
+		end)
+	end
+
+end
+
+--[=======================[
+
+	添加流程至流程头部，即最先开始
+	
+	@param steps 需添加的流程，可以是一组（table），也可以是一个（function)
+
+]=======================]
+
+function GuideStepBase:addStepToTop(steps)
+
+	assert(type(steps) == "table" or type(steps) == "function",
+		"Invalid steps: "..tostring(steps))
+
+	self:_addStep(steps, 1)
+
+end
+
+--[=======================[
+
+	添加流程至流程底部
+	
+	@param steps 需添加的流程，可以是一组（table），也可以是一个（function)
+
+]=======================]
+
+function GuideStepBase:addStepToBottom(steps)
+
+	assert(type(steps) == "table" or type(steps) == "function",
+		"Invalid steps: "..tostring(steps))
+
+	self:_addStep(steps, 2)
+
+end
+
+--[=======================[
+
+	添加战斗结算流程，因为战斗结算的页面有一些特殊，需要单独处理
+
+]=======================]
+
+function GuideStepBase:addBattleSummaryStep()
+
+	local battleData = nil
+
+	-- 战斗结算第一幕
+	self:_addStep(function(callback, tipLayer, data)
+		battleData = data
+
+		if not battleData then
+			if callback then
+				callback()
+			end
+		else
+			self:simulateGuide(tipLayer, nil, function()
+				local battleSummaryLayer = display.getRunningScene():getSubNodeByName("battleSummaryLayer")
+				-- 结算下一屏
+				battleSummaryLayer:nextContent()
+			end)
+		end
+
+	end, 2)
+
+	-- 战斗结算第二幕（可选）
+	self:_addStep(function(callback, tipLayer)
+
+		-- 非战斗结算或者失败的结算，没有第二幕
+		if not battleData or not battleData.isWin then
+			if callback then
+				callback()
+			end
+		else
+			local awards = rawget(battleData, "awards")
+			if awards and #awards > 0 then
+
+				self:simulateGuide(tipLayer, nil, function()
+
+					local battleSummaryLayer = display.getRunningScene():getSubNodeByName("battleSummaryLayer")
+					-- 结算下一屏
+					battleSummaryLayer:nextContent()
+				end)
+			else
+				if callback then
+					callback()
+				end
+			end
+		end
+
+	end, 2)
+
+	-- 升级界面
+	self:_addStep(function(callback, tipLayer)
+
+		-- 有战报才判断是否升级，否则升级是自动触发的
+		if battleData then
+
+			-- 直接弹升级面板
+			G_Responder.isLevelUp(function()
+
+				-- 删除结算面板
+				local battleSummaryLayer = display.getRunningScene():getSubNodeByName("battleSummaryLayer")
+				battleSummaryLayer:removeFromParent()
+
+				-- 如果调用这里，说明有升级，然后模拟点击
+				self:simulateGuide(tipLayer, nil, function()
+
+					local levelUpLayer = display.getRunningScene():getSubNodeByName("commonLevelUpPopup")
+					-- 如果动画做完了，则点击继续下一步
+
+					if levelUpLayer:isDone() then
+						--判断是否提示跳过新手引导
+						if G_Responder.checkSkipGuide() then
+							G_GuideManager:clear()
+							require("app.common.ConfirmAlert").createConfirmText(nil, G_lang.get("common_text_skip_guide"),
+								function()
+									if callback then
+										callback()
+									end
+									G_HandlersManager.guideHandler:sendUpdateGuideId(G_GuideManager.LAST_GUIDE_STEP)
+									G_GuideManager:setGuideEnabled(false,true)
+									G_GuideManager:clear()
+								end,
+								function()
+									G_GuideManager:reset()
+									if callback then
+										callback()
+									end
+								end
+							)
+						elseif callback then
+							callback()
+						end
+					end
+
+				end)
+
+			end, callback)
+
+		else
+			self:simulateGuide(tipLayer, nil, function()
+				if callback then
+					callback()
+				end
+			end)
+		end
+
+	end, 2)
+
+end
+
+--[=======================[
+
+	整理流程
+	
+	@return 一个流程（function）
+
+]=======================]
+
+function GuideStepBase:pack()
+
+	self._totalSteps = {}
+
+	local function addStep(dst, src)
+		for i=1, #src do
+			dst[#dst + 1] = src[i]
+		end
+	end
+
+	addStep(self._totalSteps, self._headSteps)
+	addStep(self._totalSteps, self._dialogueSteps)
+	addStep(self._totalSteps, self._baseSteps)
+	-- addStep(self._totalSteps, self._jumpSteps)
+	addStep(self._totalSteps, self._bottomSteps)
+
+end
+
+--[=======================[
+
+	执行流程，每次调用返回一个句柄（function），调用可获得流程
+	
+	@return 一个句柄（function）调用可获得流程
+
+]=======================]
+
+function GuideStepBase:next()
+
+	local start = 0
+
+	return function()
+
+		-- 之前步骤的清理，主要是清理一些比如模拟步骤之类的
+		self:_clear()
+
+		start = start + 1
+		return self._totalSteps[start]
+	end
+
+end
+
+--[=======================[
+
+	终止一个流程
+
+]=======================]
+
+function GuideStepBase:stop()
+
+	-- 直接将下一步置为30000，表示终止
+	self._info.next_step = 30000
+
+	self._totalSteps = {}
+	self._headSteps = {}
+	self._bottomSteps = {}
+	self._baseSteps = {}
+	self._dialogueSteps = {}
+
+end
+
+--[=======================[
+
+	展示引导流程的tip
+
+]=======================]
+
+function GuideStepBase:showGuideTip(tipLayer)
+
+	local info = self._info
+
+	if info.comment_face ~= 0 then
+		-- 创建对话框
+		local dialogue = cc.CSLoader:createNode(G_Url:getCSB("DialogueItemGuideTipStyleNode", "dialogue"))
+		tipLayer:addChild(dialogue)
+
+		self._dialogue = dialogue
+
+		local position = self._targetPosition or cc.p(0, 0)
+		dialogue:setPosition(cc.pAdd(position, cc.p(info.positionX + 20, info.positionY)))
+
+		if G_Setting.get("appstore_version") == "1" then
+			dialogue:updateImageView("Image_knight_icon", {visible = false})
+		end
+
+		-- 头像
+		local knight = dialogue:updateImageView("Image_knight", G_Url:getIcon_guide(info.comment_face))
+		knight:setPosition(cc.p(47, 87))
+		-- 名字
+		-- dialogue:updateLabel("Text_actor_name", info.comment_name)
+		-- 对话内容
+		-- dialogue:updateLabel("Text_words", info.comment)
+
+		local wordLabel = dialogue:updateLabel("Text_words", {visible = false})
+
+		local richText = self:_parseGuideTip(
+			info.comment,
+			wordLabel:getFontSize(),
+			wordLabel:getColor(),
+			wordLabel:getContentSize()
+		)
+
+		wordLabel:getParent():addChild(richText)
+
+		richText:setAnchorPoint(cc.p(0, 0.5))
+		richText:setPosition(wordLabel:getPosition())
+
+	end
+
+end
+
+--[=======================[
+
+	引导手指指向
+	
+	@param tipLayer 指引层
+	@param target 指向目标
+	@param offset 偏移值，可选
+	@param simulate 是否模拟点击，可选
+	@param callback 回调，可选，主要是模拟的时候用
+
+]=======================]
+
+function GuideStepBase:showGuideFinger(tipLayer, target, offset, simulate, callback)
+
+	local rect = target and target:getCascadeBoundingBox() or {
+		origin = {x = 0, y = 0}, 
+		size = {width = display.width, height = display.height}
+	}
+
+	if offset then
+		rect.origin.x = rect.origin.x + offset.x/2 + (offset.cx or 0)
+		rect.origin.y = rect.origin.y + offset.y/2 + (offset.cy or 0)
+		rect.size.width = rect.size.width - offset.x
+		rect.size.height = rect.size.height - offset.y
+	end
+
+	-- 设置可触摸区域
+	if not simulate then
+		tipLayer:setTouchRect(cc.rect(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height))
+	end
+
+	-- 手指
+	local effectNode = EffectNode.new("effect_finger")
+	tipLayer:addChild(effectNode)
+	effectNode:play()
+
+	local posX, posY = rect.origin.x + rect.size.width/2, rect.origin.y + rect.size.height/2
+	local fingerOffsetX, fingerOffsetY = self._info.x, self._info.y
+	-- 记录一下实际手指的位置
+	self._targetPosition = cc.p(posX + fingerOffsetX, posY + fingerOffsetY)
+
+	effectNode:setPosition(self._targetPosition)
+
+	local info = self:getGuideInfo()
+	if info.finger == 1 then
+		effectNode:setRotation(205)
+	end
+
+	if simulate then
+		self:simulateGuide(tipLayer, rect, callback)
+	end
+
+	if self._dialogue then
+		self._dialogue:setPosition(cc.pAdd(self._targetPosition, cc.p(info.positionX + 20, info.positionY)))
+	end
+
+	--找不到目标或者手指位置明显点不到，则退出引导，投机取巧方法
+	if not target or self._targetPosition.y < 0 then
+		G_GuideManager:clear()
+	end
+
+end
+
+--[=======================[
+
+	模拟引导，主要是引导入口
+	
+	@param tipLayer 指引层
+	@param rect 触摸区域，没有则全屏
+	@param callback 回调
+
+]=======================]
+
+function GuideStepBase:simulateGuide(tipLayer, rect, callback)
+
+	rect = rect or {
+		origin = {x = 0, y = 0}, 
+		size = {width = display.width, height = display.height}
+	}
+
+	local function onTouchEvent(event, x, y)
+		-- 如果点击到当前指定的按钮，则表示击中了
+		if event == "began" then
+			return true
+		elseif event == "ended" then
+			-- 如果击中了
+			if cc.rectContainsPoint(
+				cc.rect(
+					rect.origin.x,
+					rect.origin.y,
+					rect.size.width,
+					rect.size.height
+				),
+				cc.p(x, y)
+			) then
+				if callback then
+					callback()
+				end
+			end
+		end
+	end
+
+ 	local layer = cc.Layer:create()
+ 	layer:setTouchEnabled(true)
+ 	layer:registerScriptTouchHandler(onTouchEvent)
+
+ 	tipLayer:addChild(layer)
+
+end
+
+-- 绑定指定的协议，捆绑打包发送新手引导id
+
+function GuideStepBase:bindProtoMsg(msgId)
+
+	-- debug
+	if not msgId or type(msgId) ~= "number" then
+		if buglyReportLuaException ~= nil then
+        	buglyReportLuaException("Invalid sendMsg msgId: "..tostring(msgId), debug.traceback())
+        end
+    end
+
+	local NetworkManager = require "app.network.NetworkManager"
+
+	local oldSend = NetworkManager.sendMsg
+
+	-- debug
+	if self._oldSendFunc and self._oldSendFunc ~= oldSend then
+		if buglyReportLuaException ~= nil then
+	        buglyReportLuaException("Invalid GuideStepBase bindProtoMsg !", debug.traceback())
+	    end
+	    self._oldSendFunc = nil
+	    self._oldNetwork = nil
+	end
+
+	-- 保存起来，如果中途销毁可以赋值回去
+	self._oldSendFunc = oldSend
+	self._oldNetwork = NetworkManager
+
+	-- 将发送出去的消息二次打包，只针对新手引导涉及到的引导步骤，其他消息照旧
+	NetworkManager.sendMsg = function(manager, id, buff)
+		-- debug 
+		if not id or type(id) ~= "number" then
+			if buglyReportLuaException ~= nil then
+	        	buglyReportLuaException("Invalid sendMsg id: "..tostring(id), debug.traceback())
+	        end
+	    end
+		-- 必须是绑定的消息才打包引导id，因为这里面可能会混入其他的协议，比如心跳，同步时间之类的
+		if msgId == id then
+			-- 要有下一个中断返回节点或者没有下一步了（表示做完了），这时候才发送
+			local nextInfo = guideInfo.get(self._info.next_step)
+			if self._info.jump_step ~= 0 or not nextInfo then
+				local msgBuffer = protobuf.encode("cs.C2S_GeneralGuide", {
+					guideid = self._info.id,
+					sub_msgid = id,
+					sub_msg = buff
+				})
+				oldSend(manager, NetMsg_ID.ID_C2S_GeneralGuide, msgBuffer)
+			else
+				oldSend(manager, id, buff)
+			end
+			-- 最后要把方法赋值回去
+			NetworkManager.sendMsg = oldSend
+		else
+			oldSend(manager, id, buff)
+		end
+	end
+
+end
+
+-- 添加流程
+
+function GuideStepBase:_addStep(steps, index)
+
+	local container = self._baseSteps
+	if index == 1 then
+		container = self._headSteps
+	elseif index == 2 then
+		container = self._bottomSteps
+	end
+
+	if type(steps) == "function" then
+		steps = {steps}
+	end
+
+	for i=1, #steps do
+		container[#container + 1] = steps[i]
+	end
+
+end
+
+-- 解析引导文本，返回创建好的显示对象
+
+-- @param guideTip 引导文本内容
+
+-- @return 返回创建的显示对象
+
+function GuideStepBase:_parseGuideTip(guideTip, fontSize, fontColor, contentSize)
+
+	-- 先找出所有的关键词，并整理
+	local content = guideTip
+	local contents = {}
+
+	local lastIndex = 0
+
+	while true do
+
+		local headIndex = string.find(content, "#", lastIndex+1)
+		local tailIndex
+
+		if headIndex then
+			tailIndex = string.find(content, "#", headIndex+1)
+		else
+			contents[#contents+1] = {content = string.sub(content, lastIndex+1), isKeyWord = false}
+			break
+		end
+
+		if headIndex > lastIndex+1 then
+			contents[#contents+1] = {content = string.sub(content, lastIndex+1, headIndex-1), isKeyWord = false}
+		end
+
+		if headIndex and tailIndex then
+			if tailIndex > headIndex+1 then
+				contents[#contents+1] = {content = string.sub(content, headIndex+1, tailIndex-1), isKeyWord = true}
+			end
+			lastIndex = tailIndex
+		else
+			if headIndex+1 < string.len(dialogueContent) then
+				contents[#contents+1] = {content = string.sub(content, headIndex+1), isKeyWord = false}
+			end
+			break
+		end
+
+	end
+
+	-- 文本模板
+	local richTextContents = {}
+
+	for i=1, #contents do
+
+		local content = contents[i]
+		
+		table.insert(richTextContents, {
+			type = "text",
+			msg = content.content,
+			color = G_Colors.colorToNumber(content.isKeyWord and cc.c3b(255, 255, 0) or fontColor),
+			fontSize = fontSize,
+			opacity = 255
+		})
+
+	end
+
+	local richText = ccui.RichText:create()
+	richText:setCascadeOpacityEnabled(true)
+
+	richText:setRichText(richTextContents)
+
+	richText:setAnchorPoint(cc.p(0.5, 0.5))
+	if contentSize then
+		richText:ignoreContentAdaptWithSize(false)
+		richText:setContentSize(contentSize)
+	end
+
+	richText:formatText()
+	local virtualContentSize = richText:getVirtualRendererSize()
+
+	local node = display.newNode()
+	node:setAnchorPoint(cc.p(0.5, 0.5))
+	node:setCascadeOpacityEnabled(true)
+	node:addChild(richText)
+
+	node:setContentSize(virtualContentSize)
+	richText:setPosition(virtualContentSize.width/2, virtualContentSize.height/2)
+
+	return node
+
+end
+
+return GuideStepBase

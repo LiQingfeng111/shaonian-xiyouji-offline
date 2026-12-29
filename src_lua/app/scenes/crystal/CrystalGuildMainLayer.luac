@@ -1,0 +1,415 @@
+--[[
+	抢夺晶矿选择帮派主界面
+]]
+local CrystalGuildMainLayer = class("CrystalGuildMainLayer",require("app.scenes.crystal.CrystalBaseLayer"))
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local EffectNode = require("app.effect.EffectNode")
+local TypeConverter = require("app.common.TypeConverter")
+local GuildUtils = require("app.scenes.guild.GuildUtils")
+
+--帮派位置列表
+CrystalGuildMainLayer.GUILD_POS_LIST = {
+	cc.p(-160,110),
+	cc.p(150,110),
+	cc.p(-160,-120),
+	cc.p(150,-120),
+}
+
+function CrystalGuildMainLayer:ctor()
+	CrystalGuildMainLayer.super.ctor(self)
+
+	self._csbNode = nil
+
+	self._flushTipNode = nil
+
+	self._flushTimer = nil
+
+	self._guildNodeList = {}
+
+	self._guildDataList = {}
+
+	self:setNodeEventEnabled(true)
+end
+
+function CrystalGuildMainLayer:onEnter()
+	G_Me.crystalData:recoverRobCount()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("CrystalGuildMainLayer", "crystal"))
+	self:addChild(self._csbNode)
+
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_guild_crystal", alignType=display.CENTER})
+
+	self._csbNode:setContentSize(cc.size(display.width, display.height))
+	ccui.Helper:doLayout(self._csbNode)
+
+	self:_initView()
+
+	CrystalGuildMainLayer.super.onEnter(self)
+
+	local guildId = G_Me.userData.guild_id
+	if guildId <= 0 or #G_Me.guildData:getCacheGuildMemberList() > 0 then
+		--获取对手信息
+		G_HandlersManager.crystalHandler:sendGetCrystalGuilds()
+	end
+
+ 	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_GUILD_MEMBER, self._onGetGuildMember, self)
+ 	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CRYSTAL_GET_GUILDS_INFO, self._onGetCrystalGuildInfo, self)
+ 	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CRYSTAL_REFRESH_GUILDS, self._onGetCrystalGuildInfo, self)
+ 	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CRYSTAL_BUY_ROB_COUNT, self._onBuyRobCount, self)
+ 	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CRYSTAL_SET_FIRE_GUILD, self._onSetFire, self)
+
+end
+
+function CrystalGuildMainLayer:_initView()
+	self._csbNode:updateLabel("Text_remian_time_title",{
+		text = G_lang.get("lang_crystal_remian_time_title"),
+        color = G_Colors.COLOR_SCENE_TIP,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	--集火
+	local fireGoalBtn = self._csbNode:getSubNodeByName("ProjectNode_firegoal")
+	local isCanFire = G_Me.crystalData:isCanSetFireGoal()
+	fireGoalBtn:setVisible(isCanFire)
+	UpdateNodeHelper.updateUIBigButton(fireGoalBtn,{
+		texture = G_Url:getUI_icon("icon_lv1_guild_crystal03"),
+		callback = handler(self, self._onFireClick),
+	})
+	fireGoalBtn:updateLabel("Text_button_title",{
+		text = G_lang.get("lang_crystal_fire_btn"),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	--换一批
+	local flushBtn = self._csbNode:getSubNodeByName("ProjectNode_flush")
+	UpdateNodeHelper.updateUIBigButton(flushBtn,{
+		texture = G_Url:getUI_icon("icon_lv1_huanjiang"),
+		callback = handler(self, self._onFlushClick),
+	})
+	flushBtn:updateLabel("Text_button_title",{
+		text = "",
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+	    outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+    self._csbNode:updateLabel("Text_attack_count",{
+    	text = G_lang.get("lang_crystal_attack_title",{num = G_Me.crystalData:getRobCount()}),
+    	outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    	Color = G_Colors.COLOR_SCENE_TIP
+    })
+	self._csbNode:updateButton("Button_add_count", handler(self, self._onAddCountClick))
+	--self:_updateGuildNodeList()
+
+	local flushTipNode = self._csbNode:getSubNodeByName("Node_flush_tip")
+	self._flushTipNode = flushTipNode
+	flushTipNode:updateLabel("Text_crystal_flush_tip1",{
+		text = G_lang.get("lang_crystal_attack_count_flush_tip"),
+        color = G_Colors.COLOR_SCENE_TIP,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	flushTipNode:updateLabel("Text_crystal_flush_tip2",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	self:_addFlushTimer()
+
+	self:_addSceneEffect()
+end
+
+function CrystalGuildMainLayer:_addSceneEffect()
+	if G_GameSetting:isEffectEnabled() then
+		local effectBg = require("app.effect.EffectNode").new("effect_crystal_bg")
+		effectBg:play()
+		self._csbNode:getSubNodeByName("Node_effect"):addChild(effectBg)
+	end
+end
+
+--添加刷新CD计时器
+function CrystalGuildMainLayer:_addFlushTimer()
+	if self._flushTimer == nil then
+		local isContinue = self:_onFlushStep()
+		if isContinue then
+	        self._flushTimer = GlobalFunc.addTimer(1, function()
+	        	local isContinue = self:_onFlushStep()
+	        	if not isContinue then
+	        		self:_removeFlushTimer()
+	        	end
+	        end)
+	    end
+    end
+end
+
+function CrystalGuildMainLayer:_onFlushStep()
+	local remainCD = G_Me.crystalData:getFlushRemianCD()
+	local isContinue = remainCD > 0
+
+	local flushBtn = self._csbNode:getSubNodeByName("ProjectNode_flush")
+	if isContinue then
+		local remainTimeDesc = G_ServerTime:fromatHHMMSS(remainCD)
+		flushBtn:updateLabel("Text_button_title",remainTimeDesc)
+	else
+		flushBtn:updateLabel("Text_button_title",G_lang.get("lang_crystal_flush_btn"))
+	end
+
+	return isContinue
+end
+
+--删除刷新CD计时器
+function CrystalGuildMainLayer:_removeFlushTimer()
+	if self._flushTimer then
+        GlobalFunc.removeTimer(self._flushTimer)
+        self._flushTimer = nil
+    end
+end
+
+function CrystalGuildMainLayer:_updateGuildNodeList(isPlayEffect)
+	self:_sortGuildDataList()
+
+	local guildDataList = self._guildDataList
+	local posList = CrystalGuildMainLayer.GUILD_POS_LIST
+	local guildContainerNode = self._csbNode:getSubNodeByName("Node_guild_contaner")
+
+	for i = 1,#posList do
+		local guildData = guildDataList[i]
+		local guildNode = self._guildNodeList[i]
+		if guildData then
+			if guildNode == nil then
+				guildNode = require("app.scenes.crystal.CrystalGuildNode").new(handler(self,self._onClickGuildCallBack))
+				self._guildNodeList[i] = guildNode
+				guildNode:setPosition(posList[i])
+				guildContainerNode:addChild(guildNode)
+			end
+			guildNode:updateNode(guildData)
+			if isPlayEffect then
+				guildNode:playFlushEffect()
+			end
+			guildNode:setVisible(true)
+		else
+			if guildNode then guildNode:setVisible(false) end
+		end
+	end
+end
+
+function CrystalGuildMainLayer:_onClickGuildCallBack(guildData)
+	if type(guildData) ~= "table" then return end
+	local guildId = guildData.guildId
+	local sid = guildData.sid
+	--logWarn(guildId..":"..sid)
+
+	self:_goToMemberScene(sid,guildId)
+end
+
+function CrystalGuildMainLayer:_goToMemberScene(sid,guildId)
+	G_ModuleDirector:replaceModuleWithAni(nil, function()
+        return require("app.scenes.crystal.CrystalMemberScene").new(sid,guildId)
+    end)
+end
+
+function CrystalGuildMainLayer:_onStep()
+	local timeStamp = G_Me.crystalData:getAttackRemainTime()
+
+	if timeStamp > 0 then
+		self:updateRemainTimeText(timeStamp)
+
+		--恢复倒计时
+		local remainTime = G_Me.crystalData:getRobCountNextRecoverTime()
+		local timeDesc = G_ServerTime:fromatHHMMSS(remainTime)
+		self._flushTipNode:updateLabel("Text_crystal_flush_tip2",timeDesc)
+		self._flushTipNode:setVisible(remainTime >= 0)
+		--倒计时为零,恢复次数
+		if remainTime == 0 then
+			G_Me.crystalData:recoverRobCount()
+			self:_updateAttackCount()
+		end
+
+		return true
+	else
+		G_ModuleDirector:replaceModuleWithAni(nil, function()
+	        return require("app.scenes.crystal.CrystalScene").new()
+	    end)
+	end
+
+	return false
+end
+
+-- 更新挑战次数
+function CrystalGuildMainLayer:_updateAttackCount()
+	local attackCount = G_Me.crystalData:getRobCount()
+	self._csbNode:updateLabel("Text_attack_count", G_lang.get("lang_crystal_challenge_count", {num = attackCount}))
+end
+
+function CrystalGuildMainLayer:_onFireClick()
+	local isCanFire = G_Me.crystalData:isCanSetFireGoal()
+	if not isCanFire then
+		G_Popup.tip(G_lang.get("lang_crystal_not_can_set_fire_btn"))
+		return
+	end
+
+	local fireGuildId
+	local dataList = self._guildDataList
+	local fireDataList = {}
+	for i = 1,#dataList do
+		local data = dataList[i]
+		if not data.isMySelf and data.guildId > 0 then
+			fireDataList[#fireDataList + 1] = clone(data)
+			if data.isFire then
+				fireGuildId = data.guildId
+			end
+		end
+	end
+	if #dataList > 0 then
+		G_Popup.newPopup(function()
+	        return require("app.scenes.crystal.CrystalFirePop").new(fireDataList,fireGuildId)
+	    end)
+	else
+		G_Popup.tip(G_lang.get("lang_crystal_no_guild_fire_btn"))
+	end
+end
+
+function CrystalGuildMainLayer:_onFlushClick()
+	local remainCD = G_Me.crystalData:getFlushRemianCD()
+	if remainCD > 0 then
+		G_Popup.tip(G_lang.get("lang_crystal_flush_tip",{flushCD = remainCD}))
+	else
+		G_Me.crystalData:saveFlushTime()
+		self:_addFlushTimer()
+		G_HandlersManager.crystalHandler:sendRefreshCrystal()
+	end
+end
+
+function CrystalGuildMainLayer:_onAddCountClick()
+	require("app.scenes.crystal.CrystalUIHelper").showBuyCount(G_VipConst.FUNC_TYPE_CRYSTAL_ROB_COUNT)
+end
+
+function CrystalGuildMainLayer:_onGetGuildMember()
+	local fireGoalBtn = self._csbNode:getSubNodeByName("ProjectNode_firegoal")
+	local isCanFire = G_Me.crystalData:isCanSetFireGoal()
+	fireGoalBtn:setVisible(isCanFire)
+
+	--获取对手信息
+	G_HandlersManager.crystalHandler:sendGetCrystalGuilds()
+end
+
+function CrystalGuildMainLayer:_onSetFire(data)
+	local dataList = self._guildDataList
+	local guildId = rawget(data,"guild_id")
+	local sid = rawget(data,"sid")
+
+	for i = 1,#dataList do
+		local data = dataList[i]
+		if data.guildId == guildId and data.sid == sid then
+			data.isFire = true
+		else
+			data.isFire = false
+		end
+	end
+	self:_updateGuildNodeList(true)
+end
+
+function CrystalGuildMainLayer:_onGetCrystalGuildInfo(data)
+	local guildInfoList = rawget(data,"guild_info") or {}
+	local guildDataList = {}
+
+	local myGuildData = self:_getMyGuildData()
+	if myGuildData then
+		guildDataList[#guildDataList + 1] = myGuildData
+	end
+
+	for i = 1,#guildInfoList do
+		local guildInfo = guildInfoList[i]
+		local guild = rawget(guildInfo,"guild")
+		if guild then
+			guildDataList[#guildDataList + 1] = {
+				guildId = rawget(guild,"id") or 0,
+				guildName = rawget(guild,"name") or "",
+				guildLevel = GuildUtils.getGuildLevel(rawget(guild,"exp") or 0),
+				crystalNum = guildInfo.crystal,
+				isMySelf = rawget(guildInfo,"is_self") == true,
+				isFire = rawget(guildInfo,"is_focus") == true,
+				sid =  rawget(guildInfo,"sid") or 0,
+				icon = guild.icon,
+				rank = rawget(guildInfo,"rank") or 0
+			}
+		end
+	end
+	self._guildDataList = guildDataList
+
+	self:_updateGuildNodeList(true)
+end
+
+function CrystalGuildMainLayer:_sortGuildDataList()
+	local guildDataList = self._guildDataList
+
+	table.sort(guildDataList,function(guildData1,guildData2)
+		if guildData1.isMySelf ~= guildData2.isMySelf then
+			return guildData1.isMySelf
+		end
+
+		if guildData1.isFire ~= guildData2.isFire then
+			return guildData1.isFire
+		end
+
+		return guildData1.guildId > guildData2.guildId
+	end)
+end
+
+function CrystalGuildMainLayer:_getMyGuildData()
+	local myGuildData = G_Me.guildData:getGuildData()
+	if myGuildData then
+		local objServer = G_PlatformProxy:getLoginServer()
+		return {
+			guildId = myGuildData.id,
+			guildName = myGuildData.name,
+			guildLevel = GuildUtils.getGuildLevel(myGuildData.exp),
+			crystalNum = G_Me.crystalData:getGuildTotalCrystal(),
+			isMySelf = true,
+			isFire = false,
+			sid = objServer.id,
+			serverName = objServer.name
+		}
+	end
+end
+
+function CrystalGuildMainLayer:_onUpdateInfo()
+	CrystalGuildMainLayer.super._onUpdateInfo(self)
+	local guildDataList = self._guildDataList
+	for i = 1,#guildDataList do
+		local guildData = guildDataList[i]
+		if guildData.isMySelf then
+			guildData.crystalNum = G_Me.crystalData:getGuildTotalCrystal()
+			break
+		end
+	end
+	self:_updateAttackCount()
+	self:_updateGuildNodeList(false)
+end
+
+function CrystalGuildMainLayer:_onBuyRobCount()
+	G_Popup.tip(G_lang.get("lang_crystal_buy_rob_count_success"))
+	self:_updateAttackCount()
+end
+
+function CrystalGuildMainLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	CrystalGuildMainLayer.super.onExit(self)
+
+	if self._csbNode then
+		self:removeChild(self._csbNode)
+		self._csbNode = nil
+	end
+
+	self._guildNodeList = {}
+
+	self._flushTipNode = nil
+
+	self._guildDataList = {}
+
+	self:_removeFlushTimer()
+end
+
+return CrystalGuildMainLayer

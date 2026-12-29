@@ -1,0 +1,171 @@
+
+--[==========================[
+
+	自定义日志统计
+
+	旨在收集游戏中的一些日志供分析和收集
+
+]==========================]
+
+local Report = class("Report")
+local zlib = require("zlib")
+
+Report.DEBUG_URL    = "http://192.168.240.186:7712"             -- 内网日志地址
+Report.PUBLISH_URL  = "https://webroute.snxyj.youzu.com/log"     -- 外网日志地址
+
+function Report:ctor()
+	self._battleLogIds  = {}     -- 本次启动后上传的战报日志
+    self._cacheReport   = nil    -- 当前记录的战报
+end
+
+
+-->>Function
+--  Destription:    战斗报错日志
+function Report:addBattleErrorLog(battleField, msg)
+
+    local md5 = battleField:getMD5Key()
+    if md5 and self._battleLogIds[md5] then
+        -- 这份日志已经上报过后端了
+        return
+    end
+
+    local report = battleField:getBattleReport()
+    -- 通过json压缩成String用zlib压缩大小，protbuf会丢失为 false，0 的opional字段进原表
+    local _jsonTxt = json.encode(report)
+    local compress = zlib.deflate()
+    local reportBuff = compress(_jsonTxt,"finish")
+    -- 创建Md5签名
+    md5 = require("framework.crypto").md5(reportBuff, false)
+
+    if self._battleLogIds[md5] then
+        -- 这份日志已经上报过后端了
+        return
+    end
+    battleField:setMD5Key(md5)
+    self._battleLogIds[md5] = true
+
+    -- 检查战报，如果是后端问题修正描述
+    battleField:checkReportServerError()
+    local log = G_lang.get("lang_battle_assert",{
+        server  = battleField:getBattleReportErrorMsg(),
+        client  = msg,
+        info    = self:_getBattleInfo(battleField:getBattleReportResult()),
+    })
+
+    -- 上报请求
+    if G_Setting.get("report_save") == "1" then
+        self:_sendHTTPRequest(reportBuff)
+    end
+
+    if DEBUG_FPS then
+        battleField:pauseBattle()
+        G_Popup.assert(nil,log.."\n"..debug.traceback(),"Battle Error")
+    else
+        --上报两份日志，一份携带ID的用于查找问题，另一份不带ID的用于确认日志是否停止上报
+        printError("[Log Tag]:"..msg)
+        assert(nil,log)
+    end
+
+end
+
+--[[
+    <<--Function-->>
+    @data               日志服务器的详细数据
+    @msg                bugly的日志信息
+    @return             text
+]]
+--    Destription:    上传报错日志
+
+-->>Function
+--  Destription:    上传报错日志
+function Report:addErrorLog( data,msg )
+
+    local _jsonTxt = json.encode(data)
+    local compress = zlib.deflate()
+    local strMsg = compress(_jsonTxt,"finish")
+    -- 上报请求
+    if G_Setting.get("report_save") == "1" then
+        self:_sendHTTPRequest( strMsg )
+    end
+    printError(msg)
+end
+--获取敌方名字
+function Report:_getBattleInfo(reportResult)
+    if not reportResult then
+    	return "NoFound"
+    end
+
+    local info = reportResult:getMainMonsterInfo()
+    if not info then
+    	return "NoFound"
+    end
+
+    local wInfo = reportResult:getMainKnightInfo()
+    local wName = wInfo and wInfo.name or ""
+    local aSid = reportResult:getAttackSid()
+    local dSid = reportResult:getDefenseSid()
+    local aUid = reportResult:getAttackUid()
+    local dUid = reportResult:getDefenseUid()
+    local wDesc = (aSid > 0 and aSid or "").."["..wName.."]".."-["..aUid.."]"
+    local dDesc = (dSid > 0 and dSid or "").."["..info.name.."]".."-["..dUid.."]"
+    return "("..wDesc.." VS "..dDesc..")"
+end
+
+
+function Report:setBattleReport(report)
+    -- 清理掉缓存
+    if self._cacheReport and report ~= self._cacheReport then
+        self._battleError[self._cacheReport] = nil
+    end
+
+    self._cacheReport = report
+end
+
+function Report:_getUserInfo()
+
+	return {
+		serverId = G_PlatformProxy:getLoginServer() and G_PlatformProxy:getLoginServer().id or 0,
+    	roleName = G_Me.userData.name,
+    	roleLevel = G_Me.userData.level,
+    	roleId = G_Me.userData.id,
+    	sdkUserId = G_PlatformProxy:getSdkUserID(),
+    	opid = ComSdkUtils and ComSdkUtils.getOpId() or 0,
+    	vip = G_Me.vipData:getVipLevel(),
+    	time = G_ServerTime:getTime(),
+	}
+
+end
+
+-- 发送一个HTTP请求
+function Report:_sendHTTPRequest(httpMsg)
+
+    local url = G_Setting.get("report_send_url") or Report.PUBLISH_URL
+    local xhr = cc.XMLHttpRequest:new()
+
+    xhr.responseType = cc.XMLHTTPREQUEST_RESPONSE_STRING
+    xhr:open("POST", url)
+
+    local roleInfo = self:_getUserInfo()
+    -- 转成json格式
+    local msg = json.encode({
+        sid     = checknumber(roleInfo.serverId),
+        uid     = checknumber(roleInfo.roleId),
+        name    = tostring(roleInfo.roleName),
+        type    = 1,
+        data    = string.urlencode(httpMsg),
+    })
+    xhr:send(msg)
+end
+
+-- 由于写到了Main等整包代码里，这几个方法置空不删除
+function Report:addHttpLog() end
+function Report:addNetworkLog()end
+
+-- 兼容一下，放在这里不合理，考虑整包的问题，这个方法用于处理Lua抛出的错误事件
+function Report:addBattleError(errorMessage,traceback)
+
+end
+
+function Report:sendReport()end
+
+return Report

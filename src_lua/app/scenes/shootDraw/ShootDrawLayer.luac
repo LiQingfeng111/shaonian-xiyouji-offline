@@ -1,0 +1,1089 @@
+--[[
+	莲花灯会主界面
+	au:567
+	date:2020/11/06
+	ver:5.2.5
+]]
+
+local ShootDrawLayer = class("ShootDrawLayer", function()
+	return display.newLayer("ShootDrawLayer")
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local ShootDrawUIHelper = require("app.scenes.shootDraw.ShootDrawUIHelper")
+local ShootDrawConst = require("app.const.ShootDrawConst")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local TypeConverter = require("app.common.TypeConverter")
+
+function ShootDrawLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._ticketNode = nil
+	self._freeTicketNode = nil
+	self._isLock = false
+	self._butterflys = {}				--蝴蝶特效
+	self._loutsEffect = nil
+	self._fingerEffect = nil
+	self._checkQuick = nil
+
+	self._mainAwardNode = nil			--大奖节点
+	self._leftNode = nil				--左中奖节点
+	self._rightNode = nil				--右中奖节点
+	self._smallNodes = {}				--小奖节点
+	self._nodeAwards = nil				--荷花
+	self._textRemainTitle = nil			--奖池剩余信息标题
+	self._textRemainValue = nil			--奖池剩余信息
+
+	self._mode = ShootDrawConst.POOL_TYPE_PAID	--奖池模式
+
+end
+
+function ShootDrawLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOOT_DRAW_GET_INFO,	self._onGetInfo,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOOT_DRAW_SUCCESS,	self._onShootDrawSuccess,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOOT_DRAW_RESET,	self._onResetSuccess,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOOT_DRAW_ACHIEVEMENT,	self._updateRedPoint,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_RESULT,	self._updateRedPoint,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_GET_TASK_AWARD,	self._updateRedPoint,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOOT_DRAW_ERROR,	self._onShootDrawError,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_ITEM_EXCHANGE,self._updateRedPoint ,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOOT_DRAW_CHOOSE_ABANDON,self._updateViewWithOutPop ,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOOT_DRAW_UPDATE_REDPOINT,self._updateRedPoint ,self)
+
+	self:_initData()
+	self:_initUI()
+	if not G_Me.shootDrawData:hasCachedData() or G_Me.shootDrawData:isExpired() then
+		G_Me.shootDrawData:reset()
+		G_HandlersManager.shootDrawHandler:sendShootDrawGetInfo()
+	else
+		self:_onGetInfo()
+	end
+end
+
+function ShootDrawLayer:_initData()
+	self._isLock = false
+	self._mode = G_Me.shootDrawData:getShowMode()
+end
+
+function ShootDrawLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ShootDrawLayer","shootDraw"))
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	self:addChild(self._csbNode)
+
+	--背景图片
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {
+		imgUrl = "bg_shootdraw",
+		alignType = display.CENTER_BOTTOM,
+	})
+	--帮助和返回
+	UpdateNodeHelper.addHelpAndBackNode(self._csbNode, handler(self, self._onHelpClick))
+	--标题
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode, "txt_sys_title_shootdraw")
+
+	self:_initNodes()
+	self:_initUIBigButton()
+	self:_initEventInfo()
+	self:_initBtn()
+	self:_addSceneEffect()
+	self:_adaptIpad()
+	self:_initFrog()
+
+	--跳过动画复选框
+	self._csbNode:updatePanel("Panel_sel_quick", {callback = handler(self,self._selectQuick)})
+	self._checkQuick = self._csbNode:getSubNodeByName("CheckBox_quick")
+	self._csbNode:updateLabel("Text_select_quick", {
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+	local data = G_Me.userBehaviorData:getShootDrawSetting()
+	self._checkQuick:setSelected(data.skip)
+
+	if DEBUG_FPS then
+		local hitTimeNode = self._csbNode:getSubNodeByName("Node_hit_time")
+		hitTimeNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+		hitTimeNode:setVisible(true)
+	else
+		local hitTimeNode = self._csbNode:getSubNodeByName("Node_hit_time")
+		hitTimeNode:setVisible(false)
+	end
+
+	require("app.scenes.team.TeamUtils").playBreathEffect(self._csbNode:getSubNodeByName("Image_add"))
+	self._csbNode:getSubNodeByName("Image_add"):addClickEventListenerEx(handler(self, self._onChooseClick))
+end
+
+function ShootDrawLayer:_initNodes()
+	self._mainAwardNode = self._csbNode:getSubNodeByName("ProjectNode_main_award")
+	self._leftNode = self._csbNode:getSubNodeByName("ProjectNode_mid_left")
+	self._rightNode = self._csbNode:getSubNodeByName("ProjectNode_mid_right")
+	for i = ShootDrawConst.SMALL_AWARD_START_ORDER, ShootDrawConst.SMALL_AWARD_END_ORDER do
+		self._smallNodes[i] = self._csbNode:getSubNodeByName("ProjectNode_small_" .. i)
+	end
+	self._nodeAwards = self._csbNode:getSubNodeByName("Node_awards")
+end
+
+-- 场景特效
+function ShootDrawLayer:_addSceneEffect()
+	if G_GameSetting:isEffectEnabled() then
+		if self._bgEffect == nil then
+			local bgEffect = require("app.effect.EffectNode").new("effect_changjing_fanpai")
+			bgEffect:setPosition(display.cx - 30, 710)
+			bgEffect:play()
+			self._csbNode:getSubNodeByName("Node_effect_bg"):addChild(bgEffect)
+			self._bgEffect = bgEffect
+		end
+	end
+
+	--添加莲花
+	self._loutsEffect = require("app.effect.EffectNode").new("effect_hehua_changjing_fanpai")
+	self._loutsEffect:setPosition(- 30, 430)
+	self._loutsEffect:play()
+	self._loutsEffect:setLocalZOrder(-1)
+
+	--奖励上下浮动效果
+	--大奖
+	TeamUtils.playFloatEffectWithoutFade(self._mainAwardNode, 2, 2)
+	--左侧中奖
+	TeamUtils.playFloatEffectWithoutFade(self._leftNode, 2, 2)
+	--右侧中奖
+	TeamUtils.playFloatEffectWithoutFade(self._rightNode, 2, 2)
+	--小奖
+	for i = ShootDrawConst.SMALL_AWARD_START_ORDER, ShootDrawConst.SMALL_AWARD_END_ORDER do
+		TeamUtils.playFloatEffectWithoutFade(self._smallNodes[i] , 2, 2)
+	end
+	self._nodeAwards:addChild(self._loutsEffect)
+
+	require("app.scenes.activity.ActivityUIHelper").addFlashEffect(self._mainAwardNode:getSubNodeByName("ProjectNode_award"), true)
+end
+
+
+function ShootDrawLayer:_initUIBigButton()
+	local exchangeBtn = self._csbNode:getSubNodeByName("ProjectNode_exchange")
+	UpdateNodeHelper.updateUIBigButton(exchangeBtn,{
+		texture = G_Url:getUI_icon("icon_activity_shootdraw_duihuan"),
+		text = G_lang.get("common_item_exchange_item"),
+		callback = handler(self, self._onExchangeClick),
+		redPoint = false,
+	})
+
+	local taskBtn = self._csbNode:getSubNodeByName("ProjectNode_task")
+	UpdateNodeHelper.updateUIBigButton(taskBtn,{
+		texture = G_Url:getUI_icon("icon_lv1_bangpaihuoyuek"),
+		text = G_lang.get("lang_shoot_draw_activity"),
+		callback = handler(self, self._onTaskClick),
+		redPoint = false,
+	})
+
+	local achievementBtn = self._csbNode:getSubNodeByName("ProjectNode_achievement")
+	UpdateNodeHelper.updateUIBigButton(achievementBtn,{
+		texture = G_Url:getUI_icon("icon_activity_shootdraw_chengjiu"),
+		text = G_lang.get("lang_shoot_draw_achievement"),
+		callback = handler(self, self._onAchievementClick),
+		redPoint = G_Me.shootDrawData:hasAchievementCanGet(),
+	})
+
+	local perviewBtn = self._csbNode:getSubNodeByName("ProjectNode_preview")
+	UpdateNodeHelper.updateUIBigButton(perviewBtn,{
+		texture = G_Url:getUI_icon("icon_view01"),
+		text = G_lang.get("common_pop_reward_preview"),
+		callback = handler(self, self._onPreviewClick),
+		redPoint = false,
+	})
+end
+
+function ShootDrawLayer:_initBtn()
+	local onceBtn = self._csbNode:getSubNodeByName("ProjectNode_once_btn")
+	UpdateButtonHelper.updateNormalButton(onceBtn, {
+		desc = G_lang.get("lang_shoot_draw_once"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = handler(self, self._onOnceBtnClick)
+	})
+
+	local pluralBtn = self._csbNode:getSubNodeByName("ProjectNode_plural_btn")
+	UpdateButtonHelper.updateNormalButton(pluralBtn, {
+		desc = G_lang.get("lang_shoot_draw_plural", {num = GlobalFunc.numberToChineseForNum(ShootDrawConst.SHOOT_DRAW_NUM)}),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = handler(self, self._onPluralBtnClick)
+	})
+
+	local allBtn = self._csbNode:getSubNodeByName("ProjectNode_all_btn_debug")
+	UpdateButtonHelper.updateNormalButton(allBtn, {
+		desc = G_lang.get("lang_shoot_draw_all"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = handler(self, self._onAllClick),
+		visible = DEBUG_FPS,
+	})
+
+	self._csbNode:updateButton("Button_reset", handler(self, self._onResetClick))
+
+	self._mainAwardNode:updateButton("Button_choose", handler(self, self._onChooseClick))
+
+	self._csbNode:getSubNodeByName("Panel_change"):addClickEventListenerEx(handler(self, self._switchMode))
+end
+
+function ShootDrawLayer:_initEventInfo()
+	local panelInfo = self._csbNode:getSubNodeByName("Panel_info")
+	panelInfo:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	--活动时间
+	local _, endTime = G_Me.shootDrawData:getTimeInfo()
+	panelInfo:updateLabel("Text_time_title", G_lang.get("common_title_end_time"))
+	panelInfo:updateLabel("Text_time_value", G_ServerTime:getDateMDHFormat(endTime))
+	panelInfo:updateLabel("Text_main_award_title", G_lang.get("lang_shoot_draw_main_award_title"))
+
+	self._csbNode:updateLabel("Text_remain_title", {
+		text = G_lang.get("lang_shoot_draw_remain_award_title"),
+		outlineColor = true
+	})
+	self._csbNode:updateLabel("Text_remain_value", {
+		outlineColor = true
+	})
+	self._textRemainTitle = self._csbNode:getSubNodeByName("Text_remain_title")
+	self._textRemainValue = self._csbNode:getSubNodeByName("Text_remain_value")
+
+	self._ticketNode = self._csbNode:getSubNodeByName("Node_res_ticket_top")
+	UpdateNodeHelper.updateCommonResNode(self._ticketNode, {
+		amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+
+	self._freeTicketNode = self._csbNode:getSubNodeByName("Node_res_ticket_top_free")
+	UpdateNodeHelper.updateCommonResNode(self._freeTicketNode, {
+		amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+
+	local ticketTitle = panelInfo:getSubNodeByName("Text_ticket_title")
+	local costType, costValue = G_Me.shootDrawData:getCostTypeValue()
+	ticketTitle:setString(G_lang.get("common_txt_colon_item", {name = TypeConverter.getName(costType, costValue)}))
+	require("app.common.UpdateUIHelper").setAutoInterval(25, ticketTitle, self._ticketNode)
+
+	local ticketTitleFree = panelInfo:getSubNodeByName("Text_ticket_title_free")
+	local freeType, freeValue = G_Me.shootDrawData:getFreeCostTypeValue()
+	ticketTitleFree:setString(G_lang.get("common_txt_colon_item", {name = TypeConverter.getName(freeType, freeValue)}))
+	require("app.common.UpdateUIHelper").setAutoInterval(25, ticketTitleFree, self._freeTicketNode)
+
+	self:_updateResNode()
+	self:_updateBtn()
+end
+
+function ShootDrawLayer:_initFrog()
+	local imagePaid = self._csbNode:getSubNodeByName("Image_paid")
+	local textPaid = self._csbNode:getSubNodeByName("Image_paid_text")
+	local imageFree = self._csbNode:getSubNodeByName("Image_free")
+	local textFree = self._csbNode:getSubNodeByName("Image_free_text")
+
+	if self._mode == ShootDrawConst.POOL_TYPE_FREE then
+		self:_zoomAction(imageFree, imagePaid, textFree, textPaid, true)
+
+	elseif self._mode == ShootDrawConst.POOL_TYPE_PAID then
+		self:_zoomAction(imagePaid, imageFree, textPaid, textFree, true)
+
+	else
+		self._mode = ShootDrawConst.POOL_TYPE_PAID
+		self:_zoomAction(imagePaid, imageFree, textPaid, textFree, true)
+	end
+end
+
+function ShootDrawLayer:_adaptIpad()
+	if GlobalFunc.isIpadPx() then
+		self._nodeAwards:setScale(0.8)
+		self._nodeAwards:setPositionY(220)
+	end
+end
+
+--------------------------------更新方法--------------------------------
+function ShootDrawLayer:_updateView()
+	self:_updateViewWithOutPop()
+	if G_Me.shootDrawData:needChoose(self._mode) then
+		self._csbNode:getSubNodeByName("Image_add"):setVisible(true)
+		ShootDrawUIHelper.showChoosePop(self._mode)
+		self._textRemainTitle:setVisible(false)
+		self._textRemainValue:setVisible(false)
+		return
+	else
+		G_Me.userBehaviorData:setShootDrawSetting({clicked = true})
+		self:_removeFinger()
+		self._csbNode:getSubNodeByName("Image_add"):setVisible(false)
+		self._textRemainTitle:setVisible(true)
+		self._textRemainValue:setVisible(true)
+	end
+end
+
+function ShootDrawLayer:_updateViewWithOutPop()
+	self:_updateRedPoint()
+	self:_updateResNode()
+	self:_updateBtn()
+	self:_updateMainAwardNode()
+	self:_updateSmallAwardNode()
+	self:_udpateResetBtn()
+	self:_updatePoolInfo()
+
+
+	local data = G_Me.userBehaviorData:getShootDrawSetting()
+	self:_removeFinger()
+	if not data.clicked then
+		local nodeFrog = self._csbNode:getSubNodeByName("Node_frog")
+		self._fingerEffect = require("app.effect.EffectNode").new("effect_finger")
+		nodeFrog:addChild(self._fingerEffect)
+		self._fingerEffect:setScale(0.8)
+		self._fingerEffect:play()
+		self._fingerEffect:setPosition(580, 290)
+		self._fingerEffect:setLocalZOrder(31)
+	end
+
+	if DEBUG_FPS then
+		self._csbNode:updateLabel("Text_hit_time", G_Me.shootDrawData:getHitTimes(self._mode))
+	end
+end
+
+function ShootDrawLayer:_updatePoolInfo()
+	local leftNum = G_Me.shootDrawData:getLeftAwardNum(self._mode)
+	local totalNum = G_Me.shootDrawData:getTotalAwardNum(self._mode)
+	self._csbNode:updateLabel("Text_remain_value", G_lang.get("lang_shoot_draw_remain_award_value",{leftNum = leftNum, totalNum = totalNum}))
+	local titleSize = self._textRemainTitle:getContentSize()
+	local valueSize = self._textRemainValue:getContentSize()
+	local totalWidth = titleSize.width + valueSize.width
+	local offsetX =  titleSize.width - totalWidth / 2
+	self._textRemainTitle:setPositionX(display.cx + offsetX)
+	self._textRemainValue:setPositionX(display.cx + offsetX)
+end
+
+function ShootDrawLayer:_updateTopRedPoint()
+	local data = G_Me.userBehaviorData:getShootDrawSetting()
+	local _, endTime = G_Me.shootDrawData:getTimeInfo( )
+
+	local exchangeBtn = self._csbNode:getSubNodeByName("ProjectNode_exchange")
+	UpdateNodeHelper.updateUIBigButton(exchangeBtn,{
+		redPoint = data.endTime ~= endTime or G_Me.shootDrawData:hasReceiveCount(),
+	})
+
+	local taskBtn = self._csbNode:getSubNodeByName("ProjectNode_task")
+	UpdateNodeHelper.updateUIBigButton(taskBtn,{
+		redPoint = G_Me.shootDrawData:hasTaskAwardCanGet(),
+	})
+
+	local achievementBtn = self._csbNode:getSubNodeByName("ProjectNode_achievement")
+	UpdateNodeHelper.updateUIBigButton(achievementBtn,{
+		redPoint = G_Me.shootDrawData:hasAchievementCanGet(),
+	})
+end
+
+function ShootDrawLayer:_updateResNode()
+	--顶部付费货币
+	local costType, costValue = G_Me.shootDrawData:getCostTypeValue()
+	UpdateNodeHelper.updateCommonResNode(self._ticketNode, {
+		type = costType,
+		value = costValue,
+		size = G_Me.shootDrawData:getTicketNum(),
+	})
+	--顶部免费货币
+	local freeType, freeValue = G_Me.shootDrawData:getFreeCostTypeValue()
+	UpdateNodeHelper.updateCommonResNode(self._freeTicketNode, {
+		type = freeType,
+		value = freeValue,
+		size = G_Me.shootDrawData:getFreeTicketNum(),
+	})
+end
+
+function ShootDrawLayer:_updateBtn()
+	local leftNum = G_Me.shootDrawData:getLeftAwardNum(self._mode)
+	leftNum = math.min(leftNum, ShootDrawConst.SHOOT_DRAW_NUM)
+
+	local ticketNum = G_Me.shootDrawData:getModeTicketNum(self._mode)
+	local modeType, modeValue = G_Me.shootDrawData:getModeTypeAndValue(self._mode)
+	local modeSize = G_Me.shootDrawData:getModeSize(self._mode)
+	local hasFreeCount = G_Me.shootDrawData:isOpen() and G_Me.shootDrawData:hasFreeCount(self._mode) or false
+
+	local onceCost = self._csbNode:getSubNodeByName("Node_res_once")
+	UpdateNodeHelper.updateCommonResNode(onceCost, {
+		type = modeType,
+		value = modeValue,
+		size = modeSize,
+		amountColor = ticketNum >= modeSize and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+		outlineColor = true,
+		visible = leftNum > 0 and not hasFreeCount,
+	})
+
+	local pluralCost = self._csbNode:getSubNodeByName("Node_res_plural")
+	UpdateNodeHelper.updateCommonResNode(pluralCost, {
+		type = modeType,
+		value = modeValue,
+		size = modeSize * leftNum,
+		amountColor = ticketNum >= modeSize * leftNum and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+		outlineColor = true,
+		visible = leftNum > 1 and not hasFreeCount,
+	})
+
+	local onceBtn = self._csbNode:getSubNodeByName("ProjectNode_once_btn")
+	UpdateButtonHelper.updateNormalButton(onceBtn, {
+		desc = G_lang.get("lang_shoot_draw_once"),
+		visible = leftNum > 0,
+	})
+
+	local pluralBtn = self._csbNode:getSubNodeByName("ProjectNode_plural_btn")
+	UpdateButtonHelper.updateNormalButton(pluralBtn, {
+		desc = G_lang.get("lang_shoot_draw_plural", {num = GlobalFunc.numberToChineseForNum(leftNum)}),
+		visible = leftNum > 1 and not hasFreeCount,
+	})
+
+	self._csbNode:updateLabel("Text_free_times", {
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		visible = leftNum > 1 and hasFreeCount,
+		outlineColor = true,
+	})
+	if hasFreeCount or (leftNum > 0 and leftNum <= 1) then
+		onceBtn:setPositionX(320)
+		onceCost:setPositionX(305)
+	else
+		onceBtn:setPositionX((leftNum > 1 and not hasFreeCount) and 200 or 320)
+		onceCost:setPositionX((leftNum > 1 and not hasFreeCount) and 185 or 305)
+	end
+end
+
+function ShootDrawLayer:_updateMainAwardNode()
+	local mainAwardId = G_Me.shootDrawData:getMainAwardId(self._mode)
+	local mainAwardInfo = G_Me.shootDrawData:getAwardInfo(self._mode)
+	local cfgInfo = G_ConfigHelper.tryGet("shootdraw_bigprize_info", mainAwardId)
+	if cfgInfo then
+		local leftNum = GlobalFunc.parseUnit32Data(mainAwardInfo[ShootDrawConst.MAIN_AWARD_ORDER], true)
+		self._mainAwardNode:setVisible(leftNum > 0)
+		UpdateNodeHelper.updateCommonIconItemNode(self._mainAwardNode:getSubNodeByName("ProjectNode_award"), {
+			type = cfgInfo.award_type0,
+			value = cfgInfo.award_value0,
+			size = cfgInfo.award_size0,
+			sizeVisible = true,
+		})
+
+		--更新大奖信息
+		local params = TypeConverter.convert({
+			type = cfgInfo.award_type0,
+			value = cfgInfo.award_value0,
+			size = cfgInfo.award_size0
+		})
+		UpdateNodeHelper.updateQualityLabel(self:getSubNodeByName("Text_main_award_value"), params.cfg.color,
+			params.cfg.name .. "*" .. cfgInfo.award_size0, nil, false)
+		--左侧中等奖励
+		local leftLeftNum, leftId = GlobalFunc.parseUnit32Data(mainAwardInfo[ShootDrawConst.MID_LEFT_AWARD_ORDER], true)
+		local leftCfgInfo = G_ConfigHelper.get("shootdraw_smallprize_info", leftId)
+		self._leftNode:setVisible(leftLeftNum > 0)
+		self._leftNode:updateLabel("Text_cost_num", {
+			text = leftLeftNum .. "/" .. leftCfgInfo.quality,
+			color =  leftLeftNum > 0 and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+			outlineColor = true
+		})
+		UpdateNodeHelper.updateCommonIconItemNode(self._leftNode:getSubNodeByName("ProjectNode_award"), {
+			type = leftCfgInfo.award_type,
+			value = leftCfgInfo.award_value,
+			size = leftCfgInfo.award_size,
+			sizeVisible = true,
+			scale = 0.7,
+		})
+
+		--右侧中等奖励
+		local rightLeftNum, rightLeftId = GlobalFunc.parseUnit32Data(mainAwardInfo[ShootDrawConst.MID_RIGHT_AWARD_ORDER], true)
+		local rightCfgInfo = G_ConfigHelper.get("shootdraw_smallprize_info", rightLeftId)
+		self._rightNode:setVisible(rightLeftNum > 0)
+		self._rightNode:updateLabel("Text_cost_num", {
+			text = rightLeftNum .. "/" .. rightCfgInfo.quality,
+			color =  rightLeftNum > 0 and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+			outlineColor = true,
+		})
+		UpdateNodeHelper.updateCommonIconItemNode(self._rightNode:getSubNodeByName("ProjectNode_award"), {
+			type = rightCfgInfo.award_type,
+			value = rightCfgInfo.award_value,
+			size = rightCfgInfo.award_size,
+			sizeVisible = true,
+			scale = 0.7,
+		})
+	else
+		self._mainAwardNode:setVisible(false)
+		self._leftNode:setVisible(false)
+		self._rightNode:setVisible(false)
+	end
+end
+
+function ShootDrawLayer:_updateSmallAwardNode()
+	local smallAwardInfo = G_Me.shootDrawData:getAwardInfo(self._mode)
+	for i = ShootDrawConst.SMALL_AWARD_START_ORDER, ShootDrawConst.SMALL_AWARD_END_ORDER do
+		local awardNode = self._smallNodes[i]
+		if smallAwardInfo[i] then
+			local leftNum, id = GlobalFunc.parseUnit32Data(smallAwardInfo[i], true)
+			awardNode:setVisible(leftNum > 0)
+			local cfgInfo = G_ConfigHelper.tryGet("shootdraw_smallprize_info", id)
+			if cfgInfo then
+				awardNode:updateLabel("Text_cost_num", {
+					text = leftNum .. "/" .. cfgInfo.quality,
+					color =  leftNum > 0 and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+					outlineColor = true
+				})
+				UpdateNodeHelper.updateCommonIconItemNode(awardNode:getSubNodeByName("ProjectNode_award"), {
+					type = cfgInfo.award_type,
+					value = cfgInfo.award_value,
+					size = cfgInfo.award_size,
+					sizeVisible = true,
+					scale = 0.7,
+				})
+			else
+				awardNode:setVisible(false)
+			end
+		else
+			awardNode:setVisible(false)
+		end
+	end
+end
+
+function ShootDrawLayer:_udpateResetBtn()
+	local mainAwardId = G_Me.shootDrawData:getMainAwardId(self._mode)
+	local awardCfg = G_ConfigHelper.tryGet("shootdraw_bigprize_info", mainAwardId)
+	local mainAwardInfo = G_Me.shootDrawData:getAwardInfo(self._mode)
+	local leftNum = GlobalFunc.parseUnit32Data(mainAwardInfo[ShootDrawConst.MAIN_AWARD_ORDER], true)
+	self._mainAwardNode:updateButton("Button_choose", {
+		visible = leftNum > 0 and awardCfg ~= nil and awardCfg.type == ShootDrawConst.PRIZE_TYPE_CHOOSE and G_Me.shootDrawData:canReset(mainAwardId) and 
+		not G_Me.shootDrawData:isLastChoosePool(self._mode),
+	})
+
+	local awardsLeftNum = G_Me.shootDrawData:getLeftAwardNum(self._mode)
+	local awardsTotalNum = G_Me.shootDrawData:getTotalAwardNum(self._mode)
+
+	self._csbNode:updateButton("Button_reset", {
+		visible = (leftNum <= 0 and awardCfg ~= nil) or (awardsLeftNum == awardsTotalNum and awardsTotalNum > 0),
+	})
+end
+
+function ShootDrawLayer:_updateRedPoint()
+	self:_updateTopRedPoint()
+	self:_updateResNode()
+	self:_updateBtn()
+end
+
+function ShootDrawLayer:_removeFinger()
+	if self._fingerEffect then
+		self._fingerEffect:removeFromParent()
+		self._fingerEffect = nil
+	end
+end
+
+--------------------------------协议回调--------------------------------
+function ShootDrawLayer:_onGetInfo()
+	self:_updateView()
+end
+
+function ShootDrawLayer:_onShootDrawSuccess( decodeBuffer )
+	self:_removeButterFly()
+	self._butterflys = {}
+
+	local awardIds = rawget(decodeBuffer, "award_ids") or {}
+	local awards, hasMainAward = self:_addWayAction(awardIds, self._checkQuick:isSelected())
+	local actions = {}
+	if not self._checkQuick:isSelected() then
+		actions[#actions + 1] = cc.DelayTime:create(ShootDrawConst.ACTION_TIME_FLY + ShootDrawConst.ACTION_TIME_DOWN + ShootDrawConst.ACTION_TIME_DISAPPEAR)
+	end
+	actions[#actions + 1] = cc.CallFunc:create(function ()
+		self:_updateView()
+		self:_removeButterFly()
+		local costType, costValue = G_Me.shootDrawData:getModeTypeAndValue(self._mode)
+		local costSize = G_Me.shootDrawData:getModeSize(self._mode)
+		local leftNum = G_Me.shootDrawData:getLeftAwardNum(self._mode)
+		leftNum = math.min(leftNum, ShootDrawConst.SHOOT_DRAW_NUM)
+		local priceParam = {
+			type = costType,
+			value = costValue,
+			size = costSize,
+		}
+		local btnStr = G_lang.get("lang_shoot_draw_once")
+
+		local btnSureParams = nil
+		if leftNum > 1 then
+				btnSureParams = {
+				btnStr =  G_lang.get("lang_shoot_draw_plural", {num = GlobalFunc.numberToChineseForNum(leftNum)}),
+				state = UpdateButtonHelper.STATE_NORMAL,
+				priceType = {
+					type = costType,
+					value = costValue,
+					size = costSize * leftNum,
+				}
+			}
+		end
+
+		if hasMainAward then
+			local layer = require("app.scenes.common.CommonAwardShowLayer").new(awards, nil, nil, nil,
+				nil, handler(self, self._showBubble), {notAgain = true})
+
+			display.getRunningScene():addToPopupLayer(layer)			
+		elseif leftNum > 0 then
+			local layer = require("app.scenes.common.CommonAwardShowLayer").new(awards, btnStr, priceParam, nil,
+				function ()
+					self:_showBubble()
+					self:_onOnceBtnClick()
+				end, function ()
+					if leftNum > 1 then
+						self:_showBubble()
+						self:_onPluralBtnClick()
+					end
+				end, {clickOtherClose = true, clickCloseCallBack = handler(self, self._showBubble), btnState = UpdateButtonHelper.STATE_NORMAL}, btnSureParams)
+
+			display.getRunningScene():addToPopupLayer(layer)
+		else
+			G_Popup.awardSummary(awards)
+		end
+		self._isLock = false
+	end)
+
+	self:_updateResNode()
+	local seq = cc.Sequence:create(actions)
+	self._csbNode:runAction(seq)
+end
+
+function ShootDrawLayer:_addWayAction( awardIds, withOutAni )
+	local awards = {}
+	local hasMainAward = false
+	local butterflyNode = self._csbNode:getSubNodeByName("Node_butterfly")
+	for i = 1, #awardIds do
+		local pos = G_Me.shootDrawData:getPosById(self._mode, awardIds[i])
+		local endPoint = cc.p(0, 0)
+		local node = nil
+		local startScale = pos == ShootDrawConst.MAIN_AWARD_ORDER and 1 or 0.5
+		local lastScale = pos == ShootDrawConst.MAIN_AWARD_ORDER and 0.75 or 0.3
+
+		local normalFlyEffect = self._mode == ShootDrawConst.POOL_TYPE_PAID and "effect_huangse01_changjing_fanpai" or "effect_lvse01_changjing_fanpai"
+		local normalDownEffect = self._mode == ShootDrawConst.POOL_TYPE_PAID and "effect_huangse02_changjing_fanpai" or "effect_lvse02_changjing_fanpai"
+		local normalDisappearEffect = self._mode == ShootDrawConst.POOL_TYPE_PAID and "effect_siwang03_changjing_fanpai" or "effect_siwang01_changjing_fanpai"
+
+		local effectNameFly =  pos == ShootDrawConst.MAIN_AWARD_ORDER and "effect_chijin01_changjing_fanpai" or normalFlyEffect
+		local effectNameDown = pos == ShootDrawConst.MAIN_AWARD_ORDER and "effect_chijin02_changjing_fanpai" or normalDownEffect
+		local effectNameDisappear = pos == ShootDrawConst.MAIN_AWARD_ORDER and "effect_siwang02_changjing_fanpai" or normalDisappearEffect
+		if pos == ShootDrawConst.MAIN_AWARD_ORDER then
+			node = self._mainAwardNode
+			local cfg = G_ConfigHelper.get("shootdraw_bigprize_info", awardIds[i])
+			awards[#awards + 1] = {
+				type = cfg.award_type0,
+				value = cfg.award_value0,
+				size = cfg.award_size0,
+				isRoundEffect = true
+			}
+			hasMainAward = true
+		else
+			local cfg = G_ConfigHelper.get("shootdraw_smallprize_info", awardIds[i])
+			awards[#awards + 1] = {
+				type = cfg.award_type,
+				value = cfg.award_value,
+				size = cfg.award_size,
+			}
+			if pos == ShootDrawConst.MID_LEFT_AWARD_ORDER then
+				node = self._leftNode
+			elseif pos == ShootDrawConst.MID_RIGHT_AWARD_ORDER then
+				node = self._rightNode
+			else
+				node = self._smallNodes[pos]
+			end
+		end
+		if node and not withOutAni then
+			local upPosY = 100
+			local downPosY = -40
+			--三种特效
+			local butterfly = require("app.effect.EffectNode").new(effectNameFly)
+			self._butterflys[#self._butterflys + 1] = butterfly
+			--计算路径
+			endPoint = self._nodeAwards:convertToWorldSpace(cc.p(node:getPositionX(), node:getPositionY() + upPosY))
+			local points = ShootDrawUIHelper.createWay(endPoint)
+			local flyAction = cc.EaseSineOut:create(cc.Spawn:create(cc.ScaleTo:create(ShootDrawConst.ACTION_TIME_FLY, lastScale), 
+				cc.CardinalSplineBy:create(ShootDrawConst.ACTION_TIME_FLY, points, 0)))
+			--开始下落
+			local downFunc = cc.CallFunc:create(function ()
+				butterfly:setVisible(false)
+				local butterflyDown = require("app.effect.EffectNode").new(effectNameDown)
+				self._butterflys[#self._butterflys + 1] = butterflyDown
+				local downAction = cc.MoveBy:create(ShootDrawConst.ACTION_TIME_DOWN, cc.p(0, downPosY))
+				--开始消失
+				local disappearAction = cc.CallFunc:create(function ( )
+					butterflyDown:setVisible(false)
+					local butterflyDisappear = require("app.effect.EffectNode").new(effectNameDisappear)
+					butterflyNode:addChild(butterflyDisappear)
+					butterflyDisappear:setPosition(cc.p(endPoint.x, endPoint.y + downPosY))
+					butterflyDisappear:setScale(lastScale)
+					butterflyDisappear:play()
+					butterflyDisappear:setAutoRelease(true)
+				end)
+				--气泡消失
+				local bubbleAction = cc.CallFunc:create(function ( )
+					node:getSubNodeByName("Image_bubble"):setVisible(false)
+					local butterEffect = require("app.effect.EffectNode").new("effect_paopao02_changjing_fanpai")
+					node:addChild(butterEffect)
+					butterEffect:play()
+					butterEffect:setAutoRelease(true)
+				end)
+				local seq = cc.Sequence:create(downAction, disappearAction, bubbleAction)
+				butterflyNode:addChild(butterflyDown)
+				butterflyDown:setPosition(cc.p(endPoint.x, endPoint.y))
+				butterflyDown:setScale(lastScale)
+				butterflyDown:play()
+				butterflyDown:runAction(seq)
+			end)
+			local seq = cc.Sequence:create(flyAction, downFunc)
+			butterflyNode:addChild(butterfly)
+			butterfly:setScale(startScale)
+			butterfly:play()
+			butterfly:runAction(seq)
+		end
+	end
+
+	table.sort(awards, function(a, b)
+		return a.isRoundEffect ~= nil
+	end)
+
+	return awards, hasMainAward
+end
+
+function ShootDrawLayer:_removeButterFly()
+	for i = 1, #self._butterflys do
+		if self._butterflys[i] then
+			self._butterflys[i]:stopAllActions()
+			self._butterflys[i]:removeFromParent()
+			self._butterflys[i] = nil
+		end
+	end
+end
+
+function ShootDrawLayer:_showBubble(refreshAll)
+	local awardInfo = G_Me.shootDrawData:getAwardInfo(self._mode)
+	--大奖
+	local leftMainNum = GlobalFunc.parseUnit32Data(awardInfo[ShootDrawConst.MAIN_AWARD_ORDER], true)
+	self:_checkShowBubble(self._mainAwardNode, leftMainNum, refreshAll)
+
+	--左侧中等奖励
+	local leftLeftNum = GlobalFunc.parseUnit32Data(awardInfo[ShootDrawConst.MID_LEFT_AWARD_ORDER], true)
+	self:_checkShowBubble(self._leftNode, leftLeftNum, refreshAll)
+
+	--右侧中等奖励
+	local rightLeftNum = GlobalFunc.parseUnit32Data(awardInfo[ShootDrawConst.MID_RIGHT_AWARD_ORDER], true)
+	self:_checkShowBubble(self._rightNode, rightLeftNum, refreshAll)
+
+	--小奖
+	for i = ShootDrawConst.SMALL_AWARD_START_ORDER, ShootDrawConst.SMALL_AWARD_END_ORDER do
+		local awardNode = self._smallNodes[i]
+		local leftNum = GlobalFunc.parseUnit32Data(awardInfo[i], true)
+		self:_checkShowBubble(awardNode, leftNum, refreshAll)
+	end
+end
+
+function ShootDrawLayer:_checkShowBubble( node, leftNum, refreshAll )
+	if leftNum > 0 then
+		if not node:getSubNodeByName("Image_bubble"):isVisible() or refreshAll then
+			node:getSubNodeByName("Image_bubble"):setVisible(false)
+			local butterEffect = require("app.effect.EffectNode").new("effect_paopao01_changjing_fanpai", function ( event )
+				if event == "finish" then
+					node:getSubNodeByName("Image_bubble"):setVisible(true)
+				end
+			end)
+			node:addChild(butterEffect)
+			butterEffect:play()
+			butterEffect:setAutoRelease(true)
+		end
+	end
+end
+
+function ShootDrawLayer:_onResetSuccess()
+	self:_showBubble(true)
+	self:_updateView(true)
+end
+
+function ShootDrawLayer:_onShootDrawError()
+	self._isLock = false
+end
+
+--------------------------------事件回调--------------------------------
+function ShootDrawLayer:_onOnceBtnClick()
+	if not G_Me.shootDrawData:isOpen() then
+		G_Popup.tip(G_lang.get("common_text_activity_over"))
+		return
+	end
+	if self._isLock then
+		return
+	end
+	-- 检查资源
+	if self:_checkTicket(1) then
+		return
+	end
+	--检查是否有奖可抽
+	if G_Me.shootDrawData:isEmpty(self._mode) then
+		G_Popup.tip(G_lang.get("lang_shoot_draw_empty"))
+		return
+	end
+	self:_checkFunc(function ( )
+		-- 发送协议
+		local mainAwardId = G_Me.shootDrawData:getMainAwardId(self._mode)
+		self._isLock = true
+		G_HandlersManager.shootDrawHandler:sendShootDraw(mainAwardId, 1)
+	end)
+end
+
+function ShootDrawLayer:_onPluralBtnClick()
+	if not G_Me.shootDrawData:isOpen() then
+		G_Popup.tip(G_lang.get("common_text_activity_over"))
+		return
+	end
+	if self._isLock then
+		return
+	end
+	-- 检查资源
+	if self:_checkTicket(ShootDrawConst.SHOOT_DRAW_NUM) then
+		return
+	end
+	--检查是否有奖可抽
+	if G_Me.shootDrawData:isEmpty(self._mode) then
+		G_Popup.tip(G_lang.get("lang_shoot_draw_empty"))
+		return
+	end
+	self:_checkFunc(function ( )
+		-- 发送协议
+		local mainAwardId = G_Me.shootDrawData:getMainAwardId(self._mode)
+		self._isLock = true
+		G_HandlersManager.shootDrawHandler:sendShootDraw(mainAwardId, ShootDrawConst.SHOOT_DRAW_NUM)
+	end)
+end
+
+function ShootDrawLayer:_checkTicket(num)
+	-- 检查资源
+	local costType, costValue = G_Me.shootDrawData:getModeTypeAndValue(self._mode)
+	local costSize = G_Me.shootDrawData:getModeSize(self._mode)
+	local ownNumber = G_Responder.getNumByTypeAndValue(costType, costValue)
+	local hasFreeCount = G_Me.shootDrawData:isOpen() and G_Me.shootDrawData:hasFreeCount(self._mode) or false
+	local notEnough = not hasFreeCount and (ownNumber < costSize * num)
+
+	if notEnough then
+		ShootDrawUIHelper.showRechargePop()
+	end
+
+	return notEnough
+end
+
+function ShootDrawLayer:_onResetClick()
+	if not G_Me.shootDrawData:isOpen() then
+		G_Popup.tip(G_lang.get("common_text_activity_over"))
+		return
+	end
+	if self._isLock then
+		return
+	end
+	-- 检查是否满足条件
+	local mainAwardInfo = G_Me.shootDrawData:getAwardInfo(self._mode)
+	local leftNum, id = GlobalFunc.parseUnit32Data(mainAwardInfo[ShootDrawConst.MAIN_AWARD_ORDER], true)
+	local awardCfg = G_ConfigHelper.get("shootdraw_bigprize_info", id)
+	
+	local awardsLeftNum = G_Me.shootDrawData:getLeftAwardNum(self._mode)
+	local awardsTotalNum = G_Me.shootDrawData:getTotalAwardNum(self._mode)	
+	if leftNum > 0 and awardsLeftNum ~= awardsTotalNum then
+		G_Popup.tip(G_lang.get("lang_shoot_draw_no_award_reset"))
+		return
+	end
+	-- 发送协议
+	if awardCfg.next ~= 0 then
+		G_HandlersManager.shootDrawHandler:sendShootDrawReset(awardCfg.next)
+	elseif G_Me.shootDrawData:isLastChoosePool(self._mode) then
+		local infinityCfg = G_ConfigHelper.match("shootdraw_bigprize_info", function ( cfgInfo )
+				return cfgInfo.type == ShootDrawConst.PRIZE_TYPE_INFINITY and cfgInfo.cost_type == self._mode
+			end, true)
+		G_HandlersManager.shootDrawHandler:sendShootDrawReset(infinityCfg[1].id)
+	elseif awardCfg.type == ShootDrawConst.PRIZE_TYPE_INFINITY then
+		G_HandlersManager.shootDrawHandler:sendShootDrawReset(awardCfg.id)
+	else
+		ShootDrawUIHelper.showChoosePop(self._mode)
+	end
+end
+
+function ShootDrawLayer:_switchMode()
+	if self._isLock then
+		return
+	end
+
+	local imagePaid = self._csbNode:getSubNodeByName("Image_paid")
+	local textPaid = self._csbNode:getSubNodeByName("Image_paid_text")
+	local imageFree = self._csbNode:getSubNodeByName("Image_free")
+	local textFree = self._csbNode:getSubNodeByName("Image_free_text")
+
+	if self._mode == ShootDrawConst.POOL_TYPE_FREE then
+		self._mode = ShootDrawConst.POOL_TYPE_PAID
+		self:_zoomAction(imagePaid, imageFree, textPaid, textFree)
+
+	elseif self._mode == ShootDrawConst.POOL_TYPE_PAID then
+		self._mode = ShootDrawConst.POOL_TYPE_FREE
+		self:_zoomAction(imageFree, imagePaid, textFree, textPaid)
+
+	else
+		self._mode = ShootDrawConst.POOL_TYPE_PAID
+		self:_zoomAction(imagePaid, imageFree, textPaid, textFree)
+	end
+	self:_showBubble(true)
+	self:_updateView(true)
+end
+
+function ShootDrawLayer:_zoomAction( bigImage, smallImage, bigText, smallText, init )
+	--更改文件路径
+	bigImage:loadTexture(G_Url:getUI_activity(ShootDrawConst.LEAF_LIGHT_PATH), ccui.TextureResType.localType)
+	smallImage:loadTexture(G_Url:getUI_activity(ShootDrawConst.LEAF_DARK_PATH), ccui.TextureResType.localType)
+
+	--透明度及大小
+	local bigOpacity = 255
+	local bigImagelOpacity = 1
+	local bigTextOpacity = 1
+	local smallOpacity = 153
+	local smallImageScale = 0.85
+	local smallTextScale = 0.8
+
+	if init then
+		--初始化不用action
+		bigImage:setScale(bigImagelOpacity)
+		bigText:setScale(bigTextOpacity)
+		bigText:setOpacity(bigOpacity)
+		TeamUtils.playBreathEffect(bigImage)
+		TeamUtils.playBreathEffect(bigText)
+
+		smallImage:setScale(smallImageScale)
+		smallText:setScale(smallTextScale)
+		smallText:setOpacity(smallOpacity)
+	else
+		local scaleTime = 0.3
+
+		bigImage:runAction(cc.Sequence:create(cc.ScaleTo:create(scaleTime, bigImagelOpacity), cc.CallFunc:create(function ()
+			TeamUtils.playBreathEffect(bigImage)
+		end)))
+		local bigTextAction = cc.Spawn:create(cc.ScaleTo:create(scaleTime, bigTextOpacity), cc.FadeTo:create(scaleTime, bigOpacity))
+		bigText:runAction(cc.Sequence:create(bigTextAction, cc.CallFunc:create(function ()
+			TeamUtils.playBreathEffect(bigText)
+		end)))
+
+		smallImage:stopAllActions()
+		smallText:stopAllActions()
+		smallImage:runAction(cc.ScaleTo:create(scaleTime, smallImageScale))
+		smallText:runAction(cc.Spawn:create(cc.ScaleTo:create(scaleTime, smallTextScale), cc.FadeTo:create(scaleTime, smallOpacity)))
+
+		local imageFrog = self._csbNode:getSubNodeByName("Image_frog")
+		imageFrog:runAction(cc.Sequence:create(cc.ScaleTo:create(scaleTime, 1, 0.95), cc.ScaleTo:create(scaleTime, 1, 1)))
+	end
+
+	--层级关系
+	bigImage:setLocalZOrder(20)
+	bigText:setLocalZOrder(21)
+	smallImage:setLocalZOrder(10)
+	smallText:setLocalZOrder(11)
+
+end
+
+function ShootDrawLayer:_onChooseClick()
+	if self._isLock then
+		return
+	end
+	ShootDrawUIHelper.showChoosePop(self._mode)
+end
+
+function ShootDrawLayer:_onExchangeClick()
+	ShootDrawUIHelper.showRechargePop()
+end
+
+function ShootDrawLayer:_onTaskClick()
+	ShootDrawUIHelper.showTaskPop()
+end
+
+function ShootDrawLayer:_onAchievementClick()
+	ShootDrawUIHelper.showAchievementPop()
+end
+
+function ShootDrawLayer:_onPreviewClick()
+	ShootDrawUIHelper.showPreviewPop()
+end
+
+function ShootDrawLayer:_onHelpClick()
+	ShootDrawUIHelper.showHelpPop()
+end
+
+--点击跳过动画复选框
+function ShootDrawLayer:_selectQuick()
+	local isSel = self._checkQuick:isSelected()
+	self._checkQuick:setSelected(not isSel)
+	G_Me.userBehaviorData:setShootDrawSetting({skip = not isSel})
+end
+
+function ShootDrawLayer:_checkFunc( okFunc )
+	if G_Me.shootDrawData:isExpired() then
+		G_Me.shootDrawData:reset()
+		G_HandlersManager.shootDrawHandler:sendShootDrawGetInfo()
+		G_Popup.langTip("common_data_expired")
+		return
+	end
+
+	local data = G_Me.userBehaviorData:getShootDrawSetting()
+	local awardsLeftNum = G_Me.shootDrawData:getLeftAwardNum(self._mode)
+	local awardsTotalNum = G_Me.shootDrawData:getTotalAwardNum(self._mode)
+	if not data.hasResetTip and awardsLeftNum == awardsTotalNum and awardsTotalNum > 0 then
+		require("app.common.ConfirmAlert").createConfirmText(G_lang.get("common_title_notice"), G_lang.get("lang_shoot_draw_reset_tip"), function ( ... )
+			G_Me.userBehaviorData:setShootDrawSetting({hasResetTip = true})
+			okFunc()
+		end, nil, true)
+	else
+		local mainAwardId = G_Me.shootDrawData:getMainAwardId(self._mode)
+		local awardCfg = G_ConfigHelper.tryGet("shootdraw_bigprize_info", mainAwardId)
+		local mainAwardInfo = G_Me.shootDrawData:getAwardInfo(self._mode)
+		local leftNum = GlobalFunc.parseUnit32Data(mainAwardInfo[ShootDrawConst.MAIN_AWARD_ORDER], true)
+		if leftNum <= 0 and awardCfg ~= nil then
+			require("app.common.ConfirmAlert").createConfirmWithCheckBoxToday(G_lang.get("common_title_notice"), G_lang.get("lang_shoot_draw_reset_tip2"), function ( ... )
+				okFunc()
+			end, nil, "shoot_draw_reset_tip_can_reset")
+		else
+			okFunc()
+		end
+	end
+end
+
+--目前只在DEBUG模式开发
+function ShootDrawLayer:_onAllClick( ... )
+	if not DEBUG_FPS then
+		return
+	end
+	if not G_Me.shootDrawData:isOpen() then
+		G_Popup.tip(G_lang.get("common_text_activity_over"))
+		return
+	end
+	if self._isLock then
+		return
+	end
+	--发送协议
+	local mainAwardId = G_Me.shootDrawData:getMainAwardId(self._mode)
+	local leftNum = G_Me.shootDrawData:getLeftAwardNum(self._mode)
+	self._isLock = true
+	G_HandlersManager.shootDrawHandler:sendShootDraw(mainAwardId, leftNum)
+
+end
+
+function ShootDrawLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self._mainAwardNode = nil			--大奖节点
+	self._leftNode = nil				--左中奖节点
+	self._rightNode = nil				--右中奖节点
+	self._smallNodes = {}				--小奖节点
+	self._nodeAwards = nil				--荷花
+	self._textRemainTitle = nil			--奖池剩余信息标题
+	self._textRemainValue = nil			--奖池剩余信息
+
+
+	if self._bgEffect then
+		self._bgEffect:removeFromParent()
+		self._bgEffect = nil
+	end
+
+	if self._loutsEffect then
+		self._loutsEffect:removeFromParent()
+		self._loutsEffect = nil
+	end
+
+	self:_removeFinger()
+	self:_removeButterFly()
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+end
+
+return ShootDrawLayer

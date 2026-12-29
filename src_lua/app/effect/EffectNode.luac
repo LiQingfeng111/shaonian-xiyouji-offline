@@ -1,0 +1,1003 @@
+
+-- EffectNode.lua
+
+--[=========================[
+
+    特效播放类
+
+    旨在使用自定义的配置文件（effect_xxx.json，通常位于res/effect/目录下）播放自定义动画
+
+    --内部结构如下:
+
+    -- *effectNode(key1)    (存放于self._playingSublayers)
+    -- *effectNode(key2)    (存放于self._playingSublayers)
+    -- *clippingNode(key3)  (存放于self._maskNodes)
+    -- **stencilNode(key3)(clippingNode的stencil)   (存放于self._maskStencilNodes)
+    -- ***stencil(key3)(遮罩的实际样子,是stencilNode的子节点)   (存放于self._playingSublayers)
+
+]=========================]
+
+local defaultDouble = 1
+
+local effectDesignInterval = 1/30 -- 动画设计时的FPS速度
+
+local reservedKeys = {events=true, scale=true, png=true}
+
+local EffectNode = class("EffectNode", function()
+    return display.newNode()
+end)
+
+local function isTypeOfEffectNode(o)
+    if o.__isEffectNode ~= nil and o.__isEffectNode  then
+        return true
+    end
+    return false
+end
+
+local function debugPrint(str)
+   --print(str)
+end
+
+
+--[[
+    屏蔽的特效列表，低端机屏蔽这些特效
+    注意：被屏蔽的特效不会执行任何方法，只是一个空的Node节点，同时也不会抛出事件
+--]]
+
+
+EffectNode.exEffectList = {
+    effect_purplegold_cjicon = true,
+    effect_purplegold_suit_two = true,
+    effect_purplegold_suit = true,
+    effect_purplegold_equipment = true,
+    effect_purplegold_icon = true,
+    effect_baopen = true,
+    effect_lingjiang_b = true,
+    effect_around1 = true,
+    effect_jinzhuan_light = true,
+    effect_purplegold_caijin_equipment = true,
+    effect_liuguang = true,
+    effect_yxgz = true,
+    effect_szfb_saoguang = true,
+    effect_xuanshen_star = true,
+    effect_tiandao_star = true,
+
+}
+--[=[
+    ！！！！这些特效不会受到内置加速的影响
+]=]
+EffectNode.noSpeedEffectList = {
+    effect_lingjiang_b = true,
+    effect_lingjiang_b_1 = true,
+    effect_lingjiang_b_2 = true,
+    effect_around1 = true,
+    --5.4.5双休垂钓
+    effect_changjing_sxcd = true,
+    effect_chuan01_changjing_sxcd = true,
+    effect_shuaigan01_changjing_sxcd = true,
+    effect_ganzixian01_changjing_sxcd = true,
+    effect_shuaigan02_changjing_sxcd = true,
+    effect_shuaigandaiji01_changjing_sxcd = true,
+    effect_shuidi01_changjing_sxcd = true,
+    effect_shuiwen01_changjing_sxcd = true,
+    effect_tigan01_changjing_sxcd = true,
+    effect_tigan02_changjing_sxcd = true,
+    effect_tigandaiji01_changjing_sxcd = true,
+    effect_toushi01_changjing_sxcd = true,
+    effect_yu01_changjing_sxcd = true,
+    effect_yu01_changjing_cjzcbt = true,
+    --周年翻新
+    effect_lizi01_ui_button_rotate = true,
+    effect_lizi01_ui02_button_rotate = true,
+}
+
+function EffectNode.create( isForceCreate, effectJsonName, eventHandler, colorOffset, resourceIniter, effectNodeCreator )
+    return EffectNode.new(effectJsonName, eventHandler, colorOffset, resourceIniter, effectNodeCreator, isForceCreate)
+end
+
+function EffectNode:ctor(effectJsonName, eventHandler, colorOffset, resourceIniter, effectNodeCreator, isForceCreate)
+
+    if G_GameSetting:isLowQuality() and not isForceCreate then
+        if EffectNode.exEffectList[effectJsonName] then
+            -- 重写所有该类的方法，不修改父类
+            for key,v in pairs(EffectNode) do
+                if type(v) == "function" then
+                    self[key] = function () end
+                end
+            end
+            return
+        end
+    end
+    self.__isEffectNode = true
+    -- effectJson名称
+    self._effectJsonName = effectJsonName
+
+
+    self._playingSublayers = {}   --当前播放过程用的所有sub元件
+    self._subLastStartFrame = {}  --每一个sub元件上一个关键帧的ID
+
+    --跟遮罩有关的
+    self._maskNodes = {}  --clipingnode
+    self._maskStencilNodes = {} --stencil的父节点
+
+
+    -- 事件处理函数
+    self._eventHandler = eventHandler
+
+    -- 帧数计数
+    self._frameIndex = 1
+    -- 倍数
+    self._double = defaultDouble
+
+    --通过截取帧数播放
+    self.gotoPlayData = nil;--{main = 0 , max = 0 , callBack = nil, isRepeat = false};
+
+    self:setCascadeOpacityEnabled(true)
+    self:setCascadeColorEnabled(true)
+
+    -- 根节点
+    self._rootNode = display.newNode()
+    self:addChild(self._rootNode)
+    self._rootNode:setCascadeOpacityEnabled(true)
+    self._rootNode:setCascadeColorEnabled(true)
+
+    self._colorOffset = colorOffset or cc.c4f(0, 0, 0, 0)
+
+    self._totalDt = 0
+
+    self._played = false
+
+    -- 是否播放完毕
+    self._isDone = false
+
+    ----下面3个缓存只存在根节点的effectNode才有用
+    self._spriteFrames = {}     -- sprite frame缓存
+    self._resourceList = {}     --plist是否已加载
+    self._jsonList = {}         -- 持有的所有JSON文件
+
+
+    --下面这个不仅存在于根节点
+    self._poolSublayers = {}  --sub元件回收池
+
+    -- 自动释放标记，指的是在effect播放完毕会是否自动释放，默认不自动释放
+    self._autoRelease = false
+
+    --加载素材
+    if resourceIniter ~= nil then
+        self._resourceIniter = resourceIniter
+    else
+        local _defaultResourceIniter
+
+        _defaultResourceIniter = {
+            jsonGetter = function(effectJsonName)
+                local js = self._jsonList[effectJsonName]
+                if js == nil then
+                    -- print("load json " .. effectJsonName)
+                    js = decodeJsonFile("effect/"..effectJsonName.."/"..effectJsonName..".json")
+                    self._jsonList[effectJsonName] = js
+                end
+                assert(js, "Could not find the effectJson with name: "..tostring(effectJsonName))
+                return js
+            end,
+            pngIniter = function(effectJsonName)
+                local effectJson = _defaultResourceIniter.jsonGetter(effectJsonName)
+                assert(effectJson, "Could not find the effectJson with name: "..tostring(effectJsonName))
+
+                if self._resourceList[effectJsonName] then
+                    --loaded
+                else
+                    local effectJsonPath = "effect/" .. effectJsonName .. "/" .. effectJsonName
+                    if effectJson['png'] ~= nil then
+                        if effectJson['png'] ~= "" then
+                            self:_loadResource(effectJsonPath .. ".plist",  "effect/" ..effectJsonName.."/".. effectJson['png'])
+                        end
+                    else
+                        self:_loadResource(effectJsonPath .. ".plist", effectJsonPath .. ".png")
+                    end
+                    self._resourceList[effectJsonName] = 1
+
+                end
+            end,
+            framesGetter = function(png)
+                --[[if self._spriteFrames[png] == nil then
+                    local spriteFrame = display.newSpriteFrame(png)
+                    if spriteFrame ~= nil then
+                        spriteFrame:retain()
+                        self._spriteFrames[png] = spriteFrame
+                    end
+
+                    debugPrint("set sprite frame" .. png .. "," .. self._effectJsonName)
+                end]]
+
+                return self._spriteFrames[png]
+            end,
+
+
+        }
+
+
+        self._resourceIniter = _defaultResourceIniter
+    end
+
+
+    self._effectJson = self._resourceIniter.jsonGetter(self._effectJsonName)
+    self._resourceIniter.pngIniter(self._effectJsonName)
+
+    self._effectNodeCreator = effectNodeCreator
+    self:setNodeEventEnabled(true)
+
+    --默认第一帧
+    self:_step()
+end
+
+function EffectNode:_loadResource(plist, png)
+    -- load
+    display.addSpriteFrames(plist, png)
+
+    -- retain sprite frame
+    local dict = cc.FileUtils:getInstance():getValueMapFromFile(plist)
+    if dict ~= nil and dict.frames ~= nil then
+        for k,v in pairs(dict.frames) do
+            local spriteFrame = display.newSpriteFrame(k)
+            if spriteFrame and self._spriteFrames[k] == nil then
+                spriteFrame:retain()
+                self._spriteFrames[k] = spriteFrame
+            end
+        end
+    end
+end
+
+function EffectNode:_defaultResourceIniter(effectJsonName, effectJson)
+
+    -- json路径
+    if self._resourceList[effectJsonName] then
+        --loaded
+    else
+        local effectJsonPath = "effect/" .. effectJsonName .. "/" .. effectJsonName
+        if effectJson['png'] ~= nil then
+            if effectJson['png'] ~= "" then
+                self:_loadResource(effectJsonPath .. ".plist",  "effect/" ..effectJsonName.."/".. effectJson['png'])
+            end
+        else
+            self:_loadResource(effectJsonPath .. ".plist", effectJsonPath .. ".png")
+
+        end
+    end
+end
+function EffectNode:_reset()
+    self._frameIndex = 1
+
+    for key, sub in pairs(self._playingSublayers) do
+        self:_deleteSub(key,  sub )
+    end
+    self._subLastStartFrame = {}
+    self._playingSublayers = {}
+    self._maskNodes = {}
+    self._maskStencilNodes = {}
+end
+
+function EffectNode:gotoPlay(data)
+    self.gotoPlayData = data;
+    --第一次play不需要重置, 以后需要
+    if self._played then
+        -- 重置帧数
+        self._frameIndex = self.gotoPlayData.min
+
+        -- 清空step数组
+        --self._effectStepArr = {}
+
+
+        -- 清空节点
+        for key, sub in pairs(self._playingSublayers) do
+            self:_deleteSub(key,  sub )
+        end
+        self._subLastStartFrame = {}
+        self._playingSublayers = {}
+        self._maskNodes = {}
+        self._maskStencilNodes = {}
+
+        -- self._rootNode:removeAllChildrenWithCleanup(true)
+
+    else
+        self._played = true
+
+    end
+
+    self._paused = false
+
+    self:scheduleUpdate()
+    -- 开启update循环
+    self:addNodeEventListener(cc.NODE_ENTER_FRAME_EVENT, handler(self, self._update))
+    self:scheduleUpdate()
+
+
+
+    for k, sub in pairs(self._playingSublayers) do
+        if isTypeOfEffectNode(sub) then
+            sub:play()
+        end
+    end
+
+
+end
+
+function EffectNode:play()
+
+    --第一次play不需要重置, 以后需要
+    if self._played then
+        -- 重置帧数
+        self:_reset()
+
+    else
+        self._played = true
+
+    end
+
+
+    self._paused = false
+
+    -- 开启update循环
+    self:addNodeEventListener(cc.NODE_ENTER_FRAME_EVENT, handler(self, self._update))
+    self:scheduleUpdate()
+
+
+
+    for k, sub in pairs(self._playingSublayers) do
+         if isTypeOfEffectNode(sub) then
+            sub:play()
+         end
+    end
+end
+
+function EffectNode:stop()
+    self:unscheduleUpdate()
+
+    for i, sub in pairs(self._playingSublayers) do
+        if isTypeOfEffectNode(sub) then
+            sub:stop()
+         end
+    end
+end
+
+function EffectNode:pause()
+    self._paused = true
+    for i, sub in pairs(self._playingSublayers) do
+        if isTypeOfEffectNode(sub) then
+            sub:pause()
+         end
+    end
+end
+
+function EffectNode:resume()
+    self._paused = false
+    for i, sub in pairs(self._playingSublayers) do
+        if isTypeOfEffectNode(sub) then
+            sub:resume()
+         end
+    end
+end
+
+function EffectNode:gotoAndStop(n)
+    self:_reset()
+    for n=1, n do
+        self:_step()
+    end
+
+    self:stop()
+
+end
+
+function EffectNode:setDouble(double)
+    assert(double and double > 0, "double could not be nil and negative !")
+    self._double = double
+end
+
+function EffectNode:getEffectNode(key)
+    --dump(self._playingSublayers)
+    return self._playingSublayers[key]
+end
+
+function EffectNode:isPlaying()
+    --dump(self._playingSublayers)
+    return self._played and not self._paused
+end
+
+function EffectNode:isDone()
+    return self._isDone
+end
+
+function EffectNode:_update(dt)
+
+    if self._paused then
+        return
+    end
+    self._totalDt = self._totalDt + dt -- 毫秒
+
+    local doubleSpeed = self._double
+    if not EffectNode.noSpeedEffectList[self._effectJsonName] then
+
+        -- 这里回调回来是有极低概率内更新后G_SpeedManager被释放掉了
+        local _speed = G_SpeedManager and G_SpeedManager:getSpeedValue() or 1
+        _speed = math.max(_speed,1)
+        doubleSpeed = doubleSpeed * _speed
+    end
+
+     -- 计算实际上应该播放多少帧
+     local extraInterval = effectDesignInterval/doubleSpeed
+     local frames = math.floor(self._totalDt/extraInterval)
+
+     if frames > doubleSpeed  then frames = math.floor(doubleSpeed) end
+
+     for i=1, frames do
+        if self._paused then
+            break
+        end
+        if not self:isRunning() then
+            break
+        end
+
+        self._totalDt = self._totalDt - extraInterval
+        if not self:_step() then
+
+            -- 播放完毕了
+            self._isDone = true
+
+            if self._autoRelease then
+                self:runAction(cc.RemoveSelf:create())
+            end
+            break
+        end
+
+     end
+
+end
+
+
+
+
+function EffectNode:_step()
+    local fx = "f"..self._frameIndex
+    local effectJson = self._effectJson
+   -- print("step.." .. tostring(_effectJsonName))
+
+    -- 用来保存effectStep数据用数组
+    --self._effectStepArr = self._effectStepArr or {}
+    for k, v in pairs(effectJson) do
+        if not reservedKeys[k] then
+            self:_stepSub(k,  self._frameIndex)
+            --self._effectStepArr[k] = self._effectStepArr[k] or self:_effectStep(k, v)
+            --self._effectStepArr[k](self._frameIndex)
+        end
+    end
+
+    if self._eventHandler and effectJson.events[fx] then
+        self._eventHandler(effectJson.events[fx], self._frameIndex, self)
+    end
+
+    if self._frameIndex == nil then
+        return false
+    end
+
+    self._frameIndex = self._frameIndex + 1
+    if(self.gotoPlayData and self._frameIndex >= self.gotoPlayData.max) then
+        if(self.gotoPlayData.isRepeat) then
+            self._frameIndex = self.gotoPlayData.min;
+        else
+            self:unscheduleUpdate()
+            if(self.gotoPlayData.callBack) then
+                self.gotoPlayData.callBack();
+            end
+            self.gotoPlayData = nil;
+        end
+
+        return self.gotoPlayData.isRepeat
+    else
+        if effectJson.events[fx] == "forever" then
+            self._frameIndex = 1
+
+        elseif effectJson.events[fx] == "finish" then
+            self:unscheduleUpdate()
+            return false
+        end
+    end
+    return true
+end
+
+local function calValueByK(start, endt, percent)
+    return start + (endt-start)*percent;
+
+end
+
+function EffectNode:_stepSub(key, frameIndex)
+    local lastFrameStart = self._subLastStartFrame[key]
+    local playingSub = self._playingSublayers[key]
+    local subInfo = self._effectJson[key]
+    local fx = "f" .. frameIndex
+
+    if lastFrameStart or subInfo[fx] then
+
+        if subInfo[fx] and subInfo[fx].remove then
+            if playingSub == nil then
+                debugPrint("??" .. tostring(lastFrameStart) .."," .. fx .. "," .. key)
+            else
+                --playingSub:removeFromParentAndCleanup(true)
+                lastFrameStart = nil
+                self:_deleteSub(key,  playingSub )
+                self._playingSublayers[key] = nil
+
+                --self._effectStepArr[key] = nil
+                self._subLastStartFrame[key] = nil
+
+                --print("remove")
+            end
+
+            return
+        end
+
+        if subInfo[fx] then
+            self._subLastStartFrame[key] = frameIndex
+            lastFrameStart = frameIndex
+        end
+
+        if lastFrameStart == frameIndex then
+
+            if not playingSub then
+
+                playingSub = self:_createSub(key, subInfo, fx)
+
+                --if this is graphics sub, and it has firstFrame attr, need to step it n frames
+                if isTypeOfEffectNode(playingSub) and subInfo['first_frame'] then
+
+                    playingSub:gotoAndStop(subInfo['first_frame'])
+                end
+
+
+                if self:isPlaying() and isTypeOfEffectNode(playingSub) then
+                    --debugPrint("play playingSub " .. tostring(key))
+                    playingSub:play()
+                end
+            end
+
+            if not playingSub then
+                debugPrint("??!!!!!!!!!!" .. ",impossible ..playingsub is nil " .. fx .. "," .. key)
+                return
+            end
+
+            local start = subInfo[fx].start
+            -- playingSub:setPositionXY(start.x, start.y)
+            playingSub:setPositionX(start.x)
+            playingSub:setPositionY(start.y)
+            playingSub:setRotation(start.rotation)
+            playingSub:setScaleX(start.scaleX)
+            playingSub:setScaleY(start.scaleY)
+            if start.opacity ~= nil then
+                playingSub:setOpacity(start.opacity)
+            end
+
+            -- 这里的createSprite不是如字面那样创建sprite了，而是setSpriteFrame了
+            if start.png and start.png ~= "" then
+                self:_createSprite(start.png, playingSub, key)
+            end
+
+            if start.color then
+                playingSub:setColor(cc.c3b(start.color.red_original * 255, start.color.green_original * 255, start.color.blue_original * 255))
+                playingSub:setOpacity(start.color.alpha_original * 255)
+                playingSub:setColorOffset(cc.c4f(start.color.red/255 + self._colorOffset.r, start.color.green/255 + self._colorOffset.g, start.color.blue/255 + self._colorOffset.b, start.color.alpha/255 + self._colorOffset.a))
+            end
+
+        else
+            local lastFx = "f"..lastFrameStart
+
+            local start = subInfo[lastFx].start
+            local nextFrame = subInfo[lastFx].nextFrame
+            local frames = subInfo[lastFx].frames
+            if nextFrame then
+                if subInfo[nextFrame].remove then return end
+                if frames == nil or frames ==0 then
+                    frames = 1
+                end
+                local percent = (frameIndex - lastFrameStart) / frames
+                if percent == nil then
+                    percent = 1
+                end
+                local nextStart = subInfo[nextFrame].start
+                -- 位置
+
+                playingSub:setPositionX(calValueByK(start.x, nextStart.x, percent))
+                playingSub:setPositionY(calValueByK(start.y, nextStart.y, percent))
+
+                -- 旋转
+                playingSub:setRotation(start.rotation + (nextStart.rotation - start.rotation) * percent)
+                -- 拉伸
+
+                playingSub:setScaleX(start.scaleX + (nextStart.scaleX - start.scaleX) * percent)
+                playingSub:setScaleY(start.scaleY + (nextStart.scaleY - start.scaleY) * percent)
+                -- 透明度
+                if start.opacity ~= nil and nextStart.opacity ~= nil then
+                   playingSub:setOpacity(start.opacity + (nextStart.opacity - start.opacity) * percent)
+                end
+
+                -- 颜色
+                if start.color and nextStart.color then
+
+                    playingSub:setColor(cc.c3b(
+                        calValueByK(start.color.red_original, nextStart.color.red_original, percent) * 255,
+                        calValueByK(start.color.green_original, nextStart.color.green_original, percent) * 255,
+                        calValueByK(start.color.blue_original, nextStart.color.blue_original, percent) * 255
+                    ))
+
+                    playingSub:setOpacity(calValueByK(start.color.alpha_original, nextStart.color.alpha_original, percent))
+
+                    playingSub:setColorOffset(cc.c4f(
+                        calValueByK(start.color.red, nextStart.color.red, percent) / 255,
+                        calValueByK(start.color.green, nextStart.color.green, percent) / 255,
+                        calValueByK(start.color.blue, nextStart.color.blue, percent) / 255,
+                        calValueByK(start.color.alpha, nextStart.color.alpha, percent) / 255
+                    ))
+
+                end
+
+            end
+        end
+    end
+
+end
+
+function EffectNode:_getMaskParent(key)
+    local effectJson = self._effectJson
+    local node = self._maskNodes[key]
+    if node ==nil then
+        local maskInfo = effectJson[key]
+        node  = CCClippingNode:create()
+
+        self._rootNode:addChild(node, maskInfo.order)
+        self._maskNodes[key] = node
+
+    end
+    return node
+
+end
+
+
+function EffectNode:_getMaskStencil(key)
+    local effectJson = self._effectJson
+
+    local node = self._maskStencilNodes[key]
+    if node ==nil then
+
+        local maskInfo = effectJson[key]
+        node = display.newNode()
+        local parent = self:_getMaskParent(key)
+        if parent:getStencil() == nil then
+            parent:setStencil(node)
+
+            if maskInfo.mask_info.mask_type ~= "image" then
+                --矩形遮罩 或者circle遮罩
+
+            else
+                --图形遮罩
+                parent:setAlphaThreshold( 0.05 );
+            end
+
+        end
+        self._maskStencilNodes[key] = node
+
+    end
+    return node
+
+end
+
+--创建drawNode 里面是矩形或者圆形
+function EffectNode:_createDrawNode(mask_info)
+    local effectNode = CCDrawNode:create()
+
+    if mask_info.mask_type == "circle" then
+
+        local r = mask_info.width/2
+        local pointsCount = 200
+        local pointarr1 = CCPointArray:create(pointsCount)
+
+        local angle = 2*math.pi/pointsCount
+
+        for i=1,pointsCount do
+           pointarr1:add(ccp(r*math.cos((i-1)*angle), r*math.sin((i-1)*angle)))
+
+        end
+
+
+        effectNode:drawPolygon(pointarr1:fetchPoints(), pointsCount, ccc4f(1.0, 1.0, 1, 1), 1, ccc4f(0.1, 1, 0.1, 1) )
+
+
+    else
+        local pointarr1 = CCPointArray:create(4)
+        local halfw = mask_info.width/2
+        local halfh = mask_info.height/2
+
+        pointarr1:add(ccp(-halfw, -halfh))
+        pointarr1:add(ccp(-halfw, halfh))
+        pointarr1:add(ccp(halfw, halfh))
+        pointarr1:add(ccp(halfw, -halfh))
+        effectNode:drawPolygon(pointarr1:fetchPoints(), 4, ccc4f(1.0, 1.0, 1, 1), 1, ccc4f(0.1, 1, 0.1, 1) )
+    end
+    return effectNode
+end
+
+local function getColorOffset(color)
+    return cc.c4f(color.red/255, color.green/255, color.blue/255, color.alpha/255)
+end
+
+
+--根据png名字创建一个ccsprite
+function EffectNode:_createSprite(png, sprite, key, colorOffset)
+
+    local ret = false
+    local outsideObject = nil
+    if sprite == nil then
+        debugPrint("---_createSprite" .. tostring(key)  .. " from " ..self._effectJsonName)
+
+        --这是第一次创建这个sprite
+        -- display.addSpriteFramesWithFile(spritePlist, spritePng)
+        local sprite
+        --现在cocos2dx 3.2版本没有实现自定义的CCspriteLiten， 可以做颜色变化， 所以先注释掉这段代码
+        if colorOffset ~= nil then
+            -- sprite = cc.SpriteLighten:createWithSpriteFrameName(png)
+            -- assert(sprite, "Could not create SpriteLighten with png: "..tostring(png))
+            -- sprite:setColorOffset(cc.c4f(colorOffset[1], colorOffset[2], colorOffset[3], colorOffset[4]) )
+
+            local node = display.newNode()
+            node:setCascadeOpacityEnabled(true)
+            node:setCascadeColorEnabled(true)
+
+            local realSprite
+            local _,errMsg = pcall(function() 
+                realSprite = cc.SpriteLighten:createWithSpriteFrameName(png)
+            end)
+            if realSprite then
+                realSprite:setColorOffset(colorOffset)
+                realSprite:setScale(self._effectJson.scale)
+                node:addChild(realSprite)
+            else
+                if DEBUG_FPS then
+                    assert(false,errMsg)
+                else
+                    printError(errMsg)
+                end
+            end
+
+            function node.setSpriteFrame(_, ...)
+                if realSprite then
+                    return realSprite:setSpriteFrame(...)
+                end
+            end
+
+            function node.setColorOffset(_, ...)
+                if realSprite then
+                    return realSprite:setColorOffset(...)
+                end
+            end
+
+            function node.getColorOffset()
+                if realSprite then
+                    return realSprite:getColorOffset()
+                end
+            end
+
+            sprite = node
+
+        else
+            if self._effectNodeCreator ~= nil then
+               ret, outsideObject =  self._effectNodeCreator(sprite, png, key)  -- effectNode之外可以自定义某个动画原件
+            end
+            if not ret then
+                --print("new sprite " .. png)
+                -- sprite = display.newSprite("#"..png)
+                local node = display.newNode()
+                node:setCascadeOpacityEnabled(true)
+                node:setCascadeColorEnabled(true)
+
+                local realSprite = display.newSprite("#"..png)
+                realSprite:setScale(self._effectJson.scale)
+                node:addChild(realSprite)
+
+                function node.setSpriteFrame(_, ...)
+                    return realSprite:setSpriteFrame(...)
+                end
+
+                sprite = node
+
+            else
+                sprite =  outsideObject
+            end
+
+        end
+        return sprite
+    else
+        if self._effectNodeCreator ~= nil then
+           ret, outsideObject =  self._effectNodeCreator(sprite, png, key)     -- effectNode之外可以自定义某个动画原件
+        end
+        if not ret then
+            local spriteFrame = self._resourceIniter.framesGetter(png)
+            if spriteFrame ~= nil then
+                sprite:setSpriteFrame(spriteFrame)
+            end
+        else
+            sprite =  outsideObject
+        end
+
+        return sprite
+    end
+end
+
+--创建某层上的子节点
+function EffectNode:_createSub(key, subInfo, frame)
+    -- print("create sub" .. tostring(key))
+
+    local parentNode = self._rootNode
+
+    local sub
+
+    if self._poolSublayers[key] then
+        sub = self._poolSublayers[key]
+        sub:setVisible(true)
+        --debugPrint("get pool sub" .. tostring(key) .. " from " .. self._effectJsonName)
+
+    else
+        --create
+        debugPrint("---real create sub" .. tostring(key)  .. " from " ..self._effectJsonName)
+
+        if subInfo.mask then
+            --这是被遮罩
+            parentNode = self:_getMaskParent(subInfo.mask)
+        elseif subInfo.mask_info then
+            -- 这是遮罩的stencil层
+            parentNode = self:_getMaskStencil(key)
+
+        end
+
+
+        -- 如果当前节点层是指定effect，表示是嵌套层
+        if subInfo.effect then
+            local colorOffset = self._colorOffset
+            if subInfo[frame].start.color then
+                colorOffset = getColorOffset(subInfo[frame].start.color)
+            end
+            local embedEffect = EffectNode.new(subInfo.effect, nil , colorOffset, self._resourceIniter, self._effectNodeCreator)
+            parentNode:addChild(embedEffect, subInfo.order)
+
+            --
+            sub = embedEffect
+        else
+            --如果这个是遮罩层, 而且是rect/circle类型的遮罩,那么创建一个矩形/圆形即可,不需要加载图片
+            if  subInfo.mask_info and  subInfo.mask_info.mask_type ~= "image" then
+                sub = self:_createDrawNode( subInfo.mask_info)
+                parentNode:addChild(sub, subInfo.order)
+
+
+            else
+                -- 创建ccsprite
+                local colorOffset = self._colorOffset
+                if subInfo[frame].start.color then
+                    colorOffset = getColorOffset(subInfo[frame].start.color)
+                end
+                sub =  self:_createSprite(subInfo[frame].start.png, sub, key, colorOffset)
+
+
+                -- print("eff= " .. tostring(effectNode))
+                parentNode:addChild(sub, subInfo.order)
+            end
+
+
+        end
+
+        sub:setCascadeOpacityEnabled(true)
+
+    end
+
+
+
+    self._playingSublayers[key] = sub
+
+    return sub
+end
+
+function EffectNode:_deleteSub(key,  playingSub)
+    --debugPrint("set pool sub" .. tostring(key) .. " from " .. self._effectJsonName)
+    -- print("play embedEffect " .. tostring(key))
+
+    playingSub:setVisible(false)
+
+
+    -- playingSub:setPositionXY(0, 0)
+    playingSub:setPositionX(0)
+    playingSub:setPositionY(0)
+
+    --playingSub:setPosition(ccp(0,0))
+    playingSub:setScale(1)
+    playingSub:setRotation(0)
+    playingSub:setOpacity(255)
+    if isTypeOfEffectNode(playingSub) then
+        playingSub:pause()
+    end
+    self._poolSublayers[key] = playingSub
+
+end
+
+
+
+function EffectNode:onCleanup()
+    for k,v in pairs(self._spriteFrames) do
+        v:release()
+    end
+    self._spriteFrames = {}
+    self._resourceList = {}
+    self._jsonList = {}
+    self._poolSublayers = {}
+end
+
+--[=================[
+
+    是否自动释放，默认不自动
+
+    @param auto 是否自动释放，boolean
+
+]=================]
+
+function EffectNode:setAutoRelease(auto)
+
+    self._autoRelease = auto
+
+end
+
+--[=================[
+
+    设置颜色偏移，注意这里连所有注册的子节点都要设置
+
+    @param colorOffset 颜色偏移值
+
+]=================]
+
+function EffectNode:setColorOffset(colorOffset)
+
+    for key, sub in pairs(self._playingSublayers) do
+        local subColorOffset = sub:getColorOffset()
+        sub:setColorOffset(cc.c4f(
+            colorOffset.r + subColorOffset.r - self._colorOffset.r,
+            colorOffset.g + subColorOffset.g - self._colorOffset.g,
+            colorOffset.b + subColorOffset.b - self._colorOffset.b,
+            colorOffset.a + subColorOffset.a - self._colorOffset.a
+        ))
+    end
+
+    self._colorOffset = colorOffset
+
+end
+
+--[=================[
+
+    获得颜色偏移值
+
+    @return colorOffset 颜色偏移值
+
+]=================]
+
+function EffectNode:getColorOffset()
+
+    return self._colorOffset
+
+end
+
+function EffectNode:setReOnEnter( ... )
+    -- body
+    if self:isPlaying() then
+        self:scheduleUpdate()
+        self:addNodeEventListener(cc.NODE_ENTER_FRAME_EVENT, handler(self, self._update))
+        for k, sub in pairs(self._playingSublayers) do
+             if isTypeOfEffectNode(sub) then
+                sub:scheduleUpdate()
+                sub:addNodeEventListener(cc.NODE_ENTER_FRAME_EVENT, handler(sub, sub._update))
+             end
+        end
+    end
+end
+
+return EffectNode

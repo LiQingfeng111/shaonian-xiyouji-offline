@@ -1,0 +1,554 @@
+--LianBaoActivityData.lua
+
+--[====================[
+
+    天宫炼宝活动数据
+    作者：kaka
+    
+]====================]
+
+local ActivityBaseData = require("app.data.ActivityBaseData")
+
+local LianBaoActivityData = class("LianBaoActivityData", ActivityBaseData)
+local ParameterInfo = require("app.cfg.parameter_info")
+local LianBaoCommon = require("app.scenes.lianBaoActivity.LianBaoCommon")
+
+local IndexPrev = "index_"   --位置索引前缀
+
+function LianBaoActivityData:ctor( ... )
+
+  	LianBaoActivityData.super.ctor(self)
+
+  	self._jyRankScore = 0			--入精英榜分数
+	self._rankShowNum = 0			--入榜显示的排名
+	-- self:_initRankInfo() 			--只初始化一次   尽量不要在构造函数读取配置表
+
+end
+
+function LianBaoActivityData:initBaseData( ... )
+		
+	self._rankList = {}				--排行榜
+	self._jyRankList = {}           --精英排行榜
+
+	self._score = 0                 --我的积分
+	self._myRank = 0				--我的当前排名
+	-- self._rankUpdated = false		--排名是否变化
+	self._buyCount = 0				--今日已炼宝次数
+ 	-- self._buyFreeTimes = -1      --免费购买次数
+	self._refreshFreeTimes = 0		--今日剩余免费刷新次数
+	self._operateTime = 0           --本次活动相关操作时间戳，用以判断缓存数据是否有效
+
+end
+
+function LianBaoActivityData:initData( ... )
+
+	LianBaoActivityData.super.initData(self)
+
+	self._allGoods = {}           	--物品列表
+	self._buyGoods = {}           	--已购买的物品和位置
+
+	self:initBaseData()
+
+end
+
+--数据重置 重写基类方法
+function LianBaoActivityData:reset()
+	
+	--LianBaoActivityData.super.reset(self) --会调用initData
+	
+	ActivityBaseData.super.reset(self)
+
+	--这里不重置self._allGoods 和 self._buyGoods
+	--2016.7.28 服务器发布新活动 广播消息只包含活动时间信息
+	--有可能只是将活动时间往后推迟，这个时候不能把之前的缓存记录清掉
+	--self:initBaseData()
+
+	-- print("dddddddddddddddddddddddddddddd rest LianBaoActivityData")
+
+end
+
+--是否需要请求物品数据
+function LianBaoActivityData:needRequestData()
+
+	--数据过期了
+	if self:isExpired() then
+		return true
+	end
+
+	--没有初始物品列表
+	if #self._allGoods == 0 then
+		return true
+	end
+
+	return false
+end
+
+--初始化排名相关信息
+function LianBaoActivityData:_initRankInfo()
+
+	if self._rankShowNum ~= 0 then return end
+
+	local paramInfo = ParameterInfo.get(713)
+	assert(paramInfo, "parameter_info can not find id = 713")
+
+	self._jyRankScore = paramInfo and tonumber(paramInfo.content) or 200
+
+	self._rankShowNum = 50   --写死 排行榜只显示前50个
+	
+end
+
+--缓存flush数据
+function LianBaoActivityData:setActivityData( bufferData )
+	
+	if type(bufferData) ~= "table" then 
+		return 
+	end
+
+	self:_initRankInfo()
+	 
+	self:reset()  --重置数据
+
+	local baseData = {}
+
+	baseData.start_time = rawget(bufferData, "start_time") or 0
+	baseData.end_time = rawget(bufferData, "end_time") or 0
+	baseData.reward_time = rawget(bufferData, "reward_time") or 0
+
+	-- baseData.start_time = G_ServerTime:getTime() - 10
+	-- baseData.end_time = G_ServerTime:getTime() + 20
+	-- baseData.reward_time = G_ServerTime:getTime() + 40
+
+	self:setBaseInfo(baseData)
+
+	--包含这个字段的时候才赋值，否则保留原值
+	if rawget(bufferData, "score") then
+		self._score = rawget(bufferData, "score") or 0
+	end
+
+	if rawget(bufferData, "use_count") then
+		self._buyCount = rawget(bufferData, "use_count") or 0
+	end
+
+	if rawget(bufferData, "rank") then
+		self._myRank = rawget(bufferData, "rank") or 0
+	end
+
+	if rawget(bufferData, "free_refresh") then
+		self._refreshFreeTimes = rawget(bufferData, "free_refresh") or 0
+	end
+
+	--正常新活动 operateTime等于startTime, 开新活动的话不相等
+	if rawget(bufferData, "timestamp") then
+		self._operateTime = rawget(bufferData, "timestamp") or 0
+	end
+
+	--推送了新的活动时间信息下来，需要把旧的缓存数据清掉
+	--否则进入活动界面，调用needRequestData不会重新数据
+	--只要operateTime不等于活动开启时间，就认为是不同活动
+	if self._operateTime ~= self._startTime then
+		self._allGoods = {}   --用于进入活动主界面重新请求活动信息
+		self._buyGoods = {}
+		self._score = 0              
+		self._myRank = 0	
+		self._buyCount = 0	 --重要 用于活动按钮提示红点
+	end
+
+	self:_setAllGoods(bufferData)
+
+end
+
+
+--更新物品列表
+function LianBaoActivityData:_setAllGoods( bufferData )
+
+	if type(bufferData) ~= "table" then 
+		return 
+	end
+
+	local allGoods = rawget(bufferData, "all_goods") or {}
+
+	--服务器有推送数据下来，则重置之前缓存的数据
+	if #allGoods > 0 then
+		self._allGoods = {}
+		self._allGoods = allGoods
+		-- dump(self._allGoods)
+	end
+
+	local buyGoodsMap = rawget(bufferData, "buy_goods") or {}
+
+	if #buyGoodsMap > 0 then
+		self._buyGoods = {}
+	end
+
+	for i=1, #buyGoodsMap do
+		--buyGoodsMap[i].Key为物品id  buyGoodsMap[i].Value为槽位
+		self._buyGoods[IndexPrev..buyGoodsMap[i].Value] = buyGoodsMap[i].Key
+	end
+
+end
+
+--缓存排行榜数据
+function LianBaoActivityData:setRankList(data)
+
+	if type(data) ~= "table" then return end
+
+	-- self._rankUpdated = false
+	self._rankList = {}   --排行榜
+
+	if rawget(data, "user_rank") then
+		self._myRank = rawget(data, "user_rank")
+	end
+
+	if rawget(data, "user_score") then
+		self._score = rawget(data, "user_score")
+	end
+
+	local rankList = rawget(data, "rank_list") or {}
+
+	for i=1, #rankList do
+		local rankData = {}
+		rankData.uid = rankList[i].user_id
+		rankData.name = rawget(rankList[i],"name") or ""
+		rankData.base_id = rawget(rankList[i],"base_id") or 0
+		rankData.rank = rawget(rankList[i], "rank") or 0
+		rankData.score = rawget(rankList[i], "score") or 0
+		rankData.rank_lv = rawget(rankList[i], "rank_lv") or 0
+		rankData.guild = rawget(rankList[i], "guild") or ""
+
+		self._rankList[#self._rankList+1] = rankData
+	end
+
+	self:_setRankInfo()
+
+end
+
+--开挂（炼宝）回调
+function LianBaoActivityData:setBuyResult(data)
+
+	if type(data) ~= "table" then return end
+
+	local pos = rawget(data, "index") or 0
+	local goodIds = rawget(data, "buy_id") or {}
+
+	if #goodIds > 0 then
+
+		--单次开启
+		if pos > 0 then
+			self._buyGoods[IndexPrev..pos] = goodIds[1] 
+			self._buyCount = rawget(data, "use_count") or (self._buyCount + 1)   --已抽取次数加1
+		--一键开启
+		else
+			for k=1, #goodIds do
+				for i=1, LianBaoCommon.ITEM_MAX_NUM do
+					if not self._buyGoods[IndexPrev..i] then
+						self._buyGoods[IndexPrev..i] = goodIds[k]
+						break
+					end
+				end
+			end
+
+			self._buyCount = rawget(data, "use_count") or (self._buyCount + #goodIds)
+		end
+
+		-- self._rankUpdated = true
+
+		if rawget(data, "score") then
+			self._score = data.score
+		end
+
+		if rawget(data, "rank") then
+			self._myRank = data.rank
+		end
+
+	end
+
+end
+
+
+--获取开启次数和是否全部开完
+function LianBaoActivityData:getBuyCount()
+	-- body
+
+	local count = table.nums(self._buyGoods)
+
+	return count, count == LianBaoCommon.ITEM_MAX_NUM
+
+end
+
+--获取物品列表
+function LianBaoActivityData:getAllGoods()
+	-- body
+	return self._allGoods
+end
+
+--获取某个位置上的物品ID
+function LianBaoActivityData:getGoodId(pos)
+	
+	if type(pos) ~= "number" then 
+		return 0 
+	end
+
+	--如果所有位置都没打开则取默认顺序的award
+	if not self:isAniPosOpen() then
+		return self._allGoods[pos] or 0
+	end
+
+	return self._buyGoods[IndexPrev..pos] or 0
+end
+
+--更新刷新结果
+function LianBaoActivityData:setRefreshResult( bufferData )
+
+	if type(bufferData) ~= "table" then 
+		return 
+	end
+
+	if rawget(bufferData, "free_refresh") then
+		self._refreshFreeTimes = rawget(bufferData, "free_refresh") or 0
+	end
+	
+	-- self._refreshFreeTimes = math.max(self._refreshFreeTimes - 1, 0)
+
+	self:_resetGoods(bufferData)
+
+
+end
+
+--设置排行榜信息
+function LianBaoActivityData:_setRankInfo()
+
+	self._jyRankList = {}
+	-- self._myRank = 0
+
+	local num = #self._rankList
+
+	for i = 1, num do
+
+		--直接取后端给的
+		-- if self._rankUpdated then
+		-- 	if self._score >= self._rankList[num+1-i].score then
+		-- 		self._myRank = num+1-i
+		-- 	end
+		-- else
+		-- 	if tostring(self._rankList[num+1-i].uid) == tostring(G_Me.userData.id) then
+		-- 		--and tostring(self._rankList[num+1-i].sid) == tostring(G_PlatformProxy:getLoginServer().id) then	--跨服			
+		-- 		self._myRank = num+1-i
+		-- 	end
+		-- end
+
+		--大于精英榜积分要求的可上精英榜
+		if self._rankList[i].score >= self._jyRankScore then
+			table.insert(self._jyRankList,#self._jyRankList+1,self._rankList[i])
+		end
+	end
+end
+
+--获取我的排名 返回普通榜排名和精英榜排名
+function LianBaoActivityData:getMyRank()
+
+	self:_setRankInfo()
+
+	return self._myRank, self._score>=self._jyRankScore and self._myRank or 0
+end
+
+--获取积分
+function LianBaoActivityData:getScore( )
+	-- body
+	return self._score
+end
+
+--获取上精英榜所需积分
+function LianBaoActivityData:getJYRankScore( )
+	-- body
+	return self._jyRankScore
+end
+
+--获取榜单最多显示人数
+function LianBaoActivityData:getRankShowNum( rankType )
+	-- body
+	return self._rankShowNum
+end
+
+--获取当前榜最后一名分数
+function LianBaoActivityData:getLastRankScore( rankType )
+	-- body
+	local list = self:getRankList(rankType)
+	local showNum = self:getRankShowNum()
+
+	if #list < showNum then
+		return 0 
+	else
+		return list[showNum].score
+	end
+end
+
+--获取排行榜奖励
+function LianBaoActivityData:getRankAward( rankType, rank )
+
+	local LianbaoTopInfo = require("app.cfg.lianbao_top_info")
+
+	local maxLen = LianbaoTopInfo.getLength()
+	for i = 1 , maxLen do 
+		local info = LianbaoTopInfo.indexOf(i)
+		if rank <= info.top_max and rank >= info.top_min then
+			return info
+		end
+	end
+	return nil
+end
+
+
+--获取排行榜
+function LianBaoActivityData:getRankList(rankType)
+
+	rankType = rankType or LianBaoCommon.RANK_TYPE_PT
+
+	if rankType == LianBaoCommon.RANK_TYPE_PT then
+		return self._rankList
+	else
+		return self._jyRankList
+	end
+end
+
+--重置物品列表
+function LianBaoActivityData:_resetGoods( bufferData )
+
+	self._allGoods = {}
+	self._buyGoods = {}
+
+	self:_setAllGoods(bufferData)
+
+end
+
+--某个位置是否打开
+function LianBaoActivityData:isPosOpen(pos)
+	
+	if type(pos) == "number" and pos > 0 and pos <= LianBaoCommon.ITEM_MAX_NUM then
+		return self._buyGoods[IndexPrev..pos] ~= nil
+	else
+		return false
+	end	
+end
+
+--任意位置打开过
+function LianBaoActivityData:isAniPosOpen()
+	for i=1, LianBaoCommon.ITEM_MAX_NUM do
+		if self:isPosOpen(i) then
+			return true
+		end
+	end
+
+	return false
+end
+
+--所有位置都是打开着
+function LianBaoActivityData:isAllPosOpen()
+	for i=1, LianBaoCommon.ITEM_MAX_NUM do
+		if not self:isPosOpen(i) then
+			return false
+		end
+	end
+
+	return true
+end
+
+
+--获取刷新费用元宝  --每次首次免费
+function LianBaoActivityData:getRefreshCost()
+	-- body
+
+	--有免费刷新次数
+	if self._refreshFreeTimes > 0 then
+		return 0
+	else
+		local paramInfo = ParameterInfo.get(712)
+		assert(paramInfo, "parameter_info can not find id = 712")
+
+		local cost = paramInfo and tonumber(paramInfo.content) or 20
+
+		return cost
+
+	end
+
+end
+
+
+--获取炼宝花费   --每日首次免费
+function LianBaoActivityData:getPlayCost(times)
+
+	local price = 0
+
+	-- --考虑是否过期
+	-- if self:isExpired() then
+	-- 	self:reset()
+	-- 	self._buyCount = 0 
+	-- end
+
+	local LianbaoPriceInfo = require("app.cfg.lianbao_price_info")
+
+	local playTimes = self._buyCount
+
+	local getOneCost = function ( times )
+
+		local cost = 0
+
+		local maxLength = LianbaoPriceInfo.getLength()
+		
+		for i = 1, maxLength do
+			local costInfo = LianbaoPriceInfo.indexOf(i)
+	
+			if costInfo.id <= times then
+				cost = costInfo.price
+			else
+				break --找到id超过times次数的停止
+			end
+		end
+
+		return cost
+	end
+
+	for i = 1 , times do 
+		price = price + getOneCost(playTimes+i)
+	end
+
+	return price
+end
+
+--获取剩余免费次数
+-- function LianBaoActivityData:getFreeLeft()
+
+-- 	if self._buyFreeTimes < 0 then
+		
+--  		self._buyFreeTimes = 0
+
+-- 		local  maxLength = LianbaoPriceInfo.getLength()
+-- 		for i = 1, maxLength do
+-- 			local info = LianbaoPriceInfo.indexOf(i)
+-- 			if info.price > 0 then
+-- 				break
+-- 			else
+-- 				self._buyFreeTimes = info.id
+-- 		 	end
+-- 		end
+-- 	end
+
+-- 	return math.max(self._buyFreeTimes - self._buyCount, 0)
+-- end
+
+
+--用于入口显示红点提示
+function LianBaoActivityData:hasRedPoint()
+
+	--有免费开炼宝次数
+	if self:isOpen() and self:getPlayCost(1) == 0 then
+		return true
+	end
+	return false	
+end
+
+--用于商店显示红点提示
+function LianBaoActivityData:hasShopRedPoint()
+	return false  --纯粹是购买的话不提示红点
+end
+
+return LianBaoActivityData

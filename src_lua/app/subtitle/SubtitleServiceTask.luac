@@ -1,0 +1,286 @@
+
+-- SubtitleServiceTask
+
+--[=========================[
+
+	一个弹幕计划任务
+
+]=========================]
+
+local SubtitleFormat = import ".SubtitleFormat"
+
+local ConfigHelper = require "app.common.ConfigHelper"
+local SchedulerHelper = require "app.common.SchedulerHelper"
+
+-- 同屏最大三条
+local MAX_SUBTITLE_ON_SCREEN = 3
+
+local SubtitleServiceTask = class("SubtitleServiceTask")
+
+function SubtitleServiceTask:ctor(poolId, callback ,excludeIds)
+
+	--- 这些poolId 不足时不读取本地弹幕 
+	self._excludePoolIdList = excludeIds or {}
+	-- 当前弹幕池
+	self._poolId = poolId
+	-- 事件回调
+	self._callback = callback
+
+	self._motionType = 0
+	-- 是否暂停，默认没有暂停
+	self._pause = false
+
+	-- 本地弹幕池
+	self._subtitlePool = {ConfigHelper.find("subtitle_content_info", "related_id", self._poolId)}
+
+	-- 头像资源id
+	local headIds = ConfigHelper.pack("subtitle_face_info")
+
+	self._headIds = {}
+	for i=1, #headIds do
+		self._headIds[i] = headIds[i].res_id
+	end
+
+	-- 弹幕消息保存
+	self._subtitleMessage = {
+		--[[
+		[1] = {
+			type,		-- 0表示玩家弹幕，其他待定
+			sceneId,	-- 弹幕来源scene服务器id
+			titleFace,	-- 弹幕头像
+			subtitle,	-- 弹幕内容
+		},
+		...
+		]]
+	}
+
+end
+
+function SubtitleServiceTask:getMotionType( ... )
+	-- body
+	return self._motionType
+end
+
+-- 获取最大显示条数
+function SubtitleServiceTask:getMaxSubtitleOnScreen()
+	-- GM配置数量
+	local open_subtitle = G_Setting.get("subtitle_max")
+	if open_subtitle ~= nil and open_subtitle ~= "" then
+		return tonumber(open_subtitle)
+	end
+
+	return MAX_SUBTITLE_ON_SCREEN
+end
+
+-- 获取刷新间隔
+function SubtitleServiceTask:getSubtitleTime()
+	-- GM配置数量
+	local defaultNum = 12
+	local subtitle_time = G_Setting.get("subtitle_time")
+	if subtitle_time ~= nil and subtitle_time ~= "" then
+		defaultNum = tonumber(subtitle_time)
+	end
+	
+	--- 这里先特殊处理  以后运动方式 间隔拉取事件全部按配表来
+
+	if table.indexof(self._excludePoolIdList,self._poolId) ~= false then
+		defaultNum = 3*60
+	end
+	
+	return defaultNum
+end
+--[=========================[
+
+	开始任务
+
+	@param initNums 初始弹幕条数，没有则是同屏最大条数
+
+]=========================]
+
+function SubtitleServiceTask:start(initNums)
+
+	self._scheduleHandler = SchedulerHelper.newSchedule(function()
+		
+		-- 每递进一次就请求一次弹幕
+		self:_getSubtitle(self:getMaxSubtitleOnScreen())
+
+	end, self:getSubtitleTime())
+
+	-- 刚启动就要先启动一次
+	self:_getSubtitle(initNums)
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SUBTITLE_GET, self._onSubtitleMessage, self)
+
+end
+
+--[=========================[
+
+	终止任务
+
+]=========================]
+
+function SubtitleServiceTask:stop()
+
+	uf_eventManager:removeListenerWithTarget(self)
+	
+	if self._scheduleHandler then
+		SchedulerHelper.cancelSchedule(self._scheduleHandler)
+	end
+
+	self._subtitleMessage = nil
+
+end
+
+--[=========================[
+
+	暂停任务
+	
+	这里暂停只是指暂停向外抛送弹幕而已
+
+]=========================]
+
+function SubtitleServiceTask:pause()
+	self._pause = true
+end
+
+--[=========================[
+
+	恢复任务
+
+]=========================]
+
+function SubtitleServiceTask:resume()
+	self._pause = false
+end
+
+--[=========================[
+
+	获得弹幕消息
+	
+	@return 返回弹幕消息
+
+]=========================]
+
+function SubtitleServiceTask:getSubtitle()
+	return clone(self._subtitleMessage)
+end
+
+--[=========================[
+
+	清理当前已保存的弹幕消息
+
+]=========================]
+
+function SubtitleServiceTask:clearSubtitle()
+	self._subtitleMessage = {}
+end
+
+-- 向服务器定时请求弹幕
+
+function SubtitleServiceTask:_getSubtitle(nums)
+
+	nums = nums or self:getMaxSubtitleOnScreen()
+
+	-- 请求弹幕消息 --只有在网络连接的状态下请求弹幕
+	if G_NetworkManager:isConnected() then
+		G_HandlersManager.subtitleHandler:sendGetSubtitle(self._poolId, nums)
+	end
+
+end
+
+-- 弹幕消息处理
+
+function SubtitleServiceTask:_onSubtitleMessage(message)
+
+	-- 清理原来的消息
+	self:clearSubtitle()
+
+	-- 如果弹幕数量不足，则补充本地弹幕
+	local titles = rawget(message, "titles") or {}
+
+	local poolId = rawget(message,"pool_id") or 0
+	local isNeedClientSubTitle = true
+	if table.indexof(self._excludePoolIdList,poolId) ~= false then
+		isNeedClientSubTitle = false
+	end
+
+	self._motionType = isNeedClientSubTitle and 0 or 1
+
+	for i=1, #titles do
+		local title = titles[i]
+		local newSubtitle = self:_createNewSubtitle(title)
+		-- 保存至subtitleMessage
+		self._subtitleMessage[#self._subtitleMessage+1] = newSubtitle
+	end
+
+	local open_subtitle_pool = G_Setting.get("open_subtitle_pool")
+	if open_subtitle_pool ~= "0" then
+		-- 如果数量不足，则补充本地弹幕
+		if #titles < self:getMaxSubtitleOnScreen() and isNeedClientSubTitle == true then
+
+			if #self._subtitlePool > 0 then
+
+				for i=1, self:getMaxSubtitleOnScreen()-#titles do
+
+					-- 随机取一条内容
+			        local content = self._subtitlePool[math.random(#self._subtitlePool)]
+
+			        if string.len(content.title) ~= 0 then
+
+						local subtitle = SubtitleFormat.new(
+							-- self._headIds[math.random(#self._headIds)],
+							110,
+							GlobalFunc.filterText(content.title),
+							-- content.vip_level
+							99
+						)
+
+						-- 模拟一个数据结构，好构造newSubtitle
+				        local title = {
+				        	type = 1,	-- 1表示本地弹幕，暂定
+				        	subtitle = subtitle:jsonFormat(),
+				        	scene_id = G_ServerList:getLastServer(),
+				    	}
+
+				    	local newSubtitle = self:_createNewSubtitle(title)
+						-- 保存至subtitleMessage
+						self._subtitleMessage[#self._subtitleMessage+1] = newSubtitle
+
+				    end
+
+			    end
+			end
+		end
+	end
+
+	-- 收到消息以后，通知外面来取
+
+	if not self._pause and self._callback then
+		self._callback(self)
+	end
+
+end
+
+-- 生成一个新的弹幕数据
+
+function SubtitleServiceTask:_createNewSubtitle(data)
+
+	local newSubtitle = {
+		--[[
+		type,		-- 0表示玩家弹幕，其他待定
+		sceneId,	-- 弹幕来源scene服务器id
+		titleFace,	-- 弹幕头像
+		subtitle,	-- 弹幕内容
+		]]
+	}
+
+	newSubtitle.type = data.type
+	newSubtitle.subtitle = data.subtitle
+	newSubtitle.sceneId = data.scene_id
+
+	return newSubtitle
+
+end
+
+
+return SubtitleServiceTask

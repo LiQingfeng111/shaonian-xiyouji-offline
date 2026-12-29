@@ -1,0 +1,912 @@
+
+-- PopupBase
+
+--[=======================[
+
+    弹窗基类
+
+    提供各式的弹出方式
+
+]=======================]
+
+-- 弹出动画
+local PopupAction = import("..PopupAction")
+
+local PopupBase = {}
+
+-- 弹框动画结束事件
+PopupBase.EVENT_POPUP_FINISH = "onPopupFinish"
+-- 点击屏幕离手事件(ended)
+PopupBase.EVENT_POPUP_TOUCH_ENDED = "onPopupTouchEnded"
+-- 弹框关闭事件
+PopupBase.EVENT_POPUP_CLOSE = "onPopupClose"
+
+
+--[=======================[
+
+    通用弹窗接口
+    表示弹出一个弹出框
+
+    @param callback 创建显示弹框的回调函数，传回所需创建的节点，和监听函数（可选）
+    @param withoutAni 是否不要动画
+    @param blackAlpha 自定义的背景透明度
+
+    例如：
+    PopupBase.newPopup(function()
+        return cc.CSLoader:createNode("xxx.csb"),
+            function(event)
+                -- 监听事件
+            end
+    end)
+
+]=======================]
+
+function PopupBase.newPopup(callback, withoutAni, blackAlpha, isClickOtherClose)
+
+	assert(callback and type(callback) == "function", "The newPopup callback param could not be nil or non-function !")
+
+	local runningScene = cc.Director:getInstance():getRunningScene()
+
+    runningScene:callPopupShowEventFunc()
+
+    -- 先创建暗色底
+    local numAlpha = blackAlpha or 0.6
+    local rootPopupNode = nil
+    local function validateModalLayerVisible()
+        rootPopupNode = runningScene:getPopupRootNode()
+        if rootPopupNode ~= nil then
+            local childrens = rootPopupNode:getChildren()
+            local numChild = #childrens
+            local list = {}
+            if numChild > 0 then
+                for i=1,numChild do
+                    local modalLayer = childrens[i]
+                    if modalLayer:getName() == "popModalLayer" then
+                        list[#list + 1] = modalLayer
+                        modalLayer:setVisible(false)
+                    end
+                end
+
+                if #list > 0 then
+                    local topModalLayer = list[#list]
+                    if topModalLayer ~= nil then
+                        topModalLayer:setVisible(true)
+                    end
+                end
+            end
+        end
+    end
+
+
+    local layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, math.floor(255*numAlpha)))
+    runningScene:addToPopupLayer(layerColor)
+    layerColor:setName("popModalLayer")
+
+    validateModalLayerVisible()
+    -- 准备好了之后调用接口获取弹窗
+    local node, eventHandler = callback()
+    assert(node, "You must return the non-nil node !")
+    layerColor:addChild(node)
+    -- 引用一份node
+    node:retain()
+
+    assert(not eventHandler or type(eventHandler) == "function", "eventHandler must be function !")
+    eventHandler = eventHandler or function() end
+
+    --
+    local nodeName = "Unknown"
+    if node.name ~= nil then
+        nodeName = tostring(node.name)
+    elseif node.__cname ~= nil then
+        nodeName = tostring(node.__cname)
+    end
+    buglyPrint("newPopup Name: " .. nodeName, 3, "PopupBase")
+
+
+    -- 弹框动画，要控制获取一下弹框动画
+
+    --四周年1级弹框太大了，统一调整下弹框尺寸
+    local popScale = GlobalFunc.isIpadPx() and 0.9 or nil
+    local action = not withoutAni and PopupAction.popupAction(nil,popScale) or nil
+    if action then action:retain() end
+
+    -- 然后屏蔽事件击穿
+	layerColor:setTouchEnabled(true)
+    layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    layerColor:registerScriptTouchHandler(function(event,x,y)
+        if event == "began" then
+            return true
+        elseif event == "ended" then
+            -- 必须是动画做完，并且节点还在界面上，才相应
+            if not action or action:isDone() then
+                -- 点击屏幕事件通知
+                eventHandler(PopupBase.EVENT_POPUP_TOUCH_ENDED, node)
+                -- 节点在界面上显示才考虑是否点击空白区域删除，否则就认为已经被删了
+                -- 原来retain的也会在removeFromParent中被释放
+                if node and node:isRunning() and isClickOtherClose == true then
+                    local rect = node:getCascadeBoundingBox()
+                    if not cc.rectContainsPoint(rect, cc.p(x, y)) then
+                        node:removeFromParent()
+                    end
+                end
+            end
+        end
+    end)
+
+    if not withoutAni then
+        node:setCascadeOpacityEnabled(true)
+        node:setOpacity(0)
+        node:setScale(0.5)
+        node:runAction(cc.Sequence:create(action, cc.CallFunc:create(function()
+            if action then
+                action:release()
+                action = nil
+            end
+            eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+        end)))
+    else
+        eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+    end
+
+    -- 覆写node的removeFromParent方法
+    local removeFromParent = node.removeFromParent
+    -- 加个锁，防止循环调用
+    local lock = false
+
+    local remove = function(isRemoved)
+
+        if lock then return end
+        lock = true
+
+        if action then
+            action:release()
+            action = nil
+        end
+
+        if not isRemoved then
+            eventHandler(PopupBase.EVENT_POPUP_CLOSE)
+            removeFromParent(node)
+            runningScene:callPopupCloseEventFunc()
+            layerColor:setTouchEnabled(false)
+            layerColor:removeFromParent(true)
+        end
+
+        node:release()
+        node = nil
+
+        validateModalLayerVisible()
+    end
+
+    node.removeFromParent = function()
+        remove()
+    end
+
+    node:setNodeEventEnabled(true)
+    node:addNodeEventListener(cc.NODE_EVENT, function(event)
+        if event.name == "cleanup" then
+            remove(true)
+        end
+    end)
+
+end
+
+-- 通用弹窗接口
+-- 用于点击任意位置关闭，但没有点击屏幕以继续文字的弹窗的调用
+-- callback  创建弹窗方法
+function PopupBase.newPopupWithTouchClose(callback)
+    assert(callback and type(callback) == "function", "The newPopupWithTouchClose callback param could not be nil or non-function !")
+    return PopupBase.newPopup(function()
+        local node, eventHandler = callback()
+        node:retain()
+        return node, function(event)
+            if eventHandler then
+                eventHandler(event, node)
+            end
+            if event == PopupBase.EVENT_POPUP_CLOSE then
+                node:release()
+            elseif event == PopupBase.EVENT_POPUP_TOUCH_ENDED then
+                if node:isRunning() then
+                    node:removeFromParent()
+                end
+            end
+        end
+    end)
+end
+--[=======================[
+
+    通用弹窗接口
+    表示弹出一个弹出框，区别在于有点击屏幕继续的功能
+
+    @param callback 创建显示弹框的回调函数，传回所需创建的节点，和监听函数（可选）
+    @param withoutAni 是否不要动画
+    @param hideText 是否隐藏下方文字提示,默认显示
+
+]=======================]
+
+function PopupBase.newPopupWithTouchEnd(callback, withoutAni, hideText)
+
+    assert(callback and type(callback) == "function", "The newPopup callback param could not be nil or non-function !")
+
+    if hideText == nil then
+        hideText = false
+    end
+
+    return PopupBase.newPopup(function()
+
+        local node, eventHandler = callback()
+        node:retain()
+
+        return node, function(event)
+
+            if eventHandler then
+                eventHandler(event, node)
+            end
+
+            -- 接收点击屏幕继续事件
+            if event == PopupBase.EVENT_POPUP_FINISH then
+                if not hideText then
+                    require("app.common.UpdateNodeHelper").updateCommonContinueNode(node:getParent())
+                end
+            elseif event == PopupBase.EVENT_POPUP_CLOSE then
+                node:release()
+            elseif event == PopupBase.EVENT_POPUP_TOUCH_ENDED then
+                if node:isRunning() then
+                    node:removeFromParent()
+                end
+            end
+
+        end
+
+    end, withoutAni)
+
+end
+
+--[=======================[
+
+    通用弹窗接口
+    弹出至顶层的弹出框
+
+    @param callback 创建显示弹框的回调函数，传回所需创建的节点，和监听函数（可选）
+    @param withoutAni 是否不要动画
+
+]=======================]
+
+function PopupBase.newPopupAtTop(callback, withoutAni,isClickOtherClose)
+
+    assert(callback and type(callback) == "function", "The newPopup callback param could not be nil or non-function !")
+
+    local runningScene = cc.Director:getInstance():getRunningScene()
+    runningScene:callPopupShowEventFunc()
+
+    -- 先创建暗色底
+    local numAlpha = 0.6
+    local layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 255*numAlpha))
+    runningScene:addToTopLayer(layerColor)
+
+    -- 准备好了之后调用接口获取弹窗
+    local node, eventHandler = callback()
+    assert(node, "You must return the non-nil node !")
+    layerColor:addChild(node)
+    -- 引用一份node
+    node:retain()
+
+    assert(not eventHandler or type(eventHandler) == "function", "eventHandler must be function !")
+    eventHandler = eventHandler or function() end
+
+    -- 弹框动画，要控制获取一下弹框动画
+    local action = not withoutAni and PopupAction.popupAction() or nil
+    if action then action:retain() end
+
+    -- 然后屏蔽事件击穿
+    layerColor:setTouchEnabled(true)
+    layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    layerColor:registerScriptTouchHandler(function(event,x,y)
+        if event == "began" then
+            return true
+        elseif event == "ended" then
+            -- 必须是动画做完
+            if not action or action:isDone() then
+                -- 点击屏幕事件通知
+                eventHandler(PopupBase.EVENT_POPUP_TOUCH_ENDED, node)
+                -- 节点在界面上显示才考虑是否点击空白区域删除，否则就认为已经被删了
+                -- 原来retain的也会在removeFromParent中被释放
+                if node and node:isRunning() and isClickOtherClose == true then
+                    local rect = node:getCascadeBoundingBox()
+                    if not cc.rectContainsPoint(rect, cc.p(x, y)) then
+                        node:removeFromParent()
+                    end
+                end
+            end
+        end
+    end)
+
+    if not withoutAni then
+        node:setCascadeOpacityEnabled(true)
+        node:setOpacity(0)
+        node:setScale(0.5)
+        node:runAction(cc.Sequence:create(action, cc.CallFunc:create(function()
+            if action then
+                action:release()
+                action = nil
+            end
+            eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+        end)))
+    else
+        eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+    end
+
+    -- 覆写node的removeFromParent方法
+    local removeFromParent = node.removeFromParent
+    -- 加个锁，防止循环调用
+    local lock = false
+
+    node.removeFromParent = function()
+
+        if lock then return end
+        lock = true
+
+        if action then
+            action:release()
+            action = nil
+        end
+
+        eventHandler(PopupBase.EVENT_POPUP_CLOSE)
+        runningScene:callPopupCloseEventFunc()
+        layerColor:setTouchEnabled(false)
+        layerColor:runAction(cc.RemoveSelf:create())
+        removeFromParent(node)
+        node:release()
+        node = nil
+
+    end
+
+end
+
+--[=======================[
+
+    通用弹窗接口
+    从某一个位置飞出的弹框
+
+    注意这里弹框要求是不能随便移动位置的，内部也必须，否则会错乱，弹框必须是原点位置
+
+    @param callback 创建显示弹框的回调函数，传回所需创建的节点，和监听函数（可选）
+    @param target 飞出目标位置，没有则从中心点弹出
+
+]=======================]
+
+function PopupBase.newPopupFromTarget(callback, target, isClickOtherClose)
+
+    assert(callback and type(callback) == "function", "The newPopup callback param could not be nil or non-function !")
+
+    local runningScene = cc.Director:getInstance():getRunningScene()
+    runningScene:callPopupShowEventFunc()
+    -- 先创建暗色底
+    local numAlpha = 0.6
+    local layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 255*numAlpha))
+    runningScene:addToPopupLayer(layerColor)
+
+    -- 准备好了之后调用接口获取弹窗
+    local node, eventHandler = callback()
+    assert(node, "You must return the non-nil node !")
+    layerColor:addChild(node)
+    -- 引用一份node
+    node:retain()
+
+    assert(not eventHandler or type(eventHandler) == "function", "eventHandler must be function !")
+    eventHandler = eventHandler or function() end
+
+    -- 目标位置
+    local position = target and cc.p(target:convertToWorldSpaceAR(cc.p(0, 0))) or cc.p(display.cx, display.cy)
+
+    -- 弹框动画，要控制获取一下弹框动画
+    local action = PopupAction.popupAction(position)
+    action:retain()
+
+    -- 然后屏蔽事件击穿
+    layerColor:setTouchEnabled(true)
+    layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    layerColor:registerScriptTouchHandler(function(event,x,y)
+        if event == "began" then
+            return true
+        elseif event == "ended" then
+            -- 必须是动画做完
+            if not action or action:isDone() then
+                -- 点击屏幕事件通知
+                eventHandler(PopupBase.EVENT_POPUP_TOUCH_ENDED, node)
+                -- 节点在界面上显示才考虑是否点击空白区域删除，否则就认为已经被删了
+                -- 原来retain的也会在removeFromParent中被释放
+                if node and node:isRunning() and isClickOtherClose == true then
+                    local rect = node:getCascadeBoundingBox()
+                    if not cc.rectContainsPoint(rect, cc.p(x, y)) then
+                        node:removeFromParent()
+                    end
+                end
+            end
+        end
+    end)
+
+    if not withoutAni then
+        node:setCascadeOpacityEnabled(true)
+        node:setOpacity(0)
+        node:setScale(0.2)
+        node:setPosition(position)
+        node:runAction(cc.Sequence:create(action, cc.CallFunc:create(function()
+            if action then
+                action:release()
+                action = nil
+            end
+            eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+        end)))
+    else
+        eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+    end
+
+    -- 覆写node的removeFromParent方法
+    local removeFromParent = node.removeFromParent
+
+    -- 加个锁，防止循环调用
+    local lock = false
+
+    node.removeFromParent = function()
+
+        if lock then return end
+        lock = true
+
+        if action then
+            action:release()
+            action = nil
+        end
+
+        -- 建一个屏蔽层
+        local layer = cc.Layer:create()
+        -- 然后屏蔽点击
+        layer:setTouchEnabled(true)
+        layer:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+        layer:registerScriptTouchHandler(function(event)
+            if event == "began" then
+                return true
+            end
+        end)
+        layerColor:addChild(layer)
+
+        -- layerColor层也要有变化
+        layerColor:setTouchEnabled(false)
+        layerColor:runAction(cc.FadeOut:create(0.15))
+        runningScene:callPopupCloseEventFunc()
+        node:runAction(cc.Sequence:create(
+            PopupAction.popupBackAction(position),
+            cc.CallFunc:create(function()
+                eventHandler(PopupBase.EVENT_POPUP_CLOSE)
+                layerColor:runAction(cc.RemoveSelf:create())
+            end)
+        ))
+
+        node:release()
+        node = nil
+
+    end
+
+end
+
+--[=======================[
+
+    通用聊天弹窗接口
+    表示聊天窗口的弹出，要放倒notifylayer层上
+
+    @param callback 创建显示弹框的回调函数，传回所需创建的节点，和监听函数（可选）
+
+    例如：
+    PopupBase.newPopup(function()
+        return cc.CSLoader:createNode("xxx.csb"),
+            function(event)
+                -- 监听事件
+            end
+    end)
+
+]=======================]
+
+function PopupBase.newChatPopup(callback)
+
+    assert(callback and type(callback) == "function", "The newPopup callback param could not be nil or non-function !")
+    local runningScene = display.getRunningScene()
+    runningScene:callPopupShowEventFunc()
+
+    -- 先创建暗色底
+    local numAlpha = 0.6
+
+    local layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, math.floor(255*numAlpha)))
+    uf_notifyLayer:addChild(layerColor, cc.Scene.NOTIFY_LEVEL_CHAT)
+    layerColor:setName("popNotifyLayer")
+
+    -- 准备好了之后调用接口获取弹窗
+    local node, eventHandler = callback()
+    assert(node, "You must return the non-nil node !")
+    layerColor:addChild(node)
+    -- 引用一份node
+    node:retain()
+
+    assert(not eventHandler or type(eventHandler) == "function", "eventHandler must be function !")
+    eventHandler = eventHandler or function() end
+
+    --
+    local nodeName = "Unknown"
+    if node.name ~= nil then
+        nodeName = tostring(node.name)
+    elseif node.__cname ~= nil then
+        nodeName = tostring(node.__cname)
+    end
+    buglyPrint("newChatPopup Name: " .. nodeName, 3, "PopupBase")
+
+    -- 弹框动画，要控制获取一下弹框动画
+    local action = PopupAction.popupSineActionNoScale(cc.p(0,display.cy))
+    if action then action:retain() end
+
+    -- 然后屏蔽事件击穿
+    layerColor:setTouchEnabled(true)
+    layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    layerColor:registerScriptTouchHandler(function(event,x,y)
+        if event == "began" then
+            return true
+        elseif event == "ended" then
+            -- 必须是动画做完，并且节点还在界面上，才相应
+            if not action or action:isDone() then
+                -- 点击屏幕事件通知
+                eventHandler(PopupBase.EVENT_POPUP_TOUCH_ENDED, node)
+            end
+        end
+    end)
+
+
+    node:setCascadeOpacityEnabled(true)
+    node:setOpacity(0)
+    node:setPosition(0,display.cy)
+    node:setScale(1)
+    node:runAction(cc.Sequence:create(action, cc.CallFunc:create(function()
+        if action then
+            action:release()
+            action = nil
+        end
+        eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+    end)))
+
+    -- 覆写node的removeFromParent方法
+    local removeFromParent = node.removeFromParent
+    -- 加个锁，防止循环调用
+    local lock = false
+
+    local remove = function(isRemoved)
+
+        if lock then return end
+        lock = true
+
+        if action then
+            action:release()
+            action = nil
+        end
+
+        if not isRemoved then
+            eventHandler(PopupBase.EVENT_POPUP_CLOSE)
+            removeFromParent(node)
+            runningScene:callPopupCloseEventFunc()
+            layerColor:setTouchEnabled(false)
+            layerColor:removeFromParent(true)
+        end
+
+        node:release()
+        node = nil
+
+    end
+
+    node.removeFromParent = function()
+        remove()
+    end
+
+    node:setNodeEventEnabled(true)
+    node:addNodeEventListener(cc.NODE_EVENT, function(event)
+        if event.name == "cleanup" then
+            remove(true)
+        end
+    end)
+
+end
+
+
+--[=======================[
+
+    通用聊天弹窗接口
+    表示聊天窗口的弹出，要放倒notifylayer层上
+
+    @param callback 创建显示弹框的回调函数，传回所需创建的节点，和监听函数（可选）
+    @param withoutAni 是否不要动画
+    @param blackAlpha 自定义的背景透明度
+
+    例如：
+    PopupBase.newPopup(function()
+        return cc.CSLoader:createNode("xxx.csb"),
+            function(event)
+                -- 监听事件
+            end
+    end)
+
+]=======================]
+
+function PopupBase.newNotifyPopup(callback, withoutAni, blackAlpha, isClickOtherClose,sceneLevel)
+
+    assert(callback and type(callback) == "function", "The newPopup callback param could not be nil or non-function !")
+    local runningScene = display.getRunningScene()
+    runningScene:callPopupShowEventFunc()
+
+    -- 先创建暗色底
+    local numAlpha = blackAlpha or 0.6
+    local rootPopupNode = nil
+
+    local layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, math.floor(255*numAlpha)))
+    uf_notifyLayer:addChild(layerColor, sceneLevel or cc.Scene.NOTIFY_LEVEL_CHAT)
+    layerColor:setName("popNotifyLayer")
+
+    -- 准备好了之后调用接口获取弹窗
+    local node, eventHandler = callback()
+    assert(node, "You must return the non-nil node !")
+    layerColor:addChild(node)
+    -- 引用一份node
+    node:retain()
+
+    assert(not eventHandler or type(eventHandler) == "function", "eventHandler must be function !")
+    eventHandler = eventHandler or function() end
+
+    --
+    local nodeName = "Unknown"
+    if node.name ~= nil then
+        nodeName = tostring(node.name)
+    elseif node.__cname ~= nil then
+        nodeName = tostring(node.__cname)
+    end
+    buglyPrint("newNotifyPopup Name: " .. nodeName, 3, "PopupBase")
+
+    -- 弹框动画，要控制获取一下弹框动画
+    local action = not withoutAni and PopupAction.popupAction() or nil
+    if action then action:retain() end
+
+    -- 然后屏蔽事件击穿
+    layerColor:setTouchEnabled(true)
+    layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    layerColor:registerScriptTouchHandler(function(event,x,y)
+        if event == "began" then
+            return true
+        elseif event == "ended" then
+            -- 必须是动画做完，并且节点还在界面上，才相应
+            if not action or action:isDone() then
+                -- 点击屏幕事件通知
+                eventHandler(PopupBase.EVENT_POPUP_TOUCH_ENDED, node)
+                -- 节点在界面上显示才考虑是否点击空白区域删除，否则就认为已经被删了
+                -- 原来retain的也会在removeFromParent中被释放
+                if node and node:isRunning() and isClickOtherClose == true then
+                    local rect = node:getCascadeBoundingBox()
+                    if not cc.rectContainsPoint(rect, cc.p(x, y)) then
+                        node:removeFromParent()
+                    end
+                end
+            end
+        end
+    end)
+
+    if not withoutAni then
+        node:setCascadeOpacityEnabled(true)
+        node:setOpacity(0)
+        node:setScale(0.5)
+        node:runAction(cc.Sequence:create(action, cc.CallFunc:create(function()
+            if action then
+                action:release()
+                action = nil
+            end
+            eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+        end)))
+    else
+        eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+    end
+
+    -- 覆写node的removeFromParent方法
+    local removeFromParent = node.removeFromParent
+    -- 加个锁，防止循环调用
+    local lock = false
+
+    local remove = function(isRemoved)
+
+        if lock then return end
+        lock = true
+
+        if action then
+            action:release()
+            action = nil
+        end
+
+        if not isRemoved then
+            eventHandler(PopupBase.EVENT_POPUP_CLOSE)
+            removeFromParent(node)
+            runningScene:callPopupCloseEventFunc()
+            layerColor:setTouchEnabled(false)
+            layerColor:removeFromParent(true)
+        end
+
+        node:release()
+        node = nil
+
+    end
+
+    node.removeFromParent = function()
+        remove()
+    end
+
+    node:setNodeEventEnabled(true)
+    node:addNodeEventListener(cc.NODE_EVENT, function(event)
+        if event.name == "cleanup" then
+            remove(true)
+        end
+    end)
+
+end
+
+--移除所有newChatPopup和newNotifyPopup添加的节点
+--主要解决联调弹框在断网回到登录界面时没有关闭的问题
+function PopupBase.removeAllChatPopup()
+    local childrens = uf_notifyLayer:getChildren()
+    local numChild = #childrens
+    for i=1,numChild do
+        local popLayer = childrens[i]
+        if popLayer:getName() == "popNotifyLayer" then
+            popLayer:removeFromParent()
+        end
+    end
+end
+
+function PopupBase.newAtTopPopup(callback, withoutAni, blackAlpha, isClickOtherClose,sceneLevel)
+
+	assert(callback and type(callback) == "function", "The newPopup callback param could not be nil or non-function !")
+
+	local runningScene = cc.Director:getInstance():getRunningScene()
+
+    runningScene:callPopupShowEventFunc()
+
+    -- 先创建暗色底
+    local numAlpha = blackAlpha or 0.6
+    local rootPopupNode = nil
+    local function validateModalLayerVisible()
+        rootPopupNode = runningScene:getPopupRootNode()
+        if rootPopupNode ~= nil then
+            local childrens = rootPopupNode:getChildren()
+            local numChild = #childrens
+            local list = {}
+            if numChild > 0 then
+                for i=1,numChild do
+                    local modalLayer = childrens[i]
+                    if modalLayer:getName() == "popModalLayer" then
+                        list[#list + 1] = modalLayer
+                        modalLayer:setVisible(false)
+                    end
+                end
+
+                if #list > 0 then
+                    local topModalLayer = list[#list]
+                    if topModalLayer ~= nil then
+                        topModalLayer:setVisible(true)
+                    end
+                end
+            end
+        end
+    end
+
+
+    local layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, math.floor(255*numAlpha)))
+    -- runningScene:addToPopupLayer(layerColor)
+    uf_notifyLayer:addChild(layerColor,sceneLevel or cc.Scene.NOTIFY_LEVEL_TOPPOP)
+    layerColor:setName("popModalLayer")
+
+    validateModalLayerVisible()
+    -- 准备好了之后调用接口获取弹窗
+    local node, eventHandler = callback()
+    assert(node, "You must return the non-nil node !")
+    layerColor:addChild(node)
+    -- 引用一份node
+    node:retain()
+
+    assert(not eventHandler or type(eventHandler) == "function", "eventHandler must be function !")
+    eventHandler = eventHandler or function() end
+
+    --
+    local nodeName = "Unknown"
+    if node.name ~= nil then
+        nodeName = tostring(node.name)
+    elseif node.__cname ~= nil then
+        nodeName = tostring(node.__cname)
+    end
+    buglyPrint("newPopup Name: " .. nodeName, 3, "PopupBase")
+
+
+    -- 弹框动画，要控制获取一下弹框动画
+
+    --四周年1级弹框太大了，统一调整下弹框尺寸
+    local popScale = GlobalFunc.isIpadPx() and 0.9 or nil
+    local action = not withoutAni and PopupAction.popupAction(nil,popScale) or nil
+    if action then action:retain() end
+
+    -- 然后屏蔽事件击穿
+	layerColor:setTouchEnabled(true)
+    layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    layerColor:registerScriptTouchHandler(function(event,x,y)
+        if event == "began" then
+            return true
+        elseif event == "ended" then
+            -- 必须是动画做完，并且节点还在界面上，才相应
+            if not action or action:isDone() then
+                -- 点击屏幕事件通知
+                eventHandler(PopupBase.EVENT_POPUP_TOUCH_ENDED, node)
+                -- 节点在界面上显示才考虑是否点击空白区域删除，否则就认为已经被删了
+                -- 原来retain的也会在removeFromParent中被释放
+                if node and node:isRunning() and isClickOtherClose == true then
+                    local rect = node:getCascadeBoundingBox()
+                    if not cc.rectContainsPoint(rect, cc.p(x, y)) then
+                        node:removeFromParent()
+                    end
+                end
+            end
+        end
+    end)
+
+    if not withoutAni then
+        node:setCascadeOpacityEnabled(true)
+        node:setOpacity(0)
+        node:setScale(0.5)
+        node:runAction(cc.Sequence:create(action, cc.CallFunc:create(function()
+            if action then
+                action:release()
+                action = nil
+            end
+            eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+        end)))
+    else
+        eventHandler(PopupBase.EVENT_POPUP_FINISH, node)
+    end
+
+    -- 覆写node的removeFromParent方法
+    local removeFromParent = node.removeFromParent
+    -- 加个锁，防止循环调用
+    local lock = false
+
+    local remove = function(isRemoved)
+
+        if lock then return end
+        lock = true
+
+        if action then
+            action:release()
+            action = nil
+        end
+
+        if not isRemoved then
+            eventHandler(PopupBase.EVENT_POPUP_CLOSE)
+            removeFromParent(node)
+            runningScene:callPopupCloseEventFunc()
+            layerColor:setTouchEnabled(false)
+            layerColor:removeFromParent(true)
+        end
+
+        node:release()
+        node = nil
+
+        validateModalLayerVisible()
+    end
+
+    node.removeFromParent = function()
+        remove()
+    end
+
+    node:setNodeEventEnabled(true)
+    node:addNodeEventListener(cc.NODE_EVENT, function(event)
+        if event.name == "cleanup" then
+            remove(true)
+        end
+    end)
+
+end
+
+return PopupBase

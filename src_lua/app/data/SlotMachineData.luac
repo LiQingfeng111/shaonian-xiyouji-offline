@@ -1,0 +1,215 @@
+--
+-- Author: lyChen
+-- Date: 2017-02-13 10:43:42
+--
+local SlotMachineData = class("SlotMachineData",require("app.data.BaseData"))
+
+function SlotMachineData:ctor()
+	SlotMachineData.super.ctor(self)
+
+	self._records = {}--奖励明细
+	self._buyCountData = {}--商店购买数据
+	self._fortune = {}--当前运势
+	self._receiveCount = {}--单充可领取奖励key-value,key对应direct_purchase_info表id
+	self._exchangeCount = {}--已经兑换的次数
+	self._freeDraw = {} --第几次是免费抽奖
+	self._hasRedPointFree = false
+end
+
+--收到后端广播数据
+function SlotMachineData:setNotifyData( buffData )
+	assert(type(buffData) == "table","buffData can't be nil")
+	self._startTime = rawget(buffData,"start_time") or 0
+	self._endTime = rawget(buffData,"end_time") or 0
+	self._records = rawget(buffData,"ids") or {}--明细
+	self._fortune = rawget(buffData,"fortune") or {}--当前幸运吉
+
+	self:updateReceiveData(buffData)
+	self:reset()
+end
+
+--初始化界面数据
+function SlotMachineData:setEnterData( buffData )
+	dump(buffData)
+	-- body
+	-- required uint32 ret = 1;
+	-- optional uint32 start_time = 2;       //活动开始时间
+	-- optional uint32 end_time = 3;         //活动结束时间
+	-- repeated uint32 ids = 5;              //明细
+	assert(type(buffData) == "table","buffData can't be nil")
+	self._startTime = rawget(buffData,"start_time") or 0
+	self._endTime = rawget(buffData,"end_time") or 0
+	self._records = rawget(buffData,"ids") or {}
+	self._fortune = rawget(buffData,"fortune") or {}
+	self._hasRedPointFree = rawget(buffData, "has_red_point") or false
+	self._freeDraw = rawget(buffData,"free_ids") or {}
+	self._exchangeCount = {}
+	self:updateReceiveData(buffData)
+	self:reset()
+end
+
+--更新单冲或者元包兑换数据以及可领取数据
+function SlotMachineData:updateReceiveData(buffData)
+	local receiveCount = rawget(buffData, "receive_ids") or {}
+	for i = 1, #receiveCount do
+		local dataList = receiveCount[i]
+		self._receiveCount[dataList.Key] = dataList.Value
+	end
+	local exchangeCount = rawget(buffData, "buy_count") or {}
+	local serExchangeCount = {}
+	for i = 1,#exchangeCount do
+		local exchangeList = exchangeCount[i]
+		serExchangeCount[exchangeList.Key] = {itemId = exchangeList.Key, buyTimes = exchangeList.Value}
+	end
+
+	for key, value in pairs(serExchangeCount) do
+		local directInfo = G_ConfigHelper.get("direct_purchase_info", key)
+		if directInfo.cost_type == require("app.const.CommonRechargePopConst").COST_TYPE_COMMON_RECHARGE then
+			local canGetValue = self._receiveCount[key] or 0
+			self._exchangeCount[key] = {itemId = key, buyTimes = math.max(value.buyTimes - canGetValue, 0)}
+		else
+			self._exchangeCount[key] = {itemId = key, buyTimes = value.buyTimes}
+		end
+	end
+end
+
+function SlotMachineData:setServerRedpoint(bool)
+	self._hasRedPointFree = bool or false
+end
+
+function SlotMachineData:getRedPointFree()
+	return self._hasRedPointFree or false
+end
+
+function SlotMachineData:getFreeDrawData()
+	return self._freeDraw or {}
+end
+
+--获取可领取的单冲或兑换次数
+function SlotMachineData:getReceiveCountById(id)
+	local directInfo = G_ConfigHelper.get("direct_purchase_info", id)
+	if directInfo.cost_type == require("app.const.CommonRechargePopConst").COST_TYPE_GOLD then --是否是元宝兑换
+		return directInfo.times - (self._exchangeCount[id] and self._exchangeCount[id].buyTimes or 0)
+	end
+	return self._receiveCount[id] or 0
+end
+
+--获取直购/元宝/单充已经兑换次数
+function SlotMachineData:getExchangeCount()
+	return self._exchangeCount
+end
+
+--单充弹窗红点
+function SlotMachineData:hasReceiveCount()
+	for id, v in pairs(self._receiveCount) do
+		local directInfo = G_ConfigHelper.get("direct_purchase_info", id)
+		if directInfo.cost_type ~= require("app.const.CommonRechargePopConst").COST_TYPE_GOLD and self:getReceiveCountById(id) > 0 then
+			return true
+		end
+	end
+	return false
+end
+
+--本地数据维护抽奖明细列表
+function SlotMachineData:updateRecords( buffData )
+	assert(type(buffData) == "table","buffData can't be nil")
+	local fortuneList = rawget(buffData,"fortune") or {}
+	for i = 1,#fortuneList do
+		local award_id = fortuneList[i].award_id
+		if award_id then
+			table.insert(self._records,award_id)
+		end
+	end
+	self._fortune = fortuneList[#fortuneList] or {} --最后一个表示界面需要显示的幸运吉
+
+	self._freeDraw = rawget(buffData,"free_ids") or {}
+end
+
+--活动是否开启
+function SlotMachineData:isOpen()
+	local nowTime = G_ServerTime:getTime()
+	return nowTime >= self._startTime and nowTime < self._endTime
+end
+
+--获取预告幸运吉和保底次数
+function SlotMachineData:getFortune()
+	return self._fortune or {}
+end
+
+--获取开启，结束时间戳
+function SlotMachineData:getOpenTimes()
+	return self._startTime,self._endTime
+end
+
+--获取抽奖明细列表数据
+function SlotMachineData:getRecords()
+	return self._records or {}
+end
+
+--获取今日已抽奖的次数
+function SlotMachineData:getTodayDrawNum()
+	return self._records ~= nil and #self._records or 0
+end
+
+--抽奖消耗
+function SlotMachineData:getNumDrawCost()
+	local numDrawCost = G_ConfigHelper.getParameterValue("wealth_cost")
+	return tonumber(numDrawCost)
+end
+
+--免费抽奖次数
+function SlotMachineData:getNumDrawFree()
+	local numDrawFree = self._hasRedPointFree and 1 or 0
+	return tonumber(numDrawFree)
+end
+
+--3.2.0商店贬售是否开启，由配置表控制
+function SlotMachineData:isOpenInSellShop()
+	local content = G_ConfigHelper.getParameterValue("wealth_sell_close")
+	return tonumber(content) == 0
+end
+
+
+
+function SlotMachineData:isShowRed()
+	if self:isOpen() then
+		local hasFree = self._hasRedPointFree or false
+		local costInfo = G_ConfigHelper.getParameterValue("new_wealth_god_cost")
+		local costInfos = string.split(costInfo, "-")
+		local numOwnItem = G_Responder.getNumByTypeAndValue(tonumber(costInfos[1]),tonumber(costInfos[2]))
+		return hasFree or numOwnItem >= tonumber(costInfos[3]) or self:hasReceiveCount()
+	end
+	return false
+end
+
+function SlotMachineData:getShopList()
+	local week_sale_shop = require("app.cfg.wealth_god_sale")
+	local loopCount = week_sale_shop.getLength()
+
+	local retList = {}
+	for i=1,loopCount do
+		local cfg = week_sale_shop.indexOf(i)
+			local retItem = {
+				cfgData = cfg,
+				buyCount = self._buyCountData[cfg.id] or 0
+			}
+			table.insert(retList, retItem)
+	end
+
+	return retList
+end
+
+function SlotMachineData:setBuyCountData( goods )
+	if #goods == 0 then return end
+	self._buyCountData = {}
+	for i,good in ipairs(goods) do
+		self._buyCountData[good.Key] = good.Value
+	end
+end
+
+--重置购买次数，(用在过期)
+function SlotMachineData:resetCountData()
+	self._buyCountData = {}
+end
+
+return SlotMachineData

@@ -1,0 +1,343 @@
+
+-- SubtitleMainLayer
+
+--[=============================[
+    
+    弹幕主界面
+
+]=============================]
+
+local SubtitleFormat = import ".SubtitleFormat"
+local SubtitleOptionLayer = import ".SubtitleOptionLayer"
+
+local storage = require "app.storage.storage"
+local ConfigHelper = require "app.common.ConfigHelper"
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+local subtitle_info = require "app.cfg.subtitle_info"
+
+local SubtitleMainLayer = class("SubtitleMainLayer", function()
+	return display.newNode()
+end)
+
+SubtitleMainLayer.lastSendTime = 0
+SubtitleMainLayer.sendCount = 0
+SubtitleMainLayer.MAX_TEXT_NUM = 28
+
+
+function SubtitleMainLayer.create(type, value)
+	return SubtitleMainLayer.new(type, value)
+end
+
+function SubtitleMainLayer:ctor(type, value)
+    self:setNodeEventEnabled(true)
+
+    self._editBox = nil
+    self._csbNode = nil
+
+    self._pool_id = 1
+    -- 先找当前类型的弹幕，并保存下来
+    local info = subtitle_info.get(type, value)
+    if info then 
+        self._pool_id = info.pool_id
+    end
+
+    -- 解析当前可选的头像列表
+
+    -- 先搜索当前所有头像，不考虑vip等级为0的时候，因为等级为0默认解锁男女主角头像
+    local infos = {ConfigHelper.match("vip_level_info", function(info)
+        return info.level > 0
+    end)}
+
+    -- 可选头像，以头像id为键，vip等级为值构建map
+    local heads = {}
+    for i=1, #infos do
+        heads[infos[i].subtitle_head_icon] = infos[i].level
+    end
+
+    -- 查找当前主角是男是女
+
+    local mainKnightInfo = G_Me.teamData:getKnightDataByPos(1)
+    local mainKnightId = mainKnightInfo.cfgData.knight_id
+
+    -- 玩家头像要过滤掉当前主角异性的头像
+    local faceInfos = {ConfigHelper.match("subtitle_face_info", function(info)
+
+        -- 只找当前主角头像和其他vip头像，和符合当前vip等级限制条件的可见的头像
+        local vipLevel = G_Me.vipData:getVipLevel()
+        local vipLimit = tonumber(ConfigHelper.get("parameter_info", 175).content)
+        local curVipLimit = vipLevel < vipLimit and 12 or 16
+
+        return info.relation_knight_id == mainKnightId or (heads[info.id] and heads[info.id] <= curVipLimit or false)
+    end)}
+
+    -- 因为头像表情里不包含vip等级，这里手动赋值
+    for i=1, #faceInfos do
+        faceInfos[i].vip_level = heads[faceInfos[i].id] or 0
+    end
+
+    -- 排序，按照男女主角头像在前，后面的按照vip等级从小到大排序
+    table.sort(faceInfos, function(a, b)
+        if a.relation_knight_id ~= 0 then
+            return true
+        elseif b.relation_knight_id ~= 0 then
+            return false
+        else
+            return a.vip_level < b.vip_level
+        end
+    end)
+
+    self._faceInfos = faceInfos
+
+end
+
+function SubtitleMainLayer:onEnter()
+
+    -- 创建面板
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SubtitleMainLayer", "subtitle"))
+    self:addChild(self._csbNode)
+    self:setPosition(cc.p(display.cx, display.cy + 100))
+
+    UpdateNodeHelper.updateCommonNormalPop(self, G_lang.get("lang_subtitle_title"))
+
+    self._csbNode:updateLabel("Text_1", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+    self._csbNode:updateLabel("Text_2", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+    self._editBox = require("app.scenes.common.CommonEditBox").new({
+		width = 400,
+		height = 120,
+		text = G_lang.get("common_input_char_num_limit",{num = SubtitleMainLayer.MAX_TEXT_NUM})
+	})
+	self._editBox:pos(80, 75)
+    self._csbNode:addChild(self._editBox, 0)
+	self._editBox:setMaxLength(SubtitleMainLayer.MAX_TEXT_NUM)
+
+    -- 刷新界面
+    self:updateView()
+
+    -- 暂停弹幕
+    G_SubtitleService:pause()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAT_SELECTE_FACE, self._onSelectedEmotion, self)
+end
+
+function SubtitleMainLayer:_onSelectedEmotion(emotionId)
+    local textString = self._editBox:getContentText()
+    local str = "#"..emotionId.."#"
+    if string.len(textString) + string.len(str) <= SubtitleMainLayer.MAX_TEXT_NUM then
+        self._editBox:setContentText(textString..str)
+    end
+end
+
+function SubtitleMainLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    self._editBox = nil
+
+    G_SubtitleService:resume()
+
+    if self._csbNode then
+        self._csbNode:removeFromParent()
+        self._csbNode = nil
+    end
+
+end
+
+function SubtitleMainLayer:updateView()
+
+    -- 开启弹幕按钮
+    self:updateCheckBox("CheckBox_subtitle_enable", {
+        callback = function(_, state)
+            G_SubtitleService:setEnabled(state ~= 0)
+        end,
+        selected = not G_SubtitleService:isEnabled(),
+    })
+
+    -- “关闭弹幕”
+    self:updateLabel("Text_subtitle_switch_desc", G_lang.get("lang_subtitle_close"))
+
+    local isOpened, errMsg = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SUBTITLE)
+    if not isOpened then
+        self._editBox:setVisible(false)
+
+        local label = display.newTTFLabel({
+            text = errMsg,
+            font = G_Path.getNormalFont(),
+            size = 20,
+            color = cc.c4b(0x97, 0x64, 0x2f, 0x77),
+            dimensions = cc.size(400, 120)
+        })
+
+        self._csbNode:addChild(label)
+        label:setPosition(self._editBox:getPosition())
+
+    end
+
+    -- 更换头像
+
+    -- 当前角色头像，默认是男女主角的弹幕头像
+    local curFaceId = storage.load(storage.rolePath("subtitleHeadId")) or self._faceInfos[1].id
+
+    local function changeFace(faceId)
+
+        curFaceId = faceId
+        -- 查找当前选中的弹幕头像信息
+        local subtitleFaceInfo = ConfigHelper.find("subtitle_face_info", "id", faceId)
+        self:updateImageView("Image_cur_face", {texture=G_Url:getIcon_subtitleFace(subtitleFaceInfo.res_id)})
+
+        storage.save(storage.rolePath("subtitleHeadId"), faceId)
+    end
+
+    -- 切换至默认头像
+    if curFaceId then
+        changeFace(curFaceId)
+    end
+
+	-- 吐槽按钮
+
+	UpdateButtonHelper.updateNormalButton(self:getSubNodeByName("Node_send_subtitle"), {
+
+        desc = G_lang.get("lang_subtitle_send"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = function()
+
+            G_Responder.funcIsOpened(G_FunctionConst.FUNC_SUBTITLE, function()
+                -- 不能发送空内容
+                local content = self._editBox:getContentText()
+                if string.len(content) == 0 then
+                    G_Popup.tip(G_lang.get("common_input_empty_waring"))
+                    return
+                end
+
+                if SubtitleMainLayer.lastSendTime == nil then 
+                    SubtitleMainLayer.lastSendTime = 0
+                end
+                local nowTime = G_ServerTime:getTime()
+                local difSec = 2*60 - (nowTime - SubtitleMainLayer.lastSendTime)
+                if difSec <= 0 then
+                    SubtitleMainLayer.sendCount = 0
+                    SubtitleMainLayer.lastSendTime = nowTime
+                else
+                    local count = SubtitleMainLayer.sendCount + 1
+                    if count >= 3 then
+                        G_Popup.tip(G_lang.get("lang_subtitle_send_limit_desc",{time = difSec}))
+                        return
+                    else
+                        SubtitleMainLayer.sendCount = count
+                    end
+                end
+
+                -- 创建弹幕格式字符串
+                local subtitle = SubtitleFormat.new(curFaceId, GlobalFunc.filterText(content))
+                local subtitleJson = subtitle:jsonFormat()
+
+                -- 发送即意味着开启弹幕
+                G_SubtitleService:setEnabled(true)
+                -- 推送弹幕
+                G_SubtitleService:pushSubtitle(subtitleJson, nil, true)
+                -- 然后推送至服务器
+                G_HandlersManager.subtitleHandler:sendSendSubtitle(self._pool_id, subtitleJson)
+
+                self:removeFromParent()
+
+            end)
+        end
+    })
+    
+    -- 选择页面
+
+    local optionLayer = nil
+    -- 界面锁定
+    local lock = false
+
+    local function closeOptionLayer()
+        if not optionLayer then return 0 end
+        local duration = 0.4
+        lock = true
+        optionLayer:runAction(cc.Sequence:create(
+                cc.EaseBackIn:create(cc.MoveBy:create(duration, cc.p(0, optionLayer:getSubNodeByName("Image_select_bg"):getContentSize().height))),
+                cc.RemoveSelf:create(),
+                cc.CallFunc:create(function()
+                    lock = false
+                end)
+            ))
+        optionLayer = nil
+        return duration
+    end
+
+    local curOptionType = nil
+
+    local function changeOptionLayer(optionType, ...)
+
+        if lock then return end
+
+        local duration = 0
+
+        if not curOptionType or curOptionType ~= optionType then
+            duration = duration + closeOptionLayer()
+            curOptionType = optionType
+        else
+            closeOptionLayer()
+            curOptionType = nil
+            return
+        end
+
+        -- 锁定
+        lock = true
+
+        -- 创建下拉菜单
+        optionLayer = SubtitleOptionLayer.create(optionType, ...)
+
+        local contentSize = self._csbNode:getCascadeBoundingBox().size
+        local worldPoint = self._csbNode:convertToWorldSpace(cc.p(0, -contentSize.height/2))
+        worldPoint = cc.pAdd(worldPoint, cc.p(0, 40))
+
+        self:addChild(optionLayer, -1)
+        optionLayer:setPosition(optionLayer:getParent():convertToNodeSpace(worldPoint))
+
+        local height = optionLayer:getSubNodeByName("Image_select_bg"):getContentSize().height
+
+        -- 出场动画
+
+        optionLayer:setVisible(false)
+
+        optionLayer:runAction(cc.Sequence:create(
+            cc.DelayTime:create(duration),
+            cc.Show:create(),
+            cc.EaseBackOut:create(cc.MoveBy:create(0.4, cc.p(0, -height))),
+            cc.CallFunc:create(function()
+                lock = false
+            end)
+        ))
+        
+    end
+
+    -- 更换头像按钮
+
+    self:updateButton("Button_change_face", {callback=function()
+        G_Responder.funcIsOpened(G_FunctionConst.FUNC_SUBTITLE, function()
+            changeOptionLayer(SubtitleOptionLayer.TYPE_FACE, function(type, content)
+                -- 更新头像
+                changeFace(content)
+                -- 更新界面
+                self:performWithDelay(function()
+                    if optionLayer then
+                        optionLayer:updateContent(content)
+                    end
+                end, 0)
+            end, self._faceInfos, curFaceId)
+        end)
+    end})
+
+    -- 更换表情
+    self:updateButton("Button_emotion", function()
+        G_Responder.funcIsOpened(G_FunctionConst.FUNC_SUBTITLE, function()
+            closeOptionLayer()
+            curOptionType = nil
+            local emotionLayer = require("app.scenes.chat.ChatEmotionLayer").new(nil, nil, false)
+            uf_notifyLayer:addChild(emotionLayer, cc.Scene.NOTIFY_LEVEL_CHAT)
+        end)
+    end)
+
+end
+
+return SubtitleMainLayer

@@ -1,0 +1,819 @@
+
+local BeheadedData = class("BeheadedData")
+local ConfigHelper = require("app.common.ConfigHelper")
+local BeheadedConst = require("app.const.BeheadedConst")
+local storage = require("app.storage.storage")
+
+local STAR_CONTITIONS = {
+	[1] = BeheadedConst.STAR_CONTITION_A,
+	[2] = BeheadedConst.STAR_CONTITION_B,
+	[3] = BeheadedConst.STAR_CONTITION_C
+}
+local BEHEADED_SETTING_FILE = "beheaded_setting_file"
+
+function BeheadedData:ctor()
+	--章节过关信息
+	self._chapters = {
+		--[[
+			[chapterId] = {
+				id = chapterId,
+				--关卡信息
+				stages = {
+					[stageId] = {
+						id = id,
+						--完成星数条件类型
+						starContions = {
+							[contionType] = true
+						},
+						star = star，--星数
+						isGotBoxAward = true,是否领奖
+					}
+				},
+				
+				--星数宝箱领取状态
+				boxAwards = {
+					[boxId] = true,
+				}，
+				maxPassStage = 0,通过的最高的关卡
+			}
+		]]
+	}
+	--商品购买信息
+	self._shops = {
+		--[[
+			[shopId] = buyCount
+		]]
+	}
+
+	--当前可攻打最高章节Id
+	self._curAttackChapterId = nil
+
+	-- 上次挑战的关卡ID
+	self._lastChallengeStage = nil
+
+	--开服时间
+	self._openServerTime = 0
+
+	--
+	self._shopIds = nil
+	--[[
+		[chapterId] = {shopId1,...}
+	]]
+
+	--上次播放特效的章节ID
+	self._playEffectChapterId = nil
+end
+
+--根据本地数据初始化数据
+function BeheadedData:initLocalData()
+	local localData = storage.load(storage.rolePath(BEHEADED_SETTING_FILE))
+	if type(localData) == "table" then
+		self._playEffectChapterId = tonumber(localData[1])
+	end
+end
+
+--保存本地数据
+function BeheadedData:saveLocalData(chapterId)
+	if chapterId then self._playEffectChapterId = chapterId end
+
+	if self._playEffectChapterId then
+		local localData = {
+			self._playEffectChapterId
+		}
+		storage.save(storage.rolePath(BEHEADED_SETTING_FILE), localData)
+	end
+end
+
+function BeheadedData:isNeedPlayEffectByChapterId(chapterId)
+	local curMaxAttackChapterId = self:getCurMaxAttackChapterId()
+	--logWarn(curMaxAttackChapterId..":"..chapterId..":"..tostring(self._playEffectChapterId))
+	return curMaxAttackChapterId == chapterId and chapterId ~= self._playEffectChapterId
+end
+
+function BeheadedData:_createChapterUnit(chapteData)
+	local chapterUnit = {}
+
+	local boxAwards = {}
+	chapterUnit.boxAwards = boxAwards
+	local boxRecords = rawget(chapteData,"box_record") or {}
+	for i = 1,#boxRecords do
+		--local keyIndex = boxRecords[i]
+		--local key = keys[keyIndex]
+		boxAwards[boxRecords[i]] = true
+	end
+
+	local stageDatas = rawget(chapteData,"stages") or {}
+	local stages = {}
+	chapterUnit.stages = stages
+	for i = 1,#stageDatas do
+		local stageData = stageDatas[i]
+		stages[stageData.id] = self:_createStageUnit(stageData)
+	end
+	chapterUnit.id = chapteData.id
+
+	return chapterUnit
+end
+
+function BeheadedData:_createStageUnit(stageData)
+	local stageUnit = {}
+
+	local keys = STAR_CONTITIONS
+	local starContions = {}
+	stageUnit.starContions = starContions
+	for i = 1,#keys do
+		local key = keys[i]
+		if stageData["star_"..key] == 1 then
+			starContions[key] = true
+		end
+	end
+	--logWarn(stageData.id.."starContions:"..json.encode(starContions))
+
+	stageUnit.id = stageData.id
+
+	stageUnit.star = rawget(stageData,"star") or 0
+
+	stageUnit.isGotBoxAward = rawget(stageData,"box") == 1
+
+	return stageUnit
+end
+
+--登录更新数据
+function BeheadedData:initData(datas)
+	self._chapters = {}
+	local chapterDatas = rawget(datas,"chapters") or {}
+	for i = 1,#chapterDatas do
+		local chapterData = chapterDatas[i]
+		self._chapters[chapterData.id] = self:_createChapterUnit(chapterData)
+	end
+
+	self._shops = {}
+	local buyGoods = rawget(datas,"buy_goods") or {}
+	for i = 1,#buyGoods do
+		local buyGood = buyGoods[i]
+		self._shops[buyGood.Key] = buyGood.Value
+	end
+
+	self._openServerTime = rawget(datas,"server_open_time") or 0
+end
+
+--攻打成功更新数据
+function BeheadedData:updateDataInAttacked(data)
+	local stageId = data.stage_id
+	local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+	local stageUnit = self:_getStageData(stageCfg.chapter_id,stageId)
+	if stageUnit == nil then
+		stageUnit = {
+			id = stageId,
+			starContions = {},
+			isGotBoxAward = false,
+			star = 0
+		}
+	end
+ 
+	local starContions = stageUnit.starContions
+	local keys = STAR_CONTITIONS
+	local star = 0
+	for i = 1,#keys do
+		local key = keys[i]
+		if rawget(data,"star_"..key) == 1 then
+			starContions[key] = true
+			star = star + 1
+		end
+	end
+	stageUnit.star = star
+	local chapterData = self._chapters[stageCfg.chapter_id]
+	
+	if chapterData == nil then
+		chapterData = {
+			stages = {},
+			boxAwards = {},
+		}
+	end
+	local oldMaxPassStage = chapterData.maxPassStage
+	if not self:isStagePassed(stageId) then
+		chapterData.maxPassStage = stageId
+	end
+
+	chapterData.stages[stageId] = stageUnit
+	local chapterCfg = ConfigHelper.get("eliminate_demon_info",stageCfg.chapter_id)
+	if oldMaxPassStage ~= chapterCfg.laststage and chapterCfg.laststage == stageId then
+		local nextChapterId = chapterCfg.next_chapter_id
+		if nextChapterId > 0 then
+			self._curAttackChapterId = nextChapterId
+		end
+	end
+
+	self._chapters[stageCfg.chapter_id] = chapterData
+end
+
+--更新章节宝箱数据
+function BeheadedData:updateChapterBoxData(data)
+	local chapterData = self._chapters[data.ch_id]
+	if chapterData then
+		local boxAwards = chapterData.boxAwards
+		boxAwards[data.box_id] = true
+		--local keys = STAR_CONTITIONS
+		--[[local chapterCfg = ConfigHelper.get("eliminate_demon_info",data.ch_id)
+		for i = 1,#keys do
+			local key = keys
+			if chapterCfg[key.."box_drop_id"] == data.box_id then
+				
+				break
+			end
+		end]]
+	end
+end
+
+--更新关卡宝箱数据
+function BeheadedData:updateStageBoxData(data)
+	local stageId = data.stage_id
+	local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+	local stageUnit = self:_getStageData(stageCfg.chapter_id,stageId)
+	if stageUnit then
+		stageUnit.isGotBoxAward = true
+	end
+end
+
+--更新神秘商店数据
+function BeheadedData:updateShopData(data)
+	local buyNum = self._shops[data.item_id] or 0
+	local curBuyNum = rawget(data,"buy_count") or 0
+	buyNum = buyNum + curBuyNum
+	if buyNum > 0 then
+		self._shops[data.item_id] = buyNum
+	end
+end
+
+--
+function BeheadedData:getBattleStageData()
+	return self._lastChallengeStage
+end
+
+function BeheadedData:setBattleStageId(stageId)
+	if stageId then
+		local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+		local stageUnit = self:_getStageData(stageCfg.chapter_id,stageId)
+		if stageUnit then
+			self._lastChallengeStage = clone(stageUnit)
+		else
+			self._lastChallengeStage = {
+				id = stageId,
+				star = 0,
+				starContions = {}
+			}
+		end
+	else
+		self._lastChallengeStage = nil
+	end
+end
+
+function BeheadedData:_getChapterData(chapterId)
+	assert(chapterId,"BeheadedData:_getChapterData param chapterId is nil")
+	return self._chapters[chapterId]
+end
+
+function BeheadedData:_getStageData(chapterId,stageId)
+	local chapterData = self:_getChapterData(chapterId)
+	if chapterData and chapterData.stages then
+		return chapterData.stages[stageId]
+	end
+
+	return nil
+end
+
+function BeheadedData:getStageData(chapterId,stageId)
+	local stageUnit = self:_getStageData(chapterId,stageId)
+	if stageUnit then
+		return clone(stageUnit)
+	end
+
+	return nil
+end
+
+--章节最高通过关卡
+function BeheadedData:getChapterMaxPassStage(chapterId)
+	local chapterData = self:_getChapterData(chapterId)
+	if chapterData then
+		local stages = chapterData.stages
+		if chapterData.maxPassStage == nil or stages == nil then
+			local chapterCfg = ConfigHelper.get("eliminate_demon_info",chapterId)
+			local stageId = chapterCfg.firststage
+			while true do
+				if stageId <= 0 or stages[stageId] == nil or stages[stageId].star <= 0 then
+					break
+				end
+				chapterData.maxPassStage = stageId
+
+				local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+				--到达最后一关或者到打到最高关卡，停止
+				if stageId == chapterCfg.laststage then
+					break
+				else
+					stageId = stageCfg.next_id
+				end
+			end
+		end
+
+		return chapterData.maxPassStage or 0
+	end
+
+	return 0
+end
+
+--获取当前最高攻打章节
+function BeheadedData:getCurMaxAttackChapterId()
+	if self._curAttackChapterId == nil then
+		local chapterId = BeheadedConst.BEHEADED_FIREST_CHAPTER_ID
+		while true do
+			if not self:isPassedByChapterId(chapterId) then
+				self._curAttackChapterId = chapterId
+				break
+			end
+			--可打最高关卡，停止
+			local chapterCfg = ConfigHelper.get("eliminate_demon_info",chapterId)
+			local nextId = chapterCfg.next_chapter_id
+			if nextId <= 0 then
+				self._curAttackChapterId = chapterId
+				break
+			else
+				chapterId = nextId
+			end
+		end
+	end
+
+	return self._curAttackChapterId or BeheadedConst.BEHEADED_FIREST_CHAPTER_ID
+end
+
+--获取章节星数
+function BeheadedData:getChapterStar(chapterId)
+	local chapteData = self:_getChapterData(chapterId)
+	local starNum = 0
+
+	if chapteData then
+		local stages = chapteData.stages or {}
+		for k,stage in pairs(stages) do
+			starNum = starNum + (stage.star or 0)
+		end
+	end
+
+	return starNum
+end
+
+--该章节是否通关
+function BeheadedData:isPassedByChapterId(chapterId)
+	local chapteData = self:_getChapterData(chapterId)
+	
+	if chapteData then
+		local chapterCfg = ConfigHelper.get("eliminate_demon_info",chapterId)
+		return chapterCfg.laststage == self:getChapterMaxPassStage(chapterId)
+	end
+
+	return false
+end
+
+--是否是当前可攻打最高章节
+function BeheadedData:isCurAttackChapter(chapterId)
+	return self:getCurMaxAttackChapterId() == chapterId
+end
+
+--获取章节状态信息
+function BeheadedData:getChapterStatus(chapterId)
+	if self:isPassedByChapterId(chapterId) then
+		return BeheadedConst.BEHEADED_CHAPTER_PASSED
+	elseif self:isCurAttackChapter(chapterId) then
+		return BeheadedConst.BEHEADED_CHAPTER_ATTACKING
+	end
+	return BeheadedConst.BEHEADED_CHAPTER_LOKED
+end
+
+--获取章节列表
+function BeheadedData:getChapterList()
+	local ChapterInfo = require("app.cfg.eliminate_demon_info")
+	local len = ChapterInfo.getLength()
+	local chapterList = {}
+
+	for i = 1,len do
+		local chapterCfg = ChapterInfo.indexOf(i)
+		chapterList[i] = {
+			id = chapterCfg.id,
+			nextId = chapterCfg.next_chapter_id,
+			chapterName = chapterCfg.name,
+			totalNum = chapterCfg.star_sum,
+			resId = chapterCfg.entrance,
+			pos = cc.p(chapterCfg.Posx,chapterCfg.Posy),
+			flipx = chapterCfg.flipx,
+			bgm = chapterCfg.bgm,
+			chapterNum = chapterCfg.chapter_num,
+			background = chapterCfg.background
+		}
+	end
+
+	return chapterList
+end
+
+--获取所有宝箱信息
+function BeheadedData:getStarBoxByChapterId(chapterId)
+	local chapterCfg = ConfigHelper.get("eliminate_demon_info",chapterId)
+	local boxs = {}
+
+	 if chapterCfg.copperbox_drop_id ~= 0 then
+        table.insert(boxs,{
+        	boxType = BeheadedConst.BOX_TYPE_COPPER,
+        	boxId = chapterCfg.copperbox_drop_id,
+        	star =  chapterCfg.copperbox_star,
+        })
+    end
+
+    if chapterCfg.silverbox_drop_id ~= 0 then
+        table.insert(boxs,{
+        	boxType = BeheadedConst.BOX_TYPE_SILVER,
+        	boxId = chapterCfg.silverbox_drop_id,
+        	star =  chapterCfg.silverbox_star,
+        })
+    end
+
+    if chapterCfg.goldbox_drop_id ~= 0 then
+        table.insert(boxs,{
+        	boxType = BeheadedConst.BOX_TYPE_GOLD,
+        	boxId = chapterCfg.goldbox_drop_id,
+        	star =  chapterCfg.goldbox_star,
+        })
+    end
+
+	return boxs
+end
+
+--获取章节宝箱状态
+function BeheadedData:getChapterStarBoxStatus(chapterId,boxType)
+	local chapterData = self:_getChapterData(chapterId)
+
+	if chapterData then
+		local star = self:getChapterStar(chapterId)
+		local boxAwards = chapterData.boxAwards or {}
+		local chapterCfg = ConfigHelper.get("eliminate_demon_info",chapterId)
+		local boxId = chapterCfg[boxType.."box_drop_id"]
+
+		if boxAwards[boxId] == true then
+			return BeheadedConst.BOX_STATE_GET
+		elseif star >= tonumber(chapterCfg[boxType.."box_star"]) then
+			return BeheadedConst.BOX_STATE_REACH
+		end
+	end
+
+	return BeheadedConst.BOX_STATE_CLOSE
+end
+
+--章节商店红点
+function BeheadedData:hasRedPointOnChapterShop(chapterId)
+	if self:isPassedByChapterId(chapterId) then
+		local shopIdList = self:_getShopIdList(chapterId)
+		local meLevel = G_Me.userData.level
+		for i = 1,#shopIdList do
+			local cfg = ConfigHelper.get("eliminate_demon_shop_info",shopIdList[i])
+			local buyCount = self:getShopBoughtCount(cfg.id)
+			if buyCount < cfg.toplimit then
+				--如果还有购买次数，就在进行判断是否等级足够显示了
+				local isShow = false
+				isShow = meLevel >= (cfg.level_min or 0) and meLevel <= (cfg.level_max or 0)
+				if isShow then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+--章节宝箱红点
+function BeheadedData:hasRedPointOnChapterBox(chapterId)
+	local chapterData = self:_getChapterData(chapterId)
+
+	if chapterData then
+		local boxs = self:getStarBoxByChapterId(chapterId)
+		local starNum = self:getChapterStar(chapterId)
+		
+		local boxAwards = chapterData.boxAwards or {}
+
+		for i = 1,#boxs do
+			local box = boxs[i]
+			if box.star <= starNum and boxAwards[box.boxId] ~= true then
+				return true
+			end
+		end
+	end
+	
+	return false
+end
+
+--关卡宝箱红点
+function BeheadedData:hasRedPointOnStageBox(stageId)
+	return self:getStageBoxStatus(stageId) == BeheadedConst.BOX_STATE_REACH
+end
+
+--章节红点
+function BeheadedData:hasRedPointOnChapter(chapterId)
+	if self:hasRedPointOnChapterBox(chapterId) then
+		return true
+	end
+
+	local chapterData = self:_getChapterData(chapterId)
+	local maxPassStage = self:getChapterMaxPassStage(chapterId)
+
+	if chapterData and maxPassStage > 0 then
+		--章节所有关卡宝箱红点
+		local chapterCfg = ConfigHelper.get("eliminate_demon_info",chapterId)
+		local stageId = chapterCfg.firststage
+		while true do
+			if stageId <= 0 then
+				break
+			end
+			if self:hasRedPointOnStageBox(stageId) then
+				return true
+			end
+
+			local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+			--到达最后一关或者到打到最高关卡，停止
+			if stageId == chapterCfg.laststage or stageId == maxPassStage then
+				break
+			else
+				stageId = stageCfg.next_id
+			end
+		end
+	end
+
+	return false
+end
+
+--入口红点
+function BeheadedData:hasRedPoint()
+	--未攻打过，入口显示红点
+	local isHaveAttack = false
+	for k,v in pairs(self._chapters) do
+		isHaveAttack = true
+		break
+	end
+	if not isHaveAttack then
+		return true
+	end
+
+	local chapterId = BeheadedConst.BEHEADED_FIREST_CHAPTER_ID
+	local curMaxAttackChapterId = self:getCurMaxAttackChapterId()
+	while true do
+		if chapterId <= 0 then
+			break
+		end
+
+		if self:hasRedPointOnChapter(chapterId) then
+			return true
+		end
+
+		--可打最高关卡，停止
+		if chapterId == curMaxAttackChapterId then
+			break
+		else
+			local chapterCfg = ConfigHelper.get("eliminate_demon_info",chapterId)
+			chapterId = chapterCfg.next_chapter_id
+		end
+	end
+
+	return false
+end
+
+--获取当前章节的位置
+function BeheadedData:getCurChapterPos(chapterId)
+	--local curMaxAttackChapterId = self:getCurMaxAttackChapterId()
+
+	local chapterCfg = ConfigHelper.get("eliminate_demon_info",chapterId)
+	return cc.p(chapterCfg.Posx,chapterCfg.Posy)
+end
+
+--获取章节关卡列表
+function BeheadedData:getStageListByChapterId(chapterId)
+	local stageList = {}
+	local chapterCfg = ConfigHelper.get("eliminate_demon_info",chapterId)
+	local stageId = chapterCfg.firststage
+	while true do
+		if stageId <= 0 then
+			break
+		end
+
+		local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+		local stageUnt = self:getStageUnitDataById(stageId)
+		stageList[#stageList + 1] = stageUnt
+		if stageId == chapterCfg.laststage then
+			break
+		else
+			stageId = stageUnt.nextId
+		end
+	end
+
+	return stageList
+end
+
+function BeheadedData:getStageUnitDataById(stageId)
+	local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+	local stageUnt = {
+		id = stageCfg.id,
+		name = stageCfg.name,
+		chapterId = stageCfg.chapter_id,
+		nextId = stageCfg.next_id,
+		boxId = stageCfg.box_id,
+		vitCost = stageCfg.cost,
+		monsterResId = stageCfg.res_id,
+		monsterColor = stageCfg.color,
+		inRes = stageCfg.in_res,
+		talk = stageCfg.talk
+	}
+
+	return stageUnt
+end
+
+--章节第一关是否通过
+function BeheadedData:isFirstStagePassed(chapterId)
+	return self:getChapterMaxPassStage(chapterId) > 0
+end
+
+--关卡是否通过
+function BeheadedData:isStagePassed(stageId)
+	return self:getStageStarNum(stageId) > 0
+end
+
+--获取关卡星数
+function BeheadedData:getStageStarNum(stageId)
+	local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+	local stageData = self:_getStageData(stageCfg.chapter_id,stageId)
+
+	return stageData and stageData.star or 0
+end
+
+--获取关卡宝箱状态
+function BeheadedData:getStageBoxStatus(stageId)
+	local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+	local boxStatus
+
+	if stageCfg.box_id ~= 0 then
+		local stageData = self:_getStageData(stageCfg.chapter_id,stageId)
+
+		local isGotBoxAward = stageData and stageData.isGotBoxAward == true or false
+		local isPassed = stageData and stageData.star > 0 or false
+
+		if isGotBoxAward then
+			boxStatus = BeheadedConst.BOX_STATE_GET
+		elseif isPassed then
+			boxStatus = BeheadedConst.BOX_STATE_REACH
+		else
+			boxStatus = BeheadedConst.BOX_STATE_CLOSE
+		end
+	else
+		boxStatus = BeheadedConst.BOX_STATE_NONE
+	end
+
+	return boxStatus 
+end
+
+--是不是最高可攻打的关卡
+function BeheadedData:isMaxStageAttack(stageId)
+	local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+	return stageId == self:getMaxStageAttack(stageCfg.chapter_id,stageId)
+end
+
+--获取章节最高可攻打的关卡
+function BeheadedData:getMaxStageAttack(chapterId)
+	local chapterData = self:_getChapterData(chapterId)
+	local maxPassStage = self:getChapterMaxPassStage(chapterId)
+
+	if chapterData and maxPassStage > 0 then
+		local nextId = ConfigHelper.get("eliminate_demon_stage_info",maxPassStage).next_id
+		if nextId > 0 then
+			local nextCfg = ConfigHelper.get("eliminate_demon_stage_info",nextId)
+			if chapterId == nextCfg.chapter_id then
+				return nextId
+			end
+		end
+		return maxPassStage
+	end
+
+	local chapterCfg = ConfigHelper.get("eliminate_demon_info",chapterId)
+	return chapterCfg.firststage
+end
+
+--获取关卡通关条件List
+function BeheadedData:getStagAwardeContionList(stageId)
+	local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+	local contionKeys = STAR_CONTITIONS
+	local contions = {}
+
+	for i = 1,#contionKeys do
+		local key = contionKeys[i]
+		contions[#contions + 1] = {
+			contionType = stageCfg["condition_"..key],
+			desc = stageCfg["info_"..key],
+			award = {
+				type = stageCfg["award_type_"..key],
+				value = stageCfg["award_value_"..key],
+				size = stageCfg["award_num_"..key]
+			},
+			key = key
+		}
+	end
+	
+	return contions
+end
+
+--关卡通关条件是否达成
+function BeheadedData:isStageContionFinish(stageId,contionKey)
+	local stageCfg = ConfigHelper.get("eliminate_demon_stage_info",stageId)
+	local stageUnit = self:_getStageData(stageCfg.chapter_id,stageId)
+	if stageUnit then
+		--logWarn("stageId："..stageId..":"..contionKey..":"..json.encode(stageUnit.starContions))
+		return stageUnit.starContions[contionKey] == true
+	end
+
+	return false
+end
+
+
+function BeheadedData:_getShopIdList(chapterId)
+	if self._shopIds == nil then
+		local shopIds = {}
+
+		local ShopInfo = require("app.cfg.eliminate_demon_shop_info")
+		local len = ShopInfo.getLength()
+		for i = 1,len do
+			local cfg = ShopInfo.indexOf(i)
+			local shopIdList = shopIds[cfg.chapter_id]
+			if shopIdList == nil then
+				shopIdList = {}
+				shopIds[cfg.chapter_id] = shopIdList
+			end
+			shopIdList[#shopIdList + 1] = cfg.id
+		end
+
+		self._shopIds = shopIds
+	end
+
+	local shopIdList = self._shopIds[chapterId]
+	assert(shopIdList,"eliminate_demon_shop_info not exist chapter_id = "..tostring(chapterId))
+
+	return shopIdList
+end
+
+--获取章节神秘商店的商品List
+function BeheadedData:getShopListByChapterId(chapterId)
+	local shopList = {}
+
+	local shopIdList = self:_getShopIdList(chapterId)
+	for i = 1,#shopIdList do
+		local cfg = ConfigHelper.get("eliminate_demon_shop_info",shopIdList[i])
+
+		local isShow = false
+		local meLevel = G_Me.userData.level
+		isShow = meLevel >= (cfg.level_min or 0) and meLevel <= (cfg.level_max or 0)
+
+		if isShow then
+			shopList[#shopList + 1] = {
+				id = cfg.id,
+				cost = {
+					type = cfg.cost_type,
+					value = cfg.cost_value,
+					size = cfg.cost_size
+				},
+				award = {
+					type = cfg.award_type,
+					value = cfg.award_value,
+					size = cfg.award_size
+				},
+				oldCostSize = cfg.cost_old_size,
+				limitCount = cfg.toplimit
+			}
+		end
+	end
+
+	return shopList
+end
+
+function BeheadedData:getShopBoughtCount(shopId)
+	return self._shops[shopId] or 0
+end
+
+--开服七天之后才可见
+function BeheadedData:isVisible()
+
+	if G_GameSetting:isAppHDTsPackage() then return false end
+	
+	if self._openServerTime > 0 then
+		local hour,min,sec = G_ServerTime:getCurrentHHMMSS(self._openServerTime)
+		local passSec = hour * 3600 + min * 60 + sec
+
+		local nowTime = G_ServerTime:getTime()
+		local distanceTime = nowTime - self._openServerTime + passSec
+
+		if (distanceTime / 86400) > BeheadedConst.OPEN_SERVER_DAY_VISIBLE then
+			return true
+		end
+	end
+
+	return false
+end
+
+return BeheadedData

@@ -1,0 +1,256 @@
+--
+-- Author: QYQ
+-- Date: 2016-10-11 22:56:53
+--
+-- 助威弹窗
+local FierceCheerPopup = class("FierceCheerPopup", function ( ... )
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+local WListView = require("app.ui.WListView")
+
+local FierceCheerCell = require("app.scenes.fierce.FierceCheerCell")
+local FierceCheerMultiPopup = require("app.scenes.fierce.FierceCheerMultiPopup")
+
+local FierceData = require("app.data.FierceData")
+
+function FierceCheerPopup:ctor( ... )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil -- 布局
+	self._listView = nil -- 列表控件
+
+	self._index = 1 -- 当前ID，对应服务器返回，默认1
+	self._isEnd = false -- 列表是否已经结束了
+	self._userList = nil -- 可以助威的用户列表
+	self._cheerCount = 0 -- 剩余助威次数
+	self._buyCount = 0 -- 已经购买的助威次数
+	self._lastRecoverTime = 0 -- 下次恢复时间
+
+	self._lastCheerTime = 0 -- 之前助威的时间，用于CD计算
+
+	self._lastOffset = nil -- 之前列表的偏移，用于分次请求列表时回退到之前的位置
+end
+
+function FierceCheerPopup:onEnter( ... )
+	self:_initUI()
+
+	-- 有列表就不请求
+	if self._userList == nil then
+		G_HandlersManager.fierceHandler:sendEnterFierceArenaCheerUI(self._index)
+	else
+		self:_updateList()
+		self:_updateCount()
+	end
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FIERCE_GET_CHEERLIST,	self._onGetList,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FIERCE_CHEER_USER,		self._onCheerUser,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FIERCE_BUY_CHEER,		self._onBuyCheer,	self)
+end
+
+function FierceCheerPopup:onExit( ... )
+	self:_unInitUI()
+
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function FierceCheerPopup:_initUI( ... )
+	self:center()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("FierceCheerPopup","fierce"))
+	self:addChild(self._csbNode)
+
+	UpdateNodeHelper.updateCommonFullPop(self,G_lang.get("lang_fierce_arena_cheer"))
+	self._csbNode:updateLabel("Text_info", {text = G_lang.get("lang_fierce_arena_cheer_tip")})
+	self._csbNode:updateButton("Button_add_count", handler(self, self._onAddClick))
+end
+
+function FierceCheerPopup:_unInitUI( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	self._listView = nil
+end
+
+-- 更新列表
+function FierceCheerPopup:_updateList( addCount )
+	if self._userList == nil then
+		return
+	end
+
+	-- 跟上次比较，增加的条目数
+	addCount = addCount or 0
+
+	-- 避免在拖动时请求新数据导致列表卡住，先删除原来的
+	if self._listView ~= nil then
+		self._listView:removeFromParent()
+		self._listView = nil
+	end
+
+	-- 初始化列表
+	if self._listView == nil then
+		local panel = self._csbNode:getSubNodeByName("Panel_list")
+
+		self._listView = WListView.new(panel:getContentSize().width, panel:getContentSize().height, 550, 144)
+		self._listView:setFirstCellPaddigTop(5)
+
+		panel:addChild(self._listView)
+
+		self._listView:setCreateCell(function ( view, index )
+			return FierceCheerCell.new(handler(self, self._onCheerUserClick))
+		end)
+	end
+
+	self._listView:setUpdateCell(function ( view, cell, index )
+		cell:setInfo(self._userList[index + 1])
+
+		-- 如果翻页到最后，而且还有数据，向服务器请求
+		if #self._userList == index + 1 and self._isEnd == false then
+			G_HandlersManager.fierceHandler:sendEnterFierceArenaCheerUI(self._index)
+		end
+	end)
+
+	self._listView:setCellNums(#self._userList, false)
+
+	-- 有偏移，更新偏移位置
+	if self._lastOffset ~= nil then
+		self._lastOffset.y = self._lastOffset.y - addCount * 140
+		self._listView:setContentOffset(self._lastOffset)
+	end
+end
+
+function FierceCheerPopup:_updateCount( ... )
+	self._csbNode:updateLabel("Text_leftcount", self._cheerCount)
+end
+
+---------------------------------------------------------------------------------------
+
+-- 助威某人
+function FierceCheerPopup:_onCheerUserClick( data )
+	-- 在CD中
+	if G_ServerTime:getTime() < self._lastCheerTime + G_Me.fierceData:getCheerCD() then
+		G_Popup.tip(G_lang.get("lang_fierce_arena_cheer_cd", {sec = self._lastCheerTime + G_Me.fierceData:getCheerCD() - G_ServerTime:getTime()}))
+		return
+	end
+
+	-- 助威次数不足
+	if self._cheerCount <= 0 then
+		self:_onAddClick()
+		return
+	end
+
+	-- 不在比赛期间
+	if G_Me.fierceData:getArenaStatus() ~= FierceData.STATUS_ARENA_FIGHT then
+		G_lang.get("lang_fierce_arena_end")
+		return
+	end
+
+	local function onCount( count )
+		G_HandlersManager.fierceHandler:sendExecuteFierceArenaCheer(data.uId, count)
+	end
+
+	-- 弹窗批量助威
+	G_Popup.newPopup(function ( ... )
+		return FierceCheerMultiPopup.new(self._cheerCount,onCount,data.baseId,data.name,data.cheerCount)
+	end)
+end
+
+-- 购买次数
+function FierceCheerPopup:_onAddClick( ... )
+	local canBuyCount = 999
+
+	local function onBuyChange( count )
+		local price = 0
+
+		for i=1,count do
+			price = price + G_Me.fierceData:getCheerBuyCost(self._buyCount + i)
+		end
+
+		return price
+	end
+
+	local function onSureClick( count, cost )
+		G_HandlersManager.fierceHandler:sendPurchaseFierceArenaCheerCount(count)
+	end
+
+	require("app.common.ConfirmAlert").createCommonBuyCountMulti(G_lang.get("lang_fierce_arena_buy_cheer"),
+            canBuyCount,onBuyChange,onSureClick)
+
+	local buyNode = display.getRunningScene():getSubNodeByName("Common_BuyMulti")
+	buyNode:updateLabel("Text_current_buy_count", "")
+end
+
+---------------------------------------------------------------------------------------
+
+function FierceCheerPopup:_onGetList( decodeBuffer )
+	self._cheerCount = rawget(decodeBuffer,"remain_cheer_count") or self._cheerCount
+	self._buyCount = decodeBuffer.purchase_cheer_count
+	self._index = decodeBuffer.end_index
+	self._lastRecoverTime = decodeBuffer.next_get_cheer_time
+	self._isEnd = decodeBuffer.is_end
+
+	if self._userList == nil then
+		self._userList = {}
+	end
+
+	local addCount = 0
+	for i,user in ipairs(decodeBuffer.users) do
+		local arenaUser = {}
+		local simpleUser = user.user
+
+		arenaUser.rank = user.rank
+		arenaUser.cheerCount = user.bcheer_count
+
+		arenaUser.uId = simpleUser.uid
+		arenaUser.name = simpleUser.name
+		arenaUser.title = simpleUser.title
+		arenaUser.baseId = simpleUser.base_id
+		arenaUser.vip = simpleUser.show_vip
+
+		table.insert(self._userList, arenaUser)
+
+		addCount = addCount + 1
+	end
+
+	if self._listView ~= nil then
+		self._lastOffset = self._listView:getContentOffset()
+	end
+
+	self:_updateList(addCount)
+	self:_updateCount()
+end
+
+function FierceCheerPopup:_onCheerUser( decodeBuffer )
+	self._lastCheerTime = G_ServerTime:getTime()
+
+	self._cheerCount = self._cheerCount - decodeBuffer.count
+
+	local addCount = decodeBuffer.count
+	local uid = decodeBuffer.uid
+
+	for i,user in ipairs(self._userList) do
+		if user.uId == uid then
+			user.cheerCount = user.cheerCount + addCount
+			break
+		end
+	end
+
+	G_Popup.awardTips(decodeBuffer.awards)
+
+	self:_updateList()
+	self:_updateCount()
+end
+
+function FierceCheerPopup:_onBuyCheer( decodeBuffer )
+	self._cheerCount = decodeBuffer.remain_cheer_count
+	self._buyCount = decodeBuffer.purchase_cheer_count
+	self._lastRecoverTime = decodeBuffer.next_get_cheer_time
+
+	self:_updateCount()
+end
+
+return FierceCheerPopup

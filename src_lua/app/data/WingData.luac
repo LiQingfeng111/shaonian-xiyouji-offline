@@ -1,0 +1,2435 @@
+--
+-- Author: QYQ
+-- Date: 2017-05-02 16:50:44
+--[[
+	-----------------------Supplementary Instruction-------------------------
+	Author:			Mol
+	Version:		3.3.0
+	Data:			2018.10.12
+	Description:	增加神翼升阶
+	Modification：	把原本存储的self._wingServerData扩展，现在其保存了一个神翼所有的数据
+					由于护阵原本的设计有唯一性，因此暂时不合并到一起
+
+]]
+-- 神翼数据
+local WingData = class("WingData")
+
+function WingData:ctor( )
+	self._wingDataList 			= nil	-- 神翼列表
+	self._wingCacheDirty 		= true	-- 神翼数据是否过期
+	self._wingServerData 		= {}	-- 神翼服务端数据
+	self._gemMasterList 		= nil	-- 宝石大师配置列表
+	self._wingCollectionList 	= nil	-- 神翼图鉴列表
+	self._blessServerData = {
+		wingId = 0,
+		blessInfo = {}
+	}
+	self._levelInfos 			= nil
+	self._isGuardTupo 			= false
+	self._lastPower 			= 0
+	--3.3.0 全局缓存一下在WingMainScene 选择的id
+	self._wingMainSceneId 		= nil
+	--已经激活的魂灵属性
+	self._activeWingSoulIds = {
+		--[[
+			[wingId] = star 神翼id->对应激话的星级
+		]]
+	}
+	--魂灵养的属性值
+	self._attrValues = {
+		--[[
+			[slot] = value 属性槽->value
+		]]
+	}
+
+	--5.9.6  神翼共鸣（暂定）
+	self._resonanceWingIds = {
+		--[[
+			[wingId] = id 神翼id->对应的共鸣阶段信息
+		]]
+	}
+	--6.8.6  神翼羽星（暂定）
+	self._starcultivateWingIds = {
+		--[[
+			[wingId] = id 神翼id->对应的羽星阶段信息
+		]]
+	}
+	--7.9.0  神翼羽神
+	self._yuShenWingIds = {
+		--[[
+			[wingId] = id 神翼id->对应的羽星阶段信息
+		]]
+	}
+end
+
+function WingData:initData(decodeBuffer)
+	self:setWingInfo(rawget(decodeBuffer, "wings"))
+	self:setActiveWingSouls(rawget(decodeBuffer, "current_activated_star"))
+	self:setAttrValues(rawget(decodeBuffer, "wing_soul_attrs"))
+	self:setResonanceWingIds(rawget(decodeBuffer, "wing_resonance_id"))
+	self:setStarCultivateWingIds(rawget(decodeBuffer, "wing_star_id"))
+	self:setYuShenWingIds(rawget(decodeBuffer, "wing_god_id"))
+end
+
+-- 设置神翼数据
+function WingData:setWingInfo( wings )
+	wings = wings or {}
+
+	-- 标志位清除
+	self._wingCacheDirty = true
+	-- 数据列表清空
+	self._wingServerData = {}
+	-- 设置数据,id level
+	for i,wing in ipairs(wings) do
+		local wingId = rawget(wing,"id") or 0
+		if wingId ~= 0 then
+			self._wingServerData[wingId] = {
+				level = rawget(wing,"level") or 0,
+			}
+			G_Me.handBookData:updateWingTypeData(wingId)
+		end
+	end
+end
+
+function WingData:setActiveWingSouls(activatedStars)
+	self._activeWingSouls = {}
+	activatedStars = activatedStars or {}
+	for i = 1,#activatedStars do
+		self._activeWingSoulIds[activatedStars[i].Key] = activatedStars[i].Value
+	end
+end
+
+function WingData:setAttrValues(attrValues)
+	self._attrValues = {}
+	attrValues = attrValues or {}
+	for i = 1,#attrValues do
+		self._attrValues[attrValues[i].Key + 1] = attrValues[i].Value
+	end
+end
+
+--初始化神翼共鸣信息
+function WingData:setResonanceWingIds(resonationData)
+	self._resonanceWingIds = {}
+	resonationData = resonationData or {}
+	for i = 1,#resonationData do
+		self._resonanceWingIds[resonationData[i].Key] = resonationData[i].Value
+	end
+end
+
+function WingData:updateResonanceWingId(decodeBuffer)
+	local wingId = rawget(decodeBuffer,"wing_id") or 0
+	local resonanceId = rawget(decodeBuffer,"wing_resonance_id") or 0
+	self._resonanceWingIds[wingId] = resonanceId
+end
+
+function WingData:updateSoulActivate(decodeBuffer)
+	local wingId = rawget(decodeBuffer,"wing_id") or 0
+	local star   =  rawget(decodeBuffer,"current_activated_star")
+	if wingId > 0 and star then
+		self._activeWingSoulIds[wingId] = star
+	end
+end
+
+function WingData:updateSoulCultivate(decodeBuffer)
+	local addAttr = rawget(decodeBuffer,"add_attrs")
+	if addAttr then
+		self._attrValues[addAttr.Key + 1] = (self._attrValues[addAttr.Key + 1] or 0) + addAttr.Value
+	end
+end
+
+-- 更新神翼数据
+function WingData:updateWingInfo( wingID, level )
+	-- 标志位清除
+	self._wingCacheDirty = true
+	-- 赋值
+	if level == nil then
+		self._wingServerData[wingID] = nil
+	else
+		if self._wingServerData[wingID] == nil then
+			self._wingServerData[wingID] = {}
+		end
+		self._wingServerData[wingID].level = level
+		G_Me.handBookData:updateWingTypeData(wingID)
+	end
+end
+
+-- 清空标志位
+function WingData:setDataDirty( ... )
+	self._wingCacheDirty = true
+end
+
+-- 获取神翼列表
+function WingData:getWingList( ... )
+	-- 第一次或者标志位为true，重新生成列表
+	if self._wingCacheDirty == true or self._wingDataList == nil then
+		self._wingDataList = {}
+
+		-- 神翼配置表
+		local wing_info = require("app.cfg.wing_info")
+		local loopCount = wing_info.getLength()
+
+		-- 遍历
+		for i=1,loopCount do
+			local wingInfo = wing_info.indexOf(i)
+			if wingInfo ~= nil then
+				-- 赋值神翼数据
+				local wingData = {}
+				local isGet = self._wingServerData[wingInfo.id] ~= nil
+				if isGet then
+					wingData.level 	= self._wingServerData[wingInfo.id].level or 1		-- 神翼等级
+				else
+					wingData.level 	= 0
+				end
+				wingData.cfgData 	= wingInfo											-- 配置
+				wingData.isGet 		= isGet												-- 是否获取
+				wingData.isWear 	= G_Me.userData.wingId == wingInfo.id				-- 是否穿戴
+				wingData.gemCount 	= 0													-- 已经镶嵌的宝石个数
+				wingData.gemList 	= G_Me.diamondData:getDiamondByWingId(wingInfo.id)	-- 宝石列表
+				for i=1,wingInfo.gem_number do
+					if wingData.gemList[i] == nil then
+						wingData.gemList[i] = 0
+					end
+					if wingData.gemList[i] ~= 0 then
+						wingData.gemCount = wingData.gemCount + 1
+					end
+				end
+
+				table.insert(self._wingDataList, wingData)
+			end
+		end
+
+		-- 排序（获取>品质>id）
+		table.sort(self._wingDataList, function ( lWing, rWing )
+			if lWing.isWear ~= rWing.isWear then
+				return lWing.isWear
+			end
+
+			if lWing.isGet ~= rWing.isGet then
+				return lWing.isGet
+			end
+
+			if lWing.cfgData.color ~= rWing.cfgData.color then
+				return lWing.cfgData.color > rWing.cfgData.color
+			end
+
+			return lWing.cfgData.id < rWing.cfgData.id
+		end)
+
+		self._wingCacheDirty = false
+	end
+
+	return self._wingDataList
+end
+
+-- 获取指定ID的神翼数据
+function WingData:getWingDataById( wingID )
+	-- 先生成列表，保证数据最新
+	local wingList = self:getWingList()
+
+	-- 查找ID相同的神翼
+	for i,wingData in ipairs(wingList) do
+		if wingData.cfgData.id == wingID then
+			return wingData
+		end
+	end
+
+	assert(false, "wing_info is nil with ID:" .. tostring(wingID))
+end
+
+-- 重铸消耗，目前写死
+function WingData:getRebuildCost( ... )
+	return 200
+end
+
+-- 获取重铸返还的资源
+function WingData:getRebuildReward( wingID )
+	-- 获取神翼数据
+	local wingData = self:getWingDataById(wingID)
+	local rewardList = {}
+	-- 强化模板
+	local wingType = wingData.cfgData.lvup_type
+
+	local wing_lvl_up = require("app.cfg.wing_lvl_up")
+	local wingLevel = wingData.level
+
+	local tmpList = {}
+	-- 循环获取每一级强化的消耗
+	for i=1,wingLevel do
+		local wingLvupInfo = wing_lvl_up.get(wingType, i)
+
+		local key1 = wingLvupInfo.cost_type1 .. "_" .. wingLvupInfo.cost_value1
+		if tmpList[key1] == nil then
+			tmpList[key1] =
+			{
+				type = wingLvupInfo.cost_type1,
+				value = wingLvupInfo.cost_value1,
+				size = 0
+			}
+		end
+		tmpList[key1].size = tmpList[key1].size + wingLvupInfo.cost_size1
+
+		local key2 = wingLvupInfo.cost_type2 .. "_" .. wingLvupInfo.cost_value2
+		if tmpList[key2] == nil then
+			tmpList[key2] =
+			{
+				type = wingLvupInfo.cost_type2,
+				value = wingLvupInfo.cost_value2,
+				size = 0
+			}
+		end
+		tmpList[key2].size = tmpList[key2].size + wingLvupInfo.cost_size2
+	end
+	-- 获取每次升星的消耗
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	local ids = WingCommon.getAllStarUpIds(wingID,true)
+	local loopCount = #ids - 1
+	for i = 1,loopCount do
+		local cost = WingCommon.getStarUpCost(ids[i])
+		for k,v in pairs(cost) do
+			rewardList[#rewardList + 1] = v
+		end
+	end
+	--获取总羽灵的消耗
+	local resonanceId = self._resonanceWingIds[wingID] and self._resonanceWingIds[wingID] or 0
+	if resonanceId > 0 then
+		for i =resonanceId-1,1,-1 do
+			-- local resonanceCfg = G_ConfigHelper.get("wing_resonance_info",i)
+			local wingColor = G_ConfigHelper.get("wing_info",wingID).color
+			local resonanceCfg = self:getWingResonanceInfo(wingColor,i)
+			rewardList[#rewardList + 1] = {
+				type = resonanceCfg.item_type,
+				value = resonanceCfg.item_value,
+				size = resonanceCfg.cost_size
+			}
+		end
+	end
+	--获取总羽星的消耗
+	local starcultivateId = self._starcultivateWingIds[wingID] and self._starcultivateWingIds[wingID] or 0
+	if starcultivateId > 0 then
+		for i =starcultivateId-1,1,-1 do
+			-- local starcultivateCfg = G_ConfigHelper.get("wing_constellation",i)
+			local wingColor = G_ConfigHelper.get("wing_info",wingID).color
+			local starcultivateCfg = self:getWingStarCultivateInfo(wingColor,i)
+			rewardList[#rewardList + 1] = {
+				type = starcultivateCfg.item_type,
+				value = starcultivateCfg.item_value,
+				size = starcultivateCfg.cost_size
+			}
+		end
+	end
+
+	--获取总羽神的消耗
+	local godCultivateId = self._yuShenWingIds[wingID] and self._yuShenWingIds[wingID] or 0
+	if godCultivateId > 0 then
+		for i =godCultivateId-1,1,-1 do
+			-- local godcultivateCfg = G_ConfigHelper.get("wing_constellation",i)
+			local wingColor = G_ConfigHelper.get("wing_info",wingID).color
+			local godCultivateCfg = self:getWingGodCultivateInfo(wingColor,i)
+			rewardList[#rewardList + 1] = {
+				type = godCultivateCfg.item_type,
+				value = godCultivateCfg.item_value,
+				size = godCultivateCfg.cost_size
+			}
+		end
+	end
+	-- 生成非HASH表
+	for k,award in pairs(tmpList) do
+		rewardList[#rewardList + 1] = award
+	end
+	rewardList = GlobalFunc.combineSameItems(rewardList)
+	return rewardList
+end
+
+-- 获取强化所需资源
+function WingData:getEnhanceCost( wingID, targetLevel )
+	local wingData = self:getWingDataById(wingID)
+	local wingType = wingData.cfgData.lvup_type
+	local curLevel = wingData.level
+
+	-- 消耗列表
+	local costTable = {}
+	-- 从当前等级的下一级开始，到目标等级
+	for i=curLevel + 1,targetLevel do
+		-- 累加资源
+		costTable = self:_addCost(costTable, wingType, i)
+	end
+
+	-- 返回的列表
+	local costList = {}
+
+	-- 生成非HASH表
+	for key,cost in pairs(costTable) do
+		table.insert(costList, cost)
+	end
+
+	-- 根据type排序
+	table.sort(costList,function ( lCost, rCost )
+		return lCost.type > rCost.type
+	end)
+
+	return costList
+end
+
+-- 获取最大可强化到的等级
+function WingData:getEnhanceMaxLevel( wingID )
+	-- 先获取神翼目前可以强化到的最大等级
+	local role_info = require("app.cfg.role_info")
+	local roleInfo = role_info.get(G_Me.userData.level)
+
+	assert(roleInfo, "role_info is nil with ID:" .. tostring(G_Me.userData.level))
+
+	local maxLevel = roleInfo.max_wing_level
+
+
+	-- 获取当前神翼等级
+	local wingData = self:getWingDataById(wingID)
+	local curLevel = wingData.level
+
+	-- 逐一计算每级消耗
+	local costTable = {}
+	for i=curLevel + 1,maxLevel do
+		costTable = self:_addCost(costTable, wingData.cfgData.lvup_type, i)
+		for key,cost in pairs(costTable) do
+			local num = G_Responder.getNumByTypeAndValue(cost.type, cost.value)
+			-- 一旦资源不足，返回上一级的等级
+			if num < cost.size then
+				return i - 1
+			end
+			-- 服务器有42亿银两上限，一旦超过返回上一级
+			local TypeConverter = require("app.common.TypeConverter")
+			if cost.type == TypeConverter.TYPE_MONEY then
+				if cost.size > 4200000000 then
+					return i - 1
+				end
+			end
+		end
+	end
+
+	-- 都足，返回当前最大等级
+	return maxLevel
+end
+
+-- 获取神翼强化大师列表
+function WingData:getWingMasterListByColor( color )
+	local wing_lvl_master = require("app.cfg.wing_lvl_master")
+	local loopCount = wing_lvl_master.getLength()
+
+	-- 根据颜色，选择强化大师
+	local retList = {}
+	for i=1,loopCount do
+		local masterInfo = wing_lvl_master.indexOf(i)
+		if masterInfo.id == color then
+			table.insert(retList, masterInfo)
+		end
+	end
+
+	return retList
+end
+
+-- 获取宝石大师列表
+function WingData:getGemMasterList( ... )
+	if self._gemMasterList == nil then
+		self._gemMasterList = {}
+
+		local wing_gem_team_target = require("app.cfg.wing_gem_team_target")
+		local loopCount = wing_gem_team_target.getLength()
+
+		for i=1,loopCount do
+			local targetInfo = wing_gem_team_target.indexOf(i)
+			-- if targetInfo.type == 6 then
+				table.insert(self._gemMasterList, targetInfo)
+			-- end
+		end
+	end
+
+	return self._gemMasterList
+end
+
+-- 获取宝石大师激活的ID
+function WingData:getGemMasterId( wingID )
+	local wingData = self:getWingDataById(wingID)
+	local gemList = wingData.gemList
+	local gemCount = wingData.gemCount
+	local masterList = self:getGemMasterList()
+
+	local masterId = 0
+	local maxLevel = 0
+	for i,masterInfo in ipairs(masterList) do
+		-- 获取当前宝石的最小ID
+		local minColor = self:getGemMinColor(gemList, masterInfo.wear_num)
+		-- 符合条件的，记录他的ID
+		if minColor >= masterInfo.value and gemCount >= masterInfo.wear_num then
+			if maxLevel < masterInfo.level then
+				masterId = masterInfo.id
+				maxLevel = masterInfo.level
+			end
+		end
+	end
+
+	return masterId
+end
+
+-- 获取当前宝石列表中的最小颜色
+function WingData:getGemMinColor( gemList, num )
+	local wing_gem_info = require("app.cfg.wing_gem_info")
+
+	-- 颜色列表
+	local colorList = {}
+	for i,gemId in ipairs(gemList) do
+		if gemId ~= 0 then
+			local gemData = wing_gem_info.get(gemId)
+			if gemData ~= nil then
+				table.insert(colorList, gemData.color)
+			end
+		end
+	end
+
+	-- 按品质排序
+	table.sort(colorList, function ( lColor, rColor )
+		return lColor > rColor
+	end)
+
+	-- 获取指定位置的宝石颜色，如果没有，则为0
+	return colorList[num] or 0
+end
+
+-- 获取神翼图鉴列表
+function WingData:getWingCollectionList(isColorSelect)
+	return G_Me.handBookData:getCollectDataList(G_Me.handBookData.TYPE_WING,isColorSelect)
+end
+
+--神翼护阵相关接口--------------------------------------------
+
+--设置神翼护阵数据
+function WingData:setBlessData(blessData)
+	local datas = blessData or {}
+
+	self._blessServerData = {}
+
+	self._blessServerData.wingId = datas.wing_id or 0
+
+	self._blessServerData.blessInfo = {}
+
+	local wingBlessDatas = datas.bless_wing or {}
+
+	local serverBlessInfo = self._blessServerData.blessInfo
+	for i, blessInfo in ipairs(wingBlessDatas) do
+		serverBlessInfo["pos_"..blessInfo.Key] = blessInfo.Value
+	end
+end
+
+--测试接口
+function WingData:getBlessServerData( ... )
+	return self._blessServerData
+end
+
+function WingData:resetBlessData()
+	self._blessServerData.wingId = 0
+	self._blessServerData.blessInfo = {}
+end
+
+--更新神翼护阵信息
+function WingData:updateBlessData(updateData)
+	local datas = updateData or {}
+
+	self._blessServerData.wingId = datas.to_bless_id
+
+	local serverBlessInfo = self._blessServerData.blessInfo
+	if serverBlessInfo == nil then
+		serverBlessInfo = {}
+		self._blessServerData.blessInfo = serverBlessInfo
+	end
+	serverBlessInfo["pos_"..datas.pos] = datas.wing_id
+end
+
+--获取拥有的神翼列表
+function WingData:getOwnWingList()
+	local wingList = self:getWingList()
+	local ownWingList = {}
+
+	for i,wingData in ipairs(wingList) do
+		if self:isWingGet(wingData.cfgData.id) then
+			table.insert(ownWingList,wingData)
+		end
+	end
+
+	return ownWingList
+end
+
+--4.2.0
+--获取所有的溢出的神翼合成材料id
+function WingData:getAllFullWingMaterial()
+	local resolveInfo = require("app.cfg.wing_resolve_info")
+	local TypeConverter = require("app.common.TypeConverter")
+	local fullMaterial = {}
+	for i = 1, resolveInfo.getLength() do
+		local config = resolveInfo.indexOf(i)
+		local isGet = self:isWingGet(config.relate_value_1, config.relate_value_2)
+		if isGet then
+			local size = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM, config.id)
+			if size > 0 then
+				local matModel = {
+					type = TypeConverter.TYPE_ITEM,
+					value = config.id,
+					size = size,
+					resoType = config.resolve_type,
+					resoValue = config.resolve_value,
+					resoSize = config.resolve_size
+				}
+				table.insert(fullMaterial, matModel)
+			end
+		end
+	end
+	return fullMaterial
+end
+
+function WingData:hasRedPointInDecompose(params)
+	local extraMaterial = self:getAllFullWingMaterial()
+	return #extraMaterial > 0 and G_Responder.funcIsOpened(G_FunctionConst.FUNC_WING_DECOMPOSE)
+end
+
+
+--获取可护阵的神翼列表
+function WingData:getOwnWingListExclude(wingId)
+	local ownWingList = self:getOwnWingList()
+	local excludeList = {}
+
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	for i,wingData in ipairs(ownWingList) do
+		local isGuard = self:isWingOnGuardPos(wingData.cfgData.id)
+		local isAvailable = WingCommon.isGuardAvailable(wingId,wingData.cfgData.color)
+		if not wingData.isWear and not isGuard and isAvailable then
+			table.insert(excludeList,wingData)
+		end
+	end
+
+	return excludeList
+end
+
+--获取护阵突破的目标等级
+function WingData:getGuardBreakLevelList()
+	if self._levelInfos == nil then
+		local wingBreakInfo = require("app.cfg.wing_breach_info")
+		local len = wingBreakInfo.getLength()
+
+		self._levelInfos = {}
+		for i=1,len do
+			local breakInfo = wingBreakInfo.indexOf(i)
+			local levelList = self._levelInfos["id_"..breakInfo.id]
+			if levelList == nil then
+				levelList = {}
+				self._levelInfos["id_"..breakInfo.id] = levelList
+			end
+			table.insert(levelList,breakInfo.wing_bless_size)
+		end
+	end
+
+	for k, list in pairs(self._levelInfos) do
+		table.sort(list,function (a,b)
+			return a < b
+		end)
+	end
+
+	return self._levelInfos
+end
+
+--获取当前护阵突破等级和下级目标等级
+function WingData:getCurGuardBreakLevelById(wingId)
+	assert(type(wingId) == "number","WingData getCurGuardBreakLevelById wingId error~~~~~~~~~~~~")
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local blessInfo = ConfigHelper.get("wing_bless_info",wingId)
+
+	local levelInfos = self:getGuardBreakLevelList()
+	local targetLevelInfos = levelInfos["id_"..wingId]
+
+	local wingData = self:getWingDataById(wingId)
+	if not self:isAllGuardPosFull(wingId) then return targetLevelInfos[1], 0 end
+
+	local serverBlessInfo = self._blessServerData.blessInfo
+
+	local breakLevel = 0
+	local level = 0
+
+	for i = 1, #(targetLevelInfos) do
+		level = targetLevelInfos[i]
+		for k=1, blessInfo.bless_size do
+			local blessWingId = serverBlessInfo["pos_"..k] or 0
+			local blessWingData = self:getWingDataById(blessWingId)
+
+			if blessWingData.level < level or wingData.level < level then
+				return level, breakLevel
+			end
+		end
+
+		breakLevel = breakLevel + 1
+	end
+
+	return level,breakLevel
+end
+
+function WingData:getLastGuardBreakLevelById(wingId,curLevel)
+	assert(type(wingId) == "number","WingData getCurGuardBreakLevelById wingId error~~~~~~~~~~~~")
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local blessInfo = ConfigHelper.get("wing_bless_info",wingId)
+
+	local levelInfos = self:getGuardBreakLevelList()
+	local targetLevelInfos = levelInfos["id_"..wingId]
+
+	local role_info = require("app.cfg.role_info")
+	local roleInfo = role_info.get(G_Me.userData.level)
+
+	assert(roleInfo, "role_info is nil with ID:" .. tostring(G_Me.userData.level))
+
+	local maxLevel = roleInfo.max_wing_level
+
+	if not self:isAllGuardPosFull(wingId) then return 0 end
+
+	local lastLevel = 0
+	for i, level in ipairs(targetLevelInfos) do
+
+		if level < curLevel then
+			lastLevel = level
+		elseif level >= maxLevel then
+			lastLevel = level
+			break
+		else
+			break
+		end
+	end
+
+	return lastLevel
+end
+
+function WingData:getEnhanceLevelByGuardLevel(wingId,breakLv)
+	assert(type(wingId) == "number","WingData getCurGuardBreakLevelById wingId error~~~~~~~~~~~~")
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local blessInfo = ConfigHelper.get("wing_bless_info",wingId)
+
+	local levelInfos = self:getGuardBreakLevelList()
+	local targetLevelInfos = levelInfos["id_"..wingId]
+
+	local enhanceLv = 0
+	for i, level in ipairs(targetLevelInfos) do
+		local breachInfo = ConfigHelper.get("wing_breach_info",wingId,level)
+		if breachInfo.bless_level == breakLv then
+			enhanceLv = level
+			break
+		end
+	end
+
+	return enhanceLv
+end
+
+--判断神翼是否护阵中
+function WingData:isWingOnGuardPos(wingId)
+	assert(type(wingId) == "number","WingData isWingOnGuardPos wingId error~~~~~~~~~~~~")
+
+	local blessInfos = self._blessServerData.blessInfo
+	for k,id in pairs(blessInfos) do
+		if wingId == id then
+			return true
+		end
+	end
+
+	return false
+end
+
+function WingData:getGuardWingListById(wingId)
+	local blessWingList = {}
+	if self._blessServerData.wingId == wingId then
+		blessWingList = self._blessServerData.blessInfo
+	end
+
+	return blessWingList
+end
+
+--判断所有护阵位满
+function WingData:isAllGuardPosFull(wingId)
+	assert(type(wingId) == "number","WingData isAllGuardPosFull wingId error~~~~~~~~~~~~")
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local blessInfo = ConfigHelper.get("wing_bless_info",wingId)
+
+	if self._blessServerData.wingId ~= wingId then
+		return false
+	end
+
+	local serverBlessInfo = self._blessServerData.blessInfo
+
+	for i=1, blessInfo.bless_size do
+		if serverBlessInfo["pos_"..i] == nil or serverBlessInfo["pos_"..i] == 0 then
+			return false
+		end
+	end
+
+	return true
+end
+
+
+--判断金色品质以上神翼所有护阵位满，变形象判断,这里只判断金色神翼
+function WingData:isGoldWingGuardPosFull(wingId)
+	assert(type(wingId) == "number","WingData isAllGuardPosFull wingId error~~~~~~~~~~~~")
+
+	if wingId == 0 then
+		return false
+	end
+
+	local wingData = self:getWingDataById(wingId)
+
+	if wingData.cfgData.color ~= 7 then
+		return false
+	end
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local blessInfo = ConfigHelper.get("wing_bless_info",wingId)
+	if self._blessServerData.wingId ~= wingId then
+		return false
+	end
+
+	local serverBlessInfo = self._blessServerData.blessInfo
+
+	for i=1, blessInfo.bless_size do
+		if serverBlessInfo["pos_"..i] == nil or serverBlessInfo["pos_"..i] == 0 then
+			return false
+		end
+	end
+
+	return true
+end
+
+--判断神翼是否可护阵，箭头红点提示
+function WingData:isWingGuardAvailable(wingId)
+	--未穿戴的神翼不可护阵
+	local meWingId = G_Me.userData.wingId
+
+	if meWingId ~= wingId then return false end
+
+	local wingData = self:getWingDataById(wingId)
+	--不属于可护阵神翼
+	if wingData.cfgData.bless ~= 1 then return false end
+
+	--护阵位是否满
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	local guardCfgInfo = G_ConfigHelper.get("wing_bless_info",wingId)
+
+	local guardData = self._blessServerData.blessInfo
+	for i=1,guardCfgInfo.bless_size do
+		if guardData["pos_"..i] == nil or guardData["pos_"..i] == 0 then
+			local ownWingList = self:getOwnWingList()
+
+			for k,wingInfo in ipairs(ownWingList) do
+				local isGuard = self:isWingOnGuardPos(wingInfo.cfgData.id)
+				local isAvailable = WingCommon.isGuardAvailable(wingId,wingInfo.cfgData.color)
+
+				local isCanGuard = wingInfo.isGet and not wingInfo.isWear and not isGuard and isAvailable
+				if isCanGuard then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+function WingData:setGuardTupoActive(bool)
+	self._isGuardTupo = bool
+end
+
+function WingData:getGuardTupoActive()
+	return self._isGuardTupo
+end
+-------------------------神翼升星相关------------
+
+function WingData:setStarUpSuccess(decodebuffer)
+	local oldWingId = rawget(decodebuffer,"old_wing_id") or 0
+	local newWingId = rawget(decodebuffer,"new_wing_id") or 0
+	if newWingId == 0 or oldWingId == 0 then
+		return
+	end
+	if oldWingId == self._wingMainSceneId then
+		self._wingMainSceneId = newWingId
+	end
+	if self._blessServerData.wingId == oldWingId then
+		self._blessServerData.wingId = newWingId
+	end
+end
+
+-------------------------属性计算相关-------------
+--护阵突破属性
+function WingData:getWingGuardBreakAttr()
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local wearWingId = G_Me.userData.wingId
+
+	if wearWingId == 0 then
+		return {}
+	end
+
+	local wingData = self:getWingDataById(wearWingId)
+
+	local cfgData = wingData.cfgData
+	if cfgData.bless == 0 then
+		return {}
+	end
+
+	local nextTargetLevel,curBreakLevel = G_Me.wingData:getCurGuardBreakLevelById(wearWingId)
+	--local curTargetLevel = self:getLastGuardBreakLevelById(wearWingId,nextTargetLevel)
+
+	local attrList = {}
+	if curBreakLevel > 0 then
+		for level = 1,curBreakLevel do
+			local curTargetLevel = self:getEnhanceLevelByGuardLevel(wearWingId,level)
+			local blessInfo = ConfigHelper.get("wing_breach_info",wearWingId,curTargetLevel)
+			local tempAttrList = {}
+			for i=1,4 do
+				local attrType = blessInfo["bless_attr" .. i]
+				local attrValue = blessInfo["bless_size" .. i]
+				tempAttrList = self:_calAttr(tempAttrList, attrType, attrValue)
+			end
+			attrList = self:_calAllAttr(attrList,tempAttrList)
+		end
+	end
+
+	return attrList
+end
+
+-- 获取护阵基础属性 新增是否需要使用删除浮点数
+function WingData:getWingGuardBaseAttr(wingId,guardWingId,isNotFloor)
+	assert(type(wingId)=="number" ,"WingData getWingGuardAttr wingId error~~~~")
+	local meWingId = G_Me.userData.wingId
+	local blessWingId = guardWingId or meWingId
+
+	if blessWingId == 0 or wingId == 0 then
+		return {}
+	end
+
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	local blessInfo = G_ConfigHelper.get("wing_bless_info",blessWingId)
+
+	local wingData = self:getWingDataById(wingId)
+	local cfgData = wingData.cfgData
+
+	local baseRate = 0
+	for i = 1,WingCommon.BLESS_ATTR_COUNT do
+		if cfgData.color == blessInfo["wing_bless"..i] then
+			baseRate = blessInfo["wing_attr"..i]/100
+			break
+		end
+	end
+
+	local attrList = {}
+	for i = 1,WingCommon.ATTR_COUNT do
+		local attrType = cfgData["attr_type" .. i]
+		local attrValue = 0
+		if isNotFloor then
+			attrValue = cfgData["attr_value" .. i] * (100 * baseRate) / 100
+		else
+			attrValue = math.floor(cfgData["attr_value" .. i] * (100 * baseRate) / 100)
+		end
+		attrList = self:_calAttr(attrList, attrType, attrValue)
+	end
+
+	return attrList
+end
+
+-- 获取护阵强化属性 isNotFloor新增是否需要使用删除浮点数
+function WingData:getWingGuardEnhanceAttr(wingId,guardWingId,isNotFloor)
+
+	assert(type(wingId)=="number" ,"WingData getWingGuardAttr wingId or blessWingId error~~~~")
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	local meWingId = G_Me.userData.wingId
+	local blessWingId = guardWingId or meWingId
+
+
+	if blessWingId == 0 or wingId == 0 then
+		return {}
+	end
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local blessInfo = ConfigHelper.get("wing_bless_info",blessWingId)
+
+	local wingData = self:getWingDataById(wingId)
+	local cfgData = wingData.cfgData
+
+	local enhanceRate = 0
+	for i = 1,WingCommon.BLESS_ATTR_COUNT do
+		if cfgData.color == blessInfo["wing_bless"..i] then
+			enhanceRate = blessInfo["wing_level"..i]/100
+			break
+		end
+	end
+
+	local level = wingData.level
+
+	local attrList = {}
+	for i = 1,3 do
+		local attrType = cfgData["lvlup_type_" .. i]
+		local attrValue = 0
+		if isNotFloor then
+			attrValue = cfgData["lvlup_value_" .. i] * enhanceRate * level
+		else
+			attrValue = math.floor(cfgData["lvlup_value_" .. i] * enhanceRate * level)
+		end
+		attrList = self:_calAttr(attrList, attrType, attrValue)
+	end
+
+
+	return attrList
+end
+
+
+-- 获取某个护阵神翼基础强化属性之和
+function WingData:getWingGuardResultAttr(wingId,guardWingId)
+	assert(type(wingId)=="number" ,"WingData getWingGuardAttr wingId or blessWingId error~~~~")
+	local meWingId = G_Me.userData.wingId
+	local blessWingId = guardWingId or meWingId
+
+	if blessWingId == 0 or wingId == 0 then
+		return {}
+	end
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local blessInfo = ConfigHelper.get("wing_bless_info",blessWingId)
+
+	local wingData = self:getWingDataById(wingId)
+	local cfgData = wingData.cfgData
+
+	local baseRate = 0
+	local enhanceRate = 0
+	for i=1,3 do
+		if cfgData.color == blessInfo["wing_bless"..i] then
+			enhanceRate = blessInfo["wing_level"..i]/100
+			baseRate = blessInfo["wing_attr"..i]/100
+			break
+		end
+	end
+
+	local resultList = {}
+
+	local baseAttrList = {}
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	for i = 1,WingCommon.ATTR_COUNT do
+		local attrType = cfgData["attr_type" .. i]
+		local attrValue = cfgData["attr_value" .. i]*baseRate
+		baseAttrList = self:_calAttr(baseAttrList, attrType, attrValue)
+	end
+
+	local level = wingData.level
+	local enhanceAttrList = {}
+	for i=1,3 do
+		local attrType = cfgData["lvlup_type_" .. i]
+		local attrValue = cfgData["lvlup_value_" .. i] * enhanceRate * level
+		enhanceAttrList = self:_calAttr(enhanceAttrList, attrType, attrValue)
+	end
+
+	resultList = self:_calAllAttr(resultList,baseAttrList,enhanceAttrList)
+
+	return resultList
+end
+
+--获取护阵基础和强化属性之和(再加上羽灵属性)
+--方法名就不改了
+function WingData:getGuardBaseAndEnhanceAttr(blessWingId)
+	local wingGuardList = self:getGuardWingListById(blessWingId)
+	local resultAttr = {}
+
+	for k, wingId in pairs(wingGuardList) do
+		local baseAttr = self:getWingGuardBaseAttr(wingId,blessWingId,true)
+		local enhanceAttr = self:getWingGuardEnhanceAttr(wingId,blessWingId,true)
+		resultAttr = self:_calAllAttr(resultAttr,baseAttr,enhanceAttr)
+	end
+	local resonanceAttr = self:getWingGuardResonanceAttr(blessWingId,true)
+	resultAttr = self:_calAllAttr(resultAttr,resonanceAttr)
+	-- 新增羽星护阵加成
+	local starcultivateAttrs = self:getWingGuardStarCultivateAttr(blessWingId,true)
+	resultAttr = self:_calAllAttr(resultAttr,starcultivateAttrs)
+	-- 新增羽神护阵加成
+	local starcultivateAttrs = self:getWingGuardYuShenAttr(blessWingId,true)
+	resultAttr = self:_calAllAttr(resultAttr,starcultivateAttrs)
+
+	return resultAttr
+end
+
+--获取护阵基础属性之和
+function WingData:getAllWingGuardBaseAttr(blessWingId)
+	local wingGuardList = self:getGuardWingListById(blessWingId)
+	local resultAttr = {}
+
+	for k, wingId in pairs(wingGuardList) do
+		local baseAttr = self:getWingGuardBaseAttr(wingId,blessWingId)
+		resultAttr = self:_calAllAttr(resultAttr,baseAttr)
+	end
+	return resultAttr
+end
+
+--获取护阵强化属性之和
+function WingData:getAllWingGuardEnhanceAttr(blessWingId)
+	local wingGuardList = self:getGuardWingListById(blessWingId)
+	local resultAttr = {}
+
+	for k, wingId in pairs(wingGuardList) do
+		local enhanceAttr = self:getWingGuardEnhanceAttr(wingId,blessWingId)
+		resultAttr = self:_calAllAttr(resultAttr,enhanceAttr)
+	end
+	return resultAttr
+end
+
+--获取按照攻防血排序后的属性列表
+function WingData:getWingGuardOrderedAttrList(attrList)
+	local resultList = {}
+	for attrType,attrValue in pairs(attrList) do
+		local attrItem = {
+			attrType = attrType,
+			attrValue = attrValue
+		}
+		table.insert(resultList,attrItem)
+	end
+
+	--按照属性显示order排序
+	local AttributeInfo = require("app.cfg.attribute_info")
+
+	table.sort(resultList,function (itemA,itemB)
+		local aInfo = AttributeInfo.get(itemA.attrType)
+        local bInfo = AttributeInfo.get(itemB.attrType)
+
+        if aInfo.order == 0 then
+            return false
+        end
+
+        if bInfo.order == 0 then
+            return true
+        end
+
+        if aInfo.order ~= bInfo.order then
+            return aInfo.order < bInfo.order
+        end
+	end)
+
+	return resultList
+end
+
+--战力变化缓存
+function WingData:setLastPower(value)
+	self._lastPower = value
+end
+
+function WingData:getLastPower()
+	return self._lastPower
+end
+
+-- 根据神翼ID，获取图鉴信息
+-- 3.3.0 图鉴计算按照初始Id
+function WingData:getWingCollectionByID( wingID )
+	self:_initWingCollection()
+
+	local initialId = G_ConfigHelper.get("wing_info",wingID).initial_id
+
+	for i,collectionInfo in ipairs(self._wingCollectionList) do
+		if initialId == collectionInfo.collection_1 or
+			initialId == collectionInfo.collection_2 or
+			initialId == collectionInfo.collection_3 then
+
+			return collectionInfo
+		end
+	end
+
+	return nil
+end
+
+-- 获取图鉴属性
+function WingData:getWingCollectionAttr( ... )
+	local list = self:getWingCollectionList()
+
+	local attrList = {}
+	for i,collection in ipairs(list) do
+		if self:isWingGet(collection.collection_1,collection.collection_2,collection.collection_3) then
+			for j=1,G_Me.handBookData.ATTR_NUMS do
+				local attrType = collection["attribute_type_" .. j]
+				local attrValue = collection["attribute_value_" .. j]
+				attrList = self:_calAttr(attrList, attrType, attrValue)
+			end
+		end
+	end
+
+	return attrList
+end
+
+-- 获取穿戴属性
+function WingData:getWingWearAttr( ... )
+	local wearWingId = G_Me.userData.wingId
+	if wearWingId == 0 then
+		return {}
+	end
+
+	local wingData = self:getWingDataById(wearWingId)
+	local cfgData = wingData.cfgData
+
+	local attrList = {}
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	for i = 1,WingCommon.ATTR_COUNT do
+		local attrType = cfgData["attr_type" .. i]
+		local attrValue = cfgData["attr_value" .. i]
+		attrList = self:_calAttr(attrList, attrType, attrValue)
+	end
+
+	--护阵属性加成TODO
+
+	return attrList
+end
+
+-- 获取强化属性
+function WingData:getWingEnhanceAttr( ... )
+	local wearWingId = G_Me.userData.wingId
+	if wearWingId == 0 then
+		return {}
+	end
+
+	local wingData = self:getWingDataById(wearWingId)
+	local cfgData = wingData.cfgData
+	local level = wingData.level
+
+	local attrList = {}
+	for i=1,3 do
+		local attrType = cfgData["lvlup_type_" .. i]
+		local attrValue = cfgData["lvlup_value_" .. i] * level
+		attrList = self:_calAttr(attrList, attrType, attrValue)
+	end
+
+	--护阵属性加成TODO
+
+	return attrList
+end
+
+-- 获取强化大师属性
+function WingData:getWingEnhanceMasterAttr( ... )
+	local wearWingId = G_Me.userData.wingId
+	if wearWingId == 0 then
+		return {}
+	end
+
+	local wingData = self:getWingDataById(wearWingId)
+	local cfgData = wingData.cfgData
+	local wingColor = cfgData.color
+	local level = wingData.level
+	local masterList = self:getWingMasterListByColor(wingColor)
+
+	local attrList = {}
+	for i,masterInfo in ipairs(masterList) do
+		if level >= masterInfo.level then
+			for j=1,3 do
+				local attrType = masterInfo["attr_type_" .. j]
+				local attrValue = masterInfo["attr_value_" .. j]
+				attrList = self:_calAttr(attrList, attrType, attrValue)
+			end
+		end
+	end
+
+	return attrList
+end
+
+-- 获取宝石属性
+function WingData:getWingGemAttr( ... )
+	local wearWingId = G_Me.userData.wingId
+	if wearWingId == 0 then
+		return {}
+	end
+
+	local wing_gem_info = require("app.cfg.wing_gem_info")
+	local wingData = self:getWingDataById(wearWingId)
+	local gemList = wingData.gemList
+
+	local attrList = {}
+	for i,gemId in ipairs(gemList) do
+		if gemId ~= 0 then
+			local gemData = wing_gem_info.get(gemId)
+			if gemData ~= nil then
+				for j=1,3 do
+					--基础属性
+					local attrType = gemData["attr_type" .. j]
+					local attrValue = gemData["attr_value" .. j]
+					attrList = self:_calAttr(attrList, attrType, attrValue)
+					--强化属性（判断是否是强化宝石）
+					if gemData.is_intensifygem then
+						local cfgInfo = G_ConfigHelper.match("wing_gem_intensify",function (cfgInfo) 
+							return cfgInfo.gem_id == gemData.id
+						end)
+						
+						if cfgInfo then
+							local enhanceType = cfgInfo["attr_type" .. j]
+							local enhanceValue = cfgInfo["attr_size" .. j]
+							-- 只有当属性类型和值都有效时才计算
+							if enhanceType and enhanceValue and enhanceType > 0 and enhanceValue > 0 then
+								attrList = self:_calAttr(attrList, enhanceType, enhanceValue)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return attrList
+end
+
+-- 获取宝石大师属性
+function WingData:getWingGemMasterAttr( ... )
+	local wearWingId = G_Me.userData.wingId
+	if wearWingId == 0 then
+		return {}
+	end
+
+	local gemMasterId = self:getGemMasterId(wearWingId)
+	local gemMasterList = self:getGemMasterList()
+	local gemMaster = nil
+	if gemMasterId ~= 0 then
+		for i,masterInfo in ipairs(gemMasterList) do
+			if masterInfo.id == gemMasterId then
+				gemMaster = masterInfo
+				break
+			end
+		end
+	end
+
+	local attrList = {}
+	if gemMaster ~= nil then
+		for i=1,4 do
+			local attrType = gemMaster["att_type_" .. i]
+			local attrValue = gemMaster["att_value_" .. i]
+			attrList = self:_calAttr(attrList, attrType, attrValue)
+		end
+	end
+
+	return attrList
+end
+-- 获取宝石缘分属性
+function WingData:getWingGemAssociateAttr()
+	local wearWingId = G_Me.userData.wingId
+	--不管上不上阵，宝石缘分属性都加
+	-- if wearWingId == 0 then
+	-- 	return {}
+	-- end
+	local attrList = {}
+	local gem_associateCfg = require("app.cfg.wing_gem_association")
+	local loopCount = gem_associateCfg.getLength()
+	for i=1,loopCount do
+		local associateInfo = gem_associateCfg.indexOf(i)
+		if G_Me.diamondData:isActiveDiamond(associateInfo.id) then
+			-- 修复：直接循环5个属性字段（根据配置表结构active_attr_type1到active_attr_type5）
+			for index = 1, 5 do
+				local attrType = associateInfo["active_attr_type" .. index]
+				local attrValue = associateInfo["active_attr_value" .. index]
+				
+				if attrType and attrValue and attrType > 0 and attrValue > 0 then
+					attrList = self:_calAttr(attrList, attrType, attrValue)
+				end
+			end
+		end
+	end
+	return attrList
+end
+
+
+-- 神翼提供的所有属性加成
+function WingData:getWingTotalAttr()
+	local collectionAttr = self:getWingCollectionAttr()
+	local wearAttr = self:getWingWearAttr()
+	local enhanceAttr = self:getWingEnhanceAttr()
+	local masterAttr = self:getWingEnhanceMasterAttr()
+	local gemAttr = self:getWingGemAttr()
+	local gemMasterAttr = self:getWingGemMasterAttr()
+	local gemAssociateAttr = self:getWingGemAssociateAttr()
+	--护阵属性加成
+	local meWingId = G_Me.userData.wingId
+	local wingGuardAttr = self:getGuardBaseAndEnhanceAttr(meWingId)
+	--护阵突破属性加成
+	local breakAttr = self:getWingGuardBreakAttr()
+	local soulAttrs = self:getWingSoulAttrs()
+	--共鸣属性加成
+	local resonanceAttrs = self:getWingResonanceAttr(meWingId,1)
+	--羽星属性加成
+	local starcultivateAttrs = self:getWingStarCultivateAttr(meWingId,1)
+	--羽神属性加成
+	local yuShenAttrs = self:getWingYuShenAttr(meWingId,1)
+	--护阵上的共鸣属性加成
+	return self:_calAllAttr(collectionAttr, wearAttr, enhanceAttr, masterAttr, gemAttr, gemMasterAttr,gemAssociateAttr,
+	wingGuardAttr,breakAttr,soulAttrs,resonanceAttrs,starcultivateAttrs,yuShenAttrs)
+	-- return self:_calAllAttr(collectionAttr, wearAttr, enhanceAttr, masterAttr, gemAttr, gemMasterAttr,gemAssociateAttr,wingGuardAttr,breakAttr,soulAttrs,resonanceAttrs,starcultivateAttrs,guardResonanceAttr)
+end
+
+-- 判断神翼ID 是否已经获取，支持可变参数
+-- 3.3.0 对于一个神翼如果他的高级别被获取了我们就认为他被获取了
+function WingData:isWingGet( ... )
+	local wingList = {...}
+	local getWingId = nil
+	if #wingList == 0 then
+		return false
+	end
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	for i,wingID in ipairs(wingList) do
+		if wingID ~= 0 then
+			local ids = WingCommon.getAllStarUpIds( wingID )
+			--查看他和他的升星ID
+			local loopCount = #ids
+			local isThisWingGet = false
+			for j = 1,loopCount do
+				local wingData = self:getWingDataById(ids[j])
+				if wingData.isGet == true then
+					isThisWingGet = true
+					getWingId = ids[j]
+					break
+				end
+			end
+			if not isThisWingGet then
+				return false
+			end
+		end
+	end
+
+	return true,getWingId
+end
+
+-- 是否显示入口红点
+function WingData:isWingRed( ... )
+	local wearWingId = G_Me.userData.wingId
+	-- 没有穿戴神翼
+	if wearWingId == 0 then
+		return true
+	end
+
+	-- 有可添加宝石
+	if G_Me.diamondData:ifDiamondCanSet(wearWingId) then
+		return true
+	end
+
+	-- 宝石可以替换更高品质
+	local DiamondCommon = require("app.scenes.diamond.DiamondCommon")
+	local wingData = G_Me.wingData:getWingDataById(wearWingId)
+	local gemList = wingData.gemList
+	for _,gemId in ipairs(gemList) do
+		if gemId ~= 0 then
+			if G_Me.diamondData:ifDiamondCanChange(gemId) then
+				return true
+			else
+				local _,redPoint = DiamondCommon.isCanStarUp(gemId)
+				if redPoint then
+					return true
+				end
+			end
+		end
+	end
+
+	--有无宝石缘分
+	if G_Me.diamondData:isAssociateAvailable() > 0 then
+		return true
+	end
+
+	if self:hasReaPointerInWingSoul() then
+		return true
+	end
+
+	--羽灵
+	if self:hasResonanceRedPointer() then
+		return true
+	end
+
+	-- 都不满足
+	return false
+end
+
+-- 是否显示入口箭头
+function WingData:isWingShowArrow( ... )
+	local wearWingId = G_Me.userData.wingId
+
+	if wearWingId == 0 then
+		return false
+	end
+
+	-- 可以快速合成的
+	local wingData = G_Me.wingData:getWingDataById(wearWingId)
+	local gemList = wingData.gemList
+	for _,gemId in ipairs(gemList) do
+		if gemId ~= 0 then
+			if G_Me.diamondData:ifDiamondCanLevelUpById(gemId) then
+				return true
+			end
+		end
+	end
+
+	return self:isShowGuardRed()
+	or self:isShowStarupRed()
+	or self:isShowEnhanceRed()
+end
+
+-- 可以强化
+function WingData:isShowEnhanceRed( ... )
+	local wearWingId 	= G_Me.userData.wingId
+	local maxLevel 		= G_Me.wingData:getEnhanceMaxLevel(wearWingId)
+	return maxLevel > G_Me.wingData:getWingDataById(wearWingId).level
+end
+
+-- 可以强化
+function WingData:isShowGuardRed( ... )
+
+	local wearWingId = G_Me.userData.wingId
+	return self:isWingGuardAvailable(wearWingId)
+end
+
+-- 可以升星
+function WingData:isShowStarupRed( ... )
+
+	local wearWingId = G_Me.userData.wingId
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	local canStarup,curCanStarup = WingCommon.isCanStarUp(wearWingId)
+	return curCanStarup
+end
+
+--------------------------------------------------------------------------------------
+
+-- 初始化图鉴列表
+function WingData:_initWingCollection( ... )
+	if self._wingCollectionList == nil then
+		self._wingCollectionList = {}
+
+		local collection_info = require("app.cfg.collection_info")
+		local loopCount = collection_info.getLength()
+
+		for i=1,loopCount do
+			local collectionInfo = collection_info.indexOf(i)
+			if collectionInfo.system_id == 3 and G_Me.handBookData:isAtShowOpenTime(collectionInfo) then
+				table.insert(self._wingCollectionList, collectionInfo)
+			end
+		end
+	end
+end
+
+-- 增加计算消耗
+function WingData:_addCost( costTable, wingType, level )
+	local wing_lvl_up = require("app.cfg.wing_lvl_up")
+	local wingLvupInfo = wing_lvl_up.get(wingType, level)
+	assert(wingLvupInfo, "wing_lvl_up is nil with Type:" .. tostring(wingType) .. ",Level:" .. tostring(level))
+
+	if costTable == nil then
+		costTable = {}
+	end
+
+	for i=1,2 do
+		local costType = wingLvupInfo["cost_type" .. i]
+		local costValue = wingLvupInfo["cost_value" .. i]
+		local costSize = wingLvupInfo["cost_size" .. i]
+
+		local costKey = costType .. "_" .. costValue
+		if costTable[costKey] == nil then
+			costTable[costKey] =
+			{
+				type = costType,
+				value = costValue,
+				size = costSize
+			}
+		else
+			costTable[costKey].size = costTable[costKey].size + costSize
+		end
+	end
+
+	return costTable
+end
+
+-- 累加属性
+function WingData:_calAttr( attrTable, attrType, attrValue )
+	if attrTable == nil then
+		attrTable = {}
+	end
+
+	if attrType == nil or attrValue == nil then
+		return attrTable
+	end
+
+	if attrType == 0 or attrValue == 0 then
+		return attrTable
+	end
+
+	if attrTable[attrType] == nil then
+		attrTable[attrType] = attrValue
+	else
+		attrTable[attrType] = attrTable[attrType] + attrValue
+	end
+
+	return attrTable
+end
+
+-- 累加属性列表
+function WingData:_calAllAttr( ... )
+	local list = {...}
+	local retList = {}
+
+	for i,attrTable in ipairs(list) do
+		for attrType,attrValue in pairs(attrTable) do
+			if retList[attrType] == nil then
+				retList[attrType] = attrValue
+			else
+				retList[attrType] = retList[attrType] + attrValue
+			end
+		end
+	end
+
+	return retList
+end
+
+-- 累加属性列表 最后做浮点小数舍去计算
+function WingData:_calAllAttrFloor( ... )
+	local list = {...}
+	local retList = {}
+
+	for i,attrTable in ipairs(list) do
+		for attrType,attrValue in pairs(attrTable) do
+			if retList[attrType] == nil then
+				retList[attrType] = math.floor(attrValue)
+			else
+				retList[attrType] = math.floor(retList[attrType] + attrValue)
+			end
+		end
+	end
+
+	return retList
+end
+
+-->>Function
+--	Destription:	设置/获取在WingMainScene 选择的id
+function WingData:getWingMainSceneId(  )
+	return self._wingMainSceneId
+end
+
+function WingData:setWingMainSceneId( id )
+	if id then
+		self._wingMainSceneId = id
+	end
+end
+
+--该神翼魂灵对应星级是否激活
+function WingData:isWingSoulActivedByWingId(wingId,star)
+	return self._activeWingSoulIds[wingId] == star
+end
+
+function WingData:getWingSoulActivedStar(wingId)
+	return self._activeWingSoulIds[wingId]
+end
+
+--获取属性槽的值
+function WingData:getSoulSlotAttrValue(slot)
+	return self._attrValues[slot] or 0
+end
+
+--羽魂是否激活(戴上赤金神翼可激活)
+function WingData:isActivedInWingSoul()
+	if G_Me.userData.wingId > 0 then
+		return self:isCanWingSoul(G_ConfigHelper.get("wing_info",G_Me.userData.wingId))
+	end
+	return false
+end
+
+function WingData:isCanWingSoul(cfg)
+	return cfg.color >= 10
+end
+
+--羽魂加成属性
+function WingData:getWingSoulAttrs(isZeroShow)
+	local attrs = {}
+	if isZeroShow or self:isActivedInWingSoul() then
+		local slotNum = require("app.scenes.wing.WingCommon").SOUL_SLOT_NUM
+		local attrNum = require("app.scenes.wing.WingCommon").SOUL_ATTR_NUM
+		for slot = 1,slotNum do
+			local attrValue = self:getSoulSlotAttrValue(slot)
+			if attrValue > 0 or isZeroShow then
+				local cfg = G_ConfigHelper.get("wing_soul_attr",slot)
+				for j = 1,attrNum do
+					local attrType = cfg["attr_type"..j]
+					if attrType > 0 then
+						if attrType == 81 then
+							if G_Me.userData.wingId > 0 then
+								local wingData = self:getWingDataById(G_Me.userData.wingId)
+								if wingData.cfgData.color >= 13 then
+									attrs[attrType] = (attrs[attrType] or 0) + attrValue
+								end
+							end
+						else
+							attrs[attrType] = (attrs[attrType] or 0) + attrValue
+						end
+					end
+				end
+			end
+		end
+	end
+	return attrs
+end
+
+--获取所有神翼品质星数
+function WingData:getWingColorStars()
+	local colorStars = {}
+	for wingId,star in pairs(self._activeWingSoulIds) do
+		local wingCfg = G_ConfigHelper.get("wing_info",wingId)
+		colorStars[wingCfg.color] = (colorStars[wingCfg.color] or 0) + star
+	end
+	return colorStars
+end
+
+--获取羽魂属性上限
+function WingData:getWingSoulAttrUpLimits()
+	local slotNum = require("app.scenes.wing.WingCommon").SOUL_SLOT_NUM
+	local upLimits = {}
+	for i = 1,slotNum do
+		upLimits[i] = 0
+	end
+
+	local colorStars = self:getWingColorStars()
+	for color,star in pairs(colorStars) do
+		local cfg = G_ConfigHelper.get("wing_soul_info",color,star)
+		for i = 1,slotNum do
+			upLimits[i] = upLimits[i] + cfg["attr_value"..i]
+		end
+	end
+	return upLimits
+end
+
+--获取羽魂总星级
+function WingData:getWingSoulTotalStar()
+	local totalStar = 0
+	local colorStars = self:getWingColorStars()
+	for color,star in pairs(colorStars) do
+		local cfg = G_ConfigHelper.get("wing_soul_info",color,star)
+		totalStar = totalStar + cfg.wingsoul_star
+	end
+	return totalStar
+end
+
+--获取羽魂等级
+function WingData:getWingSoulLevel()
+	local colorStar = self:getWingSoulTotalStar()
+	if colorStar > 0 then
+		return G_ConfigHelper.get("wing_soul_level",colorStar).color
+	end
+	return 0
+end
+
+--获取羽魂消耗
+function WingData:getWingSoulCost()
+	local value = G_ConfigHelper.getParameterValue("wingsoul_starup")
+	local arr = string.split(value,"-")
+	return {
+		type = tonumber(arr[1]),
+		value = tonumber(arr[2]),
+		size = tonumber(arr[3])
+	}
+end
+
+--根据神翼初id获取星数
+function WingData:getStarByWingInitId(wingInitId)
+	for wingId,_ in pairs(self._wingServerData) do
+		local cfg = G_ConfigHelper.get("wing_info",wingId)
+		if cfg.initial_id == wingInitId then
+			return cfg.wing_star
+		end
+	end
+	return nil
+end
+
+--获取可羽魂的神翼列表
+function WingData:getCanSoulWingIdList()
+	if self._canSoulIdList == nil then
+		local wingIdList = {}
+		local CfgInfo = require("app.cfg.wing_info")
+		for i = 1,CfgInfo.getLength() do
+			local cfg = CfgInfo.indexOf(i)
+			if cfg.id == cfg.initial_id and self:isCanWingSoul(cfg) then
+				wingIdList[#wingIdList + 1] = cfg.id
+			end
+		end
+		self._canSoulIdList = wingIdList
+	end
+	return self._canSoulIdList
+end
+
+--羽魂属性是否已满
+function WingData:isFullSoulAttr()
+	local upLimits = self:getWingSoulAttrUpLimits()
+	for i = 1,#upLimits do
+		if upLimits[i] > self:getSoulSlotAttrValue(i) then
+			return false
+		end
+	end
+	return true
+end
+
+function WingData:hasReaPointerInWingSoul()
+	if not self:isShowSoul() then return false end
+	if self:isActivedInWingSoul() then
+		if not self:isFullSoulAttr() then
+			local costParam = self:getWingSoulCost()
+			local oweNum = G_Responder.getNumByTypeAndValue(costParam.type,costParam.value)
+			if oweNum >= costParam.size then
+				return true
+			end
+		end
+		local wingIdList = self:getCanSoulWingIdList()
+		for i = 1,#wingIdList do
+			if self:isCanSoulActiveByWingId(wingIdList[i]) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function WingData:isCanSoulActiveByWingId(wingId)
+	local curStar = self:getWingSoulActivedStar(wingId)
+	local ownStar = self:getStarByWingInitId(wingId)
+	return ownStar and (curStar == nil or curStar < ownStar)
+end
+
+--屏蔽神翼接口
+function WingData:isShowSoul()
+	return true
+end
+
+--屏蔽共鸣入口
+function WingData:isShowResonance()
+	return true
+end
+
+--屏蔽羽星入口
+function WingData:isShowStarCultivate()
+	return true
+end
+
+--屏蔽羽神入口
+function WingData:isShowYuShen()
+	return true
+end
+
+--羽魂是否可共鸣（幻金以上）
+function WingData:isActivedInWingResonance(wingId)
+	local cfg = G_ConfigHelper.get("wing_info",wingId)
+	local wingColor = cfg.color
+	if wingColor > G_Colors.COLD_GOLD_ID then
+		return true
+	end
+	return false
+end
+
+--获取当前神翼的属性
+function WingData:getResonanceAttrList(id,color)
+	-- body
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	-- local curResonanceCfg =  G_ConfigHelper.tryGet("wing_resonance_info",id)
+	local curResonanceCfg =  self:getWingResonanceInfo(color,id)
+	local curNormalAttrList = {}
+	local curSpecialAttrList = {}
+	if curResonanceCfg == nil then
+		return  curNormalAttrList,curSpecialAttrList
+	end
+	for i=1,WingCommon.RESONANCE_ATTR_NORMAL_NUM do
+		local curAttrType = curResonanceCfg["attr_type"..i]
+		local curAttrValue = curResonanceCfg["attr_value"..i]
+		if curAttrType > 0 then
+			curNormalAttrList[#curNormalAttrList + 1] = {
+				attrType = curAttrType,
+				attrValue = curAttrValue,
+			}
+		end
+	end
+	for i=1,WingCommon.RESONANCE_ATTR_SPECIAL_NUM do
+		local curAttrType = curResonanceCfg["Highlights_attr_type"..i]
+		local curAttrValue = curResonanceCfg["Highlights_attr_value"..i]
+		if curAttrType > 0 then
+			curSpecialAttrList[#curSpecialAttrList + 1] = {
+				attrType = curAttrType,
+				attrValue = curAttrValue,
+			}
+		end
+	end
+	return curNormalAttrList,curSpecialAttrList
+end
+
+function WingData:getResonanceIdByWingId(wingId)
+	local resonanceId = self._resonanceWingIds[wingId] and self._resonanceWingIds[wingId] or 1
+	return resonanceId
+end
+
+-- 计算穿戴上的神翼共鸣属性  新增是否需要除去浮点数isNotFloor
+function WingData:getWingResonanceAttr( wingId, guardPercen,isNotFloor)
+	local wearWingId = wingId
+	if wearWingId == 0 then
+		return {}
+	end
+	local resonanceId = self._resonanceWingIds[wearWingId]
+	local color = G_ConfigHelper.get("wing_info",wingId).color
+	local normalAttrList,specialAttrList = self:getResonanceAttrList(resonanceId,color)
+
+	local attrList = {}
+	for i=1,#normalAttrList do
+		local attrType = normalAttrList[i].attrType
+		local attrValue = 0
+		if isNotFloor then
+			attrValue = normalAttrList[i].attrValue * guardPercen
+		else
+			attrValue = math.floor(normalAttrList[i].attrValue * guardPercen)
+		end
+		attrList = self:_calAttr(attrList, attrType, attrValue)
+	end
+	for j=1,#specialAttrList do
+		local attrType = specialAttrList[j].attrType
+		local attrValue = 0
+		if isNotFloor then
+			attrValue = specialAttrList[j].attrValue * guardPercen
+		else
+			attrValue = math.floor(specialAttrList[j].attrValue * guardPercen)
+		end
+		attrList = self:_calAttr(attrList, attrType, attrValue)
+	end
+	return attrList
+end
+
+-- 护阵加的共鸣属性  新增是否需要删除浮点数isNotFloor
+function WingData:getWingGuardResonanceAttr( blessWingId,isNotFloor)
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	local wingGuardList = self:getGuardWingListById(blessWingId)
+	local resultAttr = {}
+	for k, wingId in pairs(wingGuardList) do
+		local cfgData = G_ConfigHelper.tryGet("wing_info",wingId)
+
+		local blessCfg = G_ConfigHelper.tryGet("wing_bless_info",wingId)
+		if blessCfg and cfgData then
+			local guardPercent = 0
+			for i = 1,WingCommon.BLESS_ATTR_COUNT do
+				if cfgData.color == blessCfg["wing_bless"..i] then
+					guardPercent = blessCfg["wing_resonance"..i]/100
+					break
+				end
+			end
+			local resonanceAttr = self:getWingResonanceAttr(wingId,guardPercent,isNotFloor)
+			resultAttr = self:_calAllAttr(resultAttr,resonanceAttr)
+		end
+	end
+	return resultAttr
+end
+
+--被护阵时加的共鸣属性（单个神翼）
+function WingData:getWingGuardResonanceAttrByCurWingId( blessWingId,curWingId )
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	local wingGuardList = self:getGuardWingListById(blessWingId)
+	local resultAttr = {}
+	for k, wingId in pairs(wingGuardList) do
+		if curWingId == wingId then
+			local cfgData = G_ConfigHelper.tryGet("wing_info",wingId)
+			local blessCfg = G_ConfigHelper.tryGet("wing_bless_info",wingId)
+			if blessCfg and cfgData then
+				local guardPercent = 0
+				for i = 1,WingCommon.BLESS_ATTR_COUNT do
+					if cfgData.color == blessCfg["wing_bless"..i] then
+						guardPercent = blessCfg["wing_resonance"..i]/100
+						break
+					end
+				end
+				local resonanceAttr = self:getWingResonanceAttr(wingId,guardPercent)
+				resultAttr = self:_calAllAttr(resultAttr,resonanceAttr)
+			end
+		end
+	end
+	return resultAttr
+end
+
+--单独的神翼羽灵红点
+function WingData:hasRedPointerInWingResonance(wingId)
+	local cfgData = G_ConfigHelper.tryGet("wing_info",wingId)
+	if cfgData.color < 11 then
+		return false
+	end
+	local resonanceId = self._resonanceWingIds[wingId] and self._resonanceWingIds[wingId] or 1
+	-- local curResonanceCfg = G_ConfigHelper.tryGet("wing_resonance_info",resonanceId)
+	-- local nextResonanceCfg = G_ConfigHelper.tryGet("wing_resonance_info",resonanceId+1)
+	local curResonanceCfg = self:getWingResonanceInfo(cfgData.color,resonanceId)
+	local nextResonanceCfg = self:getWingResonanceInfo(cfgData.color,resonanceId+1)
+	if nextResonanceCfg and curResonanceCfg then
+        local ownNum = G_Responder.getNumByTypeAndValue(curResonanceCfg["item_type"],curResonanceCfg["item_value"])
+		local costSize = curResonanceCfg["cost_size"]
+		if ownNum >= costSize then
+			return true
+		end
+	end
+	return false
+end
+
+--所有的神翼羽灵红点
+function WingData:hasResonanceRedPointer()
+	local wingList = self:getWingList()
+	wingList = require("app.scenes.wing.WingCommon").removeSameWings(wingList,true)
+	for i = 1, #wingList do
+		local wingData =wingList[i]
+		if wingData.cfgData.color > 10 and  wingData.isGet then
+			local wingId = wingData.cfgData.id
+			if self:hasRedPointerInWingResonance(wingId) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+--判断该神翼是否羽灵guo
+function WingData:hasResonanceUp(wingId)
+	local resonanceId = self._resonanceWingIds[wingId] and self._resonanceWingIds[wingId] or 0
+	return resonanceId > 1
+end
+
+--根据品质和进阶id获取羽灵配置表对应信息
+function WingData:getWingResonanceInfo(color,id)
+	local cfg = G_ConfigHelper.tryFind("wing_resonance_new_info", "color", color, true)
+	return cfg[id]
+end
+
+----------------------------------【6.8.6】羽星相关----------------------------------------
+
+--羽星是否可养成（天金以上）
+function WingData:isActivedInWingStarcultivate(wingId)
+	local cfg = G_ConfigHelper.get("wing_info",wingId)
+	local wingColor = cfg.color
+	if wingColor > G_Colors.GREEN_GOLD_ID then
+		return true
+	end
+	return false
+end
+
+--获取当前神翼的羽星属性  getResonanceAttrList
+function WingData:getStarCultivateAttrList(id,color)
+	-- body
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	-- local curResonanceCfg =  G_ConfigHelper.tryGet("wing_resonance_info",id)
+	local curResonanceCfg =  self:getWingStarCultivateInfo(color,id)
+	local curNormalAttrList = {}
+	local curSpecialAttrList = {}
+	if curResonanceCfg == nil then
+		return  curNormalAttrList,curSpecialAttrList
+	end
+	for i=1,WingCommon.STARCULTIVATE_ATTR_NORMAL_NUM do
+		local curAttrType = curResonanceCfg["attr_type"..i]
+		local curAttrValue = curResonanceCfg["attr_value"..i]
+		if curAttrType > 0 then
+			curNormalAttrList[#curNormalAttrList + 1] = {
+				attrType = curAttrType,
+				attrValue = curAttrValue,
+			}
+		end
+	end
+	for i=1,WingCommon.STARCULTIVATE_ATTR_SPECIAL_NUM do
+		local curAttrType = curResonanceCfg["Highlights_attr_type"..i]
+		local curAttrValue = curResonanceCfg["Highlights_attr_value"..i]
+		if curAttrType > 0 then
+			curSpecialAttrList[#curSpecialAttrList + 1] = {
+				attrType = curAttrType,
+				attrValue = curAttrValue,
+			}
+		end
+	end
+	return curNormalAttrList,curSpecialAttrList
+end
+
+--获取存储数据中神翼对应羽星进阶id   getResonanceIdByWingId
+function WingData:getStarCultivateIdByWingId(wingId)
+	local starcultivateId = self._starcultivateWingIds[wingId] and self._starcultivateWingIds[wingId] or 1
+	return starcultivateId
+end
+
+--根据品质和进阶id获取羽灵配置表对应信息  getWingResonanceInfo
+function WingData:getWingStarCultivateInfo(color,id)
+	local cfg = G_ConfigHelper.tryFind("wing_constellation", "color", color, true)
+	return cfg[id]
+end
+
+--初始化神翼羽星信息   setResonanceWingIds
+function WingData:setStarCultivateWingIds(starcultivateData)
+	self._starcultivateWingIds = {}
+	starcultivateData = starcultivateData or {}
+	for i = 1,#starcultivateData do
+		self._starcultivateWingIds[starcultivateData[i].Key] = starcultivateData[i].Value
+	end
+end
+
+--更新神翼羽星信息  updateResonanceWingId
+function WingData:updateStarCultivateWingId(decodeBuffer)
+	local wingId = rawget(decodeBuffer,"wing_id") or 0
+	local starcultivateId = rawget(decodeBuffer,"wing_star_id") or 0
+	self._starcultivateWingIds[wingId] = starcultivateId
+end
+
+--获取当前神翼羽星节点进度
+function WingData:getStagePercentNum(cfg)
+	-- local nowPercent = cfg.wing_id == 0 and 0 or cfg.percent + 1
+	return cfg.percent
+end
+
+--获取当前宫所对应的每个星的名字
+function WingData:getStagePercentName(color,type,index)
+	local cfgList = G_ConfigHelper.match("wing_constellation",function(info)
+		return type == info.type and info.color == color
+	end, true)
+
+	for i = 1,#cfgList do
+		local cfg = cfgList[i]
+		if cfg.stage == index then 
+			return cfg.name
+		end
+	end
+end
+
+-- 计算穿戴上的神翼羽星属性
+function WingData:getWingStarCultivateAttr( wingId, guardPercen,isNotFloor)
+	local wearWingId = wingId
+	if wearWingId == 0 then
+		return {}
+	end
+	local starcultivateId = self._starcultivateWingIds[wearWingId]
+	local color = G_ConfigHelper.get("wing_info",wingId).color
+	local normalAttrList,specialAttrList = self:getStarCultivateAttrList(starcultivateId,color)
+
+	local attrList = {}
+	for i=1,#normalAttrList do
+		local attrType = normalAttrList[i].attrType
+		local attrValue = 0
+		if isNotFloor then
+			attrValue = normalAttrList[i].attrValue * guardPercen
+		else
+			attrValue = math.floor(normalAttrList[i].attrValue * guardPercen)
+		end
+		attrList = self:_calAttr(attrList, attrType, attrValue)
+	end
+	for j=1,#specialAttrList do
+		local attrType = specialAttrList[j].attrType
+		local attrValue = 0
+		if isNotFloor then
+			attrValue = specialAttrList[j].attrValue * guardPercen
+		else
+			attrValue = math.floor(specialAttrList[j].attrValue * guardPercen)
+		end
+		attrList = self:_calAttr(attrList, attrType, attrValue)
+	end
+	return attrList
+end
+
+--单独的神翼羽星红点  hasRedPointerInWingResonance
+function WingData:hasRedPointerInWingStarCultivate(wingId)
+	local cfgData = G_ConfigHelper.tryGet("wing_info",wingId)
+	if cfgData.color < 12 then
+		return false
+	end
+	local starcultivateId = self._starcultivateWingIds[wingId] and self._starcultivateWingIds[wingId] or 1
+	local curStarCultivateCfg = self:getWingStarCultivateInfo(cfgData.color,starcultivateId)
+	local nextStarCultivateCfg = self:getWingStarCultivateInfo(cfgData.color,starcultivateId+1)
+	if nextStarCultivateCfg and curStarCultivateCfg then
+        local ownNum = G_Responder.getNumByTypeAndValue(curStarCultivateCfg["item_type"],curStarCultivateCfg["item_value"])
+		local costSize = curStarCultivateCfg["cost_size"]
+		if ownNum >= costSize then
+			return true
+		end
+	end
+	return false
+end
+
+--所有的神翼羽星红点  hasResonanceRedPointer
+function WingData:hasStarCultivateRedPointer()
+	local wingList = self:getWingList()
+	wingList = require("app.scenes.wing.WingCommon").removeSameWings(wingList,true)
+	for i = 1, #wingList do
+		local wingData =wingList[i]
+		if wingData.cfgData.color > 10 and  wingData.isGet then
+			local wingId = wingData.cfgData.id
+			if self:hasRedPointerInWingStarCultivate(wingId) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+--判断该神翼是否羽灵过   hasResonanceUp
+function WingData:hasStarCultivateUp(wingId)
+	local starcultivateId = self._starcultivateWingIds[wingId] and self._starcultivateWingIds[wingId] or 0
+	return starcultivateId > 1
+end
+
+-- 护阵加的羽星属性  新增是否需要删除浮点数isNotFloor
+function WingData:getWingGuardStarCultivateAttr( blessWingId,isNotFloor)
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	--获取护阵神翼阵容
+	local wingGuardList = self:getGuardWingListById(blessWingId)
+	local resultAttr = {}
+	for k, wingId in pairs(wingGuardList) do
+		local cfgData = G_ConfigHelper.tryGet("wing_info",wingId)
+		--读取护阵吸取比例配置表
+		local blessCfg = G_ConfigHelper.tryGet("wing_bless_info",wingId)
+		if blessCfg and cfgData then
+			local guardPercent = 0
+			for i = 1,WingCommon.BLESS_ATTR_COUNT do
+				if cfgData.color == blessCfg["wing_bless"..i] then
+					guardPercent = blessCfg["wing_constellation"..i]/100
+					break
+				end
+			end
+			local resonanceAttr = self:getWingStarCultivateAttr(wingId,guardPercent,isNotFloor)
+			resultAttr = self:_calAllAttr(resultAttr,resonanceAttr)
+		end
+	end
+	return resultAttr
+end
+
+--被护阵时加的羽星属性（单个神翼）
+function WingData:getWingGuardStarCultivateAttrByCurWingId( blessWingId,curWingId )
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	local wingGuardList = self:getGuardWingListById(blessWingId)
+	local resultAttr = {}
+	for k, wingId in pairs(wingGuardList) do
+		if curWingId == wingId then
+			local cfgData = G_ConfigHelper.tryGet("wing_info",wingId)
+			local blessCfg = G_ConfigHelper.tryGet("wing_bless_info",wingId)
+			if blessCfg and cfgData then
+				local guardPercent = 0
+				for i = 1,WingCommon.BLESS_ATTR_COUNT do
+					if cfgData.color == blessCfg["wing_bless"..i] then
+						guardPercent = blessCfg["wing_constellation"..i]/100
+						break
+					end
+				end
+				local resonanceAttr = self:getWingStarCultivateAttr(wingId,guardPercent)
+				resultAttr = self:_calAllAttr(resultAttr,resonanceAttr)
+			end
+		end
+	end
+	return resultAttr
+end
+
+----------------------------------【7.9.0】羽神相关----------------------------------------
+
+--羽神是否可养成（天金以上）
+function WingData:isActivedInWingYuShen(wingId)
+	local cfg = G_ConfigHelper.get("wing_info",wingId)
+	local wingColor = cfg.color
+	if wingColor > G_Colors.SKY_GOLD_ID then
+		return true
+	end
+	return false
+end
+
+
+--获取当前神翼的羽神属性  getResonanceAttrList
+function WingData:getYuShenAttrList(id,color)
+	-- body
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	-- local curResonanceCfg =  G_ConfigHelper.tryGet("wing_resonance_info",id)
+	local curResonanceCfg =  self:getWingYuShenInfo(color,id)
+	local curNormalAttrList = {}
+	local curSpecialAttrList = {}
+	if curResonanceCfg == nil then
+		return  curNormalAttrList,curSpecialAttrList
+	end
+	for i=1,WingCommon.YUSHEN_ATTR_NORMAL_NUM do
+		local curAttrType = curResonanceCfg["attr_type"..i]
+		local curAttrValue = curResonanceCfg["attr_value"..i]
+		if curAttrType > 0 then
+			curNormalAttrList[#curNormalAttrList + 1] = {
+				attrType = curAttrType,
+				attrValue = curAttrValue,
+			}
+		end
+	end
+	for i=1,WingCommon.YUSHEN_ATTR_SPECIAL_NUM do
+		local curAttrType = curResonanceCfg["Highlights_attr_type"..i]
+		local curAttrValue = curResonanceCfg["Highlights_attr_value"..i]
+		if curAttrType > 0 then
+			curSpecialAttrList[#curSpecialAttrList + 1] = {
+				attrType = curAttrType,
+				attrValue = curAttrValue,
+			}
+		end
+	end
+	return curNormalAttrList,curSpecialAttrList
+end
+
+--获取存储数据中神翼对应羽神进阶id   getResonanceIdByWingId
+function WingData:getYuShenIdByWingId(wingId)
+	local yuShenId = self._yuShenWingIds[wingId] and self._yuShenWingIds[wingId] or 1
+	return yuShenId
+end
+
+--根据品质和进阶id获取羽神配置表对应信息  getWingResonanceInfo
+function WingData:getWingYuShenInfo(color,id)
+	local cfg = G_ConfigHelper.tryFind("wing_god", "color", color, true)
+	return cfg[id]
+end
+
+--初始化神翼羽神信息   setResonanceWingIds
+function WingData:setYuShenWingIds(yuShenData)
+	self._yuShenWingIds = {}
+	yuShenData = yuShenData or {}
+	for i = 1,#yuShenData do
+		self._yuShenWingIds[yuShenData[i].Key] = yuShenData[i].Value
+	end
+end
+
+--更新神翼羽神信息  updateResonanceWingId
+function WingData:updateYuShenWingId(decodeBuffer)
+	local wingId = rawget(decodeBuffer,"wing_id") or 0
+	local yuShenId = rawget(decodeBuffer,"wing_god_id") or 0
+	self._yuShenWingIds[wingId] = yuShenId
+end
+
+--获取当前神翼羽神节点进度
+function WingData:getYuShenStagePercentNum(cfg)
+	-- local nowPercent = cfg.wing_id == 0 and 0 or cfg.percent + 1
+	return cfg.percent
+end
+
+--获取当前宫所对应的每个星的名字
+function WingData:getYuShenStagePercentName(color,type,index)
+	local cfgList = G_ConfigHelper.match("wing_constellation",function(info)
+		return type == info.type and info.color == color
+	end, true)
+
+	for i = 1,#cfgList do
+		local cfg = cfgList[i]
+		if cfg.stage == index then 
+			return cfg.name
+		end
+	end
+end
+
+-- 计算穿戴上的神翼羽神属性
+function WingData:getWingYuShenAttr( wingId, guardPercen ,isNotFloor)
+	local wearWingId = wingId
+	if wearWingId == 0 then
+		return {}
+	end
+	local yuShenId = self._yuShenWingIds[wearWingId]
+	local color = G_ConfigHelper.get("wing_info",wingId).color
+	local normalAttrList,specialAttrList = self:getYuShenAttrList(yuShenId,color)
+
+	local attrList = {}
+	for i=1,#normalAttrList do
+		local attrType = normalAttrList[i].attrType
+		local attrValue = 0
+		if isNotFloor then
+			attrValue = normalAttrList[i].attrValue * guardPercen
+		else
+			attrValue = math.floor(normalAttrList[i].attrValue * guardPercen)
+		end
+		attrList = self:_calAttr(attrList, attrType, attrValue)
+	end
+	for j=1,#specialAttrList do
+		local attrType = specialAttrList[j].attrType
+		local attrValue = 0
+		if isNotFloor then
+			attrValue = specialAttrList[j].attrValue * guardPercen
+		else
+			attrValue = math.floor(specialAttrList[j].attrValue * guardPercen)
+		end
+		attrList = self:_calAttr(attrList, attrType, attrValue)
+	end
+	return attrList
+end
+
+--单独的神翼羽神红点  hasRedPointerInWingResonance
+function WingData:hasRedPointerInWingYuShen(wingId)
+	local cfgData = G_ConfigHelper.tryGet("wing_info",wingId)
+	if cfgData.color < 13 then
+		return false
+	end
+	local yuShenId = self._yuShenWingIds[wingId] and self._yuShenWingIds[wingId] or 1
+	local curYuShenCfg = self:getWingYuShenInfo(cfgData.color,yuShenId)
+	local nextYuShenCfg = self:getWingYuShenInfo(cfgData.color,yuShenId+1)
+	if nextYuShenCfg and curYuShenCfg then
+        local ownNum = G_Responder.getNumByTypeAndValue(curYuShenCfg["item_type"],curYuShenCfg["item_value"])
+		local costSize = curYuShenCfg["cost_size"]
+		if ownNum >= costSize then
+			return true
+		end
+	end
+	return false
+end
+
+--所有的神翼羽神红点  hasResonanceRedPointer
+function WingData:hasYuShenRedPointer()
+	local wingList = self:getWingList()
+	wingList = require("app.scenes.wing.WingCommon").removeSameWings(wingList,true)
+	for i = 1, #wingList do
+		local wingData =wingList[i]
+		if wingData.cfgData.color > 10 and  wingData.isGet then
+			local wingId = wingData.cfgData.id
+			if self:hasRedPointerInWingYuShen(wingId) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+--判断该神翼是否羽神过   hasResonanceUp
+function WingData:hasYuShenUp(wingId)
+	local yuShenId = self._yuShenWingIds[wingId] and self._yuShenWingIds[wingId] or 0
+	return yuShenId > 1
+end
+
+-- 护阵加的羽神属性  新增是否需要删除浮点数isNotFloor
+function WingData:getWingGuardYuShenAttr( blessWingId,isNotFloor)
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	--获取护阵神翼阵容
+	local wingGuardList = self:getGuardWingListById(blessWingId)
+	local resultAttr = {}
+	for k, wingId in pairs(wingGuardList) do
+		local cfgData = G_ConfigHelper.tryGet("wing_info",wingId)
+		--读取护阵吸取比例配置表
+		local blessCfg = G_ConfigHelper.tryGet("wing_bless_info",wingId)
+		if blessCfg and cfgData then
+			local guardPercent = 0
+			for i = 1,WingCommon.BLESS_ATTR_COUNT do
+				if cfgData.color == blessCfg["wing_bless"..i] then
+					guardPercent = blessCfg["wing_god"..i]/100
+					break
+				end
+			end
+			local resonanceAttr = self:getWingYuShenAttr(wingId,guardPercent,isNotFloor)
+			resultAttr = self:_calAllAttr(resultAttr,resonanceAttr)
+		end
+	end
+	return resultAttr
+end
+
+--被护阵时加的羽神属性（单个神翼）
+function WingData:getWingGuardYuShenAttrByCurWingId( blessWingId,curWingId )
+	local WingCommon = require("app.scenes.wing.WingCommon")
+	local wingGuardList = self:getGuardWingListById(blessWingId)
+	local resultAttr = {}
+	for k, wingId in pairs(wingGuardList) do
+		if curWingId == wingId then
+			local cfgData = G_ConfigHelper.tryGet("wing_info",wingId)
+			local blessCfg = G_ConfigHelper.tryGet("wing_bless_info",wingId)
+			if blessCfg and cfgData then
+				local guardPercent = 0
+				for i = 1,WingCommon.BLESS_ATTR_COUNT do
+					if cfgData.color == blessCfg["wing_bless"..i] then
+						guardPercent = blessCfg["wing_god"..i]/100
+						break
+					end
+				end
+				local resonanceAttr = self:getWingYuShenAttr(wingId,guardPercent)
+				resultAttr = self:_calAllAttr(resultAttr,resonanceAttr)
+			end
+		end
+	end
+	return resultAttr
+end
+
+--根据品质和进阶id获取羽神配置表对应信息 
+function WingData:getWingGodCultivateInfo(color,id)
+	local cfg = G_ConfigHelper.tryFind("wing_god", "color", color, true)
+	return cfg[id]
+end
+
+return WingData

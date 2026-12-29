@@ -1,0 +1,716 @@
+--[[
+    [6.1.0]-四时折桂主界面
+    by:蓝翼柯
+    date:2022.2.21
+]]
+
+local SeasonTowerMainLayer = class("SeasonTowerMainLayer", function()
+    return display.newLayer("SeasonTowerMainLayer")
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local SeasonTowerConst = require("app.scenes.seasonTower.SeasonTowerConst")
+local SeasonTowerHelper = require("app.scenes.seasonTower.SeasonTowerHelper")
+local SeasonTowerTravelAwardLayer = require("app.scenes.seasonTower.SeasonTowerTravelAwardLayer")
+local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+local EffectNode = require("app.effect.EffectNode")
+
+function SeasonTowerMainLayer:ctor()
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+	self._lastPos = 0
+    self._touchLayer = nil
+    self._curStagePos = 0 --当前关卡位置
+    self._curViewPos = 0 --当前滑到的的位置，初始不滑动的话一般是处于self._curStagePos点
+    self._isScroll = false
+    self._movePos = 0--实际上这个值等价于：self._curViewPos - self._curStagePos
+    self._maxPosY = 0
+    self._minPosY = 0
+    self._imageNode1 = nil
+    self._imageNode2 = nil
+    self._lastImageState = 0
+    self._autoMoveSpeed = 0--移动速度
+    self._assSpeed = 0--自动滑动加速度（减速度）
+    self._moveTimer = nil--非自动滚动计时
+    self._moveNeedTime = 0--非自动滚动需要的时间
+    self._moveSpeed = 0--滚动速度，与SeasonTowerConst.image_move_speed_abs区别是带方向
+    self._autoMovingTimer = nil
+    self._isAutoMoving  = false
+    self._imageStageIndex = 0--这个值一般来说会是5的倍数
+    self._battleResultLayer = nil
+
+    self._isFromBattleLayer = false
+    self._sceneEffect = nil
+end
+
+function SeasonTowerMainLayer:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SEASON_TOWER_GET_INFO,self._onGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SEASON_TOWER_TRAVEL,self._recvTravel,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SEASON_TOWER_CHALLENGE_STAGE,self._recvBattleResult,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_SUMAMARY_FINISH,self._sumamaryFinish,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SEASON_TOWER_SKILL_OPERATE, self._updateTalentChange, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SEASON_TOWER_FIRST_PASS_LIST, self.updateRedPoint, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SEASON_TOWER_FIRST_PASS_AWARD, self.updateRedPoint, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SEASON_TOWER_FIRST_PASS_NOTIFY, self.updateRedPoint, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SEASON_TOWER_CHOOSE_TALENT,self.updateRedPoint,self)
+
+    if G_Me.seasonTowerData:isExpired() or not self:checkTimeIsOpen() then
+        G_HandlersManager.seasonTowerHandler:sendSeasonTowerGetInfo()
+    end
+
+    self:initData()
+    self:initUI()
+
+    --首次进入弹对话弹窗
+    -- local key = "function_season_tower_first_open"
+    -- local dailog = tonumber(G_ConfigHelper.getParameterValue("carnival_start_dialog"))
+    -- if not G_Me.userBehaviorData:getLocalCommonCheck(key) then
+	-- 	local DialogueNewMainLayer = require("app.scenes.dialogue.DialogueNewMainLayer")
+	-- 	local dialogue = DialogueNewMainLayer.new(dailog,function()
+    --         G_Me.userBehaviorData:setLocalCommonCheck(key,true)
+    --     end)
+    --     display.getRunningScene():addToPopupLayer(dialogue)
+	-- end
+end
+
+function SeasonTowerMainLayer:checkTimeIsOpen()
+    local isOpen,nextTime = G_Me.seasonTowerData:isOpen()
+    if isOpen then
+        return true
+    else
+
+        return false
+    end
+end
+
+function SeasonTowerMainLayer:initData()
+    local curStageIndex,maxCount = G_Me.seasonTowerData:getStageIndex()
+    if self._isFromBattleLayer then
+        curStageIndex = curStageIndex - 1
+    end
+
+    local maxHight = math.ceil(maxCount / SeasonTowerConst.IMAGE_STAGE_COUNT) * SeasonTowerConst.IMAGE_HIGHT
+    maxHight = maxHight + 350
+    self._maxPosY = maxHight - display.cy
+    self._minPosY = display.cy
+
+    local curStageCount = math.floor(curStageIndex / SeasonTowerConst.IMAGE_STAGE_COUNT)
+    local lastCount = (curStageIndex + 1) % SeasonTowerConst.IMAGE_STAGE_COUNT--加1 表示下一关
+
+    self._curStagePos = curStageCount * SeasonTowerConst.IMAGE_HIGHT + (SeasonTowerConst["stage_pos_"..lastCount] or 0)
+    self._curViewPos = self._curStagePos
+
+    self._movePos = 0
+    self._lastImageState = 0
+
+    self._imageStageIndex = curStageCount * SeasonTowerConst.IMAGE_STAGE_COUNT
+end
+
+function SeasonTowerMainLayer:initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SeasonTowerMainLayer", "seasonTower"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(cc.size(display.width, display.height))
+    ccui.Helper:doLayout(self._csbNode)
+
+    --标题
+    UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_season_tower01",true,-10)
+    -- 帮助返回
+    UpdateNodeHelper.addHelpAndBackNode(self._csbNode,handler(self,self._openHelpPopup))
+
+    self._csbNode:updateLabel("Text_travel_count",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    local stageInfoNode = self._csbNode:getSubNodeByName("Node_stage_info")
+    stageInfoNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2,true)
+    --怪物加成
+    local debuffDesc = G_Me.seasonTowerData:getCurMonsterBuff()
+    stageInfoNode:updateLabel("Text_value_info2",{
+        text = debuffDesc,
+    })
+    --结算时间
+    -- local isOpen = self:checkTimeIsOpen()
+    -- local startTime,endTime,_ = G_Me.seasonTowerData:getActiveTime()
+    stageInfoNode:updateLabel("Text_value_info3",{
+        -- text = isOpen and G_ServerTime:getTimeStringEx(endTime) or G_ServerTime:getTimeStringEx(startTime),
+        visible = false,
+    })
+    stageInfoNode:updateLabel("Text_info3",{
+        -- text = isOpen and G_lang.get("lang_season_tower_time_award_title") or G_lang.get("lang_season_tower_time_start_title"),
+        visible = false,
+    })
+
+    --商店
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_shop"),{
+        texture = G_Url:getUI_icon("icon_lv1_shop"),
+        text = G_lang.get("common_btn_shop"),
+        callback = handler(self, self._goShopPop),
+    })
+    --排行榜
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_rank"),{
+        texture = G_Url:getUI_icon("icon_lv1_rank"),
+        text = G_lang.get("common_title_rank"),
+        callback = handler(self, self._goRankPop),
+    })
+    --天赋
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_talent"),{
+        texture = G_Url:getUI_icon("main_lv1_jiangli"),
+        text = G_lang.get("lang_season_tower_talent_pop"),
+        callback = handler(self, self._goTalentPop),
+    })
+
+    local resetBtn = self._csbNode:getSubNodeByName("Button_reset_pos")
+    resetBtn:addTouchEventListenerEx({
+        callback = handler(self,self._resetPos),
+        resultObj = resetBtn,
+    })
+
+    --游历
+    local travevlBtn = self._csbNode:getSubNodeByName("Image_travel_btn")
+    travevlBtn:addTouchEventListenerEx({
+        callback = handler(self,self._goTravelPop),
+        resultObj = travevlBtn,
+    })
+
+    self._touchLayer = self._csbNode:getSubNodeByName("Panel_touch_layer")
+    self._touchLayer:setSwallowTouches(false)
+    local listener = cc.EventListenerTouchOneByOne:create()
+    listener:setSwallowTouches(false)
+    listener:registerScriptHandler(handler(self, self._onTouchBegan), cc.Handler.EVENT_TOUCH_BEGAN)
+    listener:registerScriptHandler(handler(self, self._onTouchMoved), cc.Handler.EVENT_TOUCH_MOVED)
+    listener:registerScriptHandler(handler(self, self._onTouchEnded), cc.Handler.EVENT_TOUCH_ENDED)
+    listener:registerScriptHandler(handler(self, self._onTouchCancelled), cc.Handler.EVENT_TOUCH_CANCELLED)
+    cc.Director:getInstance():getEventDispatcher():addEventListenerWithSceneGraphPriority(listener, self._touchLayer)
+
+    self._touchListener = listener
+
+    self:initImageNode()--背景初始化
+
+    self:updateView()
+
+    if self._isFromBattleLayer then
+        --如果是从战报场景返回，则需要播放滚动动画
+        self._isFromBattleLayer = false
+        self:_sumamaryFinish()
+    end
+
+    --有未完成的可选择奖励
+    local talents = G_Me.seasonTowerData:getTravelChooseTalent()
+    if #talents > 0 then
+        self:_openTalentAwardLayer(talents)
+    end
+end
+
+function SeasonTowerMainLayer:_openTalentAwardLayer(talents)
+	local awardLayer = SeasonTowerTravelAwardLayer.new(nil,talents,true)
+
+	display.getRunningScene():addToPopupLayer(awardLayer)
+end
+
+function SeasonTowerMainLayer:createSceneEffect()
+    local effect = EffectNode:create("effect_ui_changjing_sszg")
+    effect:setAutoRelease(true)
+    effect:play()
+    return effect
+end
+
+function SeasonTowerMainLayer:initImageNode()
+    self._imageNode1 = cc.CSLoader:createNode(G_Url:getCSB("SeasonTowerImageNode", "seasonTower"))
+    self._csbNode:addChild(self._imageNode1,-1)
+    self._imageNode1:setPositionX(display.cx)
+    self._imageNode1:getSubNodeByName("Node_image_effect"):addChild(self:createSceneEffect())
+    self._imageNode2 = cc.CSLoader:createNode(G_Url:getCSB("SeasonTowerImageNode", "seasonTower"))
+    self._csbNode:addChild(self._imageNode2,-1)
+    self._imageNode2:setPositionX(display.cx)
+    self._imageNode2:getSubNodeByName("Node_image_effect"):addChild(self:createSceneEffect())
+
+    local initButton = function (node,addCount)
+        for i = 1, SeasonTowerConst.IMAGE_STAGE_COUNT do
+            local imageNode = node:getSubNodeByName("Image_button_" .. i)
+
+            imageNode:updateLabel("Text_chapter_name",{
+                color = G_Colors.COLOR_SCENE_DESC_NOTE,
+		        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            })
+
+            imageNode:addTouchEventListener(function(sender,state)
+                if state == ccui.TouchEventType.began then
+                    imageNode:setScale(1.02)
+                elseif state == ccui.TouchEventType.ended then
+                    imageNode:setScale(1)
+                    local moveOffsetX = math.abs(sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x)
+                    local moveOffsetY = math.abs(sender:getTouchEndPosition().y - sender:getTouchBeganPosition().y)
+                    if moveOffsetY > 10 or moveOffsetX > 10 then
+                        return
+                    else
+                        G_Popup.newPopup(function()
+                            local stageIndex = self._imageStageIndex + i + addCount
+                            return require("app.scenes.seasonTower.SeasonTowerBattlePop").new(stageIndex)
+                        end)
+                    end
+                elseif state == ccui.TouchEventType.canceled then
+                    imageNode:setScale(1)
+                end
+            end)
+        end
+    end
+    initButton(self._imageNode1,0)
+    initButton(self._imageNode2,SeasonTowerConst.IMAGE_STAGE_COUNT)
+
+    for i = 1, 3 do
+        local talentNode = self._csbNode:getSubNodeByName("ProjectNode_talent" .. i)
+        talentNode:updateImageView("Image_talent_cover",{
+            callback = function()
+                if not self:checkTimeIsOpen() then
+                    G_Popup.tip(G_lang.get("lang_season_tower_time_not_open"))
+                    return
+                end
+                G_Popup.newPopup(function()
+                    return require("app.scenes.seasonTower.SeasonTowerTalentPop").new()
+                end)
+            end
+        })
+    end
+
+    self:updateImagePos()
+    self:updateImageNode()
+end
+
+function SeasonTowerMainLayer:_onTouchBegan(touch, event)
+    local touchPos = touch:getLocation()
+    self._isTouched = self._touchLayer:hitTest(touchPos)
+
+    if self._isTouched then
+        self._prevTouchPos = touchPos
+        self._lastImageState = 0
+        self._autoMoveSpeed = 0
+        self._assSpeed = 0
+        self:_stopAutoMove()
+        self:_stopMove()
+    end
+
+    return self._isTouched
+end
+
+function SeasonTowerMainLayer:_onTouchMoved(touch, event)
+    if not self._isTouched then return end
+    local touchPos = touch:getLocation()
+
+    local delta = self._prevTouchPos.y - touchPos.y
+    if not self._isScroll then
+        if math.abs(delta) >= SeasonTowerConst.TOUCH_MOVE_DELTA then
+            self._isScroll = true
+        else
+            return
+        end
+    end
+    self._prevTouchPos = touchPos
+    self._movePos = self._movePos + delta
+
+    self:updateImagePos()
+
+    local moveSpeed = delta * 30
+    if math.abs(moveSpeed) >= 2000 then
+        self._autoMoveSpeed = moveSpeed
+        self._assSpeed = - self._autoMoveSpeed -- 自动滚动时间 1 秒
+    else
+        self._autoMoveSpeed = 0
+    end
+
+    self._isForward = delta > 0  --大于零表示Y增加，操作是下滑，图往上
+end
+
+function SeasonTowerMainLayer:_onTouchEnded(touch, event)
+    self._isTouched = false
+    self._isScroll = false
+    self._lastImageState = 0
+
+    if math.abs(self._autoMoveSpeed) > 0 then
+        self:_startAutoMove()
+    end
+end
+
+function SeasonTowerMainLayer:_onTouchCancelled(touch, event)
+    self._isTouched = false
+    self._isScroll = false
+    self._lastImageState = 0
+end
+
+function SeasonTowerMainLayer:checkPosCanMove()
+    local moveAfterPos = self._curStagePos + self._movePos
+    if moveAfterPos <= self._minPosY then
+        self._curViewPos = self._minPosY
+        self._movePos = self._curViewPos - self._curStagePos
+        self._autoMoveSpeed = 0
+        self._assSpeed = 0
+        self._moveNeedTime = 0
+    end
+    if moveAfterPos >= self._maxPosY then
+        self._curViewPos = self._maxPosY
+        self._movePos = self._curViewPos - self._curStagePos
+        self._autoMoveSpeed = 0
+        self._assSpeed = 0
+        self._moveNeedTime = 0
+    end
+
+    self._curViewPos = self._curStagePos + self._movePos
+end
+
+function SeasonTowerMainLayer:updateImagePos()
+    self:checkPosCanMove()
+    local curImageHight = self._curViewPos % SeasonTowerConst.IMAGE_HIGHT
+
+    --图片不断衔接
+    if display.cy > curImageHight then
+        if self._lastImageState ~= 1 then
+            --避免每帧刷新，只有在图片位置更换的时候才刷新
+            self:updateImageNode()
+        end
+        self._lastImageState = 1
+        self._imageNode1:setPositionY(display.cy - curImageHight - SeasonTowerConst.IMAGE_HIGHT)
+        self._imageNode2:setPositionY(display.cy - curImageHight)
+    else
+        if self._lastImageState ~= 2 then
+            self:updateImageNode()
+        end
+        self._lastImageState = 2
+        self._imageNode1:setPositionY(display.cy - curImageHight)
+        self._imageNode2:setPositionY(display.cy - curImageHight + SeasonTowerConst.IMAGE_HIGHT)
+    end
+end
+
+function SeasonTowerMainLayer:updateImageNode()
+    local curStageCount = math.floor((self._curViewPos - display.cy) / SeasonTowerConst.IMAGE_HIGHT)
+    local curStageStart = curStageCount * SeasonTowerConst.IMAGE_STAGE_COUNT
+
+    local curStageIndex = G_Me.seasonTowerData:getStageIndex()
+    self._imageStageIndex = curStageStart
+
+    local updateNode = function (node,stageStart)
+        for i = 1, SeasonTowerConst.IMAGE_STAGE_COUNT do
+            local buttoNode = node:getSubNodeByName("Image_button_" .. i)
+            local btnIndex = stageStart + i
+            buttoNode:updateLabel("Text_chapter_name",G_lang.get("lang_season_tower_chapter_name",{
+                count = btnIndex,
+            }))
+            node:getSubNodeByName("Image_finish_bg" .. i):setVisible(btnIndex <= curStageIndex)
+        end
+    end
+    updateNode(self._imageNode1,curStageStart)
+    updateNode(self._imageNode2,curStageStart + SeasonTowerConst.IMAGE_STAGE_COUNT)
+end
+
+-- 开始自动滑动
+function SeasonTowerMainLayer:_startAutoMove()
+    if not self._autoMovingTimer then
+        --0表示根据帧率计时器
+        self._autoMovingTimer = GlobalFunc.addTimer(0, handler(self, self._autoMove))
+        self._isAutoMoving  = true
+    end
+end
+
+-- 停止自动滑动
+function SeasonTowerMainLayer:_stopAutoMove()
+    if self._autoMovingTimer then
+        GlobalFunc.removeTimer(self._autoMovingTimer)
+        self._autoMovingTimer = nil
+        self._isAutoMoving  = false
+        self._autoMoveSpeed = 0
+        self._assSpeed = 0
+    end
+end
+
+-- 自动滑动
+function SeasonTowerMainLayer:_autoMove(t)
+    local delta = self._autoMoveSpeed * t + 0.5 * self._assSpeed * (t * t)--匀加速位移公式 vt + (at^2)/2
+    self._movePos = self._movePos + delta
+    self:updateImagePos()
+    self._autoMoveSpeed = self._autoMoveSpeed + t * self._assSpeed--剩余速度
+    if math.abs(self._autoMoveSpeed) < 100 then
+        self:_stopAutoMove()
+    end
+end
+
+-- 滑动
+function SeasonTowerMainLayer:_move(t)
+    local delta = self._moveSpeed * t
+    self._movePos = self._movePos + delta
+
+    self._moveNeedTime = self._moveNeedTime - t
+    if self._moveNeedTime <= 0 then
+        self:_resetPos()
+    else
+        self:updateImagePos()
+    end
+end
+
+-- 停止滑动
+function SeasonTowerMainLayer:_stopMove()
+    if self._moveTimer then
+        GlobalFunc.removeTimer(self._moveTimer)
+        self._moveTimer = nil
+        self._moveNeedTime = 0
+        self._movePos = 0
+        self._moveSpeed = 0
+    end
+end
+
+--商店
+function SeasonTowerMainLayer:_goShopPop()
+    if not self:checkTimeIsOpen() then
+        G_Popup.tip(G_lang.get("lang_season_tower_time_not_open"))
+        return
+    end
+    G_ModuleDirector:pushModule(nil, function()
+        return require("app.scenes.shopCommon.ShopCommonScene").new(
+            require("app.const.ShopConst").SEASON_TOWER)
+    end)
+end
+
+--排行榜
+function SeasonTowerMainLayer:_goRankPop()
+    G_Popup.newPopup(function()
+        return require("app.scenes.seasonTower.SeasonTowerRankPop").new()
+    end)
+end
+
+--天赋
+function SeasonTowerMainLayer:_goTalentPop()
+    if not self:checkTimeIsOpen() then
+        G_Popup.tip(G_lang.get("lang_season_tower_time_not_open"))
+        return
+    end
+    G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.seasonTower.SeasonTowerTalentScence").new()
+	end)
+end
+
+--复位
+function SeasonTowerMainLayer:_resetPos()
+    self:_stopAutoMove()
+    self:_stopMove()
+    self:initData()
+    self:updateImagePos()
+end
+
+--游历
+function SeasonTowerMainLayer:_goTravelPop()
+    G_Popup.newPopup(function()
+        return require("app.scenes.seasonTower.SeasonTowerTravelPop").new()
+    end)
+end
+
+
+function SeasonTowerMainLayer:_openHelpPopup()
+	G_Popup.newHelpPopupWithSubTitle(
+		nil,
+		{G_lang.get("lang_season_tower_help_title")},
+		{G_lang.get("lang_season_tower_help")}
+	)
+end
+
+-- 接收信息刷新界面
+function SeasonTowerMainLayer:_onGetInfo()
+    local stageInfoNode = self._csbNode:getSubNodeByName("Node_stage_info")
+    --怪物加成
+    local debuffDesc = G_Me.seasonTowerData:getCurMonsterBuff()
+    stageInfoNode:updateLabel("Text_value_info2",{
+        text = debuffDesc,
+    })
+    --结算时间
+    -- local isOpen = self:checkTimeIsOpen()
+    -- local startTime,endTime,_ = G_Me.seasonTowerData:getActiveTime()
+    stageInfoNode:updateLabel("Text_value_info3",{
+        -- text = isOpen and G_ServerTime:getTimeStringEx(endTime) or G_ServerTime:getTimeStringEx(startTime),
+        visible = false,
+    })
+    stageInfoNode:updateLabel("Text_info3",{
+        -- text = isOpen and G_lang.get("lang_season_tower_time_award_title") or G_lang.get("lang_season_tower_time_start_title"),
+        visible = false,
+    })
+
+    self:updateView()
+end
+
+function SeasonTowerMainLayer:updateView()
+    self:updateViewLabel()
+    self:updateTalentNode()
+
+    self:updateRedPoint()
+end
+
+function SeasonTowerMainLayer:_recvTravel()
+    self:updateRedPoint()
+    self:updateViewLabel()
+end
+
+-- 更新界面变化频率较高的文本
+function SeasonTowerMainLayer:updateViewLabel()
+    --游历次数
+    local travelCount,maxCount = G_Me.seasonTowerData:getTravelCount()
+    self._csbNode:updateLabel("Text_travel_count",{
+        text = (maxCount - travelCount) .. "/" .. maxCount,
+    })
+
+    local curStage,maxStage = G_Me.seasonTowerData:getStageIndex()
+    self._csbNode:updateLabel("Text_value_info1",{
+        text = G_lang.get("lang_season_tower_pass_stage_info",{
+            curStage = curStage,
+            maxStage = maxStage,
+        }),
+    })
+
+end
+
+function SeasonTowerMainLayer:updateTalentNode()
+    local equipTalent = G_Me.seasonTowerData:getEquipTalent()
+    for i = 1, SeasonTowerConst.EQUIP_TALENT_COUNT do
+        local talentNode = self._csbNode:getSubNodeByName("ProjectNode_talent" .. i)
+
+        local talentId = equipTalent[i] or 0
+        local talentData = G_Me.seasonTowerData:getTalentDtaById(talentId) or {}
+
+        SeasonTowerHelper.updateTalentNode(talentNode, {
+            talentId = talentId,
+            level = talentData.talentLevel,
+            hasArrow = false,
+            talentType = talentData.talentType,
+            icon = talentData.talentIcon,
+        })
+    end
+end
+
+--挑战关卡
+function SeasonTowerMainLayer:_recvBattleResult(data)
+    local report = rawget(data, "battle_report") or {}
+    local isWin = rawget(report, "is_win")
+    local stageId = rawget(data, "stage_id") or 0
+    local awards = rawget(data, "awards") or {}
+    local index = G_Me.seasonTowerData:getStageIndexById(stageId)
+
+    if self._battleResultLayer ~= nil then
+        self._battleResultLayer:removeFromParent()
+        self._battleResultLayer = nil
+        self:_sumamaryFinish()
+        return
+    end
+
+    local isSkipScene = G_Me.userBehaviorData:getLocalCommonCheck("season_tower_battle_skip_setting")
+    if not isSkipScene then
+        self._isFromBattleLayer = true
+        local roundLimit = rawget(data, "cur_round") or 0
+        if roundLimit == 0 then
+            local stageData = G_ConfigHelper.tryGet("season_tower_stage_info",stageId)
+            roundLimit = stageData and stageData.round or 20
+        end
+        G_ModuleDirector:pushModuleWithAni(nil, function()
+            return require("app.scenes.seasonTower.SeasonTowerBattleScene").new({
+                roundLimit = roundLimit,
+                battleReport = report,
+                awards = awards,
+                index = index,
+            })
+        end)
+        return
+    end
+
+    if isWin ~= nil then
+        self._battleResultLayer = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_SEASON_TOWER,
+            {
+                isWin       = rawget(report,"is_win"),
+                awards      = awards,
+                desc        = {{content = G_lang.get("lang_season_tower_battle_stage_successed",{index = index})}},
+                tips 		= {G_lang.get("common_battle_summary_fail")},
+                report      = report
+            },
+            function()
+                self._battleResultLayer:removeFromParent()
+                self._battleResultLayer = nil
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SUMAMARY_FINISH,nil,false)
+            end
+        )
+        self._battleResultLayer:play()
+        display.getRunningScene():addToPopupLayer(self._battleResultLayer)
+    else
+        self:_sumamaryFinish()
+    end
+end
+
+--胜利失败界面关闭
+function SeasonTowerMainLayer:_sumamaryFinish()
+    self._isFromBattleLayer = false
+    self:updateViewLabel()
+    self:updateImageNode()
+
+    local curStageIndex,maxCount = G_Me.seasonTowerData:getStageIndex()
+
+    local curStageCount = math.floor(curStageIndex / SeasonTowerConst.IMAGE_STAGE_COUNT)
+    local lastCount = (curStageIndex + 1) % SeasonTowerConst.IMAGE_STAGE_COUNT--加1 表示下一关
+
+    self._curStagePos = curStageCount * SeasonTowerConst.IMAGE_HIGHT + (SeasonTowerConst["stage_pos_" .. lastCount] or 0)
+
+    self._movePos = self._curViewPos - self._curStagePos
+
+    --超过一张图高度时，直接复位
+    if math.abs(self._movePos) >= SeasonTowerConst.IMAGE_HIGHT  or self._movePos == 0 then
+        self:_resetPos()
+        return
+    end
+
+    if self._moveTimer == nil then
+        self._moveNeedTime = math.abs(self._movePos) / SeasonTowerConst.image_move_speed_abs--无论滑动的正负，时间一定是正值
+        self._moveTimer = math.max(0.5,self._moveNeedTime)
+        self._moveSpeed = - self._movePos / self._moveNeedTime
+        self._moveTimer = GlobalFunc.addTimer(0, handler(self, self._move))
+    else
+        self:_resetPos()
+    end
+
+end
+
+function SeasonTowerMainLayer:_updateTalentChange()
+    self:updateTalentNode()
+    self:updateRedPoint()
+end
+
+function SeasonTowerMainLayer:updateRedPoint()
+    local talentRed = G_Me.seasonTowerData:hasRedPointEquipTalent()
+    talentRed = talentRed or G_Me.seasonTowerData:hasRedPointInUpgrade()
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_talent"),{
+        redPoint = talentRed,
+    })
+
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_rank"),{
+        redPoint = G_Me.seasonTowerData:hasRedPointInFirstPassAward(),
+    })
+
+    self._csbNode:getSubNodeByName("Image_travel_red_point"):setVisible(G_Me.seasonTowerData:hasRedPointInTravel())
+end
+
+function SeasonTowerMainLayer:onExit()
+
+    self:_stopAutoMove()
+    self:_stopMove()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._touchListener then
+        cc.Director:getInstance():getEventDispatcher():removeEventListener(self._touchListener)
+        self._touchListener = nil
+    end
+    if self._csbNode~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+
+    self._battleResultLayer = nil
+
+    self._touchLayer = nil
+    self._curStagePos = 0 --当前关卡位置
+    self._curViewPos = 0 --当前滑到的的位置，初始不滑动的话一般是处于self._curStagePos点
+    self._isScroll = false
+    self._imageNode1 = nil
+    self._imageNode2 = nil
+
+    self._sceneEffect = nil
+end
+
+return SeasonTowerMainLayer

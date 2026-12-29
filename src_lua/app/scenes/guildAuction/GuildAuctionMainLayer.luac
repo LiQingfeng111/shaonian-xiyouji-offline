@@ -1,0 +1,569 @@
+--[[
+	帮派拍卖行主界面
+	au:567
+	date:2021/04/19
+	ver:5.6.0
+]]
+
+local GuildAuctionMainLayer = class("GuildAuctionMainLayer",function()
+	return display.newLayer("GuildAuctionMainLayer")
+end)
+
+local TabLayerController = require("app.common.TabLayerController")
+local TabButtonsHelper = require("app.common.TabButtonsHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local GuildAuctionConst = require("app.const.GuildAuctionConst")
+local GuildAuctionHelper = require("app.scenes.guildAuction.GuildAuctionHelper")
+
+function GuildAuctionMainLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._lastViewIndex = 1 	-- 上次的列表ID
+	self._serverList = {}
+	self._indexToFunc = {}
+	self._funcToIndex = {}
+	self._memberNum = {}
+	self._partake = {}
+	self._abortiveIndex = 1
+	self._eventTimer = nil
+end
+
+function GuildAuctionMainLayer:onEnter( ... )
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_AUCTION_IN,	self._onAuctionIn,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_AUCTION_IN_ERROR,	self._onAuctionInError,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_AUCTION_SUCCESS,	self._onAuctionSuccess,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_AUCTION_ERROR,	self._onAuctionError,	self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_SELECT_CONFIRM, self._onSelect,self)
+	self:_initData()
+	self:_initUI()
+
+	G_HandlersManager.guildHandler:sendQueryGuildMall()
+	self:_onSendAllNeedMsg()
+end
+
+function GuildAuctionMainLayer:_initData( ... )
+	self._serverList = {}
+end
+
+function GuildAuctionMainLayer:_initUI( ... )
+	self._tabManager = TabLayerController.new()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GuildAuctionMainLayer","guildAuction"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	--背景图片
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {
+		imgUrl = "bg_boss01a",
+		alignType = display.CENTER_BOTTOM,
+	})
+	UpdateNodeHelper.addHelpAndBackNode(self._csbNode)
+
+	self._csbNode:updateCheckBox("CheckBox_auto", {
+		selected = false,
+		callback = handler(self, self._onCheckBoxClick)
+	})
+
+	self._csbNode:updateButton("Button_help", handler(self, self._onhelpClick))
+
+	-- 通用接口更新
+	self._panelList =self._csbNode:getSubNodeByName("Panel_con")
+
+	local tabs = {}
+	local auctionTypeCfg = require("app.cfg.guild_auction_type")
+	for i = 1, auctionTypeCfg.getLength() do
+		local cfgInfo = auctionTypeCfg.indexOf(i)
+		tabs[i] = {text = G_Responder.getFunctionName(cfgInfo.function_id)}
+		self._indexToFunc[i] = cfgInfo.function_id
+		self._funcToIndex[cfgInfo.function_id] = i
+	end
+	tabs[#tabs + 1] = {text = G_lang.get("lang_guild_auction_tab_title_abortive")}
+	self._abortiveIndex = #tabs
+
+	local nodeTabButtons = self._csbNode:getSubNodeByName("ProjectNode_tab_common")
+	local params = {
+		tabs = tabs,
+		isBig = true,
+		bgWidth = 640,
+		scrollRect = {x = 0,y = 0,width = 440}
+	}
+
+	-- 更新页签
+	self._tabBtns = TabButtonsHelper.updateTabButtons(nodeTabButtons,params,handler(self,self._showAuctionLayer))
+	-- 更新排名积分
+	self._tabBtns.setSelected(self._lastViewIndex)
+
+	self:_initUIBtn()
+
+	self:_addTimer()
+end
+
+function GuildAuctionMainLayer:_initUIBtn( ... )
+	local awardBtn = self._csbNode:getSubNodeByName("ProjectNode_log")
+	UpdateNodeHelper.updateUIBigButton(awardBtn, {
+		texture = G_Url:getUI_icon("icon_lv2c_01jj"),
+		text = G_lang.get("common_btn_log"),
+		callback = handler(self, self._onLogClick),
+		scale = 0.9,
+	})
+end
+
+function GuildAuctionMainLayer:_showAuctionLayer( tabIndex )
+	self._lastViewIndex = tabIndex
+
+	if tabIndex == self._abortiveIndex then
+		if self._serverList[tabIndex] == nil then
+			for index, func in pairs(self._indexToFunc) do
+				local inTime = GuildAuctionHelper.isAuctionInTime(func, true)
+				if inTime then
+					self:performWithDelay(function()
+						G_HandlersManager.guildAuctionHandler:sendGuildAuctionIn(GuildAuctionConst.AUCTION_TYPE_ABORTIVE)
+					end, 0.1)
+					return
+				end
+			end
+			self._serverList[tabIndex] = {}
+			self:_updateAbortiveAuctionLayer(tabIndex)
+		else
+			self:_updateAbortiveAuctionLayer(tabIndex)
+		end
+	else
+		if self._serverList[tabIndex] == nil then
+			local func = self._indexToFunc[tabIndex]
+			local inTime = GuildAuctionHelper.isAuctionInTime(func)
+			if inTime then
+				self:performWithDelay(function()
+					G_HandlersManager.guildAuctionHandler:sendGuildAuctionIn(GuildAuctionConst.AUCTION_TYPE_GUILD, func)
+				end, 0.1)
+				return
+			else
+				self._serverList[tabIndex] = {}
+				self._memberNum[tabIndex] = 0
+				self._partake[tabIndex] = false
+				self:_updateAuctionLayer(tabIndex)
+			end
+		else
+			self:_updateAuctionLayer(tabIndex)
+		end
+
+	end
+
+	self._tabManager:switchTo(tabIndex, self._panelList)
+
+	local auctionLayer = self._tabManager:getLayerByIndex(tabIndex)
+	if auctionLayer then
+		auctionLayer:refreshView(self._serverList[tabIndex], self._csbNode:getSubNodeByName("CheckBox_auto"):isSelected())
+	end
+	if tabIndex == self._abortiveIndex then
+		self._csbNode:getSubNodeByName("Node_auction_info"):setVisible(false)
+		for index, func in pairs(self._indexToFunc) do
+			local inTime = GuildAuctionHelper.isAuctionInTime(func, true)
+			if inTime then
+				self._csbNode:getSubNodeByName("Node_auction_info"):setVisible(true)
+				break
+			end
+		end
+	else
+		local func = self._indexToFunc[tabIndex]
+		local inTime = GuildAuctionHelper.isAuctionInTime(func)
+		self._csbNode:getSubNodeByName("Node_auction_info"):setVisible(inTime)
+	end
+
+	self:_updateBonus()
+
+end
+
+function GuildAuctionMainLayer:_addTimer( ... )
+	self:_removeTimer()
+	self._eventTimer = GlobalFunc.addTimer(10, handler(self, self._checkGoodInfo))
+end
+
+function GuildAuctionMainLayer:_removeTimer( ... )
+	if self._eventTimer then
+		GlobalFunc.removeTimer(self._eventTimer)
+		self._eventTimer = nil
+	end
+end
+
+function GuildAuctionMainLayer:_checkGoodInfo( ... )
+	local sendAbortive = false
+	for index, func in pairs(self._indexToFunc) do
+		local inTime = GuildAuctionHelper.isAuctionInTime(func)
+		local inTimeAbortive = GuildAuctionHelper.isAuctionInTime(func, true)
+		if inTime then
+			G_HandlersManager.guildAuctionHandler:sendGuildAuctionIn(GuildAuctionConst.AUCTION_TYPE_GUILD, func)
+		end
+		if inTimeAbortive and not sendAbortive then
+			if self._serverList[self._abortiveIndex] == nil then
+				local randomSec = math.random(0, 10)
+				self:performWithDelay(function()
+					G_HandlersManager.guildAuctionHandler:sendGuildAuctionIn(GuildAuctionConst.AUCTION_TYPE_ABORTIVE)
+				end, randomSec)
+			else
+				G_HandlersManager.guildAuctionHandler:sendGuildAuctionIn(GuildAuctionConst.AUCTION_TYPE_ABORTIVE)
+			end
+			sendAbortive = true
+		end
+	end
+end
+
+function GuildAuctionMainLayer:_updateAbortiveAuctionLayer( index )
+	local auctionLayer = self._tabManager:getLayerByIndex(index)
+	if auctionLayer == nil then
+		auctionLayer = require("app.scenes.guildAuction.GuildAuctionAbortiveLayer").new(nil, self._serverList[index])
+		self._tabManager:insertLayer(index, auctionLayer)
+	end
+end
+
+function GuildAuctionMainLayer:_updateAuctionLayer( index )
+	local auctionLayer = self._tabManager:getLayerByIndex(index)
+	if auctionLayer == nil then
+		auctionLayer = require("app.scenes.guildAuction.GuildAuctionBaseLayer").new(self._indexToFunc[index], self._serverList[index])
+		self._tabManager:insertLayer(index, auctionLayer)
+	end
+end
+
+function GuildAuctionMainLayer:_updateBonus( ... )
+	local rewards = self:_calculationReward()
+	local bonus = {}
+	for key, bonusSize in pairs(rewards) do
+		local params = string.split(key, "_")
+		local bonusType = params[1]
+		local bonusValue = params[2]
+
+		bonus[#bonus + 1] = {
+			type = tonumber(bonusType),
+			value = tonumber(bonusValue),
+			size = math.floor(bonusSize)
+		}
+	end
+	if bonus[1] then
+		UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("ProjectNode_res_bonus"), {
+			type = bonus[1].type,
+			value = bonus[1].value,
+			size = bonus[1].size,
+			amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = true,
+		})
+		for i = 2, #bonus do
+			local bonusNode = self._csbNode:getSubNodeByName("ProjectNode_res_bonus" .. i)
+			if bonusNode == nil then
+				bonusNode = self._csbNode:getSubNodeByName("ProjectNode_res_bonus").clone()
+				bonusNode:setName("ProjectNode_res_bonus" .. i)
+				bonusNode:setPositionX(95 + i * 50)
+				self._csbNode:getSubNodeByName("Node_auction_info"):addChild(bonusNode)
+			end
+			UpdateNodeHelper.updateCommonResNode(bonusNode, {
+				type = bonus[i].type,
+				value = bonus[i].value,
+				size = bonus[i].size,
+				amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+				outlineColor = true,
+			})
+		end
+	else
+		local TypeConverter = require("app.common.TypeConverter")
+		UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("ProjectNode_res_bonus"), {
+			type = TypeConverter.TYPE_GOLD,
+			value = 0,
+			size = 0,
+			amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = true,
+		})
+	end
+end
+
+function GuildAuctionMainLayer:_onAuctionIn( data )
+	local auctionType = rawget(data, "auction_type")
+	local goods = rawget(data, "goods") or {}
+	local memberNum = rawget(data, "members") or 0
+	local showIndex
+	local isInit = false
+	if auctionType == GuildAuctionConst.AUCTION_TYPE_ABORTIVE then
+		if self._serverList[self._abortiveIndex] == nil then
+			isInit = true
+		end
+		self._serverList[self._abortiveIndex] = {}
+		for i = 1, #goods do
+			local goodId = rawget(goods[i], "good_id") or 0
+			local goodInfo = G_ConfigHelper.tryGet("guild_auction_reward", goodId)
+			if goodInfo then
+				self._serverList[self._abortiveIndex][#self._serverList[self._abortiveIndex] + 1] = {
+					sData = goods[i],
+					cData = goodInfo
+				}
+				showIndex = self._abortiveIndex
+			end
+		end
+	else
+		local funcId = rawget(data, "function_id")
+		local isPartake = rawget(data, "is_partake") or false
+		local index = self._funcToIndex[funcId]
+		if self._serverList[index] == nil then
+			isInit = true
+		end
+		self._serverList[index] = {}
+		for i = 1, #goods do
+			local goodId = rawget(goods[i], "good_id") or 0
+			local goodInfo = G_ConfigHelper.tryGet("guild_auction_reward", goodId)
+			if goodInfo then
+				self._serverList[index][#self._serverList[index] + 1] = {
+					sData = goods[i],
+					cData = goodInfo
+				}
+				showIndex = index
+			end
+		end
+		self._memberNum[index] = memberNum
+		self._partake[index] = isPartake
+	end
+
+	for i = 1, #self._indexToFunc do
+		self:_updateRedPoint(i)
+	end
+	self:_updateRedPoint(self._abortiveIndex, true)
+
+	if showIndex and isInit then
+		if showIndex == self._abortiveIndex then
+			self._tabBtns.setSelected(showIndex)
+		else
+			local inTime = GuildAuctionHelper.isAuctionInTime(self._indexToFunc[showIndex])
+			if inTime then
+				self._tabBtns.setSelected(showIndex)
+			end
+		end
+	elseif isInit then
+		self._tabBtns.setSelected(self._lastViewIndex)
+	elseif showIndex == self._lastViewIndex then
+		self:_updateAllGoods(showIndex)
+	end
+	self:_updateBonus()
+end
+
+function GuildAuctionMainLayer:_updateAllGoods( index )
+	local auctionLayer = self._tabManager:getLayerByIndex(index)
+	if auctionLayer then
+		auctionLayer:refreshView(self._serverList[index], self._csbNode:getSubNodeByName("CheckBox_auto"):isSelected())
+	end
+end
+
+function GuildAuctionMainLayer:_onAuctionInError( data )
+	local auctionType = rawget(data, "auction_type")
+	local memberNum = rawget(data, "members") or 0
+	if auctionType == GuildAuctionConst.AUCTION_TYPE_ABORTIVE then
+		self._serverList[self._abortiveIndex] = {}
+	else
+		local funcId = rawget(data, "function_id")
+		if funcId then
+			local isPartake = rawget(data, "is_partake") or false
+			local index = self._funcToIndex[funcId]
+			self._serverList[index] = {}
+			self._memberNum[index] = memberNum
+			self._partake[index] = isPartake
+		end
+	end
+	self:_showAuctionLayer(self._lastViewIndex)
+end
+
+function GuildAuctionMainLayer:_onAuctionSuccess( data )
+	local goods = rawget(data, "good_info")
+	if goods then
+		local uid = rawget(goods, "bidder_uid") or 0
+		if uid == G_Me.userData.id then
+			local isEnd = rawget(goods, "is_end") or false
+			if isEnd then
+				G_Popup.langTip("lang_guild_auction_buy_success_tip")
+			else
+				G_Popup.langTip("lang_guild_auction_bidding_success_tip")
+			end
+		end
+	end
+	self:_updateGoodInfo(data)
+end
+
+function GuildAuctionMainLayer:_onAuctionError( data )
+	self:_updateGoodInfo(data)
+end
+
+function GuildAuctionMainLayer:_updateGoodInfo( data )
+	local auctionType = rawget(data, "auction_type")
+	local goods = rawget(data, "good_info")
+	if auctionType == GuildAuctionConst.AUCTION_TYPE_ABORTIVE then
+		local auctionLayer = self._tabManager:getLayerByIndex(self._abortiveIndex)
+		if auctionLayer then
+			auctionLayer:updateGoods(data, self._abortiveIndex == self._lastViewIndex)
+		end
+		self:_updateRedPoint(self._abortiveIndex, true)
+	elseif goods then
+		local funcId = rawget(data, "function_id")
+		local index = self._funcToIndex[funcId]
+		local auctionLayer = self._tabManager:getLayerByIndex(index)
+		if auctionLayer then
+			auctionLayer:updateGoods(data, index == self._lastViewIndex)
+		end
+		self:_updateRedPoint(index)
+	end
+
+	self:_updateBonus()
+end
+
+function GuildAuctionMainLayer:_updateRedPoint( index, isAbortive )
+	local showRedPoint = false
+	if self._serverList[index] ~= nil then
+		for i = 1, #self._serverList[index] do
+			local data = self._serverList[index][i]
+			local isEnd = rawget(data.sData, "is_end") or false
+			if not isEnd then
+				showRedPoint = true
+			end
+		end
+	end
+	local inTime = false
+	if isAbortive then
+		for i = 1, #self._indexToFunc do
+			inTime = GuildAuctionHelper.isAuctionInTime(self._indexToFunc[i], true)
+			if inTime then
+				break
+			end
+		end
+	else
+		inTime = GuildAuctionHelper.isAuctionInTime(self._indexToFunc[index])
+	end
+	self._tabBtns.updateRedPoint(index, inTime and showRedPoint)
+end
+
+function GuildAuctionMainLayer:_onSendAllNeedMsg( ... )
+	local sendAbortive = false
+	for index, func in pairs(self._indexToFunc) do
+		local activityCfg = G_Me.guildData.getGuildActivityCfg(func)
+		local isOpenToday = GuildAuctionHelper._isOpenToday(activityCfg.day)
+		local inTime = GuildAuctionHelper.isAuctionInTime(func, true)
+		if inTime then
+			if not sendAbortive then
+				G_HandlersManager.guildAuctionHandler:sendGuildAuctionIn(GuildAuctionConst.AUCTION_TYPE_ABORTIVE)
+				sendAbortive = true
+			end
+		end
+		--还要拉帮派拍卖数据，1是拍卖时正常拉数据，2结束后是算分红
+		if isOpenToday then
+			G_HandlersManager.guildAuctionHandler:sendGuildAuctionIn(GuildAuctionConst.AUCTION_TYPE_GUILD, func)
+		end
+	end
+end
+
+function GuildAuctionMainLayer:_onSelect( data )
+	local auctionLayer = self._tabManager:getLayerByIndex(self._lastViewIndex)
+	auctionLayer:onSelect( data )
+end
+
+function GuildAuctionMainLayer:_calculationReward( ... )
+	local rewards = {}
+	local sysCount = (1000 - tonumber(G_ConfigHelper.getParameterValue("auction_commission_charge"))) / 1000
+	local abortiveCount = (1000 - tonumber(G_ConfigHelper.getParameterValue("auction_discount"))) / 1000
+
+	local guildData = G_Me.guildData:getGuildData()
+
+	local guildExp = guildData.exp or 0
+	local guildLevel = require("app.scenes.guild.GuildUtils").getGuildLevel(guildExp)
+	local guildCfg = G_ConfigHelper.find("guild_info", "level", guildLevel)
+	local limits = {}
+	local limitStr = G_ConfigHelper.getParameterValue("auction_max_money")
+	local costs = string.split(limitStr, "|")
+	for i = 1, #costs do
+		local params = string.split(costs[i], ":")
+		limits[params[1] .. "_" .. params[2]] = math.floor(tonumber(params[3]) * math.pow(guildCfg.number, 1/7))
+	end
+
+	for index, data in pairs(self._serverList) do
+		if index == self._abortiveIndex then
+			for i = 1, #data do
+				local sData = data[i].sData
+				local offer = rawget(sData, "offer") or 0
+				local uid = rawget(sData, "bidder_uid") or 0
+				if uid ~= 0 then
+					local goodId = rawget(sData, "good_id") or 0
+					local guildId = rawget(sData, "guild_id") or 0
+					local goodInfo = G_ConfigHelper.tryGet("guild_auction_reward", goodId)
+					if goodInfo and guildId == G_Me.userData.guild_id then
+						local auctionConditionInfo = G_ConfigHelper.find("guild_auction_condition", "reward_group", goodInfo.reward_group)
+						local funcIndex = self._funcToIndex[auctionConditionInfo.function_id]
+						if self._partake[funcIndex] and tonumber(self._memberNum[funcIndex]) > 0 then
+							local costType = goodInfo.buy_type
+							local costValue = goodInfo.buy_value
+							if rewards[costType .. "_" .. costValue] == nil then
+								rewards[costType .. "_" .. costValue] = 0
+							end
+							rewards[costType .. "_" .. costValue] = rewards[costType .. "_" .. costValue] + (offer * sysCount * abortiveCount / self._memberNum[funcIndex])
+							local limit = limits[costType .. "_" .. costValue] or 0
+							rewards[costType .. "_" .. costValue] = math.min(rewards[costType .. "_" .. costValue], limit)
+						end
+					end
+				end
+			end
+		else
+			for i = 1, #data do
+				local sData = data[i].sData
+				local goodId = rawget(sData, "good_id") or 0
+				local goodInfo = G_ConfigHelper.tryGet("guild_auction_reward", goodId)
+				local offer = rawget(sData, "offer") or 0
+				local uid = rawget(sData, "bidder_uid") or 0
+				if uid ~= 0 and goodInfo then
+					local auctionConditionInfo = G_ConfigHelper.find("guild_auction_condition", "reward_group", goodInfo.reward_group)
+					local funcIndex = self._funcToIndex[auctionConditionInfo.function_id]
+					if self._partake[funcIndex] and tonumber(self._memberNum[funcIndex]) > 0 then
+						local costType = goodInfo.buy_type
+						local costValue = goodInfo.buy_value
+						if rewards[costType .. "_" .. costValue] == nil then
+							rewards[costType .. "_" .. costValue] = 0
+						end
+						rewards[costType .. "_" .. costValue] = rewards[costType .. "_" .. costValue] + (offer * sysCount / self._memberNum[funcIndex])
+						local limit = limits[costType .. "_" .. costValue] or 0
+						rewards[costType .. "_" .. costValue] = math.min(rewards[costType .. "_" .. costValue], limit)
+					end
+				end
+			end
+		end
+	end
+
+	return rewards
+end
+
+function GuildAuctionMainLayer:_onLogClick( ... )
+	if self._lastViewIndex == self._abortiveIndex then
+		G_Popup.newPopup(function ()
+			return require("app.scenes.guildAuction.GuildAuctionLogPop").new(GuildAuctionConst.AUCTION_TYPE_ABORTIVE)
+		end)
+	else
+		G_Popup.newPopup(function ()
+			return require("app.scenes.guildAuction.GuildAuctionLogPop").new(GuildAuctionConst.AUCTION_TYPE_GUILD, 
+				self._indexToFunc[self._lastViewIndex])
+		end)
+	end
+end
+
+function GuildAuctionMainLayer:_onhelpClick( ... )
+	local subTitles = {}
+	local contents = {}
+	for i = 1, 4 do
+		subTitles[#subTitles + 1] = G_lang.get("lang_guild_auction_help_sub" .. i)
+		contents[#contents + 1] = G_lang.get("lang_guild_auction_help_content" .. i)
+	end 
+	G_Popup.newHelpPopupWithSubTitle(nil, subTitles, contents)
+end
+
+function GuildAuctionMainLayer:_onCheckBoxClick( sender, state )
+	self:_showAuctionLayer(self._lastViewIndex)
+end
+
+function GuildAuctionMainLayer:onExit( ... )
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self:_removeTimer()
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+end
+
+return GuildAuctionMainLayer

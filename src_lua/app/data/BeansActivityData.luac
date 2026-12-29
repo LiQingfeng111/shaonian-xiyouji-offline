@@ -1,0 +1,616 @@
+--
+-- Author: hedl
+-- Date: 2016-12-07 14:19:01
+-- 撒豆成兵数据
+
+local BaseData = require("app.data.BaseData")
+local BeansActivityData=class("BeansActivityData",BaseData)
+local ConfigHelper = require("app.common.ConfigHelper")
+local CommonTaskSystemConst = require("app.const.CommonTaskSystemConst")
+
+local beans_rank_info = require("app.cfg.beans_rank_info")
+
+BeansActivityData.MAX_CACHE_NOTICE_SIZE = 10--最大缓存数据上线
+
+function BeansActivityData:ctor( ... )
+	BeansActivityData.super.ctor(self)
+	--这两个数据需要分开
+	self._serverData = {}--撒豆服务器数据
+	self._serverRewardIDs = {}--服务器返利奖励物品id
+	self._serverExchangeIDs = {} --服务器已兑换物品id
+
+	self._beansRewardCache = {}--返利数据缓存
+	self._beansExchangeCache = {}--兑换数据缓存
+
+	self._beansRewardDirty = true --标识，发生变化，返利缓存更新
+	self._beansExchangeDirty = true --标识，发生变化，兑换缓存更新
+
+	self._rankRewardCfg = nil --排行榜奖励数据
+
+	self._beansRewardCfg = nil --撒豆奖励列表
+	self._beansDrawCfg = nil --撒豆抽奖物品列表
+	self._beansExchangeCfg = nil --撒豆兑换物品列表
+	self:initData()
+end
+
+--活动是否结束
+function BeansActivityData:isOver()
+	local nowTime = G_ServerTime:getTime()
+
+	if self._serverData.endTime > 0 then
+		return nowTime >= self._serverData.endTime
+	end
+
+	return true
+end
+
+--初始数据
+function BeansActivityData:initData( ... )
+	self._serverData = {}
+	self._serverDataUpdate = false
+	
+	self._serverData.drawTimes =  0 --抽奖次数
+	self._serverData.startTime =  0 --活动结束时间
+	self._serverData.endTime =  0 --活动结束时间
+	self._serverData.exchangeTime =   0 --活动兑换结束时间
+
+	self._serverRewardIDs = {}--服务器返利奖励物品id
+	self._serverExchangeIDs = {}
+	self._serverData.notices =  {} --推送运气玩家
+	self._serverData.freeTimes = 0
+	self._beansRewardDirty = true 	-- 是否需要重新计算标志位
+	self._beansExchangeDirty = true 
+end
+
+--凌晨数据重置
+function BeansActivityData:setReset()
+	BeansActivityData.super.reset(self)
+	self:initData()
+end
+
+
+--[[
+	message LotteryNotify {
+	optional string name = 1; //玩家昵称
+	optional uint32 id = 2; //奖励id
+}
+]]
+
+--从服务器刷新数据
+function BeansActivityData:updateFromServer(data)
+	
+	if data==nil or type(data)~="table" then 
+        return 
+    end
+	
+	self:setReset()
+	self._serverData.drawTimes = rawget(data,"joined_times") or 0 --抽奖次数
+	self._serverData.startTime = rawget(data,"start_time") or 0 --活动开启时间
+	self._serverData.endTime = rawget(data,"end_time") or 0 --活动结束时间
+	self._serverData.exchangeTime =  rawget(data,"exchange_time") or 0 --活动兑换结束时间
+
+	--给基类变量赋值
+	self._startTime = self._serverData.startTime
+	self._endTime = self._serverData.endTime
+	self._viewEndTime = self._serverData.exchangeTime
+
+	local rewardList = rawget(data,"rebate") or {}
+	for i, intMap in ipairs(rewardList) do
+		local index = intMap.Key
+		local value = intMap.Value
+		self:setRecvRewardID(index,value)
+	end
+
+	local exchangeList = rawget(data,"exchange") or {} --已兑换次数
+
+	for i, intMap in ipairs(exchangeList) do
+		local index = intMap.Key
+		local value = intMap.Value
+		self:setExchangeID(index,value)
+	end
+
+	local noticesList = rawget(data,"notices") or  {} --推送运气玩家
+	for i, value in ipairs(noticesList) do
+		local tempData ={
+			name = value.name,
+			id = value.id,
+			cfgData = ConfigHelper.find("beans_draw_info","id",value.id)
+		}
+		table.insert(self._serverData.notices,tempData)
+	end
+	--self._serverData.notices =  rawget(data,"notices") or  {} --推送运气玩家
+
+	--self._serverData.notices =  rawget(data,"notices") or  {} --推送运气玩家
+	self._serverData.freeTimes = rawget(data, "free_joined_times") or 0 --免费次数	
+	self._serverDataUpdate = true
+end
+
+
+--是否需要请求物品数据
+function BeansActivityData:needRequestData()
+	--数据过期了
+	if self:isExpired() then
+		return true
+	end
+
+	--没有服务器数据
+	if self._serverDataUpdate == false then
+		return true
+	end
+
+	return false
+end
+
+--购买物品后，数据刷新
+function BeansActivityData:updateFromServerDraw(decodeBuffer)
+
+	local idList = rawget(decodeBuffer, "id") or {}
+	if #idList == 10 then
+		self._serverData.drawTimes = self._serverData.drawTimes + 10
+	end
+	if #idList == 100 then
+		self._serverData.drawTimes = self._serverData.drawTimes + 100
+	end
+	if #idList == 1 then
+		self._serverData.drawTimes = self._serverData.drawTimes + 1
+		self._serverData.freeTimes = self._serverData.freeTimes + 1
+		--if self._serverData.freeTimes < 0 then
+		--	self._serverData.freeTimes = 0
+		--end
+	end
+
+	self._beansRewardDirty = true 	-- 需要重新计算标志位
+	self._beansExchangeDirty = true
+end
+
+
+--购买物品后，数据刷新
+function BeansActivityData:updateFromServerNotice(decodeBuffer)
+
+	local noticesList = rawget(decodeBuffer,"notice") or  {} --推送运气玩家
+	for i, value in ipairs(noticesList) do
+		local tempData ={
+			name = value.name,
+			id = value.id,
+			cfgData = ConfigHelper.find("beans_draw_info","id",value.id)
+		}
+		table.insert(self._serverData.notices,tempData)
+		--总数到达10条时，淘汰第一条
+		local noticesCount = #self._serverData.notices
+		if noticesCount >= BeansActivityData.MAX_CACHE_NOTICE_SIZE then
+			table.remove(self._serverData.notices,1) --淘汰第一条
+		end
+	end
+
+end
+
+-- 设置获取的奖励ID
+function BeansActivityData:setRecvRewardID( id, num)
+	if id == nil then
+		return
+	end
+	self._serverRewardIDs[id..""] = num
+	-- 影响计算，标志位重置
+	self._beansRewardDirty = true
+end
+
+
+-- 设置获取的奖励ID
+function BeansActivityData:setExchangeID( id ,num )
+	if id == nil then
+		return
+	end
+
+	self._serverExchangeIDs[id..""] = num
+	-- 影响计算，标志位重置
+	self._beansExchangeDirty = true
+end
+
+
+
+
+---------------------------------------------------------------------
+--获取排行榜奖励配置信息
+function BeansActivityData:_initRankRewardInfo( ... )
+	if self._rankRewardCfg ~= nil then
+		return
+	end
+
+	self._rankRewardCfg = {}
+
+	local loopCount = beans_rank_info.getLength()
+	for i=1,loopCount do
+		local cfg = beans_rank_info.indexOf(i)
+		table.insert(self._rankRewardCfg, cfg)
+	end
+
+	local sortFunc = function ( lCfg, rCfg )
+		return lCfg.high < rCfg.high
+	end
+	
+
+	table.sort(self._rankRewardCfg, sortFunc)
+end
+
+--活动是否开启
+function BeansActivityData:isShow()
+	
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_BEANS_ACTIVITY) then
+		return false
+	end
+
+	-- 活动已经结束，兑换领取时间内
+	if G_ServerTime:getTime() < self._serverData.exchangeTime  and G_ServerTime:getTime() > self._serverData.startTime  then
+		return true
+	end
+	return false
+end
+
+
+--是否兑换时间已结束
+function BeansActivityData:isExchangeOver()
+	if G_ServerTime:getTime() > self._serverData.exchangeTime then
+		return true
+	end
+
+	return false
+end
+
+
+-- 是否开启
+function BeansActivityData:isOpen( ... )
+	-- 在活动时间内
+	if G_ServerTime:getTime() < self._serverData.endTime and G_ServerTime:getTime() > self._serverData.startTime then
+		return true
+	end
+	
+	return false
+end
+
+
+-- 获取奖励红点
+function BeansActivityData:isRewardRed( ... )
+	local rewardList = self:getRewardList()
+	for i,reward in ipairs(rewardList) do
+		if reward.isReach and not reward.getAward then
+			return true
+		end
+	end
+	return false
+end
+
+
+-- 可兑换小红点
+function BeansActivityData:isExchangeRed( ... )
+	local rewardList = self:getExchangeItemList(false)
+	for i,reward in ipairs(rewardList) do
+		if reward.isReach and not reward.takeAll then
+			return true
+		end
+	end
+	return false
+end
+
+
+-- 免费购买红点
+function BeansActivityData:isFreeRed( ... )
+	--如果活动结束，则免费抽取小红点不显示
+	if self:isOver() == false then
+		if self._serverData.freeTimes == 0 then
+			return true
+		end
+	end
+
+	return false
+end
+
+-- 任务完成红点
+function BeansActivityData:isTaskRed( ... )
+	--如果活动完成未领取奖励则显示红点
+	if self:isOpen() then
+		local taskDatas = self:getBeansTaskCompletInfo()
+		local beansTaskCfg = require("app.cfg.beans_task_info")
+		local len = beansTaskCfg.getLength()
+		for i=1,len do
+			local taskInfo = beansTaskCfg.indexOf(i)
+			local taskData = taskDatas[taskInfo.require_type]
+			if taskData then
+				local rewardIds = taskData.rewardIds
+				local getAward = false
+				for j=1,#rewardIds do
+					if taskInfo.id == rewardIds[j] then
+						getAward = true
+						break
+					end
+				end
+				local canGet = not getAward and taskData.value >= taskInfo.require_value
+				if canGet then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- 功能红点
+function BeansActivityData:isFunctionRed( ... )
+	return self:isRewardRed() or self:isExchangeRed() or self:isFreeRed() or self:isTaskRed()
+end
+
+
+--初始化积分奖励数据
+function BeansActivityData:_initRewardInfo( ... )
+	if self._beansRewardCfg ~= nil then
+		return
+	end
+
+	self._beansRewardCfg = {}
+	local reward_cfg_list = ConfigHelper.pack("beans_require_info")
+	
+	for i, cfgData in pairs(reward_cfg_list) do
+		table.insert(self._beansRewardCfg,cfgData)
+	end
+end
+
+
+
+-----------------
+--get 方法
+
+-- 获取排行榜奖励
+function BeansActivityData:getRankRewardList( ... )
+	self:_initRankRewardInfo(...)
+
+	return self._rankRewardCfg
+end
+
+--获取抽奖物品列表
+function BeansActivityData:getDrawItemList()
+	if self._beansDrawCfg == nil then
+		local draw_cfg_list = ConfigHelper.pack("beans_draw_info")
+		self._beansDrawCfg = {}
+		for i, cfgData in pairs(draw_cfg_list) do
+			table.insert(self._beansDrawCfg,cfgData)
+		end
+	end
+	
+	return self._beansDrawCfg
+end
+
+--获取抽奖物品列表
+function BeansActivityData:getExchangeItemList(needSort)
+	local cfg_list = ConfigHelper.pack("beans_exchange_info")
+	self._beansExchangeCfg = {}
+	for i, cfgData in pairs(cfg_list) do
+		if G_ConfigHelper.checkItemLevelValid(cfgData) then
+			table.insert(self._beansExchangeCfg,cfgData)
+		end
+	end
+
+	-- 不需要重新计算，返回缓存
+	if self._beansExchangeDirty == false then
+		if needSort == true then
+			-- 排序
+			table.sort(self._beansExchangeCache, function ( lItem, rItem )
+				-- 领取过的往后
+				if lItem.takeAll ~= rItem.takeAll then
+					return not lItem.takeAll
+				end
+				-- 可以领的往前
+				-- if lItem.isReach ~= rItem.isReach then
+				-- 	return lItem.isReach
+				-- end
+				-- id小的往前
+				return lItem.cfgData.id < rItem.cfgData.id
+			end)
+		end
+		return self._beansExchangeCache
+	end
+
+	local retList = {}
+
+	for i, cfgData in ipairs(self._beansExchangeCfg) do
+		local exchangeData = {
+			cfgData = cfgData,
+			count = 0,
+			isReach = false,
+			takeAll = false,
+		}
+
+		local serverNum = self._serverExchangeIDs[cfgData.id..""]
+		if serverNum then
+			--assert(serverData, "server exchange data cant not be null")
+			--是否满足兑换条件
+			if serverNum >= cfgData.times then
+				exchangeData.takeAll = true
+			end
+			if cfgData.times == 0 then
+				exchangeData.takeAll = false
+			end
+			
+			exchangeData.count = serverNum
+		end
+
+
+		local consumeAmount = G_Responder.getNumByTypeAndValue(cfgData.cost_type,cfgData.cost_value)
+		
+		if consumeAmount >= cfgData.cost_size then
+			exchangeData.isReach = true
+		end
+	
+			
+		table.insert(retList, exchangeData)
+	end
+	
+	if needSort == true then
+		-- 排序
+		table.sort(retList, function ( lItem, rItem )
+
+			-- 领取过的往后
+			if lItem.takeAll ~= rItem.takeAll then
+				return not lItem.takeAll
+			end
+			
+			-- 可以领的往前  edit on 2017.4.24
+			-- if lItem.isReach ~= rItem.isReach then
+			-- 	return lItem.isReach
+			-- end
+
+			-- id小的往前
+			return lItem.cfgData.id < rItem.cfgData.id
+		end)
+	end
+
+	
+
+	-- 设置缓存，标志位
+	self._beansExchangeCache = retList
+	--dump(retList)
+	self._beansExchangeDirty = false
+
+	return self._beansExchangeCache
+end
+
+-- 获取返利列表
+function BeansActivityData:getRewardList( ... )
+	-- 初始化配置信息
+	self:_initRewardInfo()
+
+	-- 不需要重新计算，返回缓存
+	if self._beansRewardDirty == false then
+		return self._beansRewardCache
+	end
+
+	-- 初始化返回列表
+	local retList = {}
+	-- 遍历配置信息
+	for i,cfg in ipairs(self._beansRewardCfg) do
+		local retItem = {}
+		-- 配置信息
+		retItem.cfgData = cfg
+		-- 是否已经达到可领取
+		retItem.isReach = false
+		-- 是否已经领取过
+		retItem.getAward = false
+		-- 积分判断可领取状态
+		if self._serverData.drawTimes >= cfg.require_size then
+			retItem.isReach = true
+		end
+
+		-- 服务器返回领取ID判断是否领取过
+		local buyNum = self._serverRewardIDs[cfg.id..""]
+		if buyNum and buyNum >= cfg.times then
+			retItem.getAward = true
+		end
+		retItem.buyCount = buyNum or 0
+
+		table.insert(retList, retItem)
+	end
+
+	-- 排序
+	table.sort(retList, function ( lItem, rItem )
+		-- 领取过的往后
+		if lItem.getAward ~= rItem.getAward then
+			return not lItem.getAward
+		end
+		
+		-- 可以领的往前
+		if lItem.isReach ~= rItem.isReach then
+			return lItem.isReach
+		end
+
+		-- id小的往前
+		return lItem.cfgData.id < rItem.cfgData.id
+	end)
+
+	-- 设置缓存，标志位
+	self._beansRewardCache = retList
+	--dump(retList)
+	self._beansRewardDirty = false
+
+	return self._beansRewardCache
+end
+
+
+--获取每日积分
+function BeansActivityData:getDrawCount()
+	return self._serverData.drawTimes
+end
+
+--返回时间信息
+function BeansActivityData:getTimeInfo( )
+	-- body
+	return self._serverData.endTime, self._serverData.exchangeTime
+end
+
+
+-- 获取已经获取过的奖励个数
+function BeansActivityData:getRewardGetCount( ... )
+	local rewardList = self:getRewardList()
+
+	local count = 0
+	for i,reward in ipairs(rewardList) do
+		if reward.getAward == true then
+			count = count + 1
+		end
+	end
+
+	return count
+end
+
+
+
+--获取金豆
+function BeansActivityData:getGoldCount()
+	local ResTypeConst = require("app.const.ResTypeConst")
+    local count = G_Me.userData:getUserRes(ResTypeConst.BEANS_GOLD_ID) or 0
+	return count
+end
+
+--获取银豆
+function BeansActivityData:getSilverCount()
+	local ResTypeConst = require("app.const.ResTypeConst")
+    local count = G_Me.userData:getUserRes(ResTypeConst.BEANS_SILVER_ID) or 0
+	return count
+end
+
+function BeansActivityData:getNoticesData()
+	return self._serverData.notices
+end
+
+--获取任务进度信息-转换成key-map形式
+function BeansActivityData:getBeansTaskCompletInfo()
+	return G_Me.commonSystemTaskData:getTaskDataBySystem(CommonTaskSystemConst.BEANS_ACTIVITY_TASK)
+end
+
+--获得当前价格
+--@buyCount 购买次数
+--返回购买价格，免费次数
+function BeansActivityData:getCurrentPrice( buyCount )
+	buyCount = buyCount or 1
+	
+	if buyCount == 1 then
+		if self._serverData.freeTimes < 1 then
+			return self:getDrawCount(), self._serverData.freeTimes
+		end
+	end
+	
+	local parameterData = ConfigHelper.find("parameter_info","key", "onedrop_gold")
+	local price = buyCount *  tonumber(parameterData.content)
+
+	return price,1
+end
+
+function BeansActivityData:getGoodsData(goodsId)
+	local rewardList = self:getRewardList()
+	for i, reward in ipairs(rewardList) do
+		if reward.cfgData.id == goodsId then
+			return reward
+		end
+	end
+	assert(false," cant't find goodsId ".. goodsId)
+	return nil
+end
+
+return BeansActivityData

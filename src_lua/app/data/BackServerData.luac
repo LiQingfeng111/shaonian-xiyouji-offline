@@ -1,0 +1,1107 @@
+--BackServerData.lua
+
+--[====================[
+
+    老玩家回归数据类
+    作者：kaka
+    
+]====================]
+
+local BaseData = require("app.data.BaseData")
+
+local BackServerData = class("BackServerData", BaseData)
+
+local ACT_TYPE_PREV = "type_"     --活动类型前缀
+local GOOD_ID_PREV = "id_"        --物品id前缀
+local LOGIN_DAY_PREV = "day_"     --登录天数前缀
+
+--老玩家回归对应的3种活动类型
+
+BackServerData.MAIN_TYPE_WEAL = 1          --福利追回 
+BackServerData.MAIN_TYPE_RETURN = 2        --回归西游
+BackServerData.MAIN_TYPE_NEW = 3           --再战西游
+
+--  后端存储活动子类型：
+--  福利追回有两种：免费追回（1） 元宝追回（2）
+--  回归西游有四种：免费放送（3） 玩法特权（4） 充值特惠（5） 超值特购（6）
+--  再战西游有三种：VIP继承 元宝赠送 优惠礼包 
+BackServerData.WEAL_CHILD_TYPE_FREE = 1          --免费追回
+BackServerData.WEAL_CHILD_TYPE_GOLD = 2          --元宝追回
+
+BackServerData.RETURN_CHILD_TYPE_FREE = 3        --免费放送
+BackServerData.RETURN_CHILD_TYPE_PLAY = 4        --玩法特权
+BackServerData.RETURN_CHILD_TYPE_RECHARGE = 5    --充值特惠 
+BackServerData.RETURN_CHILD_TYPE_BUY = 6         --超值特购
+
+BackServerData.NEW_CHILD_TYPE_GOLDGIFT = 7       --元宝赠送 
+BackServerData.NEW_CHILD_TYPE_DISCOUNT = 8       --再战西游
+BackServerData.RETURN_CHILD_TYPE_DIRECT = 10     --直购
+BackServerData.RETURN_CHILD_BOX = 11             --宝箱
+
+function BackServerData:ctor( ... )
+
+    self._activityList = {}    --活动数据列表  可能同时有多个活动
+
+    BackServerData.super.ctor(self)
+
+end
+
+
+function BackServerData:_initData( ... )
+
+    self._activityList = {}    --活动数据列表  
+
+end
+
+--活动是否可见
+--mainType 活动类型 1福利追回 2回归西游 3再战西游
+function BackServerData:isShow(mainType)
+
+    if type(mainType) ~= "number" then return false end
+
+    --3种活动对应功能id
+    local functionID = { 
+        G_FunctionConst.FUNC_BACKSERVER_WEAL,   
+        G_FunctionConst.FUNC_BACKSERVER_RETURN, 
+        G_FunctionConst.FUNC_BACKSERVER_NEW     
+    }
+
+    if not G_Responder.funcIsOpened(functionID[mainType]) then return false end
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return false end
+
+    local nowTime = G_ServerTime:getTime()
+
+    -- print("BackServerData:isShow..type="..mainType.."---nowTime="..G_ServerTime:getDateYMDHFormat(nowTime))
+    -- print("BackServerData:isShow..type="..mainType.."---startTime="..G_ServerTime:getDateYMDHFormat(activityInfo.startTime))
+    -- print("BackServerData:isShow..type="..mainType.."---endTime="..G_ServerTime:getDateYMDHFormat(activityInfo.endTime))
+
+    if activityInfo.startTime > 0 and activityInfo.endTime > 0 then
+        return nowTime >= activityInfo.startTime and nowTime < activityInfo.endTime
+    end
+
+    return false
+
+end
+
+--设置活动数据重置
+function BackServerData:setReset(mainType)
+
+    if type(mainType) ~= "number" then return end
+
+	self:reset()
+
+    --回归西游  每日重置数据 
+    if mainType == BackServerData.MAIN_TYPE_RETURN then
+        local activityInfo = self:getActivityInfo(mainType)
+        if activityInfo then
+            --充值记录每日充值
+            activityInfo.singleMaxRecharge = 0          --每日单笔最大充值金额    
+            activityInfo.totalRecharge = 0              --每日累计充值金额
+            --充值特惠领奖记录也要重置的
+            activityInfo.buyRecords[ACT_TYPE_PREV..BackServerData.RETURN_CHILD_TYPE_RECHARGE] = {}
+        end
+    end
+
+end
+
+
+--创建一个活动
+function BackServerData:_createOneActivity( activityData )
+
+    if type(activityData) ~= "table" then return nil end
+
+    local activity = {
+        mainType = activityData.main_ty or 0,                    --活动类型 1福利追回 2回归西游 3再战西游
+        startTime = activityData.start_time or 0,                --活动开始时间  
+        --startTime = G_ServerTime:getTime(),                    --测试停在游戏中过期
+        endTime = activityData.end_time or 0,                    --活动结束时间
+        --endTime = G_ServerTime:getTime() + 10, 
+        leaveDay = activityData.loss_day or 0,                   --流失天数
+        vipLevel = activityData.vip_level or 0,                  --流失时VIP等级
+        userLevel = activityData.role_level or 0,                --流失时角色等级
+        loginRecords = {},                                       --登录天数记录 {每个数字表示第几天登录过}
+        buyRecords = {},                                         --服务器领奖或购买记录
+        
+        --每日数据 过期要重置的
+        singleMaxRecharge = rawget(activityData, "single_max_recharge") or 0,     --每日单笔最大充值金额    
+        totalRecharge = rawget(activityData, "all_recharge") or 0,               --每日累计充值金额
+        isGotThank = rawget(activityData,"is_thank") == 1,
+        thankLetterId = rawget(activityData,"letter_id"),
+        choiceBoxId = rawget(activityData,"box_id"),
+        boxIds = rawget(activityData,"box_ids") or {},
+        realDay = rawget(activityData,"real_day") or 0,
+    }
+
+    --登录记录
+    local loginRecords = rawget(activityData, "login_record") or {}
+    for i=1, #loginRecords do
+        local day = loginRecords[i]
+        activity.loginRecords[LOGIN_DAY_PREV..day] = day
+    end
+
+    --购买记录
+    local sells = rawget(activityData, "sells") or {}
+    for i=1, #sells do
+        local info = sells[i]
+        local buyRecord = activity.buyRecords[ACT_TYPE_PREV..info.child_ty]
+
+        --每种活动对应的购买记录是一个数组
+        if not buyRecord then
+            activity.buyRecords[ACT_TYPE_PREV..info.child_ty] = {}
+        end
+        activity.buyRecords[ACT_TYPE_PREV..info.child_ty][GOOD_ID_PREV..info.id] = self:_createOneBuyRecord(info)
+    end
+
+    return activity
+
+end
+
+
+--创建一个购买记录
+function BackServerData:_createOneBuyRecord( buyRecord )
+    
+    if type(buyRecord) ~= "table" then return nil end
+
+    --都是require字段
+    local record = {
+        childType = buyRecord.child_ty,     --子类型
+        id = buyRecord.id,                  --配置id
+        buyCount = buyRecord.count,         --领奖或购买次数
+        --isReach = buyRecord.isReach
+    }
+
+    return record
+
+end
+
+function BackServerData:_setActivitys( bufferData )
+
+    local mainType = rawget(bufferData, "main_ty") or 0
+    local activitys = rawget(bufferData, "infos") or {}
+
+    --与服务器约定了，0表示缓存所有活动数据
+    --否则表示请求某一种活动 缓存对应类型的活动数据，不需要重置
+    if mainType == 0 then
+        self:reset()  --重置数据
+        self:_initData()
+    end
+
+    for i=1, #activitys do
+        local activityData = activitys[i]
+        local activity = self:_createOneActivity(activityData)
+        self._activityList[ACT_TYPE_PREV..activity.mainType] = activity
+    end
+
+end
+
+--缓存活动数据
+function BackServerData:setActivityData( bufferData )
+    
+    if type(bufferData) ~= "table" then 
+        return 
+    end
+
+    self:_setActivitys(bufferData)
+
+end
+
+--更新活动信息
+function BackServerData:updateActivityData( activityData )
+    if type(activityData) ~= "table" then 
+        return 
+    end
+ 
+    local mainType = rawget(activityData, "main_ty") or 0
+    if mainType > 0 then
+        local activityInfo =  self:getActivityInfo(mainType)
+        --活动存在则更新
+        if activityInfo then
+            activityInfo.mainType = activityData.main_ty              
+            activityInfo.startTime = activityData.start_time          
+            activityInfo.endTime = activityData.end_time              
+            activityInfo.leaveDay = activityData.loss_day             
+            activityInfo.vipLevel = activityData.vip_level             
+            activityInfo.userLevel = activityData.role_level
+
+            --optional字段 注意不能把原来的值覆盖
+            if rawget(activityData,"login_record") then   
+                activityInfo.loginRecords = {}
+                local loginRecords = activityData.login_record
+                for i=1, #loginRecords do
+                    local day = loginRecords[i]
+                    activityInfo.loginRecords[LOGIN_DAY_PREV..day] = day
+                end
+            end
+
+            if rawget(activityData,"single_max_recharge") then
+                activityInfo.singleMaxRecharge = activityData.single_max_recharge
+            end
+            if rawget(activityData,"all_recharge") then
+                activityInfo.totalRecharge = activityData.all_recharge
+            end
+        --创建新活动
+        else
+            local activity = self:_createOneActivity(bufferData)
+            self._activityList[ACT_TYPE_PREV..mainType] = activity
+        end
+    end
+
+end
+
+
+--更新领奖或购买结果，前端自己维护，后端没有推送购买进度
+function BackServerData:setGetResult( bufferData )
+    -- body
+    if type(bufferData) ~= "table" then 
+        return 
+    end
+
+    local mainType = bufferData.main_ty
+    local childType = bufferData.child_ty
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return end
+
+    local id = rawget(bufferData, "id") or 0
+
+    if id > 0 then
+
+        local buyRecords = activityInfo.buyRecords
+        if not buyRecords[ACT_TYPE_PREV..childType] then
+            buyRecords[ACT_TYPE_PREV..childType] = {}
+        end
+
+        local sellInfo = rawget(bufferData,"sell") or nil  --optional字段
+
+        local record = buyRecords[ACT_TYPE_PREV..childType][GOOD_ID_PREV..id]
+
+        --之前没有购买记录
+        if not record then
+            buyRecords[ACT_TYPE_PREV..childType][GOOD_ID_PREV..id] = {}
+            --如果后端没发 根据协议自己组装  正常情况应该不会出现，否则购买次数默认为1的话可能不准确
+            if not sellInfo then
+                sellInfo = {child_ty=childType, id=id, count=1}
+            end
+
+            buyRecords[ACT_TYPE_PREV..childType][GOOD_ID_PREV..id] = self:_createOneBuyRecord(sellInfo)
+        else
+            --默认次数加1
+            if not sellInfo then
+                buyRecords[ACT_TYPE_PREV..childType][GOOD_ID_PREV..id].buyCount = record.buyCount + 1
+            --以服务器数据为准
+            else
+                buyRecords[ACT_TYPE_PREV..childType][GOOD_ID_PREV..id].buyCount = sellInfo.count
+            end   
+        end
+
+    end
+
+end
+
+--根据活动类型获取数据
+function BackServerData:getActivityInfo(mainType)
+   
+    if type(mainType) ~= "number" then return nil end
+
+    return self._activityList[ACT_TYPE_PREV..mainType]
+
+end
+
+--根据活动类型获取开始时间和结束时间
+function BackServerData:getTimeInfo(mainType)
+   
+    if type(mainType) ~= "number" then return 0, 0 end
+
+    local activityInfo = self:getActivityInfo(mainType) 
+
+    if activityInfo then
+        return activityInfo.startTime, activityInfo.endTime
+    else
+        return 0, 0
+    end
+end
+
+
+--获取奖励经验值
+function BackServerData:getAwardExp(mainType, awardInfo)
+    -- body
+
+    if type(mainType) ~= "number" or type(awardInfo) ~= "table" then return 0 end
+
+    --前提是有福利追回活动
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return 0 end
+
+    --取玩家上限触发活动时的等级计算
+    --追回经验 = (追回体力值/5)*role_info.pve_exp
+    local userLevel = activityInfo.userLevel
+    local roleInfo = require("app.cfg.role_info").get(userLevel)
+    assert(roleInfo,"role_info can't find id = "..tostring(userLevel))
+
+    local getExp = 0 
+    if awardInfo and roleInfo then
+        getExp = math.floor(awardInfo.cfgData.physical_strength/5*roleInfo.pve_exp)
+    end 
+
+    return getExp
+
+end
+
+--匹配活动数据和配表要求是否一致
+function BackServerData:_matchActAndCfgInfo(activityInfo, cfgInfo,isNotNeedVip)
+
+    if not activityInfo or not cfgInfo then return false end
+
+    local matchDay = false  --天数匹配
+
+    --限定某天的情况 用max_day比较
+    if cfgInfo.min_day == cfgInfo.max_day then
+        matchDay = activityInfo.leaveDay == cfgInfo.max_day
+    else
+        matchDay = activityInfo.leaveDay >= cfgInfo.min_day and activityInfo.leaveDay <= cfgInfo.max_day
+    end
+
+    if isNotNeedVip then
+        return matchDay
+    end
+
+    --同时匹配天数、VIP等级、角色等级区间
+    if matchDay and activityInfo.vipLevel >= cfgInfo.min_vip and activityInfo.vipLevel <= cfgInfo.max_vip and
+            activityInfo.userLevel >= cfgInfo.min_level and activityInfo.userLevel <= cfgInfo.max_level then
+        return true
+    else
+        return false
+    end
+
+end
+
+--获取免费追回福利
+function BackServerData:getWealFreeAwardInfo()
+
+    local mainType = BackServerData.MAIN_TYPE_WEAL --福利追回活动
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return nil end
+    
+    local childType = BackServerData.WEAL_CHILD_TYPE_FREE       --免费追回
+
+    local awardInfo =  nil
+
+    local freeInfo = require("app.cfg.backthisserver1_free_info")
+
+    local maxLength = freeInfo.getLength()
+
+    for i=1, maxLength do
+        local goodInfo = freeInfo.indexOf(i)
+        --根据条件刷选 
+        if self:_matchActAndCfgInfo(activityInfo, goodInfo) then
+            awardInfo = {}
+            awardInfo.cfgData = goodInfo
+            awardInfo.getAward = false
+
+            --根据服务器数据判断是否领过奖
+            local buyRecord = self:getBuyRecord(mainType, childType, goodInfo.id)
+            if buyRecord then
+                awardInfo.getAward = buyRecord.buyCount > 0  --只能领一次
+            end
+
+            break
+        end
+    end
+
+    return awardInfo
+
+end
+
+--获取购买记录
+--mainType 活动类型
+--childType 活动子类型
+--awardId 奖励数据id 配置
+function BackServerData:getBuyRecord(mainType, childType, awardId)
+    if type(mainType) ~= "number" or type(childType) ~= "number" 
+        or type(awardId) ~= "number" then
+        return nil
+    end
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return nil end
+
+    local buyRecord = activityInfo.buyRecords[ACT_TYPE_PREV..childType]
+    if buyRecord then
+        return buyRecord[GOOD_ID_PREV..awardId]
+    end
+
+    return nil
+
+end
+
+--获取充值记录
+--mainType 活动类型
+function BackServerData:getRechargeRecord(mainType)
+    if type(mainType) ~= "number" then
+        return 0, 0
+    end
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return 0, 0 end
+
+    return activityInfo.singleMaxRecharge, activityInfo.totalRecharge
+
+end
+
+
+--获取登录记录
+--mainType 活动类型
+--day 天数
+function BackServerData:hasLogined(mainType, day)
+    if type(mainType) ~= "number" or type(day) ~= "number" then
+        return false
+    end
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return false end
+
+    local loginRecords = activityInfo.loginRecords
+
+    return activityInfo.loginRecords[LOGIN_DAY_PREV..day] ~= nil
+
+end
+
+
+--获取元宝追回购买列表
+--对应活动子类型为2
+function BackServerData:getWealGoodList(noSort)
+    -- body
+
+    local mainType = BackServerData.MAIN_TYPE_WEAL --福利追回活动
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return {} end
+
+    local childType = BackServerData.WEAL_CHILD_TYPE_GOLD      --元宝追回
+
+    local goodList = {}
+
+    local buyInfo = require("app.cfg.backthisserver1_ingots_info")
+
+    local maxLength = buyInfo.getLength()
+    
+    for i=1, maxLength do
+        local goodInfo = buyInfo.indexOf(i)
+        --根据条件刷选 
+        if self:_matchActAndCfgInfo(activityInfo, goodInfo) then
+            local good = {}
+            local goodId = goodInfo.id
+            good.cfgData = goodInfo    --配置数据
+            good.getAward = false      --是否领过奖
+            local buyRecord = self:getBuyRecord(mainType, childType, goodId)
+            if buyRecord then
+                good.getAward = buyRecord.buyCount >= good.cfgData.buy_num
+            end
+            table.insert(goodList, good)
+        end
+    end
+
+    if not noSort then 
+        table.sort(goodList,function(item1,item2)
+            --领过奖排后面
+            if item1.getAward ~= item2.getAward then
+                return not item1.getAward
+            end
+
+            if item1.getAward then
+                return item1.cfgData.id > item2.cfgData.id
+            else
+                return item1.cfgData.id < item2.cfgData.id
+            end
+        end)
+    end
+
+    return goodList
+
+end
+
+
+--获取回归西游免费物品列表
+--并返回是否有奖励可领
+function BackServerData:getReturnFreeList(noSort)
+    -- body
+
+    local mainType = BackServerData.MAIN_TYPE_RETURN 
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return {}, false end
+
+    local childType = BackServerData.RETURN_CHILD_TYPE_FREE        --免费放送
+
+    local goodList = {}              --要返回的物品列表
+    local canGetAnyAward = false     --当前是否有奖励可领
+
+    local giveInfo = require("app.cfg.backthisserver2_give_info")
+
+    local curDay = 0  --当前第几天
+
+    --服务器给的startTime是活动开始那天的0点时间
+    local nowTime = G_ServerTime:getTime()
+    if nowTime > activityInfo.startTime then
+        curDay = math.floor((nowTime - activityInfo.startTime)/86400)
+        curDay = curDay + 1
+    end
+
+    -- print("dddddddddddddddd----curDay="..curDay)
+
+    local maxLength = giveInfo.getLength()
+    
+    for i=1, maxLength do
+        local goodInfo = giveInfo.indexOf(i)
+        --根据条件刷选 只能领流失天数的奖励
+        if self:_matchActAndCfgInfo(activityInfo, goodInfo) and goodInfo.day <= activityInfo.leaveDay then
+            local good = {}
+            local goodId = goodInfo.id
+            good.cfgData = goodInfo    --配置数据
+            good.getAward = false      --是否领过奖
+            good.notExpired = true    --是否已过期 永远不能领奖了
+
+            good.isReach = self:hasLogined(mainType, good.cfgData.day) --是否能领奖
+
+            local buyRecord = self:getBuyRecord(mainType, childType, goodId)
+            if buyRecord then
+                good.getAward = buyRecord.buyCount > 0 --领过奖
+            end
+
+            --达到条件并没有领奖
+            if not canGetAnyAward and good.isReach and not good.getAward then
+                canGetAnyAward = true
+            end
+
+            --早前的登录天数奖励不用显示了 因为永远达不成了
+            if curDay > goodInfo.day and not good.isReach and not good.getAward then
+                good.notExpired = false 
+            end
+
+            table.insert(goodList, good)
+
+        end
+    end
+
+    if not noSort then 
+        table.sort(goodList,function(item1,item2)
+            
+            --领过奖排后面
+            if item1.getAward ~= item2.getAward then
+                return not item1.getAward
+            end
+               
+            if item1.notExpired ~= item2.notExpired then
+                return item1.notExpired
+            
+            elseif item1.isReach ~= item2.isReach then
+                return item1.isReach
+            --领过奖励按冲大到小排
+            elseif item1.getAward then
+                return item1.cfgData.id > item2.cfgData.id
+            else
+                return item1.cfgData.id < item2.cfgData.id
+            end
+
+        end)
+    end
+
+    return goodList, canGetAnyAward
+
+end
+
+--获取回归西游超值特购物品列表
+function BackServerData:getReturnBuyList(noSort, sellType)
+    -- body
+
+    local mainType = BackServerData.MAIN_TYPE_RETURN 
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return {} end
+
+    local childType = BackServerData.RETURN_CHILD_TYPE_BUY        --免费放送
+
+    local goodList = {}
+
+    local sellInfo = require("app.cfg.backthisserver2_sell_info")
+
+    local maxLength = sellInfo.getLength()
+
+    local buyNumKey = "vip"..activityInfo.vipLevel.."_num"
+
+    if not sellInfo.hasKey(buyNumKey) then
+        buyNumKey = "vip0_num"  --默认购买次数对应字段名
+    end
+    
+    for i=1, maxLength do
+        local goodInfo = sellInfo.indexOf(i)
+        --根据条件刷选 
+        if goodInfo.sell_type == sellType and self:_matchActAndCfgInfo(activityInfo, goodInfo) then
+            local good = {}
+            local goodId = goodInfo.id
+            good.cfgData = goodInfo    --配置数据
+            good.getAward = false      --是否卖光
+            good.canBuyCount = good.cfgData[buyNumKey]
+
+            local buyRecord = self:getBuyRecord(mainType, childType, goodId)
+            if buyRecord then
+                good.getAward = buyRecord.buyCount >= good.canBuyCount --领过奖
+            end
+            table.insert(goodList, good)
+        end
+    end
+
+    if not noSort then 
+        table.sort(goodList,function(item1,item2)
+            --领过奖排后面
+            if item1.getAward ~= item2.getAward then
+                return not item1.getAward
+            end
+
+            if item1.getAward then
+                return item1.cfgData.id > item2.cfgData.id
+            else
+                return item1.cfgData.id < item2.cfgData.id
+            end
+        end)
+    end
+
+    return goodList
+
+end
+
+--获取回归西游玩法特权列表
+function BackServerData:getReturnPlayList(noSort)
+
+    local mainType = BackServerData.MAIN_TYPE_RETURN 
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return {} end
+
+    local playList = {}
+
+    local playInfo = require("app.cfg.backthisserver2_play_info")
+
+    local maxLength = playInfo.getLength()
+
+    local function_level_info = require("app.cfg.function_level_info")
+
+    for i=1, maxLength do
+        local cfgInfo = playInfo.indexOf(i)
+        local play = {}
+        play.cfgData = cfgInfo    --配置数据
+        play.openLevel = 0     --开启等级
+        play.isOpen = G_Responder.funcIsOpened(cfgInfo.play)    --是否解锁
+
+        local functionLevelInfo = function_level_info.get(cfgInfo.play)
+        assert(functionLevelInfo, "can not find function_level_info with ID:" .. cfgInfo.play)
+        if functionLevelInfo then
+            play.openLevel = functionLevelInfo.level
+            table.insert(playList, play)
+        end
+        play.hasRedPoint = require("app.common.RedPointHelper").isValueReach(cfgInfo.play)
+    end
+
+    --按开启等级排序
+    if not noSort then 
+        table.sort(playList,function(item1,item2)
+            if item1.isOpen ~= item2.isOpen then
+                return item1.isOpen
+            elseif item1.hasRedPoint ~= item2.hasRedPoint then
+                return item1.hasRedPoint
+            elseif item1.openLevel ~= item2.openLevel then
+                return item1.openLevel < item2.openLevel
+            else
+                return item1.cfgData.id < item2.cfgData.id
+            end
+        end)
+    end
+
+    -- dump(playList)
+
+    return playList
+
+end
+
+--获取回归西游充值奖励列表
+--rechargeType 充值类型 1：单笔充值 2：累计充值
+--并返回是否有奖励可领
+function BackServerData:getReturnRechargeList(rechargeType, noSort)
+
+    if type(rechargeType) ~= "number" then return {}, false end
+
+    local mainType = BackServerData.MAIN_TYPE_RETURN 
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if not activityInfo then return {}, false end
+
+    local rechargeList = {}        --要返回的充值奖励列表
+    local canGetAnyAward = false   --当前是否有奖励可领
+
+    local rechargeInfo = require("app.cfg.backthisserver2_recharge_info")
+
+    local childType = BackServerData.RETURN_CHILD_TYPE_RECHARGE        --充值特惠
+
+    local maxLength = rechargeInfo.getLength()
+
+    for i=1, maxLength do
+        local cfgInfo = rechargeInfo.indexOf(i)
+        --根据条件刷选 
+        if cfgInfo.recharge_type == rechargeType and activityInfo.vipLevel >= cfgInfo.min_vip and 
+            activityInfo.vipLevel <= cfgInfo.max_vip and activityInfo.userLevel >= cfgInfo.min_level and 
+            activityInfo.userLevel <= cfgInfo.max_level then
+            local recharge = {}
+            recharge.cfgData = cfgInfo        --配置数据
+            recharge.getAward = false      --是否领奖
+            recharge.isReach = false       --是否能领奖
+            
+            local buyRecord = self:getBuyRecord(mainType, childType, cfgInfo.id)
+            if buyRecord then
+                recharge.getAward = buyRecord.buyCount > 0 --领过奖
+            end
+
+            --单笔充值大于要求的充值金额  只有一条记录
+            if rechargeType == 1 then
+                recharge.isReach = activityInfo.singleMaxRecharge >= cfgInfo.money 
+                table.insert(rechargeList, recharge)
+            --累计充值大于要求的充值金额
+            elseif rechargeType == 2 then
+                recharge.isReach = activityInfo.totalRecharge >= cfgInfo.money
+                table.insert(rechargeList, recharge)
+            end
+
+            --达到条件并没有领奖
+            if not canGetAnyAward and recharge.isReach and not recharge.getAward then
+                canGetAnyAward = true
+            end
+
+            --单笔充值只有一条符合条件的记录
+            if rechargeType == 1 and #rechargeList > 0 then
+                break
+            end
+
+        end
+    end
+
+    --排序
+    if not noSort then 
+        table.sort(rechargeList,function(item1,item2)
+            if item1.getAward ~= item2.getAward then
+                return not item1.getAward
+            elseif item1.isReach ~= item2.isReach then
+                return item1.isReach
+            else
+                return item1.cfgData.money < item2.cfgData.money
+            end
+        end)
+    end
+
+    -- dump(rechargeList)
+    
+    return rechargeList, canGetAnyAward
+
+end
+
+
+--回归西游 tabIndex页签红点
+function BackServerData:hasReturnRedPointByTag(tabIndex)
+    if type(tabIndex) ~= "number" then return false end
+    local BackServerConst = require("app.const.BackServerConst")
+    --免费放送
+    if tabIndex == BackServerConst.TAB_FREE_INDEX then
+        local _, canGetAnyAward = self:getReturnFreeList(true)
+        return canGetAnyAward
+    --充值特惠
+    elseif tabIndex == BackServerConst.TAB_RECHARGE_INDEX then
+        local _, canGetAnyAward = self:getReturnRechargeList(1, true)
+        if canGetAnyAward then return true end
+        local _, canGetAnyAward1 = self:getReturnRechargeList(2, true)
+        return canGetAnyAward1
+    --直充特惠
+    --elseif tabIndex == BackServerConst.TAB_DIRECT_RECHARGE_INDEX then
+        --return self:hasRedPointInDirectRecharge()
+    end
+
+    return false
+
+end
+
+--是否有奖励可领，用于显示红点提示
+--mainType 活动类型
+function BackServerData:hasRedPoint(mainType)
+
+    if type(mainType) ~= "number" then return false end
+
+    if not self:isShow(mainType) then return false end
+
+    --福利追回 只需判断免费奖励是否领取
+    if mainType == BackServerData.MAIN_TYPE_WEAL then
+        local awardInfo = self:getWealFreeAwardInfo()
+        if awardInfo and not awardInfo.getAward then
+            return true
+        end
+    --回归西游
+    elseif mainType == BackServerData.MAIN_TYPE_RETURN then
+        if not self:isGotReturnThankAward(BackServerData.MAIN_TYPE_RETURN) then
+            return true
+        end
+        if self:hasRedPointerInTask() then
+            return true
+        end
+        local BackServerConst = require("app.const.BackServerConst")
+        for i=1, BackServerConst.MAX_TABS do
+            if self:hasReturnRedPointByTag(i) then
+                return true
+            end
+        end
+        if self:hasRedPointerInBox() then
+            return true
+        end
+    --再战西游
+    elseif mainType == BackServerData.MAIN_TYPE_NEW then
+        --TODO
+    end
+
+    return false
+end
+
+
+---------------------------------判断其他模块是否有额外掉落接口
+
+--funcId 对应功能模块id：如斗破凌霄 九重天 南天门 神兽洞天等
+--返回掉落资源倍数 >0 表示要在相应界面和战斗结算界面显示 和资源类型{type,value}
+function BackServerData:getResDropRateByFuncId(funcId)
+    
+    if type(funcId) ~= "number" then return 0, nil end
+
+    local mainType = BackServerData.MAIN_TYPE_RETURN --回归西游活动
+
+    if not self:isShow(mainType) then return 0, nil end
+
+    local rate = 0
+    local award = nil
+
+    local activityInfo = self:getActivityInfo(mainType)
+    if activityInfo then
+        local playList = self:getReturnPlayList(true)
+        for i=1, #playList do
+            --只支持一种资源
+            if playList[i].isOpen and playList[i].cfgData.play == funcId then
+                rate = (playList[i].cfgData.rate1/1000)
+                award = {type=playList[i].cfgData.type1, value=playList[i].cfgData.value1}
+                break
+            end
+        end
+    end
+
+    return rate, award
+
+end
+
+--3.9.0获取直充列表
+function BackServerData:getDirectRechargeList()
+    local rechargeList = {}
+    local activityInfo = self:getActivityInfo(BackServerData.MAIN_TYPE_RETURN)
+    local directRechargeInfo = require("app.cfg.backthisserver2_direct_recharge")
+    local maxLength = directRechargeInfo.getLength()
+    local userLevel = activityInfo.userLevel
+
+    for i=1, maxLength do
+        local goodInfo = directRechargeInfo.indexOf(i)
+        --根据条件刷选 
+        if goodInfo.min_level <= userLevel and userLevel <= goodInfo.max_level and activityInfo.leaveDay >= goodInfo.min_day then
+            local goodList = {}
+            for j = 1,3 do
+                if goodInfo["type"..j] > 0 then
+                    goodList[#goodList + 1] = {
+                        type = goodInfo["type"..j],
+                        value = goodInfo["value"..j],
+                        size = goodInfo["size"..j],
+                    }
+                end
+            end
+            local buyRecord= self:getBuyRecord(BackServerData.MAIN_TYPE_RETURN,BackServerData.RETURN_CHILD_TYPE_DIRECT,goodInfo.id) or {}
+            rechargeList[#rechargeList + 1] = {
+                times = goodInfo.times,
+                goodList = goodList,
+                buyTimes = buyRecord.buyCount or 0,
+                rechangeNum = goodInfo.money,
+                id = goodInfo.id,
+                order = goodInfo.order
+            }
+        end
+    end
+    table.sort(rechargeList,function(data1,data2)
+       if data1.order ~= data2.order then
+            return data1.order > data2.order
+       end
+       return data1.id > data2.id
+    end)
+
+    return rechargeList
+end
+
+--3.9.0直购是否有红点
+--[[function BackServerData:hasRedPointInDirectRecharge()
+    local directRechargeInfo = require("app.cfg.backthisserver2_direct_recharge")
+    local maxLength = directRechargeInfo.getLength()
+    local activityInfo = self:getActivityInfo(BackServerData.MAIN_TYPE_RETURN)
+    local userLevel = activityInfo.userLevel
+
+    for i=1, maxLength do
+        local goodInfo = directRechargeInfo.indexOf(i)
+        --根据条件刷选 
+        if goodInfo.min_level <= userLevel and userLevel <= goodInfo.max_level then
+            local buyRecord = self:getBuyRecord(BackServerData.MAIN_TYPE_RETURN,BackServerData.RETURN_CHILD_TYPE_DIRECT,goodInfo.id)
+            if buyRecord.isReach then
+                return true
+            end
+        end
+    end
+    return false
+end--]]
+
+--3.9.0回归好礼的奖励
+function BackServerData:getThankAwarddList()
+    local id = self:getThankLetterId()
+    local awardList = {}
+    if id then
+        local cfg = G_ConfigHelper.get("backthisserver2_letter_info",id)
+        for i = 1,3 do
+            if cfg["type"..i] > 0 then
+                awardList[#awardList + 1] = {
+                    type = cfg["type"..i],
+                    value = cfg["value"..i],
+                    size = cfg["size"..i]
+                }
+            end
+        end
+    else
+        local awardStrList = string.split(G_ConfigHelper.getParameterValue(1564),"|") or {}
+       
+        local activityInfo = self:getActivityInfo(BackServerData.MAIN_TYPE_RETURN)
+        --上限是15天
+        local day = activityInfo.leaveDay > 15 and 15 or activityInfo.leaveDay
+        for i = 1,#awardStrList do
+            local str = awardStrList[i]
+            local params = string.split(str,":") or {}
+            awardList[#awardList + 1] = {
+                type = tonumber(params[1]),
+                value = tonumber(params[2]),
+                size = tonumber(params[3]) * day
+            }
+        end
+    end
+    return awardList
+end
+
+function BackServerData:isGotReturnThankAward()
+    local activity = self:getActivityInfo(BackServerData.MAIN_TYPE_RETURN)
+    return activity and activity.isGotThank or false
+end
+
+function BackServerData:setGotThank(mainType,isGotThank)
+    local activity = self:getActivityInfo(mainType)
+    if activity then
+        activity.isGotThank = isGotThank == 1
+    end
+end
+
+function BackServerData:getThankLetterId()
+    local activity = self:getActivityInfo(BackServerData.MAIN_TYPE_RETURN)
+    return activity and activity.thankLetterId or nil
+end
+
+function BackServerData:getChoiceBoxId()
+    local activity = self:getActivityInfo(BackServerData.MAIN_TYPE_RETURN)
+    return activity and activity.choiceBoxId or 0
+end
+
+function BackServerData:updateChoiceBoxId(boxId)
+    local activity = self:getActivityInfo(BackServerData.MAIN_TYPE_RETURN)
+    if activity and boxId then
+        activity.choiceBoxId = boxId
+    end
+end
+
+function BackServerData:getBoxIds()
+    local activity = self:getActivityInfo(BackServerData.MAIN_TYPE_RETURN)
+    return activity and activity.boxIds or {}
+end
+
+function BackServerData:getReturnLeaveDay()
+    local activity = self:getActivityInfo(BackServerData.MAIN_TYPE_RETURN)
+    return activity and activity.leaveDay or 0
+end
+
+function BackServerData:getReturnUserLevel()
+    local activity = self:getActivityInfo(BackServerData.MAIN_TYPE_RETURN)
+    return activity and activity.userLevel or 0
+end
+
+function BackServerData:hasRedPointerInTask()
+    if not self:isShow(BackServerData.MAIN_TYPE_RETURN) then
+        return false
+    end
+    local CommonTaskSystemConst = require("app.const.CommonTaskSystemConst")
+    local taskDatas = G_Me.commonSystemTaskData:getTaskDataBySystem(CommonTaskSystemConst.BACKA_SERVER_TASK)
+    local taskCfg = require("app.cfg.backthisserver2_task_info")
+    local len = taskCfg.getLength()
+    local level = self:getReturnUserLevel()
+    local leaveDay = self:getReturnLeaveDay()
+    local wDay = G_ServerTime:getWeekDay()
+    for i=1,len do
+        local taskInfo = taskCfg.indexOf(i)
+        local taskData = taskDatas[taskInfo.require_type]
+        local cfgLimit = G_ConfigHelper.get("backthisserver2_task_limit",taskInfo.id)
+        local isAdd = cfgLimit.weekday == wDay and
+                      cfgLimit.min_day <= leaveDay and 
+                      cfgLimit.max_day >= leaveDay and
+                      cfgLimit.min_level <= level and
+                      cfgLimit.max_level >= level
+        if taskData and isAdd then
+            local getAward = false
+            local rewardIds = taskData.rewardIds
+            for j=1,#rewardIds do
+                if taskInfo.id == rewardIds[j] then
+                    getAward = true
+                    break
+                end
+            end
+            if not getAward and taskData.value >= taskInfo.require_value then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function BackServerData:hasRedPointerInBox()
+    if not self:isShow(BackServerData.MAIN_TYPE_RETURN) then
+        return false
+    end
+    local boxId = self:getChoiceBoxId()
+    if boxId > 0 then
+        local TypeConverter = require("app.common.TypeConverter")
+        local ResTypeConst = require("app.const.ResTypeConst")
+        local score = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_NEW_RES,ResTypeConst.BACK_SERVER_SCORE)
+        local boxCfgList = require("app.scenes.activity.backServer.BackServerHelper").getBoxAwardCfgList(boxId)
+        for i = 1,#boxCfgList do
+            local cfg = boxCfgList[i]
+            if cfg.score <= score then
+                local buyRecord = G_Me.backServerData:getBuyRecord(BackServerData.MAIN_TYPE_RETURN,BackServerData.RETURN_CHILD_BOX,cfg.id)
+                if buyRecord == nil or buyRecord.buyCount == 0 then
+                    return true
+                end
+            end
+        end
+    else
+        return true
+    end
+    return false
+end
+
+return BackServerData

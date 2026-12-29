@@ -1,0 +1,810 @@
+-- 重写OS.TIME方法，避免返回的时间戳大于2^31在某些系统上报错
+local _osTime = os.time
+
+os.time = function ( t )
+    local temp = _osTime(t)
+    --研发加个报警
+    if DEBUG_FPS and G_Popup then
+        -- 符号位占一位，0占一位
+        local _t = t or {}
+        G_Popup.assert(temp < (2^31 - 1),string.format("Error :\nThe data [%04d-%02d-%02d %02d:%02d:%02d] is too later to show at Android",
+            checknumber(_t.year),
+            checknumber(_t.month),
+            checknumber(_t.day),
+            checknumber(_t.hour),
+            checknumber(_t.min),
+            checknumber(_t.sec)
+        ))
+    end
+    -- 返回2038年
+    return temp or _osTime({year  = 2038})
+end
+
+local ServerTime = class("ServerTime")
+
+--计算本地时区比UTC0快了多少秒
+local function get_timezone()
+    local now = os.time()
+    return os.difftime(now, os.time(os.date("!*t", now)))
+end
+
+function ServerTime:ctor(t, zone)
+    self._zone = 8 -- 默认服务器时区,北京时区
+    self._diff =0 -- 客户端时区比服务器时区快了多少秒
+    self._t = ufhelper:getCurrentTime() -- 时间戳
+    self._lastSetTime = ufhelper:getCurrentTime() -- 最后一次setTime时, 本地时间点
+end
+
+function ServerTime:setTime(t, zone)
+    self._t = t
+    self._zone = zone
+    self._lastSetTime = ufhelper:getCurrentTime()
+    self._diff = get_timezone() - zone*3600
+    --print("currrendate:" .. self:getTimeString())
+end
+
+function ServerTime:_getDiff(t)
+    --夏令时间需要加上1小时
+    if os.date("*t",t).isdst then
+       return self._diff + 3600
+    end
+    return self._diff
+end
+
+--获取当前的服务器时间戳
+function ServerTime:getTime()
+    local elapsed = ufhelper:getCurrentTime() - self._lastSetTime
+    if DEBUG_FPS and DEBUG_TIME then
+        elapsed = elapsed + tonumber(DEBUG_TIME)
+    end
+    return self._t + elapsed
+end
+
+function ServerTime:getDateObject(t)
+    if t == nil or t == 0 then
+        t = self:getTime()
+    end
+
+    --需要根据时区计算
+    local localdate = os.date('*t', t - self:_getDiff(t))
+    return localdate
+end
+
+--获取当前时间对应的服务器日期
+function ServerTime:getDate(t)
+    local localdate = self:getDateObject(t)
+    return string.format("%04d-%02d-%02d", localdate.year, localdate.month, localdate.day)
+end
+
+--获取时间戳t对应的服务器时间的字符串(不含日期)
+function ServerTime:getTimeStringNoDay(t)
+    if t == nil then
+        t = self:getTime()
+    end
+    --需要根据时区计算
+    local localdate = os.date('*t', t - self:_getDiff(t))
+
+    return string.format("%02d:%02d:%02d",localdate.hour, localdate.min, localdate.sec)
+end
+
+--获取时间戳t对应的服务器时间的字符串
+function ServerTime:getTimeString(t)
+    if t == nil then
+        t = self:getTime()
+    end
+    --需要根据时区计算
+    local localdate = os.date('*t', t - self:_getDiff(t))
+
+    return string.format("%04d-%02d-%02d %02d:%02d:%02d", localdate.year, localdate.month, localdate.day,localdate.hour, localdate.min, localdate.sec)
+end
+
+
+--获取时间戳t对应的服务器时间的字符串
+function ServerTime:getTimeStringEx(t, newType)
+    if t == nil then
+        t = self:getTime()
+    end
+    --需要根据时区计算
+    local localdate = os.date('*t', t - self:_getDiff(t))
+    if newType then
+       return string.format("%04d.%02d.%02d", localdate.year,localdate.month, localdate.day)
+    end
+    return string.format("%02d-%02d %02d:%02d", localdate.month, localdate.day,localdate.hour, localdate.min)
+end
+
+--计算时间戳t还有多少秒
+--如果t已经过去了,那么返回负数
+function ServerTime:getLeftSeconds(t)
+    local nowTime = self:getTime()
+    return t - nowTime
+end
+
+--计算时间戳t还有多少秒, 并返回一个时间字符串 格式：00:00:00
+--如果t已经过去了,那么返回 "-"
+function ServerTime:getLeftSecondsString(t)
+    local timeLeft = self:getLeftSeconds(t)
+    if timeLeft < 0 then
+        return "-"
+    else
+        local hour = (timeLeft-timeLeft%3600)/3600
+        local minute = (timeLeft-hour*3600 -timeLeft%60)/60
+        local second = timeLeft%60
+        local text = ""
+        if hour <10 then
+            text = text .. "0".. hour .. ":"
+        else
+            text = text .. hour .. ":"
+        end
+
+        if minute <10 then
+            text = text .. "0".. minute .. ":"
+        else
+            text = text .. minute .. ":"
+        end
+
+        if second <10 then
+            text = text .. "0".. second
+        else
+            text = text .. second
+        end
+
+        return  text
+    end
+end
+
+
+--计算倒计时,例如排行榜12点发放奖励.需计算当前时间和12点剩余时间,如果是凌晨24:00:00 点 hour传24 minute 0,second 0
+function ServerTime:getAwardLeftTime(_hour,_minute,_second)
+    --先计算当前时分秒
+    local nowTime = self:getTime()
+    local tab=os.date("*t",nowTime);
+
+    local awardT = _hour*3600 + _minute *60 + _second
+    local t = tab.hour*3600 + tab.min*60 + tab.sec
+
+    if  awardT > t then
+        --不能使用os.date("%X",awardT-t)
+        return self:_secondToString(awardT-t)
+    else
+        --今日领奖时间已过
+        return "_"
+    end
+end
+
+--倒计时 toString ,不含天数,计算时区,返回的是某个地区的时间
+--譬如活动时间是  00：00 - 12：00 ，当前玩家时区为UTC 5,那么玩家显示的就是 21：00 - 9：00
+--isShort 是否不含秒数
+function ServerTime:secondToStringEx( t, isShort)
+    t = t - self:_getDiff(t)
+    if t <0 then
+        t = t + 24 * 60 * 60
+    end
+    return self:_secondToString(t, isShort)
+end
+
+--倒计时 toString ,不含天数
+--isShort 是否不含秒数
+function ServerTime:secondToString( t, isShort)
+    return self:_secondToString(t, isShort)
+end
+
+--isShort 是否不含秒数
+function ServerTime:_secondToString(t, isShort)
+    local hour = (t-t%3600)/3600
+    local minute = (t-hour*3600 -t%60)/60
+    local second = t%60
+
+    local text = ""
+
+    if hour <10 then
+        text = text .. "0".. hour .. ":"
+    else
+        text = text .. hour .. ":"
+    end
+    if minute <10 then
+        text = text .. "0".. minute
+    else
+        text = text .. minute
+    end
+    --isShort 是否不含秒数,若秒为0则00:00格式
+    if second == 0 and isShort == true then
+        return text
+    end
+    if second <10 then
+        text = text .. ":" .. "0" .. second
+    else
+        text = text .. ":" .. second
+    end
+    return  text
+end
+
+function ServerTime:getCurrentHHMMSS(t)
+    local localdate = self:getDateObject(t)
+    return localdate.hour, localdate.min,localdate.sec
+end
+
+--比较t跟今天零点相差的秒数, 如果是今天之前的t,那么返回负数
+function ServerTime:secondsFromToday(t)
+    --首选需要知道今天的零点的那个t1
+    local now = self:getTime()
+    local date = self:getDateObject(now)
+    local t1 = now - date.hour*3600 - date.min*60 - date.sec
+    return t - t1
+end
+
+--获取t对应零点时间戳
+function ServerTime:timeFromSelectDay(t)
+    local date = self:getDateObject(t)
+    local t1 = t - date.hour*3600 - date.min*60 - date.sec
+    return t1
+end
+
+function ServerTime:secondsToTommorrow(t)
+    local now = self:getTime()
+    local date = self:getDateObject(now)
+    local t1 = now - date.hour*3600 - date.min*60 - date.sec + 24 * 3600
+    return t1 - t
+end
+
+function ServerTime:isToday(t)
+    local distance = self:secondsFromToday(t)
+    local daySeconds = 3600*24
+    if distance < 0  or distance >  daySeconds then
+        return false
+    end
+    return true
+end
+
+function ServerTime:isBeforeToday(t)
+    local distance = self:secondsFromToday(t)
+    if distance < 0   then
+        return true
+    end
+    return false
+end
+
+function ServerTime:is5ClockExpired( t )
+    -- body
+    return self:isTimeExpired(t,5)
+end
+
+function ServerTime:isTimeExpired( t,fixedHour)
+    -- body
+    local tNow = self:getTime()
+    -- print(tNow,"FFF")
+    -- print(self:secondsFromToday(t),"AAA")
+    -- print(self:secondsFromToday(tNow),"BBB")
+    -- print(fixedHour*3600,"CCC")
+    return self:secondsFromToday(t) < fixedHour*3600 and self:secondsFromToday(tNow) >= fixedHour*3600 or tNow - t >= 24*3600
+end
+
+--获取时间格式如：2005年10月28日 00:00
+function ServerTime:getDateYMDHMFormat(t)
+    local localdate = self:getDateObject(t)
+    return G_lang.get("common_time_YMD_HM",{
+        year=localdate.year,month=localdate.month, day=localdate.day,
+        hour=string.format("%02d",localdate.hour),minute=string.format("%02d",localdate.min)})
+end
+
+
+--获取时间格式如：2005年10月28日12时
+function ServerTime:getDateYMDHFormat(t)
+    local localdate = self:getDateObject(t)
+    return G_lang.get("activity_text_time_format",{
+        year=localdate.year,month=localdate.month, day=localdate.day,hour =localdate.hour})
+end
+--获取时间格式如：2005年10月28日
+function ServerTime:getDateYMDFormat(t)
+    local localdate = self:getDateObject(t)
+    return G_lang.get("activity_text_time_format_no_day",{
+        year=localdate.year,month=localdate.month, day=localdate.day})
+end
+--获取时间格式如：10月28日12时
+function ServerTime:getDateMDHFormat(t)
+    local localdate = self:getDateObject(t)
+    return G_lang.get("activity_text_time_format_noyear",{
+        month=localdate.month, day=localdate.day,hour =localdate.hour})
+end
+
+--获取时间格式如：10月28日
+function ServerTime:getDateMDFormat(t)
+    local localdate = self:getDateObject(t)
+    return G_lang.get("activity_text_time_format_nohour",{
+        month=localdate.month, day=localdate.day})
+end
+
+--X天X小时X分钟
+function ServerTime:getLeftDHMFormat(t)
+    local leftTime = t - self:getTime()
+    if leftTime > 0 then
+        local d = math.floor(leftTime / (24 * 3600))
+        leftTime = leftTime % (24 * 3600)
+        local h = math.floor(leftTime / 3600)
+        leftTime = leftTime % 3600
+        local m = math.floor(leftTime / 60)
+
+        return G_lang.get("common_time_DHM", {day = d,hour = h, minute = m})
+    else
+        return G_lang.get("common_time_DHM", {day = 0,hour = 0, minute = 0})
+    end
+end
+
+--X小时X分钟
+function ServerTime:getLeftHMFormat(t)
+    local leftTime = t - self:getTime()
+    if leftTime > 0 then
+        local d = math.floor(leftTime / (24 * 3600))
+        leftTime = leftTime % (24 * 3600)
+        local h = math.floor(leftTime / 3600)
+        leftTime = leftTime % 3600
+        local m = math.floor(leftTime / 60)
+
+        return G_lang.get("common_time_HM", {hour = h, minute = m})
+    else
+        return G_lang.get("common_time_HM", {hour = 0, minute = 0})
+    end
+end
+
+--X小时X分钟X秒
+function ServerTime:getLeftHMSFormat(t)
+    local leftTime = t - self:getTime()
+    if leftTime > 0 then
+        local d = math.floor(leftTime / (24 * 3600))
+        leftTime = leftTime % (24 * 3600)
+        local h = math.floor(leftTime / 3600)
+        leftTime = leftTime % 3600
+        local m = math.floor(leftTime / 60)
+        leftTime = leftTime % 60
+        local s = leftTime
+
+        return G_lang.get("common_time_HMS", {hour = h, minute = m, second = s})
+    else
+        return G_lang.get("common_time_HMS", {hour = 0, minute = 0, second = 0})
+    end
+end
+
+--00:00:00 所有天数全都换算成小时。例如假设时间总共为1天15个小时 则为75:00:00
+function ServerTime:getLeftHMSFormatShortNoDay(t)
+    local leftTime = t - self:getTime()
+
+    if leftTime > 0 then
+        local h = math.floor(leftTime / 3600)
+        leftTime = leftTime % 3600
+        local m = math.floor(leftTime / 60)
+        leftTime = leftTime % 60
+        local s = leftTime
+        return G_lang.get("common_time_HMS_short", {hour = string.format("%02d",h), minute = string.format("%02d",m), second = string.format("%02d",s)})
+    else
+        return G_lang.get("common_time_HMS_short", {hour = "00", minute = "00", second = "00"})
+    end
+end
+
+
+--X天X小时
+function ServerTime:getLeftDHFormat(t)
+    local leftTime = t - self:getTime()
+    if leftTime > 0 then
+        local d = math.floor(leftTime / (24 * 3600))
+        leftTime = leftTime % (24 * 3600)
+        local h = math.floor(leftTime / 3600)
+
+        return G_lang.get("common_time_DH", {day = d,hour = h})
+    else
+        return G_lang.get("common_time_DH", {day = 0,hour = 0})
+    end
+end
+
+--X天
+function ServerTime:getLeftDFormat(t)
+    local leftTime = t - self:getTime()
+    if leftTime > 0 then
+        local d = math.ceil(leftTime / (24 * 3600))
+        return G_lang.get("common_time_D", {day = d})
+    else
+        return G_lang.get("common_time_D", {day = 0})
+    end
+end
+
+--X分钟X秒
+--isShort = true X:X
+function ServerTime:getLeftMSFormat(t, isShort)
+    local leftTime = t - self:getTime()
+    isShort = isShort or false
+
+    if leftTime > 0 then
+        local d = math.floor(leftTime / (24 * 3600))
+        leftTime = leftTime % (24 * 3600)
+        local h = math.floor(leftTime / 3600)
+        leftTime = leftTime % 3600
+        local m = math.floor(leftTime / 60)
+        leftTime = leftTime % 60
+        local s = leftTime
+
+        if isShort then
+            return G_lang.get("common_time_MS_short", {minute = string.format("%02d",m), second = string.format("%02d",s)})
+        else
+            return G_lang.get("common_time_MS", {minute = m, second = s})
+        end
+    else
+        if isShort then
+            return G_lang.get("common_time_MS_short", {minute = "00", second = "00"})
+        else
+            return G_lang.get("common_time_MS", {minute = 0, second = 0})
+        end
+    end
+end
+
+--X秒
+function ServerTime:getLeftSecondFormat(t)
+    local leftTime = t - self:getTime()
+    if leftTime > 0 then
+        local s = leftTime
+        return G_lang.get("common_time_S", {second = s})
+    else
+        return G_lang.get("common_time_S", {second = 0})
+    end
+end
+
+--获取剩余时间描述 天 时 分 秒
+--分情况显示
+function ServerTime:getLeftDHMSFormat(t)
+    local leftTime = t - self:getTime()
+    if leftTime > 24 * 3600 then
+        return self:getLeftDHFormat(t)
+    elseif leftTime > 3600 then
+        return self:getLeftHMFormat(t)
+    else
+        return self:getLeftMSFormat(t)
+    end
+
+end
+
+--获取剩余时间描述 天 时 分 秒
+--分情况显示
+function ServerTime:getLeftDHMSFormat2(t)
+    local leftTime = t - self:getTime()
+    if leftTime > 24 * 3600 then
+        return self:getLeftDHMSFormatAll(t)
+    elseif leftTime > 3600 then
+        return self:getLeftHMSFormat(t)
+    else
+        return self:getLeftMSFormat(t)
+    end
+
+end
+
+
+--获取剩余时间描述 天 时 分 秒
+--不分情况显示
+function ServerTime:getLeftDHMSFormatAll(t)
+    local leftTime = t - self:getTime()
+    if leftTime > 0 then
+        local d = math.floor(leftTime / (24 * 3600))
+        leftTime = leftTime % (24 * 3600)
+        local h = math.floor(leftTime / 3600)
+        leftTime = leftTime % 3600
+        local m = math.floor(leftTime / 60)
+        leftTime = leftTime % 60
+        local s = leftTime
+
+        return G_lang.get("common_time_DHMS", {day = d,hour = h, minute = m, second = s})
+    else
+        return G_lang.get("common_time_DHMS", {day = 0,hour = 0, minute = 0, second = 0})
+    end
+end
+
+--xx天00:00:00
+function ServerTime:getLeftTianHMSFormat(t)
+    local leftTime = t - self:getTime()
+    local day =  math.floor(leftTime / (24 * 3600))
+    local otherLeft = leftTime % (24 * 3600)
+    local str = self:getLeftSecondsString(otherLeft+self:getTime())
+    return G_lang.get("lang_feedBeast_title_left_str",{day = day,str = str})
+
+end
+--获取今天某个时间点时间戳
+--参数可以扩展
+function ServerTime:getTimestampByHMS(_hour, _min, _second)
+    _hour = _hour or 0
+    _min = _min or 0
+    _second = _second or 0
+
+    local seconds = _hour*3600 + _min*60 + _second
+    local now = self:getTime()
+    local secondsFromToday = self:secondsFromToday(now)
+    local stamp = now - secondsFromToday + seconds
+    return stamp or 0
+end
+
+--获取今天时间戳
+--参数为秒数
+function ServerTime:getTimestampBySeconds(seconds)
+    local now = self:getTime()
+    local secondsFromToday = self:secondsFromToday(now)
+    local stamp = now - secondsFromToday + seconds
+    return stamp or 0
+end
+
+--获取小时，分钟，秒(如2小时5分钟5秒，若整只有2小时，或5分钟，或10秒)
+--参数为秒数
+function ServerTime:getTimeStrDescBySeconds(seconds, newType)
+    local strDesc = ""
+    if type(seconds) == "number" then
+        local hour = math.floor(seconds/3600)
+        local minLeft = seconds%3600
+        if hour > 0 then
+            strDesc = hour..G_lang.get("common_text_time_hours")
+        end
+        if minLeft > 0 then
+            local min = math.floor(minLeft/60)
+            local secondLeft = minLeft%60
+            if min > 0 then
+               strDesc = strDesc..min.. (newType and G_lang.get("common_text_time_minute2") or G_lang.get("common_text_time_minute"))
+            end
+            local judgeLeft = newType and secondLeft or minLeft
+            if judgeLeft > 0 then
+                strDesc = strDesc..secondLeft..G_lang.get("common_text_time_second")
+            end
+        end
+    end
+    return strDesc
+end
+
+--[[
+    @step 单位小时 表示几小时更新一次
+    @lastRefreshStamp 时间戳 上次更新时间 如果等于nil 则视为当前时间点
+    返回值 下一个更新时间戳
+]]
+function ServerTime:getAutoRefreshTargetStamp(step,lastRefreshStamp)
+    local nowTime = self:getTime()
+    local lastTime = lastRefreshStamp or nowTime
+    local lastDate = self:getDateObject(lastTime)
+    local secFromLast = lastDate.hour*3600 + lastDate.min*60 + lastDate.sec
+    local lastStep = math.floor(secFromLast/(3600*step))
+    local targetTime = (lastTime - secFromLast) + (lastStep+1)*step*3600
+    return targetTime
+end
+
+--[[
+    @secList 刷新时间点 {3*3600,15*3600,...}
+    @lastRefreshStamp 根据一个时间点算出与其对应的下一个刷新时间点、如果等于nil 则视为当前时间点
+    返回值 下一个更新时间戳
+]]
+function ServerTime:getNextFixRefreshStamp(secList,lastRefreshStamp)
+    --时间点刷新
+    local isFinded = false
+    local realNowTime = self:getTime()
+    local nowTime = lastRefreshStamp or realNowTime
+    local targetTime = nowTime
+    if secList == nil or #secList < 1 then
+        -- assert(nil,"secList must be a not nil or empty Array")
+        return targetTime + 24*3600
+    end
+
+    local secFromToday = self:secondsFromToday(nowTime)
+    table.sort(secList,function(a,b)
+        return a < b
+    end)
+
+    for i=1,#secList do
+        if secFromToday < secList[i] then
+            targetTime = secList[i] + (nowTime - secFromToday)
+            isFinded = true
+            break
+        end
+    end
+
+    if isFinded == false then
+        --找不到就是下一天
+        targetTime = (nowTime - secFromToday) + 24*3600 + secList[1]
+    end
+
+    return targetTime
+end
+
+--获取当前时间对应的服务器星期几
+function ServerTime:getWeekDay()
+    local nowTime = self:getTime()
+    return tonumber(os.date("%w",nowTime - self:_getDiff(nowTime)))
+end
+
+--根据时间戳获取对应的服务器星期几
+function ServerTime:getWeekDayByTimeTamp(timeTamp)
+    timeTamp = timeTamp or self:getTime()
+    return tonumber(os.date("%w",timeTamp - self:_getDiff(timeTamp)))
+end
+
+--获取对应的服务器星期几 (周日为1，周六为7)
+function ServerTime:getServerWeekDay()
+    local timeTamp = self:getTime()
+    local weekDay = tonumber(os.date("%w",timeTamp - self:_getDiff(timeTamp)))
+    return weekDay + 1
+end
+
+--获取对应的服务器星期几(周一为1，周日为7)
+function ServerTime.getServerWeekIndex()
+    local weekDay = G_ServerTime:getWeekDay()
+    weekDay = weekDay == 0 and 7 or weekDay  --星期天0转换7
+    return weekDay
+end
+
+--是否在周结算时间内
+function ServerTime:isInWeekAccountTime()
+    local nowDate = self:getDateObject()
+    --每周日23点50分到24点是服务器结算时间
+    return nowDate.wday == 1 and nowDate.hour == 23 and nowDate.min >= 50
+end
+
+--根据年月日小时分钟秒获取时间磋
+function ServerTime:getTimeStampByParams(year,month,day,hour,minute,second)
+    year = year or 0
+    month = month or 0
+    day = day or 0
+    hour = hour or 0
+    minute = minute or 0
+    second = second or 0
+
+    local timeTamp = os.time({year = year, month = month, day = day, hour = hour,min = minute,sec = second})
+
+    return timeTamp - self:_getDiff(timeTamp)
+end
+
+
+
+-->>Function
+--    Destription:  将类似于2017-08-10 12:00:00 的时间转化为时间戳
+function ServerTime:getTimeByStr(str)
+    local times = string.split(str," ")
+    local YYMMDD = string.split(times[1],"-")
+    local HHMMSS = string.split(times[2],":")
+    local timeTamp = os.time({
+        year = YYMMDD[1] or 0,
+        month = YYMMDD[2] or 0,
+        day = YYMMDD[3] or 0,
+        hour = HHMMSS[1] or 0,
+        min = HHMMSS[2] or 0,
+        sec = HHMMSS[3] or 0
+    })
+    return timeTamp - self:_getDiff(timeTamp)
+end
+
+--获取两个时间戳相差天数
+function ServerTime:getDiffDay(time1,time2)
+    local investTimeZero = self:timeFromSelectDay(time1)
+    local diffTime = time2 - investTimeZero
+    return math.ceil(diffTime / 86400)
+end
+
+--@time 默认为当前时间
+--获取指定时间白昼
+function ServerTime:getIsTodayNight(time)
+    local nowTime = time or self:getTime()
+    local sceonds = self:secondsFromToday(nowTime)
+    local isNight = sceonds >= 18*3600 or sceonds <= 6*3600
+    return isNight
+end
+
+--4.5.0是否在开放时间内
+function ServerTime:isAtOpenTime(startTime,endTime)
+    local nowTime = self:getTime()
+    return startTime <= nowTime and nowTime <= endTime
+end
+
+--用于判断当前时间是否大于指定时间
+--5.0.0 代码优化
+function ServerTime:isAtOpenTimeByYMDH(value)
+    value = tonumber(value)
+    if value ~= 0 then
+        local year,month,day,hour = self:getYMDHByValue(value)
+        local timeTamp = self:getTimeStampByParams(year,month,day,hour)
+        local nowTime = self:getTime()
+        return nowTime >= timeTamp
+    end
+
+    return true
+end
+
+--根据时间戳差值 获取格式化的时间 HH:MM:SS 08:10:33
+function ServerTime:fromatHHMMSS(diff_timestamp)
+    local sec=diff_timestamp >= 0 and diff_timestamp or 0
+    local h=math.floor(sec/3600)
+    local m=math.floor((sec-h*3600) / 60)
+    local s=sec-h*3600-m*60
+    return string.format("%02d:%02d:%02d",h,m,s)
+end
+
+function ServerTime:fromatHHMM(diff_timestamp)
+    local sec = diff_timestamp >= 0 and diff_timestamp or 0
+    local h = math.floor(sec / 3600)
+    local m = math.floor((sec - h*3600) / 60)
+
+    return string.format("%02d:%02d",h,m)
+end
+
+--过去 已过去多长时间
+function ServerTime:getPassTime(timestamp)
+    local sec=self:getTime()-timestamp
+    local day=math.floor(sec/3600/24)
+    local h=math.floor(sec/3600)
+    local m=math.floor(sec/60)
+    local str=""
+    if day > 0 then
+        str = G_lang.get("someday",{day =day })
+        -- day.."天前"
+    elseif h > 0 then
+        str =  G_lang.get("somehour",{hour =h})
+        -- hour.."小时前"
+    elseif m > 0 then
+        str =   G_lang.get("somemin",{min =m})
+        --min.."分钟前"
+    else
+        str = G_lang.get("somemin",{min = 1})
+    end
+    return str
+end
+
+--跟据参数（结构为20180405）来获取年月日
+function ServerTime:getYMDByValue(value)
+    local value = tonumber(value)
+    local year = math.floor(value / 10000)
+    value = value - year * 10000
+    local month = math.floor(value / 100)
+    local day = value - month * 100
+
+    return year,month,day
+end
+
+--跟据参数（结构为2018040512）来获取年月日小时
+function ServerTime:getYMDHByValue(value)
+    local value = tonumber(value)
+    local year = math.floor(value / 1000000)
+    value = value - year * 1000000
+    local month = math.floor(value / 10000)
+    local value = value - month * 10000
+    local day = math.floor(value / 100)
+    local hour = value - day * 100
+
+    return year,month,day,hour
+end
+
+-- 临时事件使用代码，用于判断时间节点内是否包含某日期
+-- function ServerTime:getInDayX0X( s,e )
+--     local t = self:getTimeStampByParams(2020,4,4,0,0,0)
+--     return t >= s and t<= e
+-- end
+
+--大于1天，返回X天X小时X分钟
+--小与1天，格式：00:00:00
+function ServerTime:getLeftFormat(t)
+    local leftTime = t - self:getTime()
+    local day = math.floor(leftTime / (24 * 3600))
+    if day > 0 then
+        local timeFormat = self:getLeftDHMFormat(t)
+        return timeFormat
+    else
+        return self:getLeftSecondsString(t)
+    end
+end
+
+function ServerTime:getMonthDayNum(t)
+    local ld = self:getDateObject(t)
+    local time = tonumber(os.date("%d",os.time({year = ld.year,month = ld.month + 1,day = 0})))
+    return tonumber(os.date("%d",os.time({year = ld.year,month = ld.month + 1,day = 0})))
+end
+
+function ServerTime:getMDTimeDurDesc(startTime,endTime)
+    local startLoc = self:getDateObject(startTime)
+    local endLoc = self:getDateObject(endTime)
+    local params = {
+        month1 = startLoc.month,
+        day1 = startLoc.day,
+        month2 = endLoc.month,
+        day2 = endLoc.day
+    }
+    return startLoc.month ~= endLoc.month and 
+           G_lang.get("common_text_time_dur2",params) or 
+           G_lang.get("common_text_time_dur1",params)
+end
+
+return ServerTime
+

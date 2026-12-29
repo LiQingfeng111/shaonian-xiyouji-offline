@@ -1,0 +1,282 @@
+-- 网络连接 断开 重连 平台登录
+local NetworkManager =  class("NetworkManager")
+local TimeoutJob = require("app.common.tools.TimeoutJob")
+
+--
+function NetworkManager:ctor()
+    print("[NetworkManager] ctor")
+    self._hearBeartService = require("app.network.service.HeartBeatService").new(self)
+    self._serverTimeService =  require("app.network.service.ServerTimeService").new(self)
+    self._requestService = require("app.network.service.RequestService").new()
+    self._connectingJob = nil --是否正在尝试连接
+    self._dead = false  --收不到心跳包
+    self._connectIndex = 0
+    -- self._serverId = 0
+    self._connectGateway = nil
+    self._dnspodHttpRequest = nil
+    self._connect = false
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NETWORK_DEAD, self._onDeadNetwork, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NETWORK_TIMEOUT, self._onNetworkTimeout, self)
+end
+
+function NetworkManager:clear()
+    print("[NetworkManager] clear")
+
+    self:disconnect()
+    self._hearBeartService:clear()
+    self._serverTimeService:clear()
+    self._requestService:clear(true)
+end
+
+-- 获取网络连接状态
+function NetworkManager:isConnected()
+    if self._dead then
+        return false
+    end
+    return uf_netManager:checkConnection(self._connectIndex)
+end
+
+-- 登陆游戏
+function NetworkManager:onLoginedGame()
+    print("[NetworkManager] onLoginedGame")
+    self._requestService:onLoginedGame()
+end
+
+-- 心跳超时
+function NetworkManager:_onDeadNetwork()
+    print("[NetworkManager] _onDeadNetwork")
+
+    --如果现在有网络在等待， 断开后弹框提示
+    local isWaiting = self._requestService:hasWaiting()
+    if isWaiting then
+        print("[NetworkManager] _onDeadNetwork waiting")
+        self:reset()
+        require("app.ui.OffLinePop").create(nil, true)
+    else
+        self:disconnect()
+    end
+
+    if G_Me and G_ServerTime then
+        if G_Me.lastFlushDataTime > G_Me.lastOutofNetworkTime then
+            G_Me.lastOutofNetworkTime = G_ServerTime:getTime()
+        end
+    end
+end
+
+-- 网络超时
+function NetworkManager:_onNetworkTimeout()
+    print("[NetworkManager] _onNetworkTimeout")
+    self:reset()
+    require("app.ui.OffLinePop").create(nil, true)
+end
+
+-- 断开连接
+function NetworkManager:disconnect()
+    print("[NetworkManager] disconnect")
+    self._connect = false
+    if self._dead then
+        print("[NetworkManager] disconnect dead already")
+        return
+    end
+    print("[NetworkManager] disconnect want disconnect")
+    if uf_netManager:checkConnection(self._connectIndex) then
+        print("[NetworkManager] remove connect")
+        uf_netManager:removeConnect(self._connectIndex)
+    end
+
+    self._requestService:onDisconnected()
+    self._dead = true
+end
+
+-- 重新连接服务器
+function NetworkManager:reconnect()
+    print("[NetworkManager] reconnect")
+    G_PlatformProxy:loginGame()
+end
+
+-- 开始连接服务器
+function NetworkManager:_wantconnectToServer()
+    print("[NetworkManager] _wantconnectToServer")
+    -- self._serverId = serverInfo.id
+    self._connectIndex = self._connectIndex
+
+    -- 获取网关，内网
+    if APP_RUN_MODE == 0 then
+        local serverInfo = G_PlatformProxy:getLoginServer()
+        self:_connectToServer(serverInfo.gateway, serverInfo.port)
+    else
+        G_GatewayList:getGateway(handler(self, self._onGetGateway))
+    end
+end
+
+-- 获取网关回调
+function NetworkManager:_onGetGateway(info)
+    if info ~= nil then
+        print("[NetworkManager] _onGetGateway = " .. tostring(info.gateway) .. ", port = " .. tostring(info.port))
+        self._connectGateway = info
+        -- 使用dnspod
+        if G_Setting.get("open_dnspod") == "0" then
+            self:_connectToServer(info.gateway, info.port)
+        else
+            self._dnspodHttpRequest = uf_dnsCache.create(info.gateway, handler(self, self._onGetGatewayIP))
+            self._dnspodHttpRequest:send()
+        end
+    else
+        print("[NetworkManager] _onGetGateway = nil")
+        --提示连接失败
+        if self._connectingJob ~= nil then
+            self._connectingJob:timeout()
+        end
+    end
+end
+
+function NetworkManager:_onGetGatewayIP(ip)
+    print("[NetworkManager] _onGetGatewayIP = " .. ip)
+    
+    self._dnspodHttpRequest = nil
+    if ip == "" then
+        ip = self._connectGateway.gateway
+    end
+    self:_connectToServer(ip, self._connectGateway.port)
+end
+--连接服务器
+function NetworkManager:_connectToServer(gateway, port)
+    self._connect = true
+    self._connectTime = ufhelper:getTickCount()
+    G_Report:addHttpLog(gateway, self._connectTime, 0, 0)
+    uf_messageDispatcher:setConnectHandler(self._onConnectServer, self)
+    if uf_netManager:checkConnection(self._connectIndex) then
+
+        print("[NetworkManager] _connectToServer loginGame ")
+
+        if self._connectingJob ~= nil then
+            self._connectingJob:finish()
+            self._connectingJob = nil
+        end
+        self._dead = false
+        uf_netManager:setSession(0, 0)
+        self._hearBeartService:start()
+        G_PlatformProxy:loginGame()
+    else
+        print("[NetworkManager] _connectToServer loginGame gateway = " .. gateway .. ", port=" ..port)
+        uf_netManager:connectToServer(self._connectIndex, gateway, port)
+    end
+end
+
+-- 显示等待菊花
+function NetworkManager:_showLoading(b)
+    --------------TODO 显示Loading界面
+    G_widgets:getWaiting():showWaiting(b)
+end
+
+-- 准备发送消息
+function NetworkManager:sendMsg(id, buff)
+    -- print("[NetworkManager] sendMsg id = " .. id)
+    if DEBUG_FPS and G_DebugTool.DOUBLE_SEND == true then
+        -- 测试用额外发一次协议观察后端如何处理
+        -- 这里要排除登陆协议和flush协议等,从好友协议开始加入
+        if checknumber(id) >= 10200 then
+            self._requestService:addRequest(id, buff)
+        end
+    end
+    self._requestService:addRequest(id, buff)
+    self:checkConnection()
+end
+
+-- 如果现在网络没有联通, 进行连接
+function NetworkManager:checkConnection()
+    -- print("[NetworkManager] checkConnection")
+    if not self:isConnected() then
+        -- print("[NetworkManager] checkConnection find server not connected")
+        --没有连接过服务器, 先开始连接服务器
+        if  self._connectingJob == nil then
+            print("[NetworkManager] checkConnection new TimeoutJob")
+            self._connectingJob = TimeoutJob.new(
+                function()
+                    print("[NetworkManager] TimeoutJob start connect..")
+                    --开始连接吧,少年, 需要显示菊花
+                    self:_showLoading(true)
+                    self:_wantconnectToServer()
+                end,
+                function(job, finish)
+                    print("[NetworkManager] TimeoutJob stop connect..")
+                    if finish then
+                        --一般不会走到这个分支
+                        print("[NetworkManager] TimeoutJob stop connect finish")
+                        self._connectingJob:stop()
+                    else
+                        --超时了
+                        print("[NetworkManager] TimeoutJob stop connect timeout")
+                        G_GatewayList:clearCallback()
+
+                        if self._dnspodHttpRequest ~= nil then
+                            self._dnspodHttpRequest:stop()
+                            self._dnspodHttpRequest = nil
+                        end
+                        self:_showLoading(false)
+                        self:reset()
+                        --TODO弹框, 重连
+                        require("app.ui.OffLinePop").create(nil, true)
+
+                    end
+                    self._connectingJob = nil
+                end,
+                20)
+
+            self._connectingJob:start()
+        end
+    end
+end
+
+-- 连接成功失败socket相关消息
+function NetworkManager:_onConnectServer(ret,connectIndex)
+    print("[NetworkManager] _onConnectServer ret=" .. ret)
+
+    if self._connectTime ~= nil then
+        G_Report:addHttpLog("onConnectServer", ufhelper:getTickCount()-self._connectTime, ret, 0)
+        self._connectTime = nil
+    end
+    if ret == 0 then -- socket连接成功 发送心跳包 绑定消息
+        self:_showLoading(false)
+        if self._connectingJob ~= nil then
+            self._connectingJob:finish()
+            self._connectingJob = nil
+        end
+        if self._connect then
+            print("[NetworkManager] _onConnectServer connect = true")
+            self._dead = false
+            uf_netManager:setSession(0, 0)
+            self._hearBeartService:start()
+            G_PlatformProxy:loginGame()
+        else
+            print("[NetworkManager] _onConnectServer connect = false")
+        end
+    else  -- socket 断开
+        print("[NetworkManager] _onConnectServer !!disconected")
+        --self._dead = true
+        self:disconnect()
+        if self._connectingJob ~= nil then
+            self._connectingJob:timeout()
+        else
+            print("[NetworkManager] _onConnectServer _connectingJob=nil")
+        end
+    end
+end
+
+-- 开启心跳服务
+function NetworkManager:startServerTimeService()
+    print("[NetworkManager] startServerTimeService")
+    self._serverTimeService:start()
+end
+
+-- 回到登陆界面时需要重置
+function NetworkManager:reset()
+    print("[NetworkManager] reset")
+    --断线停止直播
+    G_PlatformProxy:closeLiveStudio()
+    self:disconnect()
+    self._requestService:clear()
+end
+
+return NetworkManager

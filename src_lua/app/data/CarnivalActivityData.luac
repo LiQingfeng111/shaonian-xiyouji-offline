@@ -1,0 +1,609 @@
+--[[
+    嘉年华联动数据
+    au:沐舟
+    date:2020/11/24
+    ver:5.3.0
+]]
+
+local CarnivalActivityData = class("CarnivalActivityData",require("app.data.BaseData"))
+
+local CarnivalActivityConst = require("app.const.CarnivalActivityConst")
+
+function CarnivalActivityData:ctor()
+	CarnivalActivityData.super.ctor(self)
+
+	self._startTime	= 0 			--活动开启时间
+	self._endTime = 0				--活动结束时间
+	self._awardTime = 0				--领奖结束时间
+	self._hasRedPoint = false 		--服务器红点
+	self._ownContribution = 0		--自己的贡献值
+	self._allSchedule = 0			--全服的贡献值
+	self._progressAwardList = nil	--已领取的进度奖励表
+	self._eggsList = nil				--彩蛋互动相关表
+	self._curStageId = 0			--当前的阶段
+	self._curPre = 0				--当前阶段的百分比（进度信息）
+	self._isTimeBoxGetAward = false	--是否已经领取时间盒子
+	self._contributeAwardList = nil --贡献值奖励列表
+	self._dailyTaskList = nil 		--日常任务进度
+	self._dailyTaskAwardList = nil 	--已领取任务奖励
+	self._leftContributeCount = 0 	--剩余的可铸气次数
+
+	self._passStageList = nil 		--通关关卡信息
+	self._onceBoxStageList = {} 	--领取的一次性宝箱信息
+
+	self._storyAwardList = {}			--剧情副本信息数据表
+	self._newOpenDay = 0			--默认开服时间为7天
+
+	self._registerTime = 0			--玩家注册时间
+	self._isThankAward = false		--是否领取了注册奖励
+	self._thankAwards = {}			--注册奖励信息
+end
+
+function CarnivalActivityData:initActivityTime(data)
+	local startTime = rawget(data, "begin_time")
+	local endTime = rawget(data, "end_time")
+	local rewardTime = rawget(data, "award_time")
+	local newOpenDay = rawget(data, "extra_param")
+
+	self._startTime = startTime or 0
+	self._endTime = endTime or 0
+	self._awardTime = rewardTime or 0
+	self._newOpenDay = newOpenDay or 0
+	local hasRedPoint = rawget(data, "has_redpoint") or false
+	self:setServerRedpoint(hasRedPoint)
+end
+
+--初始化数据
+function CarnivalActivityData:initData(data)
+	if type(data) ~= "table" then return end
+	self:reset()
+	--活动时间
+	self._startTime = rawget(data, "start_time") or 0
+	self._awardTime = rawget(data, "award_time") or 0
+	self._endTime = rawget(data, "end_time") or 0
+	self._allSchedule = rawget(data,"schedule") or 0
+	self._ownContribution = rawget(data,"contribution") or 0
+	self._progressAwardList = rawget(data,"award_ids") or {}
+	self._eggsList = rawget(data,"color_eggs") or {}
+	self._curPre,self._curStageId = GlobalFunc.parseUnit32Data(self._allSchedule,true)
+	self._isTimeBoxGetAward = rawget(data,"time_box_award") or false					--是否已经领取时间盒子
+	self._contributeAwardList = rawget(data,"contribute_award_ids") or {} 	--贡献值奖励列表
+	self._dailyTaskList = rawget(data,"tasks") or {}						--日常任务进度
+	self._dailyTaskAwardList = rawget(data,"task_award_ids") or {}			--已领取任务奖励
+	self._leftContributeCount = rawget(data,"left_count") or 0
+
+	self._registerTime = rawget(data,"register_time") or 0			--玩家注册时间
+	self._isThankAward = rawget(data,"is_thank") or false		--是否领取了注册奖励
+	self._thankAwards = rawget(data,"thank_awards") or {}			--注册奖励信息
+end
+
+--是否在开放时间里
+function CarnivalActivityData:isAtOpen()
+	return self:_isAtTime(self._startTime,self._awardTime)
+end
+
+--活动的前半部分
+function CarnivalActivityData:isActivity( ... )
+	return self:_isAtTime(self._startTime,self._endTime)
+end
+-- 领奖时间
+function CarnivalActivityData:isActivityOver()
+	return self:_isAtTime(self._endTime,self._awardTime)
+end
+
+function CarnivalActivityData:_isAtTime(startTime,endTime)
+	if type(startTime) ~= "number" or type(endTime) ~= "number" then
+		return false
+	end
+
+	local nowTime = G_ServerTime:getTime()
+	if startTime > 0 and endTime > 0 then
+		if nowTime >= startTime and nowTime < endTime then
+			return true
+		end
+	end
+
+	return false
+end
+
+--获取当前活动在第几天
+function CarnivalActivityData:getCurDayIndex()
+	local nowTime = G_ServerTime:getTime()
+	local second = nowTime - self._startTime
+	local dayIndex = math.ceil(second/86400)
+	return dayIndex
+end
+
+function CarnivalActivityData:initStageData(data)
+	if type(data) ~= "table" then return end
+	self._passStageList = rawget(data,"stages") or {}
+	local rewardList = rawget(data,"reward_chapters") or {}
+	for i=1,#rewardList do
+		if rewardList[i].chapter_id == CarnivalActivityConst.STORY_CHAPTER then
+			self._onceBoxStageList[rewardList[i].chapter_id.."_"..rewardList[i].stage_index] = rewardList[i]
+		end
+	end
+end
+
+function CarnivalActivityData:updateOnceBox(data)
+	local chapter = rawget(data,"chapter_id")
+	local index = rawget(data, "stage_index")
+	self._onceBoxStageList[chapter.."_"..index] = {chapter,index}
+end
+--是否通关
+function CarnivalActivityData:hasPassStageById(id)
+	if not self._passStageList then return false end
+	for i = 1,#self._passStageList do
+		if self._passStageList[i] == id then return true end
+	end
+	return false
+end
+--获取通关表的最后一个
+function CarnivalActivityData:getLastPassStageId()
+	local id = 0
+	for i = 1,#self._passStageList do
+		if self._passStageList[i] > id then id = self._passStageList[i] end
+	end
+	return id
+end
+--是否已领奖
+function CarnivalActivityData:hasOnceBoxReceiveById(chapter,index)
+	if self._onceBoxStageList[chapter.."_"..index] then return true end
+	return false
+end
+
+function CarnivalActivityData:getProgressAwardList( ... )
+	return self._progressAwardList
+end
+
+--剧情奖励红点
+function CarnivalActivityData:hasOnceBoxReceiveRedPoint()
+	local awardList = self:getAllPassStoryAward()
+	for i=1,#awardList do
+		local storyId = CarnivalActivityConst.STORY_CHAPTER*10000 + awardList[i].degree*10 + awardList[i].stage
+		local hasOnceBoxReceive = self:hasOnceBoxReceiveById(CarnivalActivityConst.STORY_CHAPTER,awardList[i].stage)
+		local hasPassStage = self:hasPassStageById(storyId)
+		if hasPassStage and not hasOnceBoxReceive  then
+			return true
+		end
+	end
+	return false
+end
+
+--进度领奖返回更新
+function CarnivalActivityData:updateProgressAwardList(data)
+	if type(data) ~= "table" then return end
+	self._progressAwardList = rawget(data,"award_ids") or {}
+
+end
+
+--获取所有进度奖励信息
+function CarnivalActivityData:getAllProgressAward()
+	local carnivalPointCfg = require("app.cfg.carnival_point_info")
+	return carnivalPointCfg
+end
+
+--读取配置表显示进度信息
+function CarnivalActivityData:getProgressAwardById(id)
+	return self:getAllProgressAward().indexOf(id)
+end
+
+--进度奖励是否领取
+function CarnivalActivityData:isProgressAwardReceive(id)
+	if not self._progressAwardList then return false end
+	for i=1,#self._progressAwardList do
+		if self._progressAwardList[i] == id then return true end
+	end
+	return false
+end
+
+
+--进度奖励是否有红点
+function CarnivalActivityData:hasStageAwardRedPoint()
+	for i=1,self:getAllProgressAward().getLength() do
+		local curStage = self:getCurStageId()
+		local point = self:getAllProgressAward().indexOf(i).point
+		if curStage >= point then
+			if  not self:isProgressAwardReceive(point) then return true end
+		end
+	end
+	return false
+end
+
+--彩蛋是否已触发
+function CarnivalActivityData:isEggAnswerReceive(id)
+	if not self._eggsList then return false end
+	for i=1,#self._eggsList do
+		if self._eggsList[i] == id then return true end
+	end
+	return false
+end
+
+--判断彩蛋所属阶段
+function CarnivalActivityData:getStageByEggTime(t)
+	local processInfo = require("app.cfg.carnival_process_info")
+	for i=1,processInfo.getLength() do
+		local cfg =processInfo.indexOf(i)
+		if t>=cfg.time_min and t<=cfg.time_max then
+			return cfg.point
+		end
+	end
+	return nil
+end
+
+--剧情副本奖励
+function CarnivalActivityData:getAllPassStoryAward()
+	if #self._storyAwardList == 0 then
+		local firstPassCfg = require("app.cfg.stargodlegend_firstpass_reward")
+		for i=1,firstPassCfg.getLength() do
+			local cfg = firstPassCfg.indexOf(i)
+			if cfg.chapter == CarnivalActivityConst.STORY_CHAPTER then
+				self._storyAwardList[#self._storyAwardList+1] = cfg
+			end
+		end
+	end
+	return self._storyAwardList
+end
+
+
+
+--是否在可见的时间里
+function CarnivalActivityData:isAtViewTime()
+	local startTime = G_Me.playInfoBaseData:getOpenServerTime()
+    local openZeroTime = G_ServerTime:timeFromSelectDay(startTime)
+    local nowTime = G_ServerTime:getTime()
+    if nowTime - openZeroTime < self._newOpenDay * 86400 then
+    	return false
+    end
+	return self:_isAtTime(self._startTime,self._awardTime)
+end
+
+
+function CarnivalActivityData:getEndTime()
+	return self._endTime
+end
+
+function CarnivalActivityData:getAwardTime()
+	return self._awardTime
+end
+
+function CarnivalActivityData:getCurStageId()
+	return self._curStageId,self._curPre
+end
+
+function CarnivalActivityData:getNewOpenDay(  )
+	return self._newOpenDay
+end
+
+function CarnivalActivityData:getLeftContributeCount(  )
+	return self._leftContributeCount
+end
+
+function CarnivalActivityData:setOwnContribution(decodeBuffer)
+	self._ownContribution = rawget(decodeBuffer,"contribution") or 0
+	self._leftContributeCount = rawget(decodeBuffer,"left_count") or 0
+end
+
+function CarnivalActivityData:setEggsList(decodeBuffer)
+	self._eggsList = rawget(decodeBuffer,"color_eggs") or {}
+end
+
+function CarnivalActivityData:getEggsList()
+	return self._eggsList
+end
+
+function CarnivalActivityData:getOwnContribution()
+	return self._ownContribution
+end
+
+function CarnivalActivityData:getIsTimeBoxGetAward()
+	return self._isTimeBoxGetAward
+end
+
+function CarnivalActivityData:setIsTimeBoxGetAward(decodeBuffer)
+	self._isTimeBoxGetAward = rawget(decodeBuffer,"time_box_award") or false					--是否已经领取时间盒子
+end
+
+function CarnivalActivityData:getTaskList()
+	return self._dailyTaskList
+end
+
+function CarnivalActivityData:setTaskList(decodeBuffer)
+	self._dailyTaskList = rawget(decodeBuffer,"tasks") or {}
+end
+
+function CarnivalActivityData:getTaskAwardList()
+	return self._dailyTaskAwardList
+end
+
+function CarnivalActivityData:setTaskAwardList(decodeBuffer)
+	self._dailyTaskAwardList = rawget(decodeBuffer,"task_award_ids") or {}
+end
+
+function CarnivalActivityData:setContributeAwardList(decodeBuffer)
+	self._contributeAwardList = rawget(decodeBuffer,"contribute_award_ids") or {}
+end
+
+function CarnivalActivityData:getContributeAwardList()
+	return self._contributeAwardList or {}
+end
+
+function CarnivalActivityData:getAnnualData( ... )
+	return 	self._isThankAward,self._registerTime,self._thankAwards
+end
+
+function CarnivalActivityData:setIsThankAward(decodeBuffer)
+	self._isThankAward = rawget(decodeBuffer,"is_thank") or false
+end
+
+function CarnivalActivityData:hasRedPointer()
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_LINK_CARNIVAL) then
+		return false
+	end
+	if self:hasServerRedpoint() then return true end
+	if self:hasOnceBoxReceiveRedPoint() then return true end
+	if self:hasTimeBoxRedPoint() then return true end
+	-- if self:hasCollectGasRedPoint() then return true end
+	-- if self:hasEggRedPoint() then return true end
+	if self:hasStageAwardRedPoint() then return true end
+	if self:hasRedPackRedPoint() then return true end
+	if self:hasBladeRedPoint() then return true end
+	if self:hasTrialRedPoint() then return true end
+	if self:hasFishingRedPoint() then return true end
+	return false
+end
+
+--聚气是否有红点
+function CarnivalActivityData:hasCollectGasRedPoint()
+	return self._leftContributeCount > 0
+end
+
+--是否够一次聚气
+function CarnivalActivityData:hasEnoughGasCanUse( ... )
+	local resType,resValue = self:getCastCostRes()
+	local curResSize = G_Responder.getNumByTypeAndValue(resType,resValue)
+	if curResSize>= self:getCastCostMaxSize() then
+		return true
+	end
+	return false
+end
+
+--聚气任务（打年兽任务）红点
+function CarnivalActivityData:hasCollectGasTaskRedPoint()
+	local taskList = self:getTaskDataList()
+	for i=1,#taskList do
+		if taskList[i].canGet and not taskList[i].getAward then
+			return true
+		end
+	end
+	return false
+end
+
+--聚气贡献红点
+function CarnivalActivityData:hasContributeTaskRedPoint()
+	local contributeList = self:getContributeTaskDataList()
+	for i=1,#contributeList do
+		if contributeList[i].canGet and not contributeList[i].getAward then
+			return true
+		end
+	end
+	return false
+end
+
+--彩蛋红点
+function CarnivalActivityData:hasEggRedPoint()
+	local eggList = self:getEggsList()
+	if eggList and #eggList>0 then return true end
+	return false
+end
+
+--红包雨是否有红点
+function CarnivalActivityData:hasRedPackRedPoint()
+	local isOpen = self:isActivityOpenByStage(CarnivalActivityConst.ACTIVITY_REDPACK)
+	return isOpen and G_Me.redPacketRainData:hasRedPointer(),G_Me.redPacketRainData:isOpen()
+end
+
+--试炼是否有红点（翻格子）
+function CarnivalActivityData:hasTrialRedPoint()
+	local FourYearActivityConst = require("app.const.FourYearActivityConst")
+	local isOpen = self:isActivityOpenByStage(CarnivalActivityConst.ACTIVITY_TRIAL)
+	return isOpen and G_Me.fourYearActivityData:isGridRed(),G_Me.fourYearActivityData:getTimeInfoByType(FourYearActivityConst.TYPE_GRID):isShow()
+end
+
+--空手接白刃是否有红点（砍价）
+function CarnivalActivityData:hasBladeRedPoint()
+	local isOpen = self:isActivityOpenByStage(CarnivalActivityConst.ACTIVITY_BLADE)
+	return isOpen and G_Me.bargainShopData:hasRedPointer(),G_Me.bargainShopData:isAtOpen()
+end
+
+--时间宝箱是否有红点
+function CarnivalActivityData:hasTimeBoxRedPoint()
+	local openTime = G_ServerTime:getTimeByStr(G_ConfigHelper.getParameterValue("carnival_timebox_opentime"))
+    local nowTime = G_ServerTime:getTime()
+    local canOpen = nowTime - openTime >0
+	local isOpen = self:isActivityOpenByStage(1)
+    return canOpen and not self._isTimeBoxGetAward and isOpen
+end
+
+--五周年钓鱼（接宝物）
+function CarnivalActivityData:hasFishingRedPoint()
+	local isOpen = self:isActivityOpenByStage(CarnivalActivityConst.ACTIVITY_FISHING)
+	return isOpen and G_Me.fiveYearFishingData:hasRedPoint(),G_Me.fiveYearFishingData:isOpen()
+end
+
+--接宝物
+function CarnivalActivityData:hasTreasureRedPoint()
+	local isOpen = self:isActivityOpenByStage(CarnivalActivityConst.ACTIVITY_TREASUE)
+	return isOpen and G_Me.fourYearActivityData:isTreasureRed(),
+	G_Me.fourYearActivityData:checkIsOpen(require("app.const.FourYearActivityConst").TYPE_TREASURE, nil, true)
+end
+
+function CarnivalActivityData:getCastCostRes()
+	local content = G_ConfigHelper.getParameterValue("carnival_construct_cost")
+	local des = string.split(content,"-")
+	return tonumber(des[1]),tonumber(des[2]),tonumber(des[3])
+end
+
+function CarnivalActivityData:getCastCostMaxSize()
+	local size = G_ConfigHelper.getParameterValue("carnival_construct_cost_size")
+	return tonumber(size)
+end
+
+--嘉年华表包含某个活动
+function CarnivalActivityData:isFuncIdInCarnivalEvent(funcId)
+	local carnivalEventCfg = require("app.cfg.carnival_event_info")
+	for i=1,carnivalEventCfg.getLength() do
+		if carnivalEventCfg.indexOf(i).function_id == funcId then
+			return true
+		end
+	end
+	return false
+end
+
+function CarnivalActivityData:isActivityOpenByStage(stage)
+	local isActivity = self:isAtViewTime()
+	local curStage = self:getCurStageId()
+	return isActivity and curStage>=stage
+end
+
+--年兽任务列表
+function CarnivalActivityData:getAllTaskList( ... )
+	local taskInfo = require("app.cfg.carnival_task_info")
+	local taskList = {}
+	for i=1,taskInfo.getLength() do
+		local taskCfg = taskInfo.indexOf(i)
+		taskList[#taskList+1] = taskCfg
+	end
+	return taskList
+end
+
+--组装打年兽日常任务数据
+function CarnivalActivityData:getTaskDataList()
+	 -- body
+    local dayIndex = self:getCurDayIndex()
+    local taskDataList = {}
+    local cfg = require("app.cfg.carnival_task_info")
+    local len = cfg.getLength()
+    for i=1,len do
+        local taskList = {}
+        local taskInfo = cfg.indexOf(i)
+        if dayIndex == taskInfo.days then
+        	local taskData = self:_getTaskDataByType(taskInfo.require_type)
+	        taskList.getAward = false
+	        taskList.isCanNotFinish = false
+	        if taskData then
+	            --获取已领取奖励列表
+	            local awardIds = G_Me.carnivalActivityData:getTaskAwardList()
+	            for j=1,#awardIds do
+	                if taskInfo.id == awardIds[j] then
+	                    taskList.getAward = true
+	                    break
+	                end
+	            end
+
+	            taskList.value = taskData.Value
+	            taskList.canGet = not taskList.getAward and taskData.Value >= taskInfo.require_value
+	        else
+	            taskList.value = 0
+	            taskList.canGet = false
+	        end
+	        taskList.id = taskInfo.id
+	        taskList.taskInfo = taskInfo
+	        taskList.awards = {}
+	        for k=1,3 do
+	            local key1 = "reward_type"..k
+	            local key2 = "reward_value"..k
+	            local key3 = "reward_size"..k
+	            local rewardType = taskInfo[key1]
+	            local rewardValue = taskInfo[key2]
+	            local rewardSize = taskInfo[key3]
+	            if rewardType > 0 then
+	                taskList.awards[#taskList.awards+1] = {type = rewardType, value = rewardValue, size = rewardSize}
+	            end
+        	end
+        	taskDataList[#taskDataList+1] = taskList
+        end
+    end
+    --排序
+    table.sort( taskDataList, function(a,b)
+        local aIndex = a.getAward and 2 or 1
+        local bIndex = b.getAward and 2 or 1
+        aIndex = a.canGet and 0 or aIndex
+        bIndex = b.canGet and 0 or bIndex
+        if aIndex == bIndex then
+            return a.id < b.id
+        end
+        return aIndex < bIndex
+    end )
+    return taskDataList
+end
+
+function CarnivalActivityData:_getTaskDataByType( type )
+    local taskDatas = self:getTaskList()
+    if taskDatas == nil then return nil end
+    for i=1,#taskDatas do
+        if taskDatas[i].Key == type then return taskDatas[i] end
+    end
+    return nil
+end
+
+--组装贡献任务数据
+function CarnivalActivityData:getContributeTaskDataList()
+    -- body
+    local taskDataList = {}
+    local cfg = require("app.cfg.carnival_contribute_info")
+    local curContribute = self:getOwnContribution()
+    local len = cfg.getLength()
+    for i=1,len do
+        local taskList = {}
+        local taskInfo = cfg.indexOf(i)
+        taskList.getAward = false
+        if self:_getTaskDataByContribute(taskInfo.contribute) then
+            taskList.getAward = true
+        end
+        taskList.contribute = curContribute
+        taskList.canGet = not taskList.getAward and taskList.contribute >= taskInfo.contribute
+
+        taskList.id = taskInfo.id
+        taskList.taskInfo = taskInfo
+
+        local dropId = taskInfo.drop
+        local dropInfo = G_ConfigHelper.get("drop_info",tonumber(dropId))
+        taskList.awards = {}
+        for k=1,3 do
+            local key1 = "type_"..k
+            local key2 = "value_"..k
+            local key3 = "min_num_"..k
+            local rewardType = dropInfo[key1]
+            local rewardValue = dropInfo[key2]
+            local rewardSize = dropInfo[key3]
+            if rewardType > 0 then
+                taskList.awards[#taskList.awards+1] = {type = rewardType, value = rewardValue, size = rewardSize}
+            end
+        end
+        taskDataList[i] = taskList
+    end
+    --排序
+    table.sort( taskDataList, function(a,b)
+        local aIndex = a.getAward and 2 or 1
+        local bIndex = b.getAward and 2 or 1
+        aIndex = a.canGet and 0 or aIndex
+        bIndex = b.canGet and 0 or bIndex
+        if aIndex == bIndex then
+            return a.id < b.id
+        end
+        return aIndex < bIndex
+    end )
+    return taskDataList
+end
+
+function CarnivalActivityData:_getTaskDataByContribute( contribute )
+    local taskDatas = self:getContributeAwardList()
+    if taskDatas == nil then return nil end
+    for i=1,#taskDatas do
+        if taskDatas[i] == contribute then return taskDatas[i] end
+    end
+    return nil
+end
+
+return CarnivalActivityData

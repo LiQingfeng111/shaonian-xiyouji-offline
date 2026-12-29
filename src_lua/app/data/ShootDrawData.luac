@@ -1,0 +1,633 @@
+--[[
+	莲花灯会数据类
+	au:567
+	date:2020/11/06
+	ver:5.2.5
+]]
+
+local ShootDrawData = class("ShootDrawData", require("app.data.BaseData"))
+
+function ShootDrawData:ctor()
+	ShootDrawData.super.ctor(self)
+
+	self._exchangeCount = {}
+	self._serverExchangeCount = {}
+	self._receiveCount = {}
+	self._gottemAchievement = {}
+
+	self._paidData = {}
+	self._freeData = {}
+
+end
+
+function ShootDrawData:setBaseInfoFromPlayBaseInfo( data )
+	if type(data) ~= "table" then return end
+
+	self._startTime 	= rawget(data,"begin_time") or self._startTime
+	self._endTime 		= rawget(data,"end_time") or self._endTime
+	self._viewEndTime 	= self._endTime 
+	
+	self:setServerRedpoint(rawget(data, "has_redpoint") or false)
+
+	self._hasCachedData = false
+end
+
+--通过主信息协议更新时
+function ShootDrawData:setBaseInfo( decodeBuffer )
+	self._startTime = rawget(decodeBuffer, "start_time") or 0
+	self._endTime = rawget(decodeBuffer, "end_time") or 0
+	self._viewEndTime 	= self._endTime
+
+	local paidData = rawget(decodeBuffer, "jin") or {}
+	local freeData = rawget(decodeBuffer, "yin") or {}
+	self._paidData = self:updatePoolInfo(paidData)
+	freeData.free_shoot_num = 1
+	self._freeData = self:updatePoolInfo(freeData)
+
+	local gottemAchievement = rawget(decodeBuffer, "achievement_ids") or {}
+	for i = 1, #gottemAchievement do
+		self._gottemAchievement[gottemAchievement[i]] = true
+	end
+
+	self._hasCachedData = true
+
+	self:updateReceiveCount(decodeBuffer)
+end
+
+function ShootDrawData:updatePoolInfo( data )
+	local mainAwardId = rawget(data, "id") or nil
+	local serverAwardInfo = rawget(data, "left_award") or {}
+	local awardPos = {}
+	local awardInfo = {}
+	for _, info in pairs(serverAwardInfo) do
+		local _, id = GlobalFunc.parseUnit32Data(info.Value, true)
+		awardPos[id] = info.Key
+		awardInfo[info.Key] = info.Value
+	end
+
+	local serverJackPotCount = rawget(data, "jackpot_count") or {}
+	local jackPotCount = {}
+	for _, info in pairs(serverJackPotCount) do
+		jackPotCount[info.Key] = info.Value
+	end
+	local curTimes = rawget(data, "cur_time") or 0
+	local hitTimes = rawget(data, "hit_time") or 0
+	local freeCount = rawget(data, "free_shoot_num") or 1	--0是有1是没有
+
+	local poolInfo = {
+		id = mainAwardId,
+		awardInfo = awardInfo,
+		awardPos = awardPos,
+		jackPotCount = jackPotCount,
+		curTimes = curTimes,
+		hitTimes = hitTimes,
+		hasFreeCount = freeCount == 0
+	}
+
+	return poolInfo
+end
+
+--更新单充可领取次数
+function ShootDrawData:updateReceiveCount( data )
+	local receiveCount = rawget(data, "receive_ids") or {}
+	for i = 1, #receiveCount do
+		local dataList = receiveCount[i]
+		self._receiveCount[dataList.Key] = dataList.Value
+	end
+	local exchangeCount = rawget(data, "buy_count") or {}
+	for i = 1,#exchangeCount do
+		local exchangeList = exchangeCount[i]
+		self._serverExchangeCount[exchangeList.Key] = {itemId = exchangeList.Key, buyTimes = exchangeList.Value}
+	end
+
+	for key, value in pairs(self._serverExchangeCount) do
+		local directInfo = G_ConfigHelper.get("direct_purchase_info", key)
+		if directInfo.cost_type == require("app.const.CommonRechargePopConst").COST_TYPE_COMMON_RECHARGE then
+			local canGetValue = self._receiveCount[key] or 0
+			self._exchangeCount[key] = {itemId = key, buyTimes = math.max(value.buyTimes - canGetValue, 0)}
+		else
+			self._exchangeCount[key] = {itemId = key, buyTimes = value.buyTimes}
+		end
+	end
+end
+
+--抽奖成功更新
+function ShootDrawData:updateShootDraw( decodeBuffer )
+	local ShootDrawConst = require("app.const.ShootDrawConst")
+	local poolData = rawget(decodeBuffer, "info") or {}
+	local mainAwardId = rawget(poolData, "id") or 0
+	local poolInfo = G_ConfigHelper.tryGet("shootdraw_bigprize_info", mainAwardId)
+	if poolInfo and poolInfo.cost_type == ShootDrawConst.POOL_TYPE_PAID then
+		--抽完肯定不会有免费次数了
+		poolData.free_shoot_num = 1
+		self._paidData = self:updatePoolInfo(poolData)
+	elseif poolInfo and poolInfo.cost_type == ShootDrawConst.POOL_TYPE_FREE then
+		poolData.free_shoot_num = 1
+		self._freeData = self:updatePoolInfo(poolData)
+	end
+end
+
+--重置成功更新
+function ShootDrawData:updateReset( decodeBuffer )
+	local ShootDrawConst = require("app.const.ShootDrawConst")
+	local mainAwardId = rawget(decodeBuffer, "id")
+	local poolInfo = G_ConfigHelper.tryGet("shootdraw_bigprize_info", mainAwardId)
+	local modeData = self:getDataByMode(poolInfo.cost_type)
+	local jackPotCount = {}
+	for key, value in pairs(modeData.jackPotCount) do
+		jackPotCount[#jackPotCount + 1] = {Key = key, Value = value}
+	end
+
+	local data = {
+		id = mainAwardId,
+		left_award = rawget(decodeBuffer, "left_award"),
+		cur_time = 0,
+		hit_time = rawget(decodeBuffer, "hit_time"),
+		jackpot_count = jackPotCount,
+	}
+	if poolInfo and poolInfo.cost_type == ShootDrawConst.POOL_TYPE_PAID then
+		data.free_shoot_num = self._paidData.hasFreeCount and 0 or 1
+		self._paidData = self:updatePoolInfo(data)
+	elseif poolInfo and poolInfo.cost_type == ShootDrawConst.POOL_TYPE_FREE then
+		data.free_shoot_num = 1
+		self._freeData = self:updatePoolInfo(data)
+	end
+end
+
+--更新成就
+function ShootDrawData:updateAchievement( decodeBuffer )
+	local gottemAchievement = rawget(decodeBuffer, "achievement_ids") or {}
+	for i = 1, #gottemAchievement do
+		self._gottemAchievement[gottemAchievement[i]] = true
+	end
+end
+
+function ShootDrawData:getDataByMode( mode )
+	local ShootDrawConst = require("app.const.ShootDrawConst")
+	if mode == ShootDrawConst.POOL_TYPE_PAID then
+		return self._paidData
+	elseif mode == ShootDrawConst.POOL_TYPE_FREE then
+		return self._freeData
+	end
+
+	return nil
+end
+
+function ShootDrawData:getDataById( id )
+	local awardCfg = G_ConfigHelper.tryGet("shootdraw_bigprize_info", id)
+	if not awardCfg then
+		return nil
+	end
+	
+	local poolData = self:getDataByMode(awardCfg.cost_type)
+
+	return poolData
+end
+
+--获取货币数量
+function ShootDrawData:getTicketNum( )
+	local costType, costValue = self:getCostTypeValue()
+	return G_Responder.getNumByTypeAndValue(costType, costValue)
+end
+
+--获取货币数量
+function ShootDrawData:getFreeTicketNum( )
+	local costType, costValue = self:getFreeCostTypeValue()
+	return G_Responder.getNumByTypeAndValue(costType, costValue)
+end
+
+--根据模式获取对应货币数量
+function ShootDrawData:getModeTicketNum( mode )
+	local ShootDrawConst = require("app.const.ShootDrawConst")
+	if mode == ShootDrawConst.POOL_TYPE_PAID then
+		return self:getTicketNum()
+	elseif mode == ShootDrawConst.POOL_TYPE_FREE then
+		return self:getFreeTicketNum()
+	end
+
+	return 0
+end
+
+--获取奖池id
+function ShootDrawData:getMainAwardId( mode )
+	local poolData = self:getDataByMode(mode)
+
+	return poolData and poolData.id or 0
+end
+
+--获取奖池信息
+function ShootDrawData:getAwardInfo( mode )
+	local poolData = self:getDataByMode(mode)
+
+	return poolData and poolData.awardInfo or {}
+end
+
+--获取自选池信息
+function ShootDrawData:getChoosePoolInfos( mode )
+	local infos = G_ConfigHelper.match("shootdraw_bigprize_info", function ( cfgInfo )
+		return cfgInfo.type == require("app.const.ShootDrawConst").PRIZE_TYPE_CHOOSE and cfgInfo.cost_type == mode
+	end, true)
+	return infos
+end
+
+--是否是最后一池自选
+function ShootDrawData:isLastChoosePool(mode)
+	local poolData = self:getDataByMode(mode)
+	if poolData == nil then
+		return false
+	end
+
+	local infos = self:getChoosePoolInfos(mode)
+	local leftNum = GlobalFunc.parseUnit32Data(poolData.awardInfo[require("app.const.ShootDrawConst").MAIN_AWARD_ORDER], true)
+	local hasOneCount = false
+	for i = 1, #infos do
+		local info = infos[i]
+		local getCount = poolData.jackPotCount[info.id] or 0
+		if getCount < info.times then
+			--最后一个池子且没抽到大奖
+			if info.id == poolData.id and getCount == info.times - 1 and leftNum > 0 then
+				if hasOneCount then
+					return false
+				else
+					hasOneCount = true
+				end
+			end
+
+			return false
+		end
+	end
+
+	return true
+end
+
+--通过大奖Id获取对应中奖
+function ShootDrawData:getMidAwardsById( id )
+	local infos = G_ConfigHelper.match("shootdraw_smallprize_info", function ( cfgInfo )
+		return cfgInfo.big_id == id
+	end, true)
+	return infos
+end
+
+--获取对应奖池大奖抽取数（主要用在自选池）
+function ShootDrawData:getGetNumById( id )
+	local poolData = self:getDataById(id)
+	if not poolData then
+		return 0
+	end
+
+	return poolData.jackPotCount[id] or 0
+end
+
+--通过Id判断该成就是否已领取
+function ShootDrawData:isAchievementGotten( id )
+	return self._gottemAchievement[id] or false
+end
+
+--通过Id判断该成就是否达到条件
+function ShootDrawData:canGetAchievementById( id )
+	-- body
+	id = id or 0
+	local achievementCfg = G_ConfigHelper.get("shootdraw_achievement_info", id)
+	return achievementCfg.require_value <= self:getTotalJackPotNum()
+end
+
+--获取抽到的总大奖数
+function ShootDrawData:getTotalJackPotNum()
+	local totalNum = 0
+	for id, num in pairs(self._paidData.jackPotCount or {}) do
+		totalNum = totalNum + num
+	end
+
+	for id, num in pairs(self._freeData.jackPotCount or {}) do
+		totalNum = totalNum + num
+	end
+
+	return totalNum
+end
+
+--通过Id获取奖励位置
+function ShootDrawData:getPosById( mode, id )
+	local poolData = self:getDataByMode(mode)
+	return poolData and poolData.awardPos[id] or 0
+end
+
+--获取货币信息
+function ShootDrawData:getCostTypeValue()
+	local costInfo = G_ConfigHelper.getParameterValue("shootdraw_cost")
+	local costInfos = string.split(costInfo, "-")
+	return tonumber(costInfos[1]), tonumber(costInfos[2])
+end
+
+--获取单抽货币消耗
+function ShootDrawData:getCostSize()
+	local costInfo = G_ConfigHelper.getParameterValue("shootdraw_cost")
+	local costInfos = string.split(costInfo, "-")
+	return tonumber(costInfos[3])
+end
+
+--获取免费货币信息
+function ShootDrawData:getFreeCostTypeValue()
+	local costInfo = G_ConfigHelper.getParameterValue("shootdraw_cost_free")
+	local costInfos = string.split(costInfo, "-")
+	return tonumber(costInfos[1]), tonumber(costInfos[2])
+end
+
+--获取单抽免费货币消耗
+function ShootDrawData:getFreeCostSize()
+	local costInfo = G_ConfigHelper.getParameterValue("shootdraw_cost_free")
+	local costInfos = string.split(costInfo, "-")
+	return tonumber(costInfos[3])
+end
+
+--获取模式货币信息
+function ShootDrawData:getModeTypeAndValue( mode )
+	local ShootDrawConst = require("app.const.ShootDrawConst")
+	if mode == ShootDrawConst.POOL_TYPE_PAID then
+		return self:getCostTypeValue()
+	elseif mode == ShootDrawConst.POOL_TYPE_FREE then
+		return self:getFreeCostTypeValue()
+	end
+end
+
+--获取模式单抽货币消耗
+function ShootDrawData:getModeSize( mode )
+	local ShootDrawConst = require("app.const.ShootDrawConst")
+	if mode == ShootDrawConst.POOL_TYPE_PAID then
+		return self:getCostSize()
+	elseif mode == ShootDrawConst.POOL_TYPE_FREE then
+		return self:getFreeCostSize()
+	end
+end
+
+--获取直购/元宝/单充兑换次数
+function ShootDrawData:getExchangeCount()
+	return self._exchangeCount
+end
+
+--获取可领取的直购/元宝/单充次数
+function ShootDrawData:getReceiveCountById( id )
+	local directInfo = G_ConfigHelper.get("direct_purchase_info", id)
+	if directInfo.cost_type == require("app.const.CommonRechargePopConst").COST_TYPE_GOLD then
+		return directInfo.times - (self._exchangeCount[id] and self._exchangeCount[id].buyTimes or 0)
+	end
+	return self._receiveCount[id] or 0
+end
+
+function ShootDrawData:hasReceiveCount( ... )
+	for id, v in pairs(self._receiveCount) do
+		local directInfo = G_ConfigHelper.get("direct_purchase_info", id)
+		if directInfo.cost_type ~= require("app.const.CommonRechargePopConst").COST_TYPE_GOLD and self:getReceiveCountById(id) > 0 then
+			return true
+		end
+	end
+	return false
+end
+
+--获取重置解锁限制（自选池抽到一定数量时可以直接换大奖）
+function ShootDrawData:getResetLimit( mode )
+	local ShootDrawConst = require("app.const.ShootDrawConst")
+	local resetLimit = 0
+	if mode == ShootDrawConst.POOL_TYPE_PAID then
+		resetLimit = G_ConfigHelper.getParameterValue("shootdraw_times_refresh")
+	elseif mode == ShootDrawConst.POOL_TYPE_FREE then
+		resetLimit = G_ConfigHelper.getParameterValue("shootdraw_times_refresh_free")
+	end
+	return tonumber(resetLimit)
+end
+
+function ShootDrawData:reset()
+	ShootDrawData.super.reset(self)
+	self._exchangeCount = {}
+	self._serverExchangeCount = {}
+	self._receiveCount = {}
+	self._gottemAchievement = {}
+
+	self._paidData = {}
+	self._freeData = {}
+end
+
+--是否可以重置
+function ShootDrawData:canReset(id)
+	local poolData = self:getDataById(id)
+	if not poolData then
+		return false
+	end
+
+	local awardCfg = G_ConfigHelper.get("shootdraw_bigprize_info", id)
+	return poolData.curTimes >= self:getResetLimit(awardCfg.cost_type) and awardCfg.type ~= require("app.const.ShootDrawConst").PRIZE_TYPE_STABLE
+end
+
+--当前奖池是否抽空
+function ShootDrawData:isEmpty( mode )
+	local poolData = self:getDataByMode(mode)
+	if not poolData then
+		return false
+	end
+
+	for k,value in pairs(poolData.awardInfo) do
+		local leftNum = GlobalFunc.parseUnit32Data(value, true)
+		if leftNum > 0 then
+			return false
+		end
+	end
+
+	return true
+end
+
+--红点
+function ShootDrawData:hasRedPoint()
+	if not self:isShow() then
+		return false
+	end
+
+	if not self:hasCachedData() then
+		return self:hasServerRedpoint()
+	end
+
+	if self:getTicketNum() >= self:getCostSize() then
+		return true
+	end
+
+	if self:getFreeTicketNum() >= self:getFreeCostSize() then
+		return true
+	end
+
+	if self:hasAchievementCanGet() then
+		return true
+	end
+
+	if self:hasTaskAwardCanGet() then
+		return true
+	end
+
+	return false
+end
+
+--是否有成就可领取
+function ShootDrawData:hasAchievementCanGet()
+	local achievementInfos = require("app.cfg.shootdraw_achievement_info")
+	for i = 1, achievementInfos.getLength() do
+		local achievementInfo = achievementInfos.indexOf(i)
+		local achievementId = achievementInfo.id
+		if self:canGetAchievementById(achievementId) and not self:isAchievementGotten(achievementId) then
+			return true
+		end
+	end
+
+	return false
+end
+
+--是否有任务奖励可领取
+function ShootDrawData:hasTaskAwardCanGet()
+	--如果活动完成未领取奖励则显示红点
+	if self:isOpen() then
+		local CommonTaskSystemConst = require("app.const.CommonTaskSystemConst")
+		local taskDatas = G_Me.commonSystemTaskData:getTaskDataBySystem(CommonTaskSystemConst.SHOOT_DRAW_TASK)
+		local shootDrawTaskCfg = require("app.cfg.shootdraw_task_info")
+		local len = shootDrawTaskCfg.getLength()
+		for i = 1,len do
+			local taskInfo = shootDrawTaskCfg.indexOf(i)
+			local taskData = taskDatas[taskInfo.require_type]
+			if taskData then
+				local rewardIds = taskData.rewardIds
+				local getAward = false
+				for j = 1,#rewardIds do
+					if taskInfo.id == rewardIds[j] then
+						getAward = true
+						break
+					end
+				end
+				local canGet = not getAward and taskData.value >= taskInfo.require_value
+				if canGet then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+--当前奖池剩余奖励数
+function ShootDrawData:getLeftAwardNum( mode )
+	local poolData = self:getDataByMode(mode)
+
+	local totalLeftNum = 0
+	for k,value in pairs(poolData.awardInfo or {}) do
+		local leftNum = GlobalFunc.parseUnit32Data(value, true)
+		if leftNum > 0 then
+			totalLeftNum = totalLeftNum + leftNum
+		end
+	end
+
+	return totalLeftNum
+end
+
+--当前奖池剩余奖励数
+function ShootDrawData:getTotalAwardNum( mode )
+	local poolData = self:getDataByMode(mode)
+
+	local totalNum = 0
+	for pos, value in pairs(poolData.awardInfo or {}) do
+		local _, id = GlobalFunc.parseUnit32Data(value, true)
+		if pos == require("app.const.ShootDrawConst").MAIN_AWARD_ORDER then
+			--大奖只有一个
+			totalNum = totalNum + 1
+		else
+			local cfgInfo = G_ConfigHelper.get("shootdraw_smallprize_info", id)
+			totalNum = totalNum + cfgInfo.quality
+		end
+	end
+
+	return totalNum
+end
+
+function ShootDrawData:getShowMode()
+	local ShootDrawConst = require("app.const.ShootDrawConst")
+	if self:getTicketNum() >= self:getCostSize() then
+		return ShootDrawConst.POOL_TYPE_PAID
+	elseif self:getFreeTicketNum() >= self:getFreeCostSize() then
+		return ShootDrawConst.POOL_TYPE_FREE
+	end
+
+	return ShootDrawConst.POOL_TYPE_PAID
+end
+
+function ShootDrawData:needChoose( mode )
+	local poolData = self:getDataByMode(mode)
+	if not poolData.id or poolData.id == 0 then
+		return true
+	end
+
+	local awardCfg = G_ConfigHelper.get("shootdraw_bigprize_info", poolData.id)
+	if awardCfg.next == 0 and self:isEmpty(mode) and not self:isLastChoosePool(mode) then
+		return true
+	end
+
+	return false
+end
+
+function ShootDrawData:getHitTimes( mode )
+	if DEBUG_FPS then
+		local poolData = self:getDataByMode(mode)
+		return poolData.hitTimes or 0
+	end
+	return 0
+end
+
+function ShootDrawData:hasFreeCount( mode )
+	local poolData = self:getDataByMode(mode)
+	return poolData.hasFreeCount or false
+end
+
+--------------------------------时间相关接口--------------------------------
+--活动是否处于开启状态
+function ShootDrawData:isOpen()
+	if GlobalFunc.isServerTimeInSevenDay() then
+		return false
+	end
+	local nowTime = G_ServerTime:getTime()
+
+	if self._startTime > 0 and self._endTime > 0 then
+		return nowTime >= self._startTime and nowTime < self._endTime
+	end
+
+	return false
+end
+
+--活动是否处于领奖状态
+function ShootDrawData:isReward()
+	if GlobalFunc.isServerTimeInSevenDay() then
+		return false
+	end
+	local nowTime = G_ServerTime:getTime()
+
+	if self._endTime > 0 and self._viewEndTime > 0 then
+		return nowTime >= self._endTime and nowTime < self._viewEndTime
+	end
+
+	return false
+end
+
+--活动是否显示
+function ShootDrawData:isShow()	
+	return self:isOpen() or self:isReward()
+end
+
+--活动是否领奖结束
+function ShootDrawData:isOver()
+	local nowTime = G_ServerTime:getTime()
+
+	if self._viewEndTime > 0 then
+		return nowTime >= self._viewEndTime
+	end
+
+	return true
+end
+
+--返回时间信息
+function ShootDrawData:getTimeInfo( )
+	-- body
+	return self._startTime, self._endTime, self._viewEndTime
+end
+
+return ShootDrawData

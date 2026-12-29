@@ -1,0 +1,912 @@
+
+-- DressData.lua
+
+--[===========================[
+
+	时装数据单元
+
+]===========================]
+
+local toStr = tostring
+
+local DressUnit = class("DressUnit")
+local DressConst = require("app.const.DressConst")
+local storage = require("app.storage.storage")
+local DRESS_SPIRIT_MARKS_FILE = "dress_spirit_marks_file" --时装灵纹刻印是否已经激活过
+
+
+function DressUnit:ctor(dress, useDressId)
+	-- 分别是时装的id、等级和星级，都是require
+	self._id = dress.id
+	self._level = dress.level
+	self._star = dress.star
+	self._markStage = dress.mark_stage or {}
+	self._blessInfo = dress.bless or {}
+	local dressInfo = require("app.cfg.dress_info").get(self._id)
+	if #dress.mark_stage == 0 then
+		for i = 1,DressConst.DRESS_SPIRIT_MARK_NUM do
+			local mark_id = i
+			local markStage = {
+				mark_id = mark_id,
+				mark_level = 0,
+				color = dressInfo.color
+			}
+			self._markStage[#self._markStage + 1] = markStage
+		end
+	else
+		for i = 1,#self._markStage do
+			self._markStage[i].color = dressInfo.color
+		end
+	end
+
+	self._isUsed = useDressId and useDressId == self._id or false
+	--添加护佑的数据
+	if self._isUsed then
+		local temp = {}
+		for i = 1,#self._blessInfo do
+			temp[tostring(self._blessInfo[i].Key)] = self._blessInfo[i].Value
+		end
+		G_Me.dressBlessData:setBlessInfo(self._id,temp)
+	end
+end
+
+function DressUnit:getId() return self._id end
+function DressUnit:getLevel() return self._level end
+function DressUnit:getStar() return self._star end
+function DressUnit:getMarkStage() return self._markStage end
+function DressUnit:getColor()
+	local dressInfo = require("app.cfg.dress_info").get(self._id)
+	return dressInfo.color
+end
+
+function DressUnit:setLevel(level) self._level = level end
+function DressUnit:setStar(star) self._star = star end
+function DressUnit:setMarkStage(markStage) self._markStage = markStage end
+
+function DressUnit:setIsUsed(isUsed) self._isUsed = isUsed end
+function DressUnit:isUsed() return self._isUsed end
+
+--[===========================[
+
+	时装数据类
+
+]===========================]
+
+local DressData = class("DressData")
+
+function DressData:ctor()
+
+	-- 时装列表，用dict来存储
+	self._dressDict = {
+		-- ["101"] = DressUnit.new({id=101}),
+		-- ["102"] = DressUnit.new({id=102}),
+	}
+
+	-- 数据是否发生变化
+	self._hasChanged = false
+
+	-- 灵纹刻印历史战力存储
+	self._oldMarkAttr = nil
+
+end
+
+--[====================[
+
+	设置时装数据
+
+	@param buffer 协议的时装数据
+
+]====================]
+
+function DressData:setDresses(buffer)
+
+	self._dressDict = {}
+
+	local dresses = rawget(buffer, "dresses")
+
+	local useDressId = G_Me.userData.dressId
+
+	if dresses then
+
+		for i=1, #dresses do
+
+			local dress = dresses[i]
+			-- 获取主键，用以存储，主键保证不重复
+			local key = self:_getDressKey(dress.id)
+			-- 做个重复判断
+			assert(not self._dressDict[key], string.format("Duplicate dress data: id=%s, level=%s, star=%s", toStr(dress.id), toStr(dress.level), toStr(dress.star)))
+			-- 然后保存起来，以key为主键
+			self._dressDict[key] = DressUnit.new(dress, useDressId)
+
+			self._hasChanged = true
+		end
+
+	end
+
+end
+
+--[====================[
+
+	更新时装，包含新增以及数据变化
+
+	@param buffer 协议的时装数据
+
+]====================]
+
+function DressData:updateDress(buffer)
+
+	-- updates
+	local updates = rawget(buffer, "update") or {}
+
+	for i=1, #updates do
+		local update = updates[i]
+		local dressKey = self:_getDressKey(update.id)
+		local dressUnit = self._dressDict[dressKey]
+		assert(dressUnit, "Could not find the dress when update dress with id: "..tostring(update.id))
+		dressUnit:setLevel(update.level)
+		dressUnit:setStar(update.star)
+		dressUnit:setMarkStage(update.mark_stage)
+
+		self._hasChanged = true
+	end
+
+	-- inserts
+	local inserts = rawget(buffer, "insert") or {}
+
+	for i=1, #inserts do
+		local insert = inserts[i]
+		local dressKey = self:_getDressKey(insert.id)
+		local dressUnit = self._dressDict[dressKey]
+		assert(not dressUnit, "Duplicate the dress when insert dress with id: "..tostring(insert.id))
+		self._dressDict[dressKey] = DressUnit.new(insert)
+		G_Me.handBookData:updateDressTypeData(insert.id)
+		self._hasChanged = true
+	end
+
+end
+
+--[====================[
+
+	设置使用某件时装
+
+	@param dressId 时装id
+
+]====================]
+
+function DressData:setUseDress(dressId)
+
+	for k, dressUnit in pairs(self._dressDict) do
+		if dressUnit:getId() == dressId then
+			dressUnit:setIsUsed(true)
+			self._hasChanged = true
+		else
+			dressUnit:setIsUsed(false)
+		end
+	end
+
+end
+
+--[====================[
+
+	设置某件时装等级
+
+	@param dressId 时装id
+	@param level 等级
+
+]====================]
+
+function DressData:setDressLevelUp(dressId, level)
+
+	for k, dressUnit in pairs(self._dressDict) do
+		if dressUnit:getId() == dressId then
+			dressUnit:setLevel(level)
+			self._hasChanged = true
+			break
+		end
+	end
+
+end
+
+--[====================[
+
+	设置某件时装的星级
+
+	@param dressId 时装id
+	@param star 星级
+
+]====================]
+
+function DressData:setDressStarUp(dressId, star)
+
+	for k, dressUnit in pairs(self._dressDict) do
+		if dressUnit:getId() == dressId then
+			dressUnit:setStar(star)
+			self._hasChanged = true
+			break
+		end
+	end
+
+end
+
+--[====================[
+
+	获取时装数据，以列表的形式
+
+	@return 返回时装列表，格式如下
+	local list = {
+		[1] = {
+			id = xxx,
+			level = xxx,
+			star = xxx
+		}
+	}
+
+]====================]
+
+function DressData:getDressList()
+
+	local list = {}
+
+	for k, dressUnit in pairs(self._dressDict) do
+		list[#list + 1] = self:_getDressData(dressUnit)
+	end
+
+	-- 按照id从小到大排序
+	table.sort(list, function(a, b)
+		return a.id < b.id
+	end)
+
+	return list
+
+end
+
+--[====================[
+
+	获取时装数据，以字典的形式
+
+	@return 返回时装字典，格式如下
+	local dict = {
+		"102" = {
+			id = 102,
+			level = xxx,
+			star = xxx
+		}
+	}
+	注意，"102"是字符串
+	同时还返回一个匿名函数，用来获取此字典的key的生成
+
+]====================]
+
+function DressData:getDressDict()
+
+	local dict = {}
+
+	for k, dressUnit in pairs(self._dressDict) do
+		dict[k] = self:_getDressData(dressUnit)
+	end
+
+	-- 匿名函数，用来生成key
+	local function getKey(...)
+		return self:_getDressKey(...)
+	end
+
+	return dict, getKey
+
+end
+
+--[====================[
+
+	根据时装id获取时装数据
+
+	@return 返回时装数据，格式同getDressData
+
+]====================]
+
+function DressData:getDressDataById(dressId)
+
+	local key = self:_getDressKey(dressId)
+
+	assert(self._dressDict[key], "Could not find the dress data with dressId and key: "..toStr(dressId)..", "..toStr(key))
+
+	return self:_getDressData(self._dressDict[key])
+
+end
+
+--[====================[
+
+	根据当前时装数据，如果没有则返回空
+
+	@return 返回时装数据，格式同getDressData
+
+]====================]
+
+function DressData:getCurDressData()
+
+	if G_Me.userData.dressId == 0 then
+		return nil
+	else
+		return self:getDressDataById(G_Me.userData.dressId)
+	end
+
+end
+
+--[====================[
+
+	是否有时装
+
+	@return true or false
+
+]====================]
+
+function DressData:hasDress()
+
+	return table.nums(self._dressDict) > 0
+
+end
+
+--[====================[
+
+	时装数据是否有变化
+
+	@return true or false
+
+]====================]
+
+function DressData:hasChanged()
+
+	return checkbool(self._hasChanged)
+
+end
+
+--[====================[
+
+	是否有某个时装数据
+
+	@param dressId 时装id
+
+	@return true or false
+
+]====================]
+
+function DressData:hasDressById(dressId)
+
+	local key = self:_getDressKey(dressId)
+
+	return checkbool(self._dressDict[key])
+
+end
+
+--[====================[
+
+	是否穿戴了某个时装
+
+	@param dressId 时装id
+
+	@return true or false
+
+]====================]
+
+function DressData:isUseDress(dressId)
+
+	local key = self:_getDressKey(dressId)
+
+	if self._dressDict[key] then
+		return self._dressDict[key]:isUsed()
+	else
+		return false
+	end
+	
+end
+
+--[====================[
+
+	获取当前时装的套装数据
+
+	@return 套装数据，一个table
+	local table = {
+		"1" = { id = dressId, dressIds = {}, isFull = true},	-- dressIds套装id集合（已有），isFull表示是否筹齐一套
+		"2" = { id = dressId, dressIds = {}, isFull = false},
+	}
+	"1","2"表示的是collection_info表的id，是字符串
+
+]====================]
+
+function DressData:getDressSuitDataDict()
+
+	-- system_id == 1表示是时装系统
+	local dressComposeInfos = {require("app.common.ConfigHelper").match("collection_info", function(info)
+		return info.system_id == 1
+	end)}
+
+	local dressSuitDict = {}
+
+	for i=1, #dressComposeInfos do
+		local info = dressComposeInfos[i]
+		local key = self:_getDressKey(info)
+		dressSuitDict[key] = {id = info.id, dressIds = {}, isFull = false}
+		-- 配置表配置了3个，时装其实目前只有两个
+		local hasDress = false
+		local isFull = true
+		for j=1, 3 do
+			local dressId = info["collection_"..tostring(j)]
+			if dressId ~= 0 then
+				hasDress = true
+				table.insert(dressSuitDict[key].dressIds, dressId)
+				local key = self:_getDressKey(dressId)
+				isFull = isFull and checkbool(self._dressDict[key])
+			end
+		end
+
+		if hasDress and isFull then
+			dressSuitDict[key].isFull = true
+		end
+	end
+
+	return dressSuitDict
+
+end
+
+-- 获取数据的主键，目的是将主键的定义单独列出来，方便以后调整
+-- @param params 可变参数，可能是数字（dressId），表（dressInfo，proto）等
+
+-- @return 返回字符串的key
+
+function DressData:_getDressKey(params)
+
+	-- 针对不同数据类型分别处理
+	if type(params) == "number" then
+		return toStr(params)
+	elseif type(params) == "table" and params.id then
+		return toStr(params.id)
+	end
+
+	assert(false, "Unknown params: "..tostring(params))
+
+end
+
+-- 根据DressUnit数据单元获取具体数据
+-- 主要是针对外部获取时装数据的格式转换
+
+-- @return 返回一个table，里面按照键值对存储了时装的数据
+
+function DressData:_getDressData(dressUnit)
+
+	return {
+		id = dressUnit:getId(),
+		level = dressUnit:getLevel(),
+		star = dressUnit:getStar(),
+		isUsed = dressUnit:isUsed(),
+		markStage = dressUnit:getMarkStage(),
+		color = dressUnit:getColor()
+	}
+
+end
+
+function DressData:getCostTable( dressId, upLevel )
+	upLevel = upLevel or 1
+
+	local dressData = self:getDressDataById(dressId)
+
+	local dress_info = require("app.cfg.dress_info")
+	local dressInfo = dress_info.get(dressId)
+	assert(dressInfo,"dress_info is nil with ID:" .. tostring(dressId))
+
+	local curLevel = dressData.level
+	local targetLevel = dressData.level + upLevel
+	local curStar = dressData.star
+	local targetStar = math.floor((targetLevel - 1) / 20)
+	local upStar = targetStar - dressData.star
+
+	local costTable = {}
+
+	-- 强化消耗
+	local dress_enhance_info = require("app.cfg.dress_enhance_info")
+
+	for i=curLevel + 1,targetLevel do
+		local dressEnhanceInfo = dress_enhance_info.get(dressInfo.enhance_template,i)
+		assert(dressEnhanceInfo,"dress_enhance_info is nil with ID:" .. tostring(dressInfo.enhance_template) .. ",level:" .. tostring(i))
+
+		for j=1,3 do
+			local itemType = dressEnhanceInfo["enhance_type_" .. j]
+			local itemValue = dressEnhanceInfo["enhance_value_" .. j]
+			local itemSize = dressEnhanceInfo["enhance_size_" .. j]
+
+			if itemType > 0 and itemSize > 0 then
+				local tableKey = itemType .. "_" .. itemValue
+				if costTable[tableKey] == nil then
+					costTable[tableKey] = 0
+				end
+
+				costTable[tableKey] = costTable[tableKey] + itemSize
+			end
+		end
+	end
+
+	-- 升星消耗
+	local dress_star_info = require("app.cfg.dress_star_info")
+
+	for i=curStar + 1,targetStar do
+		local dressStarInfo = dress_star_info.get(dressId, i)
+		assert(dressStarInfo, "dress_star_info is nil with ID:" .. tostring(dressId) .. ",star:" .. tostring(i))
+
+		for j=1,3 do
+			local itemType = dressStarInfo["star_type_" .. j]
+			local itemValue = dressStarInfo["star_value_" .. j]
+			local itemSize = dressStarInfo["star_size_" .. j]
+
+			if itemType > 0 and itemSize > 0 then
+				local tableKey = itemType .. "_" .. itemValue
+				if costTable[tableKey] == nil then
+					costTable[tableKey] = 0
+				end
+
+				costTable[tableKey] = costTable[tableKey] + itemSize
+			end
+		end
+	end
+
+	return costTable
+end
+
+function DressData:getDressMaxLevel( dressId )
+	local dressData = self:getDressDataById(dressId)
+
+	local role_info = require("app.cfg.role_info")
+	local roleInfo = role_info.get(G_Me.userData.level)
+	assert(roleInfo, "role_info is nil with ID:" .. tostring(G_Me.userData.level))
+
+	local maxLevel = roleInfo.max_dress_level
+	local curLevel = dressData.level
+
+	for i=1, maxLevel - curLevel do
+		local costTable = self:getCostTable(dressId, i)
+
+		for key,size in pairs(costTable) do
+			local keySplit = string.split(key, "_")
+
+			local itemType = tonumber(keySplit[1])
+			local itemValue = tonumber(keySplit[2])
+			local itemSize = size
+
+			if itemSize > G_Responder.getNumByTypeAndValue(itemType, itemValue) then
+				return curLevel + i - 1
+			end
+		end
+	end
+
+	return maxLevel
+end
+
+function DressData:isDressRed( ... )
+	if G_Me.userData.dressId == 0 and self:hasDress() then
+		return true
+	end
+
+	local curDressData = self:getCurDressData()
+	if curDressData ~= nil then
+		local starInfo = require("app.cfg.dress_star_info").get(curDressData.id, curDressData.star + 1)
+		if starInfo ~= nil and curDressData.level == starInfo.need_level then
+			for i=1,3 do
+				local costType = starInfo["star_type_" .. i]
+				local costValue = starInfo["star_value_" .. i]
+				local costSize = starInfo["star_size_" .. i]
+				
+				if costSize > G_Responder.getNumByTypeAndValue(costType, costValue) then
+					return false
+				end
+			end
+			return true
+		end
+		if self:hasDressSpiritMarksRedPoint(curDressData.id) then
+			return true
+		end
+	end
+
+	return false
+end
+
+function DressData:isDressEnhanceRed( ... )
+	if G_Me.userData.dressId == 0 then
+		return false
+	end
+
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_DRESS_ENHANCE) then
+		return false
+	end
+
+	local maxLevel = self:getDressMaxLevel(G_Me.userData.dressId)
+	local curDressData = self:getCurDressData()
+
+	if maxLevel > curDressData.level then
+		return true
+	end
+
+	if curDressData ~= nil then
+		local starInfo = require("app.cfg.dress_star_info").get(curDressData.id, curDressData.star + 1)
+		if starInfo ~= nil and curDressData.level == starInfo.need_level then
+			for i=1,3 do
+				local costType = starInfo["star_type_" .. i]
+				local costValue = starInfo["star_value_" .. i]
+				local costSize = starInfo["star_size_" .. i]
+
+				if costSize > G_Responder.getNumByTypeAndValue(costType, costValue) then
+					return false
+				end
+			end
+			return true
+		end
+	end
+
+	return false
+end
+
+function DressData:isShowDressArrow( ... )
+	if G_Me.userData.dressId == 0 then
+		return false
+	end
+
+	local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_DRESS_ENHANCE)
+	if not isOpen then
+		return false
+	end
+
+	local maxLevel = self:getDressMaxLevel(G_Me.userData.dressId)
+	local dressData = self:getCurDressData()
+
+	return maxLevel > dressData.level
+end
+
+function DressData:getDresses()
+	return self._dressDict
+end
+
+---------------------------灵纹刻印---------------------------
+--根据时装id获取时装刻印技能配置表
+function DressData:getHolyMarkCfgById(dressId)
+	local cfgList = require("app.common.ConfigHelper").match("dress_holy_mark_info", function(info)
+		return info.dress_id == dressId
+	end,true)
+	return cfgList or {}
+end
+
+--根据时装id获取刻印总等级
+function DressData:getHolyMarkSumLevelById(dressId)
+	local markData = self:getDressDataById(dressId).markStage
+	local level = 0
+	for i=1,#markData do
+		local mark = markData[i]
+		level = level + mark.mark_level
+	end
+	return level
+end
+
+--根据时装id获取对应刻印信息
+function DressData:getHolyMarkById(dressId,markId)
+	local markData = self:getDressDataById(dressId).markStage
+	local dress_info = require("app.cfg.dress_info")
+	local dressInfo = dress_info.get(dressId)
+	local color = dressInfo.color
+	if color > 12 then
+		markId = (color - 12) * 7 + markId
+	end
+	for i = 1,#markData do
+		local data = markData[i]
+		if data.mark_id == markId then
+			return data
+		end
+	end
+	return nil
+end
+
+--根据刻印等级获取当前刻印配置表信息
+function DressData:getMarkInfoCfgBylevel(dressId,markId,level)
+	local dress_info = require("app.cfg.dress_info")
+	local dressInfo = dress_info.get(dressId)
+	local color = dressInfo.color
+	if color > 12 then
+		markId = (color - 12) * 7 + markId
+	end
+	local cfgList = require("app.common.ConfigHelper").match("dress_holy_mark", function(info)
+		return info.color == color and info.stage == level and info.mark_id == markId
+	end)
+	return cfgList
+end
+
+--根据时装id和刻印id获取当前刻印配置表信息
+function DressData:getMarkInfoCfgByDressId(dressId,markId,level)
+	local dress_info = require("app.cfg.dress_info")
+	local dressInfo = dress_info.get(dressId)
+	local color = dressInfo.color
+	if color > 12 then
+		markId = (color - 12) * 7 + markId
+	end
+	local cfgList = require("app.common.ConfigHelper").match("dress_holy_mark", function(info)
+		return info.color == color and info.mark_id == markId and info.stage >= level
+	end,true)
+	return cfgList
+end
+
+
+--根据markId获取对应刻印最大等级
+function DressData:getMarkMaxLevelByid(markId)
+	local cfgList = self:getMarkCfgByid(markId)
+	local maxLevel = cfgList[#cfgList].stage
+	return maxLevel or 0
+end
+
+--根据markId获取对应刻印配置表
+function DressData:getMarkCfgByid(markId)
+	local cfgList = require("app.common.ConfigHelper").match("dress_holy_mark", function(info)
+		return info.mark_id == markId
+	end,true)
+	return cfgList or {}
+end
+
+--根据时装id和刻印id更新刻印数据
+function DressData:upMarkInfo(decodeBuffer)
+	local dressId = rawget(decodeBuffer, "dress_id")
+	local mark_stage = rawget(decodeBuffer, "mark_stage")
+	local markId = rawget(mark_stage, "mark_id")
+	local markData = self:getDressDataById(dressId).markStage
+	for i = 1,#markData do
+		local data = markData[i]
+		if data.mark_id == markId then
+			data.mark_id = markId
+			data.mark_level = rawget(mark_stage, "mark_level")
+		end
+	end
+	local key = self:_getDressKey(dressId)
+	self._dressDict[key]:setMarkStage(markData)
+end
+
+--根据时装id和刻印id更新一个刻印一键数据
+function DressData:upAllMarkInfo(decodeBuffer)
+	local dressId = rawget(decodeBuffer, "dress_id")
+	local mark_stages = rawget(decodeBuffer, "mark_stages")
+	local markId = nil 
+	local markData = self:getDressDataById(dressId).markStage
+	for i = 1,#mark_stages do
+		markId = rawget(mark_stages[i], "mark_id")
+		for j = 1,#markData do
+			local data = markData[j]
+			if data.mark_id == markId then
+				data.mark_id = markId
+				data.mark_level = rawget(mark_stages[i], "mark_level")
+			end
+			local key = self:_getDressKey(dressId)
+			self._dressDict[key]:setMarkStage(markData)
+		end
+	end
+
+end
+
+--获取占位文本 attrInfoType 指代属性是否百分比 1:基础属性  2:百分比属性 3:全部类型
+function DressData:getBlankAttrByType(markId,level,attrInfoType)
+    local holyMarkInfo = self:getMarkCfgByid(markId)
+    local attributeInfoConfig = require("app.cfg.attribute_info")
+    local attr = {}
+	level = level + 1
+    for i = 1, level do
+        local holyMarkConfig = holyMarkInfo[i]
+            local attrTypeArr = {
+                [holyMarkConfig.attr_type1] = holyMarkConfig.attr_value1,
+                [holyMarkConfig.attr_type2] = holyMarkConfig.attr_value2,
+            }
+			for k,v in pairs(attrTypeArr) do
+                local attributeInfo = attributeInfoConfig.get(k)
+                if attributeInfo ~= nil and attributeInfo.type == attrInfoType then
+                    GlobalFunc.addAttr(attr, k, v)
+                end
+				if attrInfoType == 3 then
+					GlobalFunc.addAttr(attr, k, v)
+				end
+            end
+    end
+    return attr
+end
+
+-- 获取时装全部刻印属性
+function DressData:getAllMarkAttrByid(dressId)
+    local curAttrList = {}
+	for i = 1,#DressConst.DRESS_SPIRIT_MARK_IDLIST do
+		local markId = DressConst.DRESS_SPIRIT_MARK_IDLIST[i]
+		local markData = self:getHolyMarkById(dressId,markId)
+		local dress_info = require("app.cfg.dress_info")
+		local dressInfo = dress_info.get(dressId)
+		local color = dressInfo.color
+		if color > 12 then
+			markId = (color - 12) * 7 + markId
+		end
+		local level = markData.mark_level
+		local curAttr = self:getBlankAttrByType(markId,level,3)
+		for key,value in pairs(curAttr) do
+			GlobalFunc.addAttr(curAttrList, key, value)
+		end
+	end
+	return curAttrList
+end
+
+-- 存储时装历史刻印总属性
+function DressData:setOldMarkAttrOfPos(dressId)
+    self._oldMarkAttr = self:getAllMarkAttrByid(dressId)
+end
+
+-- 获取时装历史刻印总属性
+function DressData:getOldMarkAttr()
+    return self._oldMarkAttr
+end
+
+-- 获取时装刻印总等级
+function DressData:getMarkSumLevel()
+	local sumLevel = 0
+	for i = 1,#DressConst.DRESS_SPIRIT_MARK_IDLIST do
+		local markId = DressConst.DRESS_SPIRIT_MARK_IDLIST[i]
+		local maxLevel = self:getMarkMaxLevelByid(markId)
+		sumLevel = sumLevel + maxLevel
+	end
+	return sumLevel
+end
+
+-- 获取灵纹刻印是否开启
+function DressData:getMarkIsOpen(dressId)
+	local levelIsOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_DRESS_HOLLYMARK)
+	local colorIsOpen = self:getMarkIsOpenByColor(dressId)
+	local timeIsOpen = self:getMarkIsOpenByTime()
+	return levelIsOpen and colorIsOpen and timeIsOpen
+end
+
+-- 获取玩家是否拥有该时装
+function DressData:userHasDressById(dressId)
+	local hasDress = self:hasDress()
+	local DressData = self._dressDict[tostring(dressId)]
+	return hasDress and DressData ~= nil
+end
+
+-- 获取灵纹刻印品质是否达到开启条件
+function DressData:getMarkIsOpenByColor(dressId)
+	local dress_info = require("app.cfg.dress_info")
+	local dressInfo = dress_info.get(dressId)
+	local color = 0
+	if dressInfo then
+		color = dressInfo.color
+	end
+	local colorIsOpen = color >= 12
+	local hasDress = self:hasDress()
+	local hasDressById = self:userHasDressById(dressId)
+	return colorIsOpen and hasDress and hasDressById
+end
+
+-- 获取灵纹刻印品质是否达到开启条件
+function DressData:getMarkIsOpenByTime()
+	local timeOpen = G_ServerTime:isAtOpenTimeByYMDH(DressConst.DRESS_MARK_OPEN_TIME)
+	return timeOpen
+end
+
+
+--获取时装刻印是否开启过
+function DressData:dressSpiritMarksIsOpen()
+    local data = storage.load(storage.rolePath(DRESS_SPIRIT_MARKS_FILE))
+    if data == nil then
+        storage.save(storage.rolePath(DRESS_SPIRIT_MARKS_FILE),{notOpen = true})
+        return true
+    else
+        return data.notOpen
+    end
+end
+
+--设置时装刻印的开启状态
+function DressData:setDressSpiritMarksIsOpen(open)
+    storage.save(storage.rolePath(DRESS_SPIRIT_MARKS_FILE),{notOpen = open})
+end
+
+function DressData:hasDressSpiritMarksRedPoint(dressId)
+	if not self:getMarkIsOpen(dressId) then
+        return false
+    end
+	if self:dressSpiritMarksIsOpen() then
+        return true
+    end
+	return false
+end
+
+return DressData

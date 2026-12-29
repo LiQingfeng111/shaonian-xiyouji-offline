@@ -1,0 +1,409 @@
+local NativeProxy = {}
+
+--
+local NativeCallUtils = require("upgrade.NativeCallUtils")
+local sharedApplication = cc.Application:getInstance()
+local sharedDirector = cc.Director:getInstance()
+
+-- local cdnUrl =  "http://cdn.m.uuzuonline.com"   --老的cdn地址
+-- local cdnUrl =  "https://cdn-wx-studio.uuzuonline.com"   
+NativeProxy.CDN_URL = "https://cdn-wx-studio.uuzuonline.com"  --新的cdn地址  --方便打patch
+--
+function NativeProxy.new()
+	NativeProxy._callback = nil
+	NativeProxy._listener = nil
+	NativeProxy.model = ""
+	NativeProxy.platform = ""
+	NativeProxy.appVersion = nil   --app整包版本号
+	NativeProxy.packageName = nil   --app包名，如”com.uuzu.snxyj“
+
+	NativeProxy.backupDomains = {}
+	NativeProxy.lookingDomains = {}
+
+  	--注册回调
+  	NativeProxy.registerNativeCallback(function(data) print("NativeProxy nil callback") end)
+  	
+	local TargetPlatform = sharedApplication:getTargetPlatform()
+	if TargetPlatform == cc.PLATFORM_OS_WINDOWS then
+	    NativeProxy.platform = "windows"
+	elseif TargetPlatform == cc.PLATFORM_OS_MAC then
+	    NativeProxy.platform = "mac"
+	elseif TargetPlatform == cc.PLATFORM_OS_ANDROID then
+	    NativeProxy.platform = "android"
+	    NativeProxy.model = tostring(NativeProxy.native_call("getDeviceType", {}, "string"))
+	    NativeProxy.memory = tostring(NativeProxy.native_call("getDeviceMemory", {}, "string"))
+	    NativeProxy.cpu = tostring(NativeProxy.native_call("getDeviceCpu", {}, "string"))
+	    if NativeProxy.isNewDeviceUtils() then
+	    	NativeProxy.maxCpuFreq = tostring(NativeProxy.native_call("getMaxCpuFreq", {}, "string"))
+	    end
+	elseif TargetPlatform == cc.PLATFORM_OS_IPHONE or TargetPlatform == cc.PLATFORM_OS_IPAD then
+	    NativeProxy.platform = "ios"
+	    local deviceString, ret = NativeProxy.native_call("getDeviceString", nil, "string")
+	    if ret and deviceString then
+	    	deviceString = string.gsub(tostring(deviceString), ",", "_")
+	    	NativeProxy.model = deviceString
+	    else
+	    	if TargetPlatform == cc.PLATFORM_OS_IPHONE then
+	    	    NativeProxy.model = "iphone"
+	    	else
+	    	    NativeProxy.model = "ipad"
+	    	end
+	    end
+	end
+
+  	print("NativeProxy.platform = " .. NativeProxy.platform)
+	NativeProxy.native_call("registerScriptHandler", {{listener = NativeProxy._native_callback}})
+
+	return NativeProxy
+end
+
+--[[
+  字符串比较
+  返回值：
+    0: 相等
+    1: 大于
+   -1: 小于
+]]
+function NativeProxy.versionCompare(version1, version2)
+	print("NativeProxy.versionCompare version1 = " .. version1)
+	print("NativeProxy.versionCompare version2 = " .. version2)
+    local arr1 = string.split(version1, ".")
+    local arr2 = string.split(version2, ".")
+
+    local minLen = math.min(#arr1, #arr2)
+    for i=1, minLen do
+        if tonumber(arr1[i]) > tonumber(arr2[i]) then
+            return 1
+        else 
+            if tonumber(arr1[i]) < tonumber(arr2[i]) then
+                return -1
+            end
+        end
+    end
+    
+    return 0
+end
+
+--
+function NativeProxy.getCurVersionNumber()
+	return NativeProxy.getVersionNumber(VERSION_RES)
+end
+
+--
+function NativeProxy.getVersionNumber(versionName)
+	if type(versionName) ~= "string" then 
+        return 0
+    end
+
+    local versionNos = {}
+
+    for v in string.gmatch(versionName,"(%d+)") do
+        table.insert(versionNos,v)
+    end
+    if #versionNos < 1 then 
+        return 0
+    end
+
+    local versionNumber = 0
+    local count = #versionNos
+    for loopi = 0, #versionNos - 1, 1 do 
+        versionNumber = versionNumber + (tonumber(versionNos[count - loopi]) or 0)*math.pow(100, loopi) 
+    end
+
+    return versionNumber
+end
+
+--
+function NativeProxy.setBackupDomains(backup)
+	NativeProxy.backupDomains = backup
+end
+--
+function NativeProxy.getFinalUrl(url)
+	if #NativeProxy.backupDomains == 0 then
+        return url
+    end
+
+    --根据gm后台配置，下面没执行
+    if string.find(url, NativeProxy.CDN_URL) == 1 then
+       	local info = NativeProxy.lookingDomains[url]
+
+		if info == nil then
+		  	NativeProxy.lookingDomains[url] = 0
+		  	return url
+		end
+
+		if NativeProxy.lookingDomains[url] == 0 then
+		    return url
+		end
+
+		local index = NativeProxy.lookingDomains[url]
+		local newurl = string.gsub(url, NativeProxy.CDN_URL, NativeProxy.backupDomains[index])
+
+		print("change final url ->" .. tostring(newurl))
+		return newurl
+    end
+
+    return url
+end
+--
+function NativeProxy.rememberBadUrl(url)
+    if #NativeProxy.backupDomains == 0 then
+        return url 
+    end
+
+    --根据gm后台配置，下面没执行
+    if string.find(url, NativeProxy.CDN_URL) == 1 then
+       	local info = NativeProxy.lookingDomains[url]   
+
+       	if info == nil then
+          	NativeProxy.lookingDomains[url] = 0
+       	end 
+
+       	NativeProxy.lookingDomains[url] = NativeProxy.lookingDomains[url] + 1
+
+       	if NativeProxy.lookingDomains[url] > #NativeProxy.backupDomains then
+          	NativeProxy.lookingDomains[url] = 0
+       	end  
+    end 
+end
+
+--获取整包版本号
+function NativeProxy.getAppVersion()
+	if NativeProxy.platform == "windows" or NativeProxy.platform == "mac" then
+		return VERSION_RES
+	else
+		if NativeProxy.appVersion == nil then
+			NativeProxy.appVersion = NativeProxy.native_call("getAppVersion", nil, "string")
+		end
+		return NativeProxy.appVersion
+	end
+end
+
+--
+function NativeProxy.getPackageName()
+	if NativeProxy.packageName == nil then
+		NativeProxy.packageName =  NativeProxy.native_call("getPackageName", nil, "string")
+	end
+	return NativeProxy.packageName
+end
+
+--
+function NativeProxy.native_call(func, param, returnType)
+	if NativeProxy.platform == "ios" then
+		--ios
+		local SDK_CLASS_NAME = "NativeProxy"
+		return NativeCallUtils.call(NativeProxy.platform, SDK_CLASS_NAME, func, param, returnType)
+	elseif NativeProxy.platform == "android" then
+		--android
+		local SDK_CLASS_NAME = "org.cocos2dx.lua.platform.NativeProxy"
+		return NativeCallUtils.call(NativeProxy.platform, SDK_CLASS_NAME, func, param, returnType)
+	end
+end
+
+--弹框
+function NativeProxy.showAlert(title, message, buttonLabels, listener)
+	if type(buttonLabels) ~= "table" then
+	    buttonLabels = {tostring(buttonLabels)}
+	end
+	local defaultLabel = ""
+	if #buttonLabels > 0 then
+	    defaultLabel = buttonLabels[1]
+	    table.remove(buttonLabels, 1)
+	end
+
+	CCNative:createAlert(title, message, defaultLabel)
+	for i, label in ipairs(buttonLabels) do
+	    CCNative:addAlertButton(label)
+	end
+
+	if type(listener) ~= "function" then
+	    listener = function() end
+	end
+
+	CCNative:showAlert(listener)
+end
+
+--打开游戏外网页
+function NativeProxy.openURL(url)
+	NativeProxy.native_call("openURL", {
+		{url = url}
+	})
+end
+
+-- 暂时没用
+-- function NativeProxy.playMedia(path, format)
+-- 	NativeProxy.native_call("playMedia", {
+-- 		{filePath = path}, 
+-- 		{format = format}
+-- 	})
+-- end
+
+-- --打开游戏内网页
+-- function NativeProxy.openInnerUrl(url, title)
+-- 	NativeProxy.native_call("openInnerUrl", {
+-- 		{url = url}, 
+-- 		{title = title}
+-- 	})
+-- end
+
+-- --
+-- function NativeProxy.openEmbedUrl(url, centerX, centerY, width, height)
+-- 	NativeProxy.native_call("openEmbedUrl", {
+-- 		{url = url}, 
+-- 		{centerX = centerX}, 
+-- 		{centerY = centerY}, 
+-- 		{width = width},
+-- 		{height = height}
+-- 	})
+-- end
+
+--下载文件APK
+function NativeProxy.downloadAndInstallAPK(url)
+	--print("start download")
+	NativeProxy.native_call("download", {{url=url}})
+end
+
+--底层是否有网络连接
+function NativeProxy.hasNetwork()
+	return NativeProxy.native_call("hasNetwork", nil, "boolean")
+end
+
+--获取内存
+function NativeProxy.getUsedMemory()
+	if NativeProxy.platform == "ios" or NativeProxy.platform == "android" then
+		return NativeProxy.native_call("getUsedMemory", nil, "int")
+	else
+		return "0"
+	end
+end
+
+--监听底层传来的消息
+function NativeProxy.registerNativeCallback(callback)
+	NativeProxy._callback = callback
+end
+
+--
+function NativeProxy._native_callback(rawdata)
+	--data is json string
+	local json = require("framework.json")
+	local data = json.decode(rawdata)
+	print("###from native callback : ")
+	if NativeProxy._callback ~= nil then
+		NativeProxy._callback(data)
+	end
+end
+
+-- 赏金系统
+function NativeProxy.openRESystem()
+	-- NativeProxy.native_call("openRESystem", {
+	--     {userId = tostring(G_PlatformProxy:getSdkUserID())},
+	--     {opId = tostring(G_PlatformProxy:getOpId())},
+	--     {gameId = tostring(G_PlatformProxy:getGameId())},
+	--     {serverId = tostring(G_PlatformProxy:getLoginServer().id)},
+	--     {serverName = tostring(G_PlatformProxy:getLoginServer().name)},
+	--     {roleId = tostring(G_Me.userData.id)},
+	--     {roleName = tostring(G_Me.userData.name)},
+	--     {token = tostring(G_PlatformProxy:getTokenTicket())}
+	-- })
+end
+
+local function url_encode_for_gsub(str)
+    if (str) then
+        str = string.gsub (str, "\n", "\r\n")
+        str = string.gsub (str, "([^%w %-%_%.%~])",
+            function (c) return string.format ("%%%02X", string.byte(c)) end)
+        str = string.gsub (str, " ", "+")
+    end
+
+    --escape for gsub
+    str = string.gsub(str, '%%', '%%%%')
+    return str
+end
+
+--获取调查问卷参数， 方便patch切换正式和测试服
+function NativeProxy.getQuestionParam()
+	local url = G_Me.questionData:getUrl() or "http://uask.youzu.com"  --qauask-v3.uuzu.com  --qa地址
+	local appId = 6   --101 --qa id
+    local appKey = "L6EpUD0XnqmKntxG" --"Y7eoetbX0r87Zmyq" --qa key
+    return url, appId, appKey
+end
+
+-- 问卷调查url
+function NativeProxy.openQuestionUrl(qid)
+	
+	local url, appId, appKey = NativeProxy.getQuestionParam()
+
+	local urlTemplate = url.."/route?data=#str#"
+
+	local deviceId = ""
+	if PROXY_CLASS == "app.platform.comsdk.ComSdkProxy" then
+		local ComSdkUtils = require "upgrade.ComSdkUtils"
+        deviceId = ComSdkUtils.call("getDeviceId", nil, "string") or deviceId
+    end
+
+    local platform = device.platform
+    if platform == "unknown" then
+    	platform = "other"
+    end
+
+    -- 前7个参数是必选参数，按字母顺序升序排列
+	local params = {
+		[1] = "app_id="..tostring(appId),
+		[2] = "qn_id="..tostring(qid),
+		[3] = "role_id="..tostring(G_Me.userData.id),
+		[4] = "role_name="..tostring(G_Me.userData.name),
+		[5] = "server_id="..tostring(G_PlatformProxy:getLoginServer().id),
+		[6] = "server_name="..tostring(G_PlatformProxy:getLoginServer().name),
+		[7] = "timeline="..tostring(G_ServerTime:getTime()),
+		[8] = "did="..tostring(deviceId),
+		[9] = "os="..tostring(platform),
+	}
+
+	local content = table.concat(params, "&", 1, 7) -- 签名用参数只包含必选参数
+	local sign = crypto.md5(content..appKey)
+	sign = string.lower(sign)
+
+	content = string.gsub(urlTemplate, "#str#", url_encode_for_gsub(crypto.encodeBase64(content.."&sign="..sign)))
+	-- print(content)
+
+	NativeProxy.openURL(content)
+
+end
+
+
+function NativeProxy.getValueByKey(key)
+	--获取ios xcode工程info.plist文件中配置的key-value
+	if NativeProxy.platform == "ios" and NativeProxy.versionCompare(NativeProxy.getAppVersion(), "3.7.60") >= 0 then
+		return NativeProxy.native_call("getValueByKey", {{key=key}}, "string")
+	else
+		return ""
+	end
+end
+
+--这个整包，安卓底层增加了判断低端机接口
+function NativeProxy.isNewDeviceUtils()
+	local curAppVersion = NativeProxy.getAppVersion()
+    local tarAppVersion = "4.8.50"  --整包版本号
+    local compare = NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+    return compare >= 0 
+end
+
+
+--是否是新的整包，接入了新的分享sdk
+function NativeProxy.isNewShareVersion()
+	local curAppVersion = NativeProxy.getAppVersion()
+    local tarAppVersion = "4.8.68"  --整包版本号
+    local compare = NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+    return compare >= 0 
+end
+
+
+function NativeProxy.isNeedAstcUpdate()
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = "1.0.0"  --整包版本号, 和 createUpdateAllWithMD5ASTC.py中的astcVersion保持一致
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+    return compare >= 0
+end
+
+
+return NativeProxy

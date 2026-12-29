@@ -1,0 +1,782 @@
+--
+-- Author: Wangqiang
+-- Date: 2017-08-24 15:21:52
+--
+-- 大闹天宫主界面
+--[[
+	-----------------------Supplementary Instruction-------------------------
+	Author:			Mol
+	Version:		3.6.5
+	Data:			2019.02.27
+	Description:	大闹天宫主界面UI优化
+	Modification：	优化代码结构，调整UI布局
+
+
+	2020.01.20
+	4.5.6
+	增加精英模式
+]]
+local TempleMainLayer = class("TempleMainLayer", function ( )
+	return display.newLayer("TempleMainLayer")
+end)
+
+local UpdateButtonHelper 	= require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper 		= require("app.common.UpdateNodeHelper")
+local TypeConverter 		= require("app.common.TypeConverter")
+local ResTypeConst 			= require("app.const.ResTypeConst")
+local TempleConst 			= require("app.const.TempleConst")
+
+function TempleMainLayer:ctor( teamId )
+	self._teamId 			= teamId or 0
+	self:setNodeEventEnabled(true)
+
+	self._csbNode 			= nil
+	self._knightImg 		= nil
+	self._recvData 			= false
+	self._mapList 			= {}
+	self._chapterListView	= nil
+	self._isSoloIng 		= false
+	self._isSoloBack 		= false
+	self._curIdx 			= 1 		-- 当前选择的关卡,这个Id是绝对ID
+	self._lastIndex 		= -1
+	self._mode 				= nil 		-- temple_info 中的mode对应普通/精英
+	self._nodeSwitch 		= nil
+
+	self:_initData()
+end
+
+function TempleMainLayer:onEnter( )
+
+	-- 过期判断
+	if G_Me.templeData:isExpired() then
+		G_Me.templeData:reset()
+		self._recvData = false
+	end
+	self._isSoloIng = false
+
+	self:_initUI()
+	G_Me.templeData:setInBattle(false)
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_INFO,			self._onGetInfo,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_BUYCOUNT,		self._onBuyCount,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_UPDATETEAM,		self._onUpdateTeam,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_BATTLE_BEGIN,	self._playBattle,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_INVITATION,		self._updateTeamInfoRed,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_APPLYINFO,		self._updateTeamInfoRed,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_GET_LAYER_AWARD, self._updateByPassAward,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_COUNT,	self._onExchangeCount,		self)
+	if self._recvData then
+		-- 有数据刷新界面
+		self:_onGetInfo()
+	else
+		-- 协议发送
+		G_HandlersManager.templeHandler:sendTempleGetInfo()
+	end
+
+	if self._teamId > 0 then
+		G_Popup.newPopup(function ( )
+			return require("app.scenes.temple.TempleTeamInfoPopup").new(false, self._teamId)
+		end)
+	end
+end
+
+function TempleMainLayer:_onSoloClick()
+
+	--策划说加个时间限制
+	local localdate = G_ServerTime:getDateObject()
+	if localdate.wday == 0 then
+		local todayEndTime = G_ServerTime:getTimestampByHMS(24)  --取今日24点时间戳
+		local diff = todayEndTime - G_ServerTime:getTime()
+		if diff > 0 and diff < 180 then
+			G_Popup.tip(G_lang.get("lang_temple_time_need"))
+			return
+		end
+	end
+
+	local leftCount = G_Me.templeData:getLeftCount()
+	if leftCount > 0 then
+
+		-- 加一个本地记录的首次提示
+		if self:_isShowFirstEliteBuzhen() then
+			G_Popup.langTip("lang_temple_lineup_first_tip")
+			self:_onBuzhenClick( )
+			return
+		end
+
+		self._isSoloIng = true
+		self._lastIndex = G_Me.templeData:getMyLayer()
+		G_Me.templeData:setSoloBattleInfo()
+		G_Me.templeData:setCurLayer(self._curIdx)
+		G_HandlersManager.templeHandler:sendTempleBattleBegin(1,self._curIdx)
+	else
+		--次数不足，直接弹购买框
+		local leftBuyCount = G_Me.templeData:getLeftBuyCount()
+		if leftBuyCount > 0 then
+			self:_onAddCountClick()
+		else
+			--拦两层，购买上限
+			G_Popup.tip(G_lang.get("lang_temple_battle_no_count"))
+		end
+	end
+
+end
+
+function TempleMainLayer:_playBattle()
+	G_ModuleDirector:pushModuleWithAni(nil, function()
+		self._battleScene = require("app.scenes.temple.TempleSingleBattleScene").new(self._mode)
+		self._battleScene:startPlay()
+		self._isSoloBack = true
+		self._isSoloIng = false
+		return self._battleScene
+	end)
+end
+
+function TempleMainLayer:_initButton( )
+	-- 返回按钮
+	local backNode = self._csbNode:getSubNodeByName("ProjectNode_back")
+	backNode:updateButton("Button_back", handler(self, self._onBackClick))
+
+	-- 帮助按钮
+	local helpNode = self._csbNode:getSubNodeByName("ProjectNode_help")
+	helpNode:updateButton("Button_help", handler(self, self._onHelpClick))
+
+	-- 按钮回应
+	self._csbNode:updateButton("Button_add_count", handler(self, self._onAddCountClick))
+
+	-- 排行榜
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onRankClick),
+		text = G_lang.get("lang_temple_rank_btn"),
+	})
+	-- 通关
+	local nodePass = self._csbNode:getSubNodeByName("ProjectNode_pass")
+	UpdateNodeHelper.updateUIBigButton(nodePass,{
+		texture = G_Url:getUI_icon("star_box03"),
+		callback = handler(self, self._onPassClick),
+		text = G_lang.get("lang_temple_icon_passname"),
+	})
+	-- 珍宝商店
+	local nodeShop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(nodeShop,{
+		texture = G_Url:getUI_icon("main_lv2_shop_rare"),
+		callback = handler(self, self._onShopClick),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").RARE_SHOP),
+	})
+	-- 组队信息
+	local nodeTeam = self._csbNode:getSubNodeByName("ProjectNode_team")
+	UpdateNodeHelper.updateUIBigButton(nodeTeam,{
+		texture = G_Url:getUI_icon("icon_lv1_begodjournal"),
+		callback = handler(self, self._onTeamInfoClick),
+		text = G_lang.get("common_team_info"),
+	})
+	--组队
+	self._teamButton = self._csbNode:getSubNodeByName("Button_team")
+	UpdateButtonHelper.updateNormalButton(self._teamButton,{
+        desc = G_lang.get("lang_temple_map_team_button"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = handler(self, self._onTeamClick)
+    })
+
+    --单人
+	self._soloButton = self._csbNode:getSubNodeByName("Button_solo")
+	UpdateButtonHelper.updateNormalButton(self._soloButton,{
+        desc = G_lang.get("lang_temple_map_solo_button"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = handler(self, self._onSoloClick)
+    })
+    --布阵
+    local nodeEmbattle = self._csbNode:getSubNodeByName("ProjectNode_buzhen")
+	UpdateNodeHelper.updateUIBigButton(nodeEmbattle,{
+		texture = G_Url:getUI_icon("icon_lv1_buzhen"),
+		callback = handler(self, self._onBuzhenClick),
+		text = G_lang.get("common_icon_formation"),
+	})
+end
+
+function TempleMainLayer:_initUI( )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TempleMainLayer","temple"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_temple01",alignType=display.CENTER})
+	UpdateNodeHelper.addFuncImageTitle( self._csbNode, "txt_sys_title_heaven01",false)
+	UpdateNodeHelper.addHelpAndBackNode( self._csbNode,handler(self,self._onHelpClick) )
+
+	self._csbNode:updateLabel("Text_buttom_tip",{
+		text = G_lang.get("lang_temple_double_tip"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	self._csbNode:getSubNodeByName("Panel_info"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	self:_initButton()
+    --组队弹出按钮
+    local panelteam = self._csbNode:getSubNodeByName("ProjectNode_team_op")
+    self._panelBt = panelteam:getSubNodeByName("Panel_Button")
+	self._panelBt:setVisible(false)
+	for i = 1,2 do
+		self._csbNode:updateLabel("Text_bt_Name" .. i,{
+			color = G_Colors.COLOR_BUTTON_BIG,
+			--outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+		self:updateButton("button" .. i,{
+			callback = function ( )
+	            self:_onTouchName( i)
+	            self:_openMore(false)
+	        end
+	     })
+	end
+	local maskTeam = panelteam:getSubNodeByName("Panel_mask")
+	maskTeam:setSwallowTouches(true)
+	maskTeam:setTouchEnabled(true)
+	maskTeam:setContentSize(display.width, display.height)
+	maskTeam:addTouchEventListener(handler(self,self._onPanelConTouch))
+	self._panelAward = self._csbNode:getSubNodeByName("ProjectNode_awardPop")
+	self._panelAward:setVisible(false)
+	local mask2 = self._panelAward:getSubNodeByName("Panel_mask")
+	mask2:setSwallowTouches(true)
+	mask2:setTouchEnabled(true)
+	mask2:addTouchEventListener(handler(self,self._onPanelConTouchAward))
+
+	local ActivityConst = require("app.const.ActivityConst")
+	local ActivityUIHelper = require("app.scenes.activity.ActivityUIHelper")
+	ActivityUIHelper.initDouleTipText(self._csbNode, "Text_double_tip", ActivityConst.QUEST_TYPE_WEAL_TEMPLE)
+
+	self:_addResBuffNode()
+end
+
+--添加战区资源Buff显示
+function TempleMainLayer:_addResBuffNode()
+	local resList = {
+		[1] = {
+			type = TypeConverter.TYPE_NEW_RES,
+			value = ResTypeConst.TEMPLE_COIN,
+		},
+	}
+	local buffNode = UpdateNodeHelper.addResBuffNode(self._csbNode, resList, G_FunctionConst.FUNC_TEMPLE)
+	if buffNode then
+		buffNode:setPositionY(display.height - 260)
+	end
+end
+
+-- 场景特效
+function TempleMainLayer:_addSceneEffect( )
+	if G_GameSetting:isEffectEnabled() then
+		local nodeBgEffect = self._csbNode:getSubNodeByName("Node_bg_effect")
+		local bgEffect = require("app.effect.EffectNode").new("effect_bg_temple01")
+		bgEffect:play()
+		bgEffect:setPosition(display.cx , display.cy)
+		nodeBgEffect:addChild(bgEffect)
+	end
+end
+function TempleMainLayer:_onBuzhenClick( )
+
+	if self._mode == TempleConst.MODE_NORMAL then
+		G_Popup.newPopup(function()
+	        return require("app.scenes.team.lineup.LineUpPop").new()
+	    end)
+	elseif self._mode == TempleConst.MODE_ELITE then
+		G_ModuleDirector:pushModule(nil,function()
+			-- 玩家如果手动布阵了就不提示了
+			G_Me.userBehaviorData:getCommonTipSetting("temple_first_elite")
+			return require("app.scenes.temple.TempleEliteLineUpScene").new()
+		end)
+	end
+end
+--点击其他区域关闭更多按钮面板
+function TempleMainLayer:_onPanelConTouch( sender,state )
+	-- body
+	if state == ccui.TouchEventType.began then
+		self:_openMore(false)
+
+	end
+end
+
+function TempleMainLayer:_onPassClick()
+	G_Popup.newPopup(function ( )
+		return require("app.scenes.temple.TempleAwardPreviewPop").new(self._mode)
+	end)
+end
+
+function TempleMainLayer:_onTeamClick()
+
+	G_Me.templeData:setCurLayer(self._curIdx)
+	self:_openMore(true)
+end
+
+--是否打开更多按钮面板
+function TempleMainLayer:_openMore(open)
+	-- body
+	if open == self._open then return end
+	self._panelBt:stopAllActions()
+	if open then --打开
+		self._panelBt:setVisible(true)
+		local actionOpen = cc.ScaleTo:create(0.3,1)
+		local easeOpen = cc.EaseBackOut:create(actionOpen)
+		self._panelBt:runAction(easeOpen)
+	else
+		local actionClose = cc.ScaleTo:create(0.2,0)
+		local easeClose = cc.EaseExponentialOut:create(actionClose)
+		local seqClose = cc.Sequence:create(easeClose,cc.CallFunc:create(function(node)
+			node:setVisible(false)
+		end))
+		self._panelBt:runAction(seqClose)
+	end
+	self._open = not self._open
+end
+
+function TempleMainLayer:_onTouchName(index)
+
+	--策划说加个时间限制
+	local localdate = G_ServerTime:getDateObject()
+	if localdate.wday == 0 then
+		local todayEndTime = G_ServerTime:getTimestampByHMS(24)  --取今日24点时间戳
+		local diff = todayEndTime - G_ServerTime:getTime()
+		if diff > 0 and diff < 180 then
+			G_Popup.tip(G_lang.get("lang_temple_time_need"))
+			return
+		end
+	end
+
+	local leftCount = G_Me.templeData:getLeftCount()
+
+	if G_Me.templeData:noReadyConfirm() or leftCount > 0 then
+		self:_confirmTeam(index)
+	else
+		G_Popup.newPopup(function ( )
+			return require("app.scenes.temple.TempleReadyConfirmPopup").new(function ( )
+				self:_confirmTeam(index)
+			end)
+		end)
+	end
+end
+
+function TempleMainLayer:_confirmTeam(index)
+	if index == 1 then
+		G_Popup.newPopup(function ( )
+			return require("app.scenes.temple.TempleMatchTeamPopup").new()
+		end)
+	elseif index == 2 then
+		G_HandlersManager.templeHandler:sendTempleCreateTeam(self._curIdx)
+	end
+end
+
+function TempleMainLayer:_initData()
+
+	-- 如果通关了就默认选择精英模式
+	local mode = G_Me.templeData:getIsEliteOpen() and TempleConst.MODE_ELITE or TempleConst.MODE_NORMAL
+
+	self:_resetData(mode)
+end
+
+function TempleMainLayer:_resetData( mode )
+	self._mode = mode
+
+	self._mapList = {}
+    self._mapList = G_Me.templeData:getMapList(self._mode)
+
+    --默认选中
+    local curMapIdx = G_Me.templeData:getCurCanBattleLayer( mode )
+    self._curIdx 	= G_Me.templeData:getRealIdByModeIdx( mode,curMapIdx )
+
+    if self._lastIndex >= 0 then
+	    self._isSoloBack = self._lastIndex == G_Me.templeData:getMyLayer() - 1
+	end
+end
+
+-- 场景特效
+function TempleMainLayer:_addMapEffect( index)
+	local effectIndex = index %5 == 0 and 1 or index %5
+	if effectIndex > 5 or effectIndex < 0 then return end
+	if G_GameSetting:isEffectEnabled() then
+		self._nodeBgMapEffect:removeChildByName("mapEffect")
+		local bgEffect = require("app.effect.EffectNode").new("effect_bg_temple_a0" .. effectIndex)
+		bgEffect:play()
+		bgEffect:setName("mapEffect")
+		bgEffect:setPosition(193 , 230)
+		self._nodeBgMapEffect:addChild(bgEffect)
+	end
+end
+
+-->>Function
+--	Destription:	更新选中状态
+function TempleMainLayer:_udpateCellSelect(cellIdx)
+
+	--判断是否开启
+	local canBattleLayer = G_Me.templeData:getCurCanBattleLayer(self._mode)
+
+	if cellIdx > canBattleLayer then
+		-- 这里不用考虑跨模式的提示，因为跨模式走不到这里
+		G_Popup.tip(G_lang.get("lang_temple_map_notopen_"..self._mode,{name = cellIdx - 1}))
+		return
+	end
+
+	self._curIdx = G_Me.templeData:getRealIdByModeIdx( self._mode,cellIdx )
+	local curMapLayer = G_Me.templeData:getMapIdx( self._curIdx )
+	G_Me.templeData:setCurLayer(self._curIdx)
+	if self._chapterListView then
+        local cells = self._chapterListView:getCreatedCells()
+        for i = 1, #cells do
+            cells[i]:updateSelectView(curMapLayer)
+        end
+    end
+
+end
+
+function TempleMainLayer:_playCellEffect()
+
+	local index = G_Me.templeData:getMapIdx( self._curIdx ) - 1
+	if self._chapterListView and self._isSoloBack then
+        local cell = self._chapterListView:getCellAtIndex(index)
+        if cell then
+        	cell:playCellEffect(index)
+        	self:_showAddCountAni()
+        	self._isSoloBack = false
+        	self._lastIndex = G_Me.templeData:getMyLayer()
+        end
+    end
+end
+
+function TempleMainLayer:_initMapListView()
+
+    local listBg = self._csbNode:getSubNodeByName("Panel_con")
+    local listSize = listBg:getContentSize()
+
+    listBg:removeAllChildren()
+    self._chapterListView = require("app.ui.WListView").new(
+    	listSize.width,
+    	listSize.height,
+    	244,
+    	400,
+    	false
+    )
+    local createCellNums = self:_getShowLayers()
+    self._chapterListView:setCreateCell(function(view,idx)
+        local cell = nil
+        if idx < createCellNums then
+            cell = require("app.scenes.temple.TempleChapterCell").new(
+            	self._mode,
+            	handler(self, self._udpateCellSelect),
+            	handler(self, self._updateIconDetail)
+            )
+        end
+        return cell
+    end)
+    self._chapterListView:setUpdateCell(function(_,cell,idx)
+        if idx < createCellNums then
+            cell:updateCell( self._mapList[idx + 1],idx + 1)
+            cell:updateSelectView(self._curIdx)
+        end
+    end)
+    listBg:addChild(self._chapterListView)
+    self._chapterListView:setScrollEnabled(createCellNums > 2)
+
+	self._chapterListView:setCellNums(createCellNums, false)
+	local location = G_Me.templeData:getMapIdx( self._curIdx )
+	self._chapterListView:setLocation(location,false,true)
+end
+
+function TempleMainLayer:_updateIconDetail(pos,award)
+	self._panelAward:setPosition(pos.x-40,pos.y)
+
+	self._panelAward = self._csbNode:getSubNodeByName("ProjectNode_awardPop")
+	self._panelAward:setVisible(not self._panelAward:isVisible())
+	self._panelAward:updateLabel("Text_award_tips", {
+		text = award.cfg.description,
+		ignoreContentSize = false,
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+	})
+	local awardName = award.cfg.name
+	if award.cfg.id == 1515 then
+		awardName = awardName .. G_lang.get("lang_temple_main_award_str")
+	end
+	self._panelAward:updateLabel("Text_award_small_title", {
+		text = awardName,
+		ignoreContentSize = false,
+		color = G_Colors.COLOR_SCENE_TIP,
+	})
+end
+
+-->>Function
+--	Destription:	获取当前的可见层数
+function TempleMainLayer:_getShowLayers()
+	-- + 1是可攻打层数  + 1 最近的不可攻打的一层
+	--return math.min(#self._mapList,G_Me.templeData:getMyLayer() + 1 + 1)
+	--策划希望看到所有的
+	return #self._mapList
+end
+
+function TempleMainLayer:_onPanelConTouchAward( sender,state )
+	-- body
+	if state == ccui.TouchEventType.began then
+		self._panelAward:setVisible(false)
+	end
+end
+
+-- 更新分数排名
+function TempleMainLayer:_updateInfo( )
+	self._csbNode:updateLabel("Text_score_value", G_Me.templeData:getMyScore())
+
+	local rank = G_Me.templeData:getMyRank()
+	if rank == 0 then
+		self._csbNode:updateLabel("Text_rank_value", G_lang.get("common_text_no_rank"))
+	else
+		self._csbNode:updateLabel("Text_rank_value", rank)
+	end
+end
+
+-- 更新挑战次数
+function TempleMainLayer:_updateChallengeCount( )
+	self._csbNode:updateLabel("Text_challenge_count", G_lang.get("common_team_challenge_count", {num = G_Me.templeData:getLeftCount()}))
+end
+
+function TempleMainLayer:_updatePassRed( )
+	local nodePass = self._csbNode:getSubNodeByName("ProjectNode_pass")
+	UpdateNodeHelper.updateUIBigButton(nodePass,{
+		redPoint = G_Me.templeData:isPassRed(self._mode)
+	})
+end
+function TempleMainLayer:_updateShopRed( )
+	local nodeShop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(nodeShop,
+	{
+		redPoint = G_Me.rareData:hasRedPointInShop()
+	})
+end
+
+function TempleMainLayer:_updateTeamInfoRed(  )
+	local nodeTeam = self._csbNode:getSubNodeByName("ProjectNode_team")
+	UpdateNodeHelper.updateUIBigButton(nodeTeam,
+	{
+		redPoint = G_Me.templeData:hasInvitation() or G_Me.templeData:hasReqJoin()
+	})
+end
+
+
+---------------------------------------------------------------------------------------
+
+-- 返回
+function TempleMainLayer:_onBackClick( )
+	G_ModuleDirector:popModule()
+end
+
+-- 帮助
+function TempleMainLayer:_onHelpClick( )
+	local title = G_lang.get("lang_temple_help_title")
+	local subTitles = {}
+	local contents = {}
+	for i = 1,7 do
+		subTitles[#subTitles + 1] = G_lang.get("lang_temple_help_sub"..i)
+		contents[#contents + 1] = G_lang.get("lang_temple_help_content"..i)
+	end
+	G_Popup.newHelpPopupWithSubTitle(title, subTitles, contents)
+end
+
+
+-- 创建队伍
+function TempleMainLayer:_onCreateClick( )
+	G_HandlersManager.templeHandler:sendTempleCreateTeam(self._curIdx)
+end
+
+-- 购买次数
+function TempleMainLayer:_onAddCountClick()
+	require("app.scenes.temple.TempleHelper").buyCountCallBack()
+end
+
+-- 排行榜
+function TempleMainLayer:_onRankClick( )
+	G_Popup.newPopup(function ( )
+		return require("app.scenes.temple.TempleRankPopup").new()
+	end)
+end
+
+-- 商店
+function TempleMainLayer:_onShopClick( )
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_RARE_SHOP,function ( )
+		return require("app.scenes.rare.RareShopScene").new()
+	end)
+end
+
+
+-- 组队信息
+function TempleMainLayer:_onTeamInfoClick( )
+	G_Popup.newPopup(function ( )
+		return require("app.scenes.temple.TempleTeamInfoPopup").new(false, self._teamId)
+	end)
+end
+
+---------------------------------------------------------------------------------------
+
+-- 主界面信息
+function TempleMainLayer:_onGetInfo( )
+	if not self._isSoloIng then
+		self:_doInit()
+	end
+end
+
+function TempleMainLayer:_doInit()
+	self:_resetData( self._mode )
+	--模式选择
+	self:_updateModeSwitchNode()
+	--层数列表
+	self:_initMapListView()
+	-- 更新
+	self:_updateCoin()
+	self:_updateTeamInfoRed() --组队信息红点
+	self:_addSceneEffect()
+
+	self:_updateChallengeCount()
+	self:_playCellEffect()
+	self:_updateInfo()
+	self:_updatePassRed()
+	self:_updateShopRed()
+
+	self._recvData = true
+end
+
+-- 更新天宫币
+function TempleMainLayer:_updateModeSwitchNode(  )
+	local isOpen = G_Me.templeData:getIsEliteOpen()
+	if self._nodeSwitch == nil and isOpen then
+		self._nodeSwitch = require("app.common.CommonSwitchModeNode").new(self._mode,TempleConst.MODE_COUNT,{
+			callFunc 	 = handler(self,self._onModeClick),
+			redpointFunc = handler(self,self._onModeRedpoint),
+		})
+		local offestY = GlobalFunc.isIpadPx( ) and 185 or 240
+		self._nodeSwitch:pos(display.cx,display.cy + offestY)
+		self._csbNode:addChild(self._nodeSwitch)
+	elseif isOpen then
+		self._nodeSwitch:updateUI(self._mode)
+	end
+
+	if self._nodeSwitch then
+		self._nodeSwitch:setVisible(isOpen)
+	end
+
+	self._csbNode:getSubNodeByName("Node_chapter"):setPositionY(isOpen and display.height*0.47 or display.height*0.5)
+end
+
+-- 模式选择
+function TempleMainLayer:_onModeClick( mode )
+	self:_resetData(mode)
+	self:_initMapListView()
+	-- 更新下通关宝箱的红点
+	self:_updatePassRed()
+	-- 重置奖励预览
+	self._panelAward:hide()
+end
+-- 模式选择红点
+function TempleMainLayer:_onModeRedpoint( mode )
+	-- 暂时不需要红点
+	return false
+end
+
+-- 更新天宫币
+function TempleMainLayer:_updateCoin(  )
+	UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("ProjectNode_res"),{
+		type = TypeConverter.TYPE_NEW_RES,
+		value = ResTypeConst.TEMPLE_COIN,
+		size = G_Me.templeData:getTempleCoin(),
+		amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		amountSize = 20 / 0.8,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		withNumAni = true,
+	})
+end
+
+-- 更新队伍信息
+function TempleMainLayer:_onUpdateTeam( )
+	if G_Me.templeData:getMyTeamID() ~= 0 then
+		G_ModuleDirector:pushModule(nil, function()
+			return require("app.scenes.temple.TempleTeamScene").new()
+		end)
+	end
+end
+
+function TempleMainLayer:_updateByPassAward( )
+	self:_updateCoin()
+	self:_updatePassRed()
+end
+
+-- 购买次数
+function TempleMainLayer:_onBuyCount( )
+	G_Popup.tip(G_lang.get("common_team_buycount"))
+	self:_updateChallengeCount()
+end
+
+function TempleMainLayer:_onExchangeCount()
+	G_Popup.tip(G_lang.get("common_team_exchangecount"))
+	self:_updateChallengeCount()
+end
+
+--展示次数+1效果
+function TempleMainLayer:_showAddCountAni()
+
+	local remainCountLabel = self._csbNode:getSubNodeByName("Text_challenge_count")
+
+	local leftCount = G_Me.templeData:getLeftCount()
+	if leftCount == 0 then
+		--0就不飘了
+		remainCountLabel:setString(G_lang.get("common_team_challenge_count",{num=0}))
+		return
+	end
+	remainCountLabel:setString(G_lang.get("common_team_challenge_count",{num= leftCount -1}))
+	local delay1 = cc.DelayTime:create(0.5)
+	local scale1 = cc.ScaleTo:create(0.3, 1.2)
+	local scale2 = cc.ScaleTo:create(0.3, 1)
+	local delay2 = cc.DelayTime:create(0.1)
+	local call1 = cc.CallFunc:create(function ()
+		remainCountLabel:setString(G_lang.get("common_team_challenge_count",{num=leftCount}))
+	end)
+
+
+	local call2 = cc.CallFunc:create(function ()
+		local lastMode = G_ConfigHelper.get("temple_info",self._lastIndex).mode
+		local tipStr = G_lang.get("lang_temple_txt_add_count")
+		if lastMode ~= self._mode then
+			-- 这里不判断开启级别问题，mode生成时判读
+			tipStr = G_lang.get("lang_temple_txt_open_mode"..self._mode)
+			G_Popup.langTip(tipStr)
+		else
+			G_Popup.tip(tipStr,nil,cc.p(display.cx, display.cy*0.3))
+		end
+	end)
+
+	remainCountLabel:runAction(cc.Sequence:create(delay1,scale1,delay2,call1,scale2,call2))
+end
+
+-->>Function
+--	Destription:	加一个本地记录的首次提示
+function TempleMainLayer:_isShowFirstEliteBuzhen(  )
+
+	return self._mode == TempleConst.MODE_ELITE
+	-- 这里防止换手机等，已经有层数了就不提示了
+	and G_Me.templeData:getMapIdx( G_Me.templeData:getCurCanBattleLayer( TempleConst.MODE_ELITE )) == 1
+	and G_Me.userBehaviorData:getCommonTipSetting("temple_first_elite") == false
+end
+
+function TempleMainLayer:_unInitUI( )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	self._knightImg = nil
+	self._nodeSwitch = nil
+	self._open = false --合拢
+end
+
+function TempleMainLayer:onExit( )
+	self:_unInitUI()
+	uf_eventManager:removeListenerWithTarget(self)
+	self._teamId = 0
+
+	-- 清除精英模式的缓存
+	G_Me.templeData:resetEliteKnightPower(  )
+end
+
+return TempleMainLayer

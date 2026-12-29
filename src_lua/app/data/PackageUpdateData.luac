@@ -1,0 +1,486 @@
+--package1.was的静默更新类
+local PackageUpdateData = class("PackageUpdateData");
+
+local ComSdkUtils = require("upgrade.ComSdkUtils")
+local UpdatePopup = require("app.scenes.login.UpdatePopup")
+local SmallPackageConfig = require("app.scenes.debug.SmallPackageConfig")
+local key = "package_download_progress" --记录资源包下载进度的key
+
+--小包版本
+local upgradeList = {
+    ["8.8.01"] = {
+        "http://cdn-wx-studio.uuzuonline.com/product-156/cdn-bt4/online/package8.8.1/9.9.99/config?v=2958&version=9.9.94", --资源分包1
+        "http://cdn-wx-studio.uuzuonline.com/product-156/cdn-bt4/online/package8.8.1/9.9.99/config?v=2958&version=9.9.95", --资源分包2
+        "http://cdn-wx-studio.uuzuonline.com/product-156/cdn-bt4/online/package8.8.1/9.9.99/config?v=2958&version=9.9.96", --资源分包3
+        "http://cdn-wx-studio.uuzuonline.com/product-156/cdn-bt4/online/package8.8.1/9.9.99/config?v=2958&version=9.9.97", --资源分包4
+        "http://cdn-wx-studio.uuzuonline.com/product-156/cdn-bt4/online/package8.8.1/9.9.99/config?v=2958&version=9.9.98", --资源分包5
+    }
+}
+
+function PackageUpdateData:ctor()
+    self._showProgress = true --是否显示进度条
+    self._upgradeManager = nil
+    self._upgradeListener = nil
+    self._updateIndex = 1
+    self._totalCount = -1
+    self._isStarted = false
+    self._myprogress = 0
+    self._updateNoticePop = nil
+    self._needReset = false
+    self._parentNode = nil  --添加到更新界面
+    self._timestamp = os.time()  --时间戳，用于防止CDN缓存
+end
+
+function PackageUpdateData:setParentNode(parent)
+    self._parentNode = parent
+end
+
+function PackageUpdateData:setShowProgress(show)
+    self._showProgress = show
+end
+
+function PackageUpdateData:startDown()
+    local appVersion = G_NativeProxy.getAppVersion()
+    self._isStarted = true
+end
+
+function PackageUpdateData:setDownIndex(indxe)
+    self._updateIndex = indxe
+end
+
+function PackageUpdateData:isSmallPackage()
+    -- local opId = G_PlatformProxy:getOpId()
+    -- local appVersion = G_NativeProxy.getAppVersion()
+    -- if appVersion == "8.8.01" then
+    --     --小七安卓专服&小七安卓混服才进行版本判断，其他渠道都不是小包
+    --     if opId == "2337" or opId == "2840" then
+    --         return true
+    --     else
+    --         return false
+    --     end
+    -- else
+    --     return false
+    -- end
+    return true
+end
+
+
+function PackageUpdateData:UpdateSequentially(tag)
+    local appVersion = G_NativeProxy.getAppVersion()
+    local urls = upgradeList[appVersion]
+    local i = self:checkHasResNeedUpdate()
+    G_PlatformProxy:showDebugInfo("UpdateSequentially checkHasResNeedUpdate i = ".. i..",tag="..tag)
+    if i ~= -1 then
+        self._updateIndex = i
+        local url = urls[i]
+        -- 替换v=2958为时间戳参数，防止CDN缓存
+        url = string.gsub(url, "v=2958", "t="..self._timestamp)
+        G_Setting.addConfig("upgrade_url",url)
+        self:testUpdate({url = url,index = i})
+        return
+    end
+
+    if self._isStarted and self._needReset then
+        if self._showProgress then
+            G_widgets:getWaiting():showWaiting(false)
+            self:_reloadModule()
+        end
+    end
+end
+
+function PackageUpdateData:checkHasResNeedUpdate()
+    local appVersion = G_NativeProxy.getAppVersion()
+    G_PlatformProxy:showDebugInfo("调用 checkHasResNeedUpdate AppVersion:"..appVersion)
+    local OpVersions = table.keys(upgradeList)     --根据版本号判断
+    local needUpdate = false                       --是否需要下载小包
+
+    for k = 1, #OpVersions do
+        if appVersion == OpVersions[k] then
+            needUpdate = true
+            break
+        end
+    end
+
+    if not needUpdate then
+        return -1
+    end
+
+    if type(SmallPackageConfig.get(key)) ~= "number" then
+        SmallPackageConfig.set(key, 1)
+        SmallPackageConfig.save()
+        SmallPackageConfig.load()
+    end
+
+    local downLoadIndex = SmallPackageConfig.get(key)
+    self._totalCount = #upgradeList[appVersion]
+    G_PlatformProxy:showDebugInfo("checkHasResNeedUpdate downLoadIndex:"..downLoadIndex.."/"..self._totalCount)
+    if downLoadIndex > self._totalCount then
+        return -1                       --无需下载
+    elseif downLoadIndex == self._totalCount then
+        self._needReset = true          --最后一个包了，下完重启
+        return downLoadIndex
+    else
+        return downLoadIndex            --返回需要下载的包索引
+    end
+end
+
+function PackageUpdateData:testUpdate( info )
+    self._updateIndex = info.index
+    local upgrade_url = info.url
+    if self._upgradeManager == nil then
+        -- self._upgradeManager = cc.AssetsManagerEx:create(VERSION_RES, upgrade_url, cc.FileUtils:getInstance():getWritablePath())
+        self._upgradeManager = cc.MyAssetsManagerEx:create(VERSION_RES, upgrade_url, cc.FileUtils:getInstance():getWritablePath())
+        self._upgradeManager:retain()
+        self._upgradeListener = cc.EventListenerAssetsManagerEx:create(self._upgradeManager, handler(self, self._onUpdateEvent))
+        cc.Director:getInstance():getEventDispatcher():addEventListenerWithFixedPriority(self._upgradeListener, 1)
+    else
+        G_NativeProxy.rememberBadUrl(upgrade_url)
+    end
+    --原本想用_checkUpdate方法的，但是upgrade_url被重新赋值了
+    upgrade_url = G_NativeProxy.getFinalUrl(upgrade_url)
+    G_PlatformProxy:showDebugInfo("upgradeManager:checkUpdate:"..upgrade_url)
+    self._upgradeManager:checkUpdate(upgrade_url)
+    ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionBegin"}})
+end
+
+function PackageUpdateData:checkUpdate(tag, curVersion)
+
+    local upgrade_url = G_Setting.get("upgrade_url")
+    -- if G_NativeProxy.isNeedAstcUpdate() and tag ~= 4 then
+    --     upgrade_url = upgrade_url.."_astc"
+    -- end
+
+    local version = curVersion or VERSION_RES
+
+    if self._upgradeManager == nil then
+        G_PlatformProxy:showDebugInfo("PackageUpdateData:checkUpdate")
+        -- self._upgradeManager = cc.AssetsManagerEx:create(version, upgrade_url, cc.FileUtils:getInstance():getWritablePath())
+        self._upgradeManager = cc.MyAssetsManagerEx:create(version, upgrade_url, cc.FileUtils:getInstance():getWritablePath())
+        self._upgradeManager:retain()
+        self._upgradeListener = cc.EventListenerAssetsManagerEx:create(self._upgradeManager, handler(self, self._onUpdateEvent))
+        cc.Director:getInstance():getEventDispatcher():addEventListenerWithFixedPriority(self._upgradeListener, 1)
+    else
+        G_NativeProxy.rememberBadUrl(upgrade_url)
+    end
+
+    upgrade_url = G_NativeProxy.getFinalUrl(upgrade_url)
+
+    self._upgradeManager:checkUpdate(upgrade_url)
+    ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionBegin"}})
+end
+
+--更新回调
+function PackageUpdateData:_onUpdateEvent(event)
+    local eventCode = event:getEventCode()
+    if eventCode == cc.EventAssetsManagerEx.EventCode.ERROR_NO_LOCAL_MANIFEST then
+
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.ERROR_PARSE_MANIFEST then
+        ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionFailure"}})
+    	G_widgets:getWaiting():showWaiting(false)
+        -- 资源版本解析出错
+        local txt = G_lang.get("login_update_res_version_error")
+
+        UpdatePopup.create(txt, true, function()
+            self:_removeUpgrader()
+            self:checkUpdate(3, G_NativeProxy.getAppVersion())
+        end)
+
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.NEW_VERSION_FOUND then
+        if self._showProgress then
+            G_widgets:getWaiting():showWaiting(false)
+            self:_showLoadingText(false)
+
+            -- 有新版本更新提示
+            local totalSize = event:getPercentByFile()/1024/1024
+            if self._upgradeManager then
+                if self._upgradeManager.startUpdate then
+                    self._upgradeManager:startUpdate(1)
+                else
+                    self._upgradeManager:update()
+                end
+            end
+            self:_showLoading(totalSize)
+        else
+            if self._upgradeManager then
+                if self._upgradeManager.startUpdate then
+                    self._upgradeManager:startUpdate(1)
+                else
+                    self._upgradeManager:update()
+                end
+            end
+        end
+
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.UPDATE_PROGRESSION then
+        local assetId = event:getAssetId()
+        local percent = event:getPercent()
+        if assetId == cc.AssetsManagerExStatic.VERSION_ID then
+
+        -- 正在更新资源
+        elseif assetId == cc.AssetsManagerExStatic.INSTALL_ID then
+            if self._showProgress then
+                if self._updateView then
+                    self._updateView:setProgressPercent(percent)
+                    self._updateView:setProgressString(G_lang.get("login_update_res_ing"))
+                end
+            else
+                if self._myprogress > percent then
+                    self._myprogress = percent
+                end
+                if percent - self._myprogress > 1 then
+                    self._myprogress = percent
+                    -- G_Popup.tip("----当前更新进度为："..self._myprogress)
+                end
+            end
+        else
+            if self._showProgress then
+                if self._updateView then
+                    self._updateView:setPercent(percent)
+                end
+            else
+                if self._myprogress > percent then
+                    self._myprogress = percent
+                end
+                if percent - self._myprogress > 1 then
+                    self._myprogress = percent
+                    -- G_Popup.tip("当前下载进度为："..self._myprogress)
+                end
+            end
+        end
+
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.ALREADY_UP_TO_DATE then
+        ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionSuccess"}})
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.UPDATE_FINISHED then
+        ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionSuccess"}})
+        if self._showProgress then
+            if self._loadingText then
+                self._loadingText:stopAllActions()
+                self._loadingText:setOpacity(0)
+                self._loadingText:removeFromParent(true)
+                self._loadingText = nil
+            end
+            if self._updateView then
+                self._updateView:removeFromParent(true)
+                self._updateView = nil
+            end
+            local value = SmallPackageConfig.get(key)
+            SmallPackageConfig.set(key, value + 1)
+            SmallPackageConfig.save()
+            SmallPackageConfig.load()
+            if self._isStarted then
+                require("app.common.SchedulerHelper").newScheduleOnce(function()
+                    -- G_Popup.tip("----新一轮下载开始！！！")
+                    self:UpdateSequentially(3)
+                end, 2)
+            else
+
+            end
+        else
+            -- G_Popup.tip("----下载完成了！！！")
+            local value = SmallPackageConfig.get(key)
+            SmallPackageConfig.set(key, value + 1)
+            SmallPackageConfig.save()
+            SmallPackageConfig.load()
+            if self._isStarted then
+                require("app.common.SchedulerHelper").newScheduleOnce(function()
+                    G_Popup.tip("----新一轮下载开始！！！")
+                    self:UpdateSequentially(4)
+                end, 2)
+            else
+                -- require("app.common.ConfirmAlert").createSingleConfirmText(nil, "更新完成，点击确认为您重启游戏！",
+                -- function()
+                --     self:_reloadModule()
+                -- end,
+                -- function()
+                --     self:_reloadModule()
+                -- end)
+            end
+        end
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.ERROR_UPDATING then
+        ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionFailure"}})
+        if self._showProgress then
+            G_widgets:getWaiting():showWaiting(false)
+            G_PlatformProxy:showDebugInfo("分包下载错误message："..(event:getMessage() or "nothing"))
+            G_PlatformProxy:showDebugInfo("分包下载错误curlmCode："..(event:getCURLMCode() or "nothing"))
+            G_PlatformProxy:showDebugInfo("分包下载错误curleCode："..(event:getCURLECode() or "nothing"))
+            G_PlatformProxy:showDebugInfo("分包下载错误httpCode："..(event:getHTTPCode() or "nothing"))
+            --资源更新失败
+            local txt = G_lang.get("login_update_res_error",{code1=event:getCURLECode(), code2=event:getHTTPCode()})
+            UpdatePopup.create(txt, true, function() 
+                local index = G_Me.packageUpdateData:checkHasResNeedUpdate()
+                if index ~= -1 and not DEBUG_FPS then
+                    self._needReset = false
+                    G_Popup.newPopup(function()
+                        return require("app.scenes.guide.ChooseUpdateWayPop").new()
+                    end)
+                else
+                    G_widgets:getWaiting():showWaiting(false)
+                    self:_reloadModule()
+                end 
+            end)
+    
+            if self._updateView then
+                self._updateView:removeFromParent()
+                self._updateView = nil
+            end 
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_LOGIN_UPDATEPOPUP_CLOSE1, nil, false)
+        else
+
+        end
+    end
+end
+
+function PackageUpdateData:_showLoading(totalsize)
+    if self._loginLayer then
+        self._loginLayer:setVisible(false)
+    end
+
+	local UpdateView = require("app.scenes.login.UpdateView")
+	self._updateView = UpdateView.new()
+    if self._parentNode then
+        self._parentNode:addChild(self._updateView)
+    else
+        display.getRunningScene():addChild(self._updateView, 500)
+    end
+
+    self._updateView:setPosition(-display.width/2, -500)
+    self._updateView:setTotalSize(totalsize, self._updateIndex, self._totalCount)
+    self._titleLabel = cc.Label:createWithTTF("", G_Path.getNormalFont(), 32)
+    self._updateView:addChild(self._titleLabel)
+    self._titleLabel:setPosition(-display.width/2, -500)
+    self._titleLabel:setColor(G_Colors.COLOR_SCENE_TIP)
+    self._titleLabel:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+    self._loadingText:setString("下载："..self._updateIndex)
+end
+
+function PackageUpdateData:_showLoadingText(loading, text)
+    if self._loadingText == nil then
+        self._loadingText = cc.Label:createWithTTF("", G_Path.getNormalFont(), 26)
+        display.getRunningScene():addChild(self._loadingText)
+        self._loadingText:setPosition(display.cx, display.height*0.3)
+        self._loadingText:setColor(G_Colors.COLOR_SCENE_TIP)
+        self._loadingText:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+    end
+
+    if not loading then
+        self._loadingText:stopAllActions()
+        self._loadingText:setOpacity(0)
+    else
+        self._loadingText:setString(text)
+        self._loadingText:setOpacity(255)
+        local delaytime = 0.4
+        local action1 = cc.FadeOut:create(0.4)
+        local action2 = cc.FadeIn:create(0.4)
+        local action3 = cc.DelayTime:create(delaytime)
+
+        local seq = cc.Sequence:create(action1, action2, action3)
+        self._loadingText:runAction(cc.RepeatForever:create(seq))
+    end
+end
+
+function PackageUpdateData:removeUpgrader( ... )
+    if self._upgradeListener ~= nil then
+        local eventDispatcher = cc.Director:getInstance():getEventDispatcher()
+        eventDispatcher:removeEventListener(self._upgradeListener)
+        self._upgradeListener = nil
+    end
+
+    if self._upgradeManager ~= nil then
+        self._upgradeManager:release()
+        self._upgradeManager = nil
+    end
+
+end
+
+function PackageUpdateData:resetPackageConfig()
+    for i = 1,#keys do  
+        SmallPackageConfig.set(keys[i],1)
+    end
+    SmallPackageConfig.save()
+end
+
+function PackageUpdateData:_reloadModule()
+    G_PlatformProxy:showDebugInfo("************** 重新加载模块")
+    G_TouchEffectLayer:clear()
+
+    local step = 0
+
+    local isOk,errMsg = pcall(function()
+        G_SpineCacheManager:stopCacheFightKnight()
+        step = step + 1
+        G_widgets:getWaiting():clear()
+        step = step + 1
+        G_GatewayList:clear()
+        step = step + 1
+        G_RecoverManager:clearAll()
+        step = step + 1
+        G_GameService:clear()
+        step = step + 1
+        G_ResourceManager:clear()
+        step = step + 1
+        uf_eventManager:clear()
+        step = step + 1
+        G_UserNoticeService:stopAllTaskAndClear()
+        step = step + 1
+        G_RollNotice:clear()
+        step = step + 1
+        G_NetworkManager:clear()
+        step = step + 1
+        G_widgets:clear()
+        step = step + 1
+        G_ModuleDirector:clear()
+        step = step + 1
+    end)
+
+    if not isOk then
+        G_PlatformProxy:showDebugInfo("step="..step.."   "..errMsg.."\n"..debug.traceback())
+    end
+
+
+    G_PlatformProxy:removeKeyBackListener()
+    cc.CSLoader:getInstance():removeAllCacheReaders()
+    sp.SpineCache:getInstance():removeSpines()
+    cc.SpriteFrameCache:getInstance():removeSpriteFrames()
+    cc.Director:getInstance():getTextureCache():removeAllTextures()
+    cc.Director:getInstance():purgeCachedData()
+
+    cc.enable_global()
+
+    local function tableContain(t, key)
+        for _, v in ipairs(t) do
+            if v == key then
+                return true
+            end
+        end
+        return false
+    end
+
+    for k, _ in pairs(package.loaded) do
+        if not tableContain(g_package_loaded, k) then
+            package.loaded[k] = nil
+        end
+    end
+
+    -- 第一步：收集需要删除的key
+    local keys_to_remove = {}
+    for k, _ in pairs(_G) do
+        if not tableContain(g_G, k) then
+            table.insert(keys_to_remove, k)
+        end
+    end
+    -- 第二步：执行删除
+    for i, k in ipairs(keys_to_remove) do
+        _G[k] = nil
+    end
+
+    collectgarbage("collect")
+
+    cc.FileUtils:getInstance():setSearchPaths({})
+    --cc.FileUtils:getInstance():purgeCachedEntries()
+
+    SDK_INIT_FINISH = true
+
+    require("src/main.lua")
+end
+
+return PackageUpdateData
+

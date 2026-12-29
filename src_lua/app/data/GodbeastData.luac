@@ -1,0 +1,221 @@
+--[[
+    Author:         shuihuo
+    Data:           2019年10月14日
+    Description:    异兽来袭数据
+    Version:        4.3.0
+]]
+
+local BaseData = require("app.data.BaseData")
+local GodbeastData = class("GodbeastData", BaseData)   
+
+function GodbeastData:ctor()
+	GodbeastData.super.ctor(self)
+    self._attackBigBossNum = 0  --首领boss攻打次数
+    self._attackSmallBossNum = 0 --普通boss攻打次数
+    self._bigBossAllDamage = 0 --首领boss前十玩家累计伤害
+    self._bigBossFloor = 0 --自己攻打了哪一层boss
+    self._boxRedpoint = false --登入后推送的宝箱红点
+    self._openDays = {}
+    self._awardRecord = {} --箱子奖励领取记录
+    self._recordSearchCd = 0 --记录搜寻时间戳(本地操作记录)
+end
+
+--设置基础参数，有涉及红点
+function GodbeastData:setParamData()
+    --初始开放星期几
+    local paramDay = G_ConfigHelper.getParameterValue("godbeast_open_day")
+    local days = string.split(paramDay,"|")
+    for i=1,#days do
+        local day = tonumber(days[i])
+        self._openDays[day] = true
+    end
+end
+
+function GodbeastData:initData(data)
+    self:reset()
+    self._awardRecord = {}
+    self:updateCommonCount(rawget(data,"small_boss_count"))
+    self:updateCommonCount(rawget(data,"big_boss_count"))
+    self._bigBossFloor = rawget(data,"big_boss_floor") or 0
+    self:updateBoxAndDamage(data)
+end
+
+--更新首领boss攻打层
+function GodbeastData:updateBigBossFloor(data)
+    local floor = rawget(data,"floor")
+    if floor then
+        self._bigBossFloor = floor
+    end
+end
+
+--红点逻辑
+function GodbeastData:hasRedPoint()
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_GODBEAST) then
+        return false
+    end
+
+    if not self:isOpenDay(G_ServerTime:getServerWeekIndex()) then
+        return false
+    end
+
+    if self:hasServerRedpoint() or self._boxRedpoint then return true end
+
+    if self:isOpen() then
+        if self._attackSmallBossNum > 0 or self._attackBigBossNum > 0 then 
+            return true
+        end
+    end
+	return false
+end
+
+--更新通用购买次数
+function GodbeastData:updateCommonCount(commonBuyCount)
+    if commonBuyCount == nil then return end
+    local funCostId = rawget(commonBuyCount,"func_id")
+    if funCostId == G_VipConst.FUNC_TYPE_GODBEAST_SMALL_BOSS then
+        self._attackSmallBossNum = rawget(commonBuyCount,"left_count") or 0
+    elseif funCostId == G_VipConst.FUNC_TYPE_GODBEAST_BIG_BOSS then
+        self._attackBigBossNum = rawget(commonBuyCount,"left_count") or 0
+    end
+end
+
+function GodbeastData:isOpen()
+    local isOpenLvl = G_Responder.funcIsOpened(G_FunctionConst.FUNC_GODBEAST)
+    if not isOpenLvl then
+        return false
+    end
+    local startTime,endTime = self:getOpenTime()
+    local curStamp = G_ServerTime:getTime()
+    if startTime > 0 and endTime > 0 then
+        if curStamp < endTime and curStamp >= startTime then
+            return true
+        end
+    end
+    return false
+end
+
+function GodbeastData:getOpenTime()
+    --开放时间段
+    local startTime = 0
+    local endTime = 0
+    local curDay = G_ServerTime:getServerWeekIndex()
+    if self:isOpenDay(curDay) then
+        local paramTime = G_ConfigHelper.getParameterValue("godbeast_open_time")
+        local ratios = string.split(paramTime,"|")
+        startTime = G_ServerTime:getTimestampBySeconds(tonumber(ratios[1]))
+        endTime = G_ServerTime:getTimestampBySeconds(tonumber(ratios[2]))
+    end
+    return startTime,endTime
+end
+
+function GodbeastData:isOpenDay(day)
+    return self._openDays[day] == true
+end
+
+function GodbeastData:getDefaultDay()
+    local defaultDay = 1
+    for day,isOpen in pairs(self._openDays) do
+        if isOpen then
+           defaultDay = tonumber(day)
+           break 
+        end
+    end
+    return defaultDay
+end
+
+--获取首领boss剩余挑战次数
+function GodbeastData:getAttackBigBossNum()
+	return self._attackBigBossNum
+end
+
+--获取小boss剩余挑战次数
+function GodbeastData:getAttackSmallBossNum()
+    return self._attackSmallBossNum
+end
+
+function GodbeastData:getBigBossAllDamage()
+    return self._bigBossAllDamage
+end
+
+function GodbeastData:updateBigBossAllDamage(data)
+    local damage = rawget(data,"big_boss_damage")
+    if damage then
+        self._bigBossAllDamage = damage
+    end
+end
+
+function GodbeastData:getBoxRedpoint()
+    return self._boxRedpoint and self:isOpenDay(G_ServerTime:getServerWeekIndex())
+end
+
+function GodbeastData:getBoxRedpointByFloor(floor)
+    return self:getBoxRedpoint() and self._bigBossFloor == floor
+end
+
+function GodbeastData:updateBoxRedpoint()
+    self._boxRedpoint = false
+    local boxDatas = require("app.cfg.godbeast_leader_reward")
+    local len = boxDatas.getLength()
+    for i = 1, len do
+        local boxData = boxDatas.indexOf(i)
+        if self._bigBossFloor == boxData.floor then
+            local _,canGet = self:hasGetBigBossBox(boxData.id, boxData.floor)
+            if canGet then
+                self._boxRedpoint = true
+                return
+            end
+        end
+    end
+end
+
+function GodbeastData:updateBoxInfo(data)
+    local boxs = rawget(data,"box") or {}
+    for i=1,#boxs do
+        self._awardRecord[boxs[i]] = true
+    end
+    self:updateBoxRedpoint()
+end
+
+function GodbeastData:updateFloorInfo(data)
+    self._awardRecord = {}
+    self:updateBoxAndDamage(data)
+end
+
+function GodbeastData:updateBoxAndDamage(data)
+    local boxs = rawget(data,"box") or {}
+    for i=1,#boxs do
+        self._awardRecord[boxs[i]] = true
+    end
+    self:updateBigBossAllDamage(data)
+    self:updateBoxRedpoint()
+end
+
+function GodbeastData:hasGetBigBossBox(id, bigBossFloor)
+    local hasGet = false
+    local canGet = false
+    if id then
+        hasGet = self._awardRecord[id] == true
+        local GodbeastConst = require("app.const.GodbeastConst")
+        local cfg = G_ConfigHelper.get("godbeast_leader_reward", id)
+        local needDamage = cfg.damage*GodbeastConst.GODBEAST_DAMAGE_BIT
+        --未领取过且伤害达到且当前攻打的层
+        if not hasGet and self._bigBossAllDamage >= needDamage and self._bigBossFloor == bigBossFloor then
+            canGet = true
+        end
+    end
+    return hasGet,canGet
+end
+
+function GodbeastData:hasAttackFloor(bigBossFloor)
+    return self._bigBossFloor == bigBossFloor
+end
+
+function GodbeastData:setRecordSearchCd()
+    self._recordSearchCd = G_ServerTime:getTime()
+end
+
+function GodbeastData:getRecordSearchCd()
+    return self._recordSearchCd
+end
+
+return GodbeastData

@@ -1,0 +1,571 @@
+--[[
+	Author:			Mol
+	Data:			2018.08.27
+	Description:
+	Version:		3.2.0
+]]
+
+local BaseData = require("app.data.BaseData")
+local SquareInchData = class("SquareInchData", BaseData)
+
+function SquareInchData:ctor()
+	SquareInchData.super.ctor(self)
+	self:_initData()
+end
+
+function SquareInchData:_initData( )
+
+	self._luckyNumber 			= nil 		--今日幸运数字
+	self._formulaId				= nil 		--今日公式Id
+	self._myHighestPower 		= 0 		--历史最高战力，（仅限当前玩法内后端同步的数据）
+	self._leftRefreshCount 		= 0 		--今日剩余刷新次数
+	self._buyRefreshCount 		= 0 		--今日已经购买的刷新次数
+	self._getLuckyAward 		= false		--是否领取过幸运奖励
+	self._getClearAward 		= false		--是否领取过通关奖励
+	self._rivalDataList 		= {} 		--对手列表
+	self._rivalStateList 		= {} 		--对手状态，是否挑战完成，与列表分别存储
+	self._recvData				= false 	--数据是否初始化(这里指的其实是对手列表，其他由flush推送)
+	self._totalDays 			= 0 		--累计通关天数
+	self._maxPaperCount			= 0 		--已使用满分券次数
+	self._dayBoxStateList 		= {} 		--已经领取的宝箱
+	self._serverClear 			= false		--服务器所判断是是否通关
+
+	-- 4.4.0 扩充方寸山禁地
+	self._forbiddenStage	 	= 0 		--禁地的通关层数
+	self._forbiddenOpenTime		= 0 		--禁地的开启时间
+	self._forbiddenCloseTime	= 0 		--禁地的关闭时间（可能是上一次）
+	self._forbiddenAttackTimes	= 0 		--本轮禁地攻打次数
+
+	-- 7.2.0 游戏助手一键方寸山跨天状态处理
+	self._gameHelpCrossDay      = false     --是否是跨天处理
+
+end
+
+--	>>Function
+--	Destription:	获取今日幸运数字
+function SquareInchData:getLuckyNumber( )
+	return self._luckyNumber
+end
+
+--	>>Function
+--	Destription:	获取对手信息
+function SquareInchData:getRrival(index)
+	-- 如果服务器真的没有发给数据也默认一个显示
+	if self._rivalDataList[index] == nil then
+		return {}
+	else
+		return self._rivalDataList[index]
+	end
+end
+
+--	>>Function
+--	Destription:	获取当前公式ID
+function SquareInchData:getFormula()
+	return self._formulaId or 1
+end
+
+--	>>Function
+--	Destription:	获取剩余可刷新次数
+function SquareInchData:getLeftRefreshCount( )
+	return self._leftRefreshCount
+end
+
+--	>>Function
+--	Destription:	已购买的刷新次数
+function SquareInchData:getBuyRefreshCount( )
+	return self._buyRefreshCount
+end
+
+--	>>Function
+--	Destription:	通过服务器发回来的数据判断是否通关
+function SquareInchData:setServerClear(count)
+	self._serverClear = (count == 0) and true or false
+end
+
+--	>>Function
+--	Destription:	是否显示红点
+function SquareInchData:isShowRed( )
+	return self:isShowAwardRed() or self:isShowChallengeRed()
+end
+
+--	>>Function
+--	Destription:	是否显示拥有未领取奖励红点
+function SquareInchData:isShowAwardRed( )
+
+	if self:hasServerRedpoint() then
+		return true
+	end
+
+	local isClear = self:isClear()
+	--如果还没挑战完
+	if isClear and (not self._getClearAward or not self._getLuckyAward) then
+		--或者打完了有奖励没领取
+		if self._serverClear then
+			--如果服务器告诉我们打完了，那就依照服务器的serverRedPoint为准
+			return false
+		end
+		return true
+	else
+		--天数宝箱
+		local cfg = require("app.cfg.square_inch_clearance_reward")
+		local SquareInchConst = require("app.const.SquareInchConst")
+		local length = cfg.getLength()
+		for i = 1,length do
+			local cfgInfo = cfg.indexOf(i)
+			if self:getDayBoxState(cfgInfo.id,cfgInfo.need_time) == SquareInchConst.CLEAR_AWARD_STATE_CAN then
+				return true
+			end
+		end
+
+		return false
+	end
+end
+
+--	>>Function
+--	Destription:	是否显示可以挑战红点
+function SquareInchData:isShowChallengeRed( )
+
+
+	--如果还没挑战完并且活动开启
+	if require("app.scenes.squareInch.SquareInchHelper").isOpen() and not self:isClear() then
+		return true
+	end
+	-- 4.4.0 禁地能开启或者禁地开启了有次数
+
+	return self:getForbiddenIsRed()
+end
+
+
+--	>>Function
+--	Destription:	获取我的历史最高战力
+function SquareInchData:getHighestPower ( )
+	return self._myHighestPower
+end
+
+
+-->>Function
+--	Destription:	设置服务器发回来的基础信息
+function SquareInchData:setBaseInfo( data )
+	SquareInchData.super.reset(self)
+	--（initdata）self._serverClear->false --拉到baseInfo后以客户端为准
+	self._luckyNumber 	= rawget(data,"luck_num") or nil
+	self._formulaId 	= rawget(data,"formula_id") or 0
+	self._getLuckyAward = rawget(data,"get_luck_award") or false
+	self._getClearAward = rawget(data,"get_pass_award") or false
+	self._totalDays 	= rawget(data,"days") or 0
+	self._maxPaperCount = rawget(data,"use_count") or 0
+
+	local enemyIndexes 	= rawget(data,"enemy_indexes") or {}
+	local count 		= rawget(data,"count") or {}
+	local maxPower 		= rawget(data,"max_power") or 0
+	local paperBoxList 	= rawget(data,"get_boxes") or {}
+	--天数宝箱领取情况
+	local num = #paperBoxList
+	for i = 1,num do
+		self._dayBoxStateList[paperBoxList[i]] = true
+	end
+
+	--这里如果收到了敌人列表就认为数据已经全部获得了，这里获得的对手列表必须是完整的
+	local enemyDatas 	= rawget(data,"enemy_datas") or {}
+	if #enemyDatas == require("app.const.SquareInchConst").RIVAL_NUM then
+		self:setRivalList(data)
+		self._recvData = true
+	end
+	--重组数据
+	self:setRivalState(enemyIndexes)
+	self._leftRefreshCount 	= rawget(count,"left_count") or 0
+	self._buyRefreshCount 	= rawget(count,"buy_count") or 0
+
+	if maxPower ~= 0 then
+		--只要后端变化了就同步
+		self._myHighestPower = maxPower
+	end
+	-- 设置禁地数据
+	self:_setForbiddenData(rawget(data,"forbidden"))
+end
+
+-->>Function
+--	Destription:	设置挑战对手列表
+function SquareInchData:setRivalList(decodeBuffer)
+	--重组数据，只存储前端需要的字段
+	local enemyDatas = rawget(decodeBuffer,"enemy_datas") or {}
+	for i = 1,#enemyDatas do
+		local rivalData = enemyDatas[i]
+		local index 	= rawget(rivalData,"index") or i
+		local tableUser = GlobalFunc.parseSimpleUser(rawget(rivalData,"enemy") or {})
+		local rival = {
+			name 	= tableUser.name,
+			sid 	= tableUser.sid,
+			sName	= tableUser.serverName,
+			power 	= tableUser.power,
+			baseId 	= tableUser.baseId,
+			rank 	= tableUser.rank,
+			avatar 	= tableUser.avatar,
+			dressId = tableUser.dressId,
+			index 	= index,
+			-- 4.4.0 新增额外的挑战条件
+			winParam = rawget(rivalData,"win_param") or 0,
+		}
+		self._rivalDataList[index] = rival
+	end
+
+	local maxPower = rawget(decodeBuffer, "max_power") or 0
+	if maxPower ~= 0 then
+		--只要后端变化了就同步
+		self._myHighestPower = maxPower
+	end
+end
+
+-->>Function
+--	Destription:	设置挑战对手的状态，参数可以是table或者number
+function SquareInchData:setRivalState(enemyIndexes)
+
+	if type(enemyIndexes) == "table" then
+		for k,v in pairs(enemyIndexes) do
+			self._rivalStateList[v] = true
+		end
+	elseif type(enemyIndexes) == "number" then
+		self._rivalStateList[enemyIndexes] = true
+	end
+end
+
+-->>Function
+--	Destription:	根据位置判断该对手是否挑战完毕
+function SquareInchData:getRivalState(index)
+	return self._rivalStateList[index] or false
+end
+
+-->>Function
+--	Destription:	获取通关宝箱的领取状态
+function SquareInchData:getClearBoxState()
+	local SquareInchConst = require("app.const.SquareInchConst")
+	local isClear = self:isClear()
+
+	if isClear then
+		if  self._getClearAward then
+			--已领取
+			return SquareInchConst.CLEAR_AWARD_STATE_END
+		else
+			--可以领取
+			return SquareInchConst.CLEAR_AWARD_STATE_CAN
+		end
+	else
+		--不可领取
+		return SquareInchConst.CLEAR_AWARD_STATE_NOT
+	end
+end
+
+-->>Function
+--	Destription:	设置挑战结果
+function SquareInchData:setChallengeResult(decodeBuffer)
+	local battleReport = rawget(decodeBuffer,"battle_report") or {}
+	local isWin = rawget(battleReport,"is_win") or false
+	if isWin then
+		local index = rawget(decodeBuffer,"challenge_index")
+		if index ~= nil then
+			self._rivalStateList[index] = true
+		end
+	end
+end
+
+-->>Function
+--	Destription:	设置刷新结果
+function SquareInchData:setRefreshResult(decodeBuffer)
+
+	local count 			= rawget(decodeBuffer,"count") or {}
+	self._leftRefreshCount 	= rawget(count,"left_count") or self._leftRefreshCount
+	self._buyRefreshCount	= rawget(count,"buy_count") or self._buyRefreshCount
+	self:setRivalList(decodeBuffer)
+end
+
+-->>Function
+--	Destription:	是否通关
+function SquareInchData:isClear()
+	if self._serverClear then
+		return true
+	end
+	if table.nums(self._rivalStateList) ~= require("app.const.SquareInchConst").RIVAL_NUM then
+		--服务器状态发送的有问题
+		return false
+	end
+	for i = 1,#self._rivalStateList do
+		if self._rivalStateList[i] ~= true then
+			return false
+		end
+	end
+	return true
+end
+
+-->>Function
+--	Destription:	是否可以领取幸运奖励
+function SquareInchData:isCanGetLuckyAward()
+	return self:isClear() and not self._getLuckyAward
+end
+
+-->>Function
+--	Destription:	设置领取幸运奖励
+function SquareInchData:setGetLuckyAward(decodeBuffer)
+	self._getLuckyAward = true
+	--天数宝箱
+	local cfg 		= require("app.cfg.square_inch_clearance_reward")
+	local cfgInfo 	= cfg.indexOf(cfg.getLength())
+	local maxDay 	= cfgInfo.need_time
+	self._totalDays = rawget(decodeBuffer,"day") or 0
+end
+
+-->>Function
+--	Destription: 	设置领取通关宝箱
+function SquareInchData:setGetClearAward()
+	self._getClearAward = true
+end
+
+-->>Function
+--	Destription: 	设置放弃挑战后的数据
+function SquareInchData:setGiveUpResult(decodeBuffer)
+	local index = rawget(decodeBuffer, "index") or 0
+	local maxPower = rawget(decodeBuffer, "max_power") or 0
+	if maxPower ~= 0 then
+		--只要后端变化了就同步
+		self._myHighestPower = maxPower
+	end
+
+	local SquareInchConst = require("app.const.SquareInchConst")
+	self._rivalDataList[index].power = SquareInchConst.FORMULA_GET_GIVE_UP_POWER(self._myHighestPower)
+	self._rivalStateList[index] = true
+end
+
+
+-->>Function
+--	Destription:	获取天数宝箱的状态
+function SquareInchData:getDayBoxState( index,needDay )
+	local SquareInchConst = require("app.const.SquareInchConst")
+	if self._totalDays >= needDay then
+		if self._dayBoxStateList[index] == true then
+			return SquareInchConst.CLEAR_AWARD_STATE_END
+		else
+			return SquareInchConst.CLEAR_AWARD_STATE_CAN
+		end
+	else
+		return SquareInchConst.CLEAR_AWARD_STATE_NOT
+	end
+end
+
+-->>Function
+--	Destription:	设置累计天数领取结果
+function SquareInchData:setDayBoxState( decodeBuffer )
+	local index = rawget(decodeBuffer,"box_type") or 0
+	self._totalDays = rawget(decodeBuffer,"day") or 0
+	if self._totalDays == 0 then
+		--重置
+		local cfg 	 = require("app.cfg.square_inch_clearance_reward")
+		local length = cfg.getLength()
+		for i = 1,length do
+			self._dayBoxStateList[index] = false
+		end
+	elseif index ~= 0 then
+		self._dayBoxStateList[index] = true
+	end
+end
+
+-->>Function
+--	Destription:	获取满分券是否可以使用
+function SquareInchData:getMaxPaperState(  )
+	--square_inch_full_limit 1487
+	local limit = tonumber(G_ConfigHelper.getParameterValue(1487))
+	return self._maxPaperCount < limit
+end
+
+-->>Function
+--	Destription:	获取满分券可使用次数
+function SquareInchData:getPaperCount(  )
+	--square_inch_full_limit 1487
+	local limit = tonumber(G_ConfigHelper.getParameterValue(1487))
+	return limit or 0
+end
+
+-->>Function
+--	Destription:	获取满分券已使用次数
+function SquareInchData:getUsePaperCount(  )
+	return self._maxPaperCount or 0
+end
+
+-->>Function
+--	Destription:	设置使用满分券后的结果
+function SquareInchData:setMaxPaper(decodeBuffer)
+
+	local index = rawget(decodeBuffer, "index") or 0
+	local power = rawget(decodeBuffer, "power") or 0
+	self._rivalDataList[index].power = power
+	self._rivalStateList[index] = true
+	self._maxPaperCount = self._maxPaperCount + 1
+end
+
+
+-->>Function
+--	Destription:	设置开启禁地信息
+function SquareInchData:setOpenForbidden( serverData )
+	self:_setForbiddenData(rawget(serverData,"forbidden"))
+end
+
+
+-->>Function
+--	Destription:	禁地挑战回调
+function SquareInchData:setAttackFobidden( serverData )
+	self:_setForbiddenData(rawget(serverData,"forbidden"))
+end
+
+
+-->>Function
+--	Destription:	设置禁地信息
+function SquareInchData:_setForbiddenData( serverData )
+	if serverData == nil then
+		return
+	end
+	self._forbiddenStage	 	= serverData.stage_id
+	self._forbiddenOpenTime		= serverData.open_time
+	self._forbiddenCloseTime	= serverData.end_time
+	self._forbiddenAttackTimes	= serverData.attacked
+end
+
+
+-->>Function
+--	Destription:	禁地是否开启
+function SquareInchData:getForbiddenIsOpen(  )
+
+	local sTime = G_ServerTime:getTime()
+	return self._forbiddenOpenTime <= sTime and sTime < self._forbiddenCloseTime
+end
+
+-->>Function
+--	Destription:	获取禁地关闭时间
+function SquareInchData:getForbiddenCloseTime(  )
+	return self._forbiddenCloseTime
+end
+
+-->>Function
+--	Destription:	禁地能否开启
+function SquareInchData:getForbiddenCanOpen(  )
+
+	-- 只要超过了结束时间（包括0）
+	if G_ServerTime:getTime() <= self._forbiddenCloseTime then
+		return false
+	end
+	-- 道具足够
+	local SquareInchConst = require("app.const.SquareInchConst")
+	local stage = self:getForbiddenStage( )
+	local isEnough = G_Responder.getNumByTypeAndValue( SquareInchConst.FORBIDDEN_TICKET_TYPE,SquareInchConst.FORBIDDEN_TICKET_VALUE)
+		>= G_ConfigHelper.get("square_inch_forbidden_info",stage).require_num
+
+	return isEnough
+end
+
+
+-->>Function
+--	Destription:	禁地攻打的次数
+function SquareInchData:getForbiddenAttackCount( )
+	return self._forbiddenAttackTimes,require("app.const.SquareInchConst").FORBIDDEN_ATTACK_COUNT_MAX
+end
+
+-->>Function
+--	Destription:	当前开启的关卡/能攻打的关卡（是同一关）
+function SquareInchData:getForbiddenStage( )
+	local stage = self._forbiddenStage + 1
+	local max = require("app.cfg.square_inch_forbidden_info").getLength()
+	if stage > max then
+		return max
+	end
+	return stage
+end
+
+-->>Function
+--	Destription:	禁地是否通关
+function SquareInchData:getForbiddenStageClear(stageID )
+
+	return self._forbiddenStage >= stageID
+end
+-->>Function
+--	Destription:	禁地开启需要的方寸石
+function SquareInchData:getForbiddenOpenCount( )
+	local SquareInchConst = require("app.const.SquareInchConst")
+	local stage = self:getForbiddenStage( )
+	local count = G_Responder.getNumByTypeAndValue( SquareInchConst.FORBIDDEN_TICKET_TYPE,SquareInchConst.FORBIDDEN_TICKET_VALUE)
+	local need = G_ConfigHelper.get("square_inch_forbidden_info",stage).require_num
+	return count,need
+end
+
+-->>Function
+--	Destription:	禁地红点
+function SquareInchData:getForbiddenIsRed(  )
+
+	local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SQUARE_INCH_FORBIDDEN)
+	if not isOpen then
+		return false
+	end
+
+	if self:getForbiddenIsOpen(  ) then
+		local count,max = self:getForbiddenAttackCount( )
+		if count < max then
+			return true
+		end
+	else
+		if self:getForbiddenCanOpen(  ) then
+			return true
+		end
+	end
+
+	return false
+end
+
+-->>Function
+--	Destription:	获取累计通关天数
+function SquareInchData:getTotalDays()
+	return self._totalDays
+end
+
+-->>Function
+--	Destription:	是否收取到了数据
+function SquareInchData:isRecvData()
+	return self._recvData
+end
+
+-->>Function
+--	Destription:	从PlayInfoBase设置数据
+function SquareInchData:setBasePlayInfo(squareData)
+    self:setServerClear(rawget(squareData, "left_count") or 1)
+    self:setServerRedpoint(rawget(squareData, "has_redpoint"))
+    -- 4.4.0禁地数据
+	self._forbiddenOpenTime		= rawget(squareData, "begin_time") or 0
+	self._forbiddenCloseTime	= rawget(squareData, "end_time") or 0
+	self._forbiddenStage		= rawget(squareData, "extra_param") or 0
+	self._forbiddenAttackTimes	= rawget(squareData, "use_count") or 0
+end
+
+
+--[[
+	<<--Function-->>
+]]
+--	Destription:	设置数据的收取状态
+
+function SquareInchData:setRecvData()
+	self._recvData = true
+end
+
+--数据重置
+function SquareInchData:reset()
+	SquareInchData.super.reset(self)
+	self:_initData()
+end
+
+-->>Function
+--	Destription:	游戏助手一键方寸山跨天处理状态(获取)
+function SquareInchData:getGameHelpCrossDayType()
+	return self._gameHelpCrossDay
+end
+
+-->>Function
+--	Destription:	游戏助手一键方寸山跨天处理状态(设置)
+function SquareInchData:setGameHelpCrossDayType(type)
+	self._gameHelpCrossDay = type
+end
+
+return SquareInchData

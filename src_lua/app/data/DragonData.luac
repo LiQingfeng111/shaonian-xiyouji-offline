@@ -1,0 +1,641 @@
+--
+-- Author: QYQ
+-- Date: 2016-09-08 11:40:12
+--
+-- 龙宫探宝数据
+local BaseData = require("app.data.BaseData")
+local DragonData = class("DragonData", BaseData)
+
+
+local function_cost_info = require("app.cfg.function_cost_info")
+
+
+local ShopUtils = require("app.scenes.shopCommon.ShopUtils")
+local CommonBuyCount = require("app.common.CommonBuyCount")
+
+function DragonData:ctor( ... )
+	DragonData.super.ctor(self, ...)
+
+	self._isOpen = false 	-- 是否开启，服务器返回
+
+	self._goodList = {}		-- 全部可以开到的奖励
+	self._goodPos = {}		-- 已经购买的位置信息
+	self._rewardIDs = {}	-- 每日积分领奖信息
+	self._score = 0			-- 今日积分
+	self._freshLeftCount = 0-- 剩余的刷新次数
+	self._freshCount = 0	-- 元宝刷新次数
+	self._rank = 0			-- 排行
+	self._topGood = 0		-- 最好的奖励
+	self._buyCount = 0		-- 购买的次数
+	self._freeBuyCount = 0	-- 免费购买过的次数
+
+	self._rankRewardCfg = nil 	-- 排名奖励配置表信息
+	self._scoreRewardCfg = nil 	-- 积分奖励配置表信息
+
+	self._scoreRewardCache = nil 	-- 奖励信息缓存 
+	self._scoreRewardDirty = true 	-- 是否需要重新计算标志位
+
+	self._yesterdayRankList = nil	-- 昨日榜
+	self._yesterdayRank = 0			-- 昨日排名
+	self._yesterdayScore = 0		-- 昨日积分
+
+	self._wishlistItemList = {}		--心愿单可选的所有商品数组
+	self._wishlistChosenList = {}	--心愿单已选择的商品map key是type_value_size合成的字符串，value是通用item结构
+end
+
+-- 凌晨重置数据
+function DragonData:resetData( ... )
+	-- 父类重置
+	self:reset()
+
+	-- 奖励信息去除
+	self._rewardIDs = {}
+
+	-- 缓存标志位修改
+	self._scoreRewardDirty = true
+
+	-- 获取免费刷新次数
+	local functionCostInfo = function_cost_info.get(10334)
+	if functionCostInfo ~= nil then
+		self._freshLeftCount = functionCostInfo.init_count
+	else
+		self._freshLeftCount = 3
+	end
+	-- 元宝刷新次数置0
+	self._freshCount = 0
+	-- 免费购买过的次数
+	self._freeBuyCount = 0
+
+	-- 更新积分，排名
+	self._score = 0
+	self._rank = 0
+
+	self._yesterdayRankList = nil
+	self._yesterdayRank = 0
+	self._yesterdayScore = 0
+end
+
+-- 设置数据，服务器返回
+function DragonData:setDragonInfo( info )
+	if info == nil then
+		return
+	end
+
+	-- 各种赋值
+	self._isOpen = info.is_avaliable or false
+	self._startTime = info.start_time or 0
+	self._endTime = info.end_time or 0
+	self._viewEndTime = info.reward_time or 0
+	self._score = info.score or 0
+	if info.common_count ~= nil then
+		self._freshLeftCount = info.common_count.left_count or 0
+		self._freshCount = info.common_count.buy_count or 0
+	end
+	self._freeBuyCount = info.use_free_count or 0
+	self._rank = info.rank or 0
+
+	-- 设置所有的道具内容
+	self:setGoodList(info.all_goods)
+	--设置心愿单
+	self:setChosenWishlist(info)
+
+	-- 设置已经购买的位置信息
+	self._goodPos = {}
+	self._buyCount = 0
+	local opens = info.opens or {}
+	for i,good in ipairs(opens) do
+		self._goodPos[good.Key] = good.Value
+		self._buyCount = self._buyCount + 1
+	end
+
+	-- 设置奖励信息
+	self._rewardIDs = {}
+	local rewards = info.reward_ids or {}
+	for i,rewardID in ipairs(rewards) do
+		self._rewardIDs[rewardID] = true
+	end
+
+	-- 缓存标志
+	self._scoreRewardDirty = true
+
+end
+
+-- 设置所有商品信息
+function DragonData:setGoodList( goodList )
+	if goodList == nil then
+		return
+	end
+	local activity_random_info = require("app.cfg.activity_random_info")
+	self._goodList = {}
+	for i,goodID in ipairs(goodList) do
+		local goodInfo = activity_random_info.get(goodID)
+		if goodInfo ~= nil then
+			-- 约定，type是6的就是极品
+			if goodInfo.rate_type == 6 then
+				self._topGood = goodInfo.id
+			end
+		end
+		table.insert(self._goodList, goodID)
+	end
+end
+
+--设置心愿单
+function DragonData:setChosenWishlist(info)
+	self._wishlistChosenList = rawget(info, "wish_ids") or {}
+end
+
+function DragonData:getChosenWishlist()
+	return self._wishlistChosenList
+end
+
+function DragonData:isWishlistEmpty()
+	if self:isOpen() then
+		return #self._wishlistChosenList <= 0
+	end
+	return false
+end
+
+function DragonData:getWishListItemList()
+	if #self._wishlistItemList <= 0 then
+		local activity_random_info = require("app.cfg.activity_random_info")
+		for i = 1, activity_random_info.getLength() do
+			local config = activity_random_info.indexOf(i)
+			if config.show_level <= G_Me.userData.level and config.performance == 1 and config.activity_type == 1 then
+				self._wishlistItemList[#self._wishlistItemList + 1] = {
+					type = config.type,
+					value = config.value,
+					size = config.size,
+					index = config.id
+				}
+			end
+		end
+	end
+	return self._wishlistItemList
+end
+
+-- 获取已经购买的位置信息
+function DragonData:getGoodPos( ... )
+	local retList = {}
+	for k,v in pairs(self._goodPos) do
+		retList[v] = k
+	end
+	return retList
+end
+
+-- 获取已经购买的次数
+function DragonData:getBuyCount( ... )
+	return self._buyCount
+end
+
+-- 获取免费购买的剩余次数
+function DragonData:getFreeBuyLeftCount( ... )
+	-- parameter_info 732 刷新免费次数
+	-- {732,"dragon_free_times","1",},
+	local leftCount = tonumber(G_ConfigHelper.getParameterValue("dragon_free_times")) - self._freeBuyCount
+	return math.max(leftCount, 0)
+end
+
+-- 获取当前购买需要的元宝数
+function DragonData:getCurrentBuyPrice( ... )
+	if self:getFreeBuyLeftCount() > 0 then
+		return 0
+	end
+
+	-- 通用接口
+	-- shop_price_info 54 龙宫探宝购买商品的递增价格
+	return ShopUtils.getGoodsAddPrice(54,self:getBuyCount() + 1)
+end
+
+-- 获取购买所有箱子的元宝数
+function DragonData:getBuyAllPrice( ... )
+	local currentCount = self:getBuyCount() + 1
+	local maxCount = 6 - self:getFreeBuyLeftCount()
+	local totalPrice = 0
+	for i=currentCount,maxCount do
+		-- shop_price_info 54 龙宫探宝购买商品的递增价格
+		totalPrice = totalPrice + ShopUtils.getGoodsAddPrice(54, i)
+	end
+
+	return totalPrice
+end
+
+-- 清除购买的位置信息
+function DragonData:clearGoodPos( ... )
+	self._goodPos = {}
+	self._buyCount = 0
+end
+
+-- 是否展示
+function DragonData:isShow( ... )
+	-- 服务器开启
+	-- if self._isOpen then
+		-- 在时间内，奖励可领取时间内
+		if G_ServerTime:getTime() < self._viewEndTime and G_ServerTime:getTime() > self._startTime then
+			return true
+		end
+	-- end
+
+	-- 否则不显示
+	return false
+
+	-- 现在没有领奖时间，所以直接返回活动时间
+	-- return self:isOpen()
+end
+
+-- 是否开启
+function DragonData:isOpen( ... )
+	-- 服务器开启
+	-- if self._isOpen then
+		-- 在活动时间内
+		if G_ServerTime:getTime() < self._endTime and G_ServerTime:getTime() > self._startTime then
+			return true
+		end
+	-- end
+
+	return false
+end
+
+-- 获取极品商品
+function DragonData:getTopGoodID( ... )
+	return self._topGood
+end
+
+-- 获取剩余免费刷新次数
+function DragonData:getRefreshLeftCount( ... )
+	return self._freshLeftCount
+end
+
+-- 获取元宝刷新次数
+function DragonData:getRefreshCount( ... )
+	return self._freshCount
+end
+
+-- 刷新消耗的元宝数
+function DragonData:getRefreshCost( ... )
+	-- function_cost_info 10334 龙宫探宝刷新消耗元宝数
+	return CommonBuyCount.getFuncCostPrice(10334, self._freshCount + 1)
+end
+
+-- 设置刷新次数
+function DragonData:setRefreshCount( commonCount )
+	if commonCount == nil then
+		return
+	end
+
+	-- 元宝刷新次数
+	self._freshCount = commonCount.buy_count
+	-- 免费刷新次数
+	self._freshLeftCount = commonCount.left_count
+end
+
+-- 购买物品更新数据
+function DragonData:setBuyGood( pos, id )
+	if pos == nil or id == nil then
+		return
+	end
+
+	-- 如果是0，表示全开
+	if pos == 0 then
+		-- 先计算免费次数
+		self._freeBuyCount = self._freeBuyCount + 6 - self._buyCount
+		-- 购买数量默认6
+		self._buyCount = 6
+
+	-- 不是0，表示具体位置
+	else
+		-- 设置物品位置
+		self._goodPos[id] = pos
+		-- 购买数+1
+		self._buyCount = self._buyCount + 1
+		-- 免费次数+1
+		self._freeBuyCount = self._freeBuyCount + 1
+	end
+end
+
+-- 获取剩余还没开的商品
+function DragonData:getLeftGoodList( ... )
+	local retList = {}
+	for i,goodID in ipairs(self._goodList) do
+		-- 不在物品已购买内
+		if self._goodPos[goodID] == nil then
+			table.insert(retList, goodID)
+		end
+	end
+
+	return retList
+end
+
+-- 顶级是否被开启
+function DragonData:getTopOpened( ... )
+	return self._goodPos[self._topGood] ~= nil
+end
+
+-- 获取积分
+function DragonData:getScore( ... )
+	return self._score
+end
+
+-- 设置积分
+function DragonData:setScore( score )
+	if score == nil then
+		return
+	end
+
+	self._score = score
+
+	-- 积分影响列表返回计算，标志位重置
+	self._scoreRewardDirty = true
+end
+
+-- 获取排名
+function DragonData:getRank( ... )
+	return self._rank
+end
+
+-- 设置排名
+function DragonData:setRank( rank )
+	if rank == nil then
+		return
+	end
+
+	self._rank = rank
+end
+
+-- 设置获取的奖励ID
+function DragonData:setRecvRewardID( id )
+	if id == nil then
+		return
+	end
+
+	-- 哈希存储
+	self._rewardIDs[id] = true
+
+	-- 影响计算，标志位重置
+	self._scoreRewardDirty = true
+end
+
+function DragonData:setActivityStartTime( time )
+	if time == nil then
+		return
+	end
+
+	self._startTime = time
+end
+
+-- 设置活动结束时间
+function DragonData:setActivityEndTime( time )
+	if time == nil then
+		return
+	end
+
+	self._endTime = time
+end
+
+-- 获取活动结束时间，不可开箱子，刷新
+function DragonData:getActivityEndTime( ... )
+	return self._endTime
+end
+
+function DragonData:setRewardEndTime( time )
+	if time == nil then
+		return
+	end
+
+	self._viewEndTime = time
+end
+
+-- 获取领奖结束时间，活动消失
+function DragonData:getRewardEndTime( ... )
+	return self._viewEndTime
+end
+
+-- 获取积分奖励列表
+function DragonData:getScoreRewardList( ... )
+	-- 初始化配置信息
+	self:_initScoreRewardInfo()
+
+	-- 不需要重新计算，返回缓存
+	if self._scoreRewardDirty == false then
+		return self._scoreRewardCache
+	end
+
+	-- 初始化返回列表
+	local retList = {}
+	-- 遍历配置信息
+	for i,cfg in ipairs(self._scoreRewardCfg) do
+		local retItem = {}
+		-- 配置信息
+		retItem.cfgData = cfg
+		-- 是否已经达到可领取
+		retItem.isReach = false
+		-- 是否已经领取过
+		retItem.getAward = false
+
+		-- 积分判断可领取状态
+		if self._score >= cfg.score then
+			retItem.isReach = true
+		end
+
+		-- 服务器返回领取ID判断是否领取过
+		if self._rewardIDs[cfg.id] == true then
+			retItem.getAward = true
+		end
+
+		table.insert(retList, retItem)
+	end
+
+	-- 排序
+	table.sort(retList, function ( lItem, rItem )
+		-- 领取过的往后
+		if lItem.getAward ~= rItem.getAward then
+			return not lItem.getAward
+		end
+		
+		-- 可以领的往前
+		if lItem.isReach ~= rItem.isReach then
+			return lItem.isReach
+		end
+
+		-- id小的往前
+		return lItem.cfgData.id < rItem.cfgData.id
+	end)
+
+	-- 设置缓存，标志位
+	self._scoreRewardCache = retList
+	self._scoreRewardDirty = false
+
+	return self._scoreRewardCache
+end
+
+-- 获取已经获取过的奖励个数
+function DragonData:getRewardGetCount( ... )
+	local rewardList = self:getScoreRewardList()
+
+	local count = 0
+	for i,reward in ipairs(rewardList) do
+		if reward.getAward == true then
+			count = count + 1
+		end
+	end
+
+	return count
+end
+
+-- 获取积分奖励红点
+function DragonData:isRewardRed( ... )
+	local rewardList = self:getScoreRewardList()
+
+	for i,reward in ipairs(rewardList) do
+		if reward.isReach and not reward.getAward then
+			return true
+		end
+	end
+
+	return false
+end
+
+-- 任务完成红点
+function DragonData:isTaskRed()
+	--如果活动完成未领取奖励则显示红点
+	if self:isOpen() then
+		local CommonTaskSystemConst = require("app.const.CommonTaskSystemConst")
+		local taskDatas = G_Me.commonSystemTaskData:getTaskDataBySystem(CommonTaskSystemConst.DRAGON_ACTIVE_TASK)
+		local dragonTaskCfg = require("app.cfg.dragon_task_info")
+		local len = dragonTaskCfg.getLength()
+		for i=1,len do
+			local taskInfo = dragonTaskCfg.indexOf(i)
+			local taskData = taskDatas[taskInfo.require_type]
+			if taskData then
+				local rewardIds = taskData.rewardIds
+				local getAward = false
+				for j=1,#rewardIds do
+					if taskInfo.id == rewardIds[j] then
+						getAward = true
+						break
+					end
+				end
+				local canGet = not getAward and taskData.value >= taskInfo.require_value
+				if canGet then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- 免费购买红点
+function DragonData:isFreeRed( ... )
+	if self:isOpen() then
+		return self:getFreeBuyLeftCount() > 0
+	end
+
+	return false
+end
+
+-- 功能红点
+function DragonData:isFunctionRed( ... )
+	return self:isWishlistEmpty() or self:isRewardRed() or self:isFreeRed() or self:isTaskRed()
+end
+
+-- 获取积分奖励总个数
+function DragonData:getRewardTotalCount( ... )
+	self:_initScoreRewardInfo()
+	
+	return #self._scoreRewardCfg
+end
+
+-- 获取普通排行奖励
+function DragonData:getNormalRankRewardList( ... )
+	self:_initRankRewardInfo(...)
+
+	return self._rankRewardCfg[1]
+end
+
+-- 获取豪华排行奖励
+function DragonData:getTopRankRewardList( ... )
+	self:_initRankRewardInfo(...)
+
+	return self._rankRewardCfg[2]
+end
+
+function DragonData:setYesterdayRankList( list )
+	self._yesterdayRankList = {}
+
+	for i,data in ipairs(list) do
+		local user = data.simple_user
+		local item = {}
+		item.id = data.user_id
+		item.rank = data.rank
+		item.score = data.score
+		item.baseId = user.base_id
+		item.name = user.name
+		item.title = user.title
+
+		table.insert(self._yesterdayRankList, item)
+
+		if item.id == G_Me.userData.id then
+			self._yesterdayRank = item.rank
+			self._yesterdayScore = item.score
+		end
+	end
+end
+
+function DragonData:getYesterdayRankList( ... )
+	return self._yesterdayRankList
+end
+
+function DragonData:getYesterdayRank( ... )
+	return self._yesterdayRank
+end
+
+function DragonData:getYesterdayScore( ... )
+	return self._yesterdayScore
+end
+
+---------------------------------------------------------------------
+-- 配置信息获取
+function DragonData:_initRankRewardInfo( ... )
+	if self._rankRewardCfg ~= nil then
+		return
+	end
+
+	self._rankRewardCfg = {}
+	local rank_reward_info = require("app.cfg.rank_reward_info")
+	local loopCount = rank_reward_info.getLength()
+	for i=1,loopCount do
+		local cfg = rank_reward_info.indexOf(i)
+		if cfg.rank_type == 1 then
+			if self._rankRewardCfg[cfg.type] == nil then
+				self._rankRewardCfg[cfg.type] = {}
+			end
+			table.insert(self._rankRewardCfg[cfg.type], cfg)
+		end
+	end
+
+	local sortFunc = function ( lCfg, rCfg )
+		return lCfg.min_rank < rCfg.min_rank
+	end
+
+	for k,list in pairs(self._rankRewardCfg) do
+		table.sort(list, sortFunc)
+	end
+end
+
+function DragonData:_initScoreRewardInfo( ... )
+	if self._scoreRewardCfg ~= nil then
+		return
+	end
+
+	self._scoreRewardCfg = {}
+	local activity_score_info = require("app.cfg.activity_score_info")
+	local loopCount = activity_score_info.getLength()
+	for i=1,loopCount do
+		local cfg = activity_score_info.indexOf(i)
+		if cfg.activity_type == 1 then
+			table.insert(self._scoreRewardCfg,cfg)
+		end
+	end
+end
+
+return DragonData

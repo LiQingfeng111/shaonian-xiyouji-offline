@@ -1,0 +1,440 @@
+
+-- ResourceManager.lua
+
+--[==========================[
+
+	资源管理类
+
+	旨在提供资源的异步加载，获取和释放加载的资源等等一系列操作
+
+]==========================]
+
+local ResourceManager = class("ResourceManager")
+
+function ResourceManager:ctor()
+
+	-- 加载队列
+	self._loaderQueue = {}
+	-- 全局唯一的计数器，用来作为loader的标识
+	self._loaderIdentity = 1
+
+	-- 是否正在加载
+	self._isLoading = false
+	-- 是否正在添加loader，主要是考虑到如果已经添加好后的资源再去异步加载，其实是同步的，这里会有调用回调的先后顺序的问题
+	self._isAdded = false
+
+	-- 常驻资源的列表
+	self._alwayExistLoader = {}
+
+end
+
+function ResourceManager:clear()
+
+	-- 清理常驻资源列表
+	for i=1, #self._alwayExistLoader do
+		local loader = self._alwayExistLoader[i] and self._alwayExistLoader[i].loader or nil
+		if loader then
+			loader:destroy()
+		end
+	end
+
+	self._alwayExistLoader = {}
+
+	-- 清理正在加载的列表
+	for i=1, #self._loaderQueue do
+		local loader = self._loaderQueue[i] and self._loaderQueue[i].loader or nil
+		if loader then
+			loader:destroy()
+		end
+	end
+
+	self._loaderQueue = {}
+
+	self._loaderIdentity = 1
+	self._isLoading = false
+
+end
+
+--[========================[
+
+	异步加载资源，这里主要是一组图片列表
+
+	@param images 图片列表
+	local images = {
+		"newui/xxx.png",	-- 这里得是完整的资源路径
+	}
+	@param callback 加载完成回调
+	@param release 是否删除时连缓存一起删除
+
+	@return 返回加载的唯一身份标识
+
+]========================]
+
+function ResourceManager:addImageAsync(images, callback, release, isTop)
+
+	local ResourceImageLoader = require("app.resource.ResourceImageLoader")
+
+	return self:addResourceLoader(
+		ResourceImageLoader.new(images, handler(self, self._onLoadFinish), release),
+		callback,isTop
+	)
+
+end
+
+--[========================[
+
+	异步加载特效的资源
+	这里主要指特效引用的资源图片
+
+	@param effects 资源列表
+	local effects = {
+		"effect_xxx",	-- 这里直接用特效名字就好了，因为存放地点是固定的
+	}
+	@param callback 加载完成回调
+	@param release 是否删除时连缓存一起删除
+
+	@return 返回加载的唯一身份标识
+
+]========================]
+
+function ResourceManager:addEffectImageAsync(effects, callback, release, isTop)
+
+	local ResourceEffectLoader = require("app.resource.ResourceEffectLoader")
+
+	return self:addResourceLoader(
+		ResourceEffectLoader.new(effects, handler(self, self._onLoadFinish), release),
+		callback,isTop
+	)
+
+end
+
+--[========================[
+
+	异步加载战斗特效的资源
+	这里主要指特效引用的资源图片
+
+	@param spIds 资源列表
+	local spIds = {
+		"sp_xxx",	-- 这里直接用特效名字就好了，因为存放地点是固定的
+	}
+	@param frameIndex 需要加载多少帧内的sp，可选，没有则加载全部
+	@param callback 加载完成回调
+	@param release 是否删除时连缓存一起删除
+
+	@return 返回加载的唯一身份标识
+
+]========================]
+
+function ResourceManager:addSpImageAsync(spIds, frameIndex, callback, release, isTop)
+
+	local ResourceSpLoader = require("app.resource.ResourceSpLoader")
+
+	return self:addResourceLoader(
+		ResourceSpLoader.new(spIds, frameIndex, handler(self, self._onLoadFinish), release),
+		callback,isTop
+	)
+
+end
+
+--[========================[
+
+	异步加载plist对应的png的资源
+
+	@param plists 图片列表
+	local plists = {
+		"newui/xxx",	-- plist文件的路径，注意不要带文件后缀，否则还得拆开
+	}
+	@param callback 加载完成回调
+	@param release 是否删除时连缓存一起删除
+
+	@return 返回加载的唯一身份标识
+
+]========================]
+
+function ResourceManager:addPlistImageAsync(plists, callback, release, isTop)
+
+	local ResourcePlistLoader = require("app.resource.ResourcePlistLoader")
+
+	return self:addResourceLoader(
+		ResourcePlistLoader.new(plists, handler(self, self._onLoadFinish), release),
+		callback,isTop
+	)
+
+end
+
+--[========================[
+
+	添加加载资源的loader
+
+	@param loader 加载器
+	@param callback 加载完成的回调函数
+	@param isTop 立刻加载
+
+	@return 返回加载的唯一身份标识
+
+]========================]
+
+function ResourceManager:addResourceLoader(loader, callback, isTop)
+	self._isAdded = true
+
+	local loaderContent = {
+		loader = loader,
+		callback = callback,
+		identity = self._loaderIdentity
+	}
+
+	-- 身份标识+1
+	self._loaderIdentity = self._loaderIdentity + 1
+	-- 添加进加载队列
+	if isTop then
+		-- 如果正在加载中，已经加载过的再次被加载时会忽略，但仍有性能损耗，所以不要随意抢占加载队列
+		table.insert(self._loaderQueue,1,loaderContent)
+		-- 直接抢占加载
+		self._isLoading = true
+		self:_loadResource()
+	else
+		self._loaderQueue[#self._loaderQueue + 1] = loaderContent
+
+		if not self._isLoading then
+			self._isLoading = true
+			-- 开始载入资源
+			self:_loadResource()
+		end
+
+	end
+
+	self._isAdded = false
+
+	return loaderContent.identity
+
+end
+
+--[========================[
+
+	添加常驻资源
+
+	@param identity loader加载时候返回的唯一标识
+
+]========================]
+
+function ResourceManager:addAlwayExistLoaderByIdentity(identity, key)
+
+	assert(type(identity) == "number" and identity < self._loaderIdentity, "Invalid identity: "..tostring(identity))
+
+	key = key or ""
+	local isMatch = false
+	local matchLoader = nil
+	for i=1, #self._loaderQueue do
+		local loader = self._loaderQueue[i]
+		if loader.identity == identity then
+			isMatch = true
+			matchLoader = loader.loader
+			break
+		end
+	end
+	assert(isMatch, "Could not find the loader with identity: "..tostring(identity))
+
+	self._alwayExistLoader[identity] = {identity = identity, key = key, loader = nil}
+
+end
+
+--[========================[
+
+	移除loader出常驻资源列表
+
+	@param identity loader加载时候返回的唯一标识
+
+]========================]
+
+function ResourceManager:removeLoaderFromExistList(identity)
+
+	assert(type(identity) == "number" and identity < self._loaderIdentity, "Invalid identity: "..tostring(identity))
+
+	if self._alwayExistLoader[identity] then
+		-- 判断loader是否有，如果有则表示已经加载完毕了，需要直接销毁
+		local loader = self._alwayExistLoader[identity].loader
+		if loader then
+			loader:destroy()
+		end
+		self._alwayExistLoader[identity] = nil
+	end
+
+end
+
+--
+function ResourceManager:isAlwayExistLoaderByKey(key)
+
+	for k,v in pairs(self._alwayExistLoader) do
+		if v.key == key then
+			return true
+		end
+	end
+
+	return false
+end
+
+--[========================[
+
+	取消某一个loader的加载
+
+	@param identity loader加载时候返回的唯一标识
+
+]========================]
+
+function ResourceManager:cancelLoader(identity)
+
+	assert(type(identity) == "number" and identity < self._loaderIdentity, "Invalid identity: "..tostring(identity))
+
+	local isMatch = false
+	local matchLoader = nil
+	local matchIndex = nil
+
+	for i=1, #self._loaderQueue do
+		local loader = self._loaderQueue[i]
+		if loader.identity == identity then
+			isMatch = true
+			matchLoader = loader.loader
+			matchIndex = i
+			break
+		end
+	end
+
+	-- 如果在正在加载的队列中找到，则清理
+	if isMatch then
+		local loaderIsLoading = matchLoader:isLoading()
+
+		matchLoader:destroy()
+		table.remove(self._loaderQueue, matchIndex)
+
+		-- 如果原先是在加载，并且正好加载到这一个，则立即开始加载下一个
+		if self._isLoading and loaderIsLoading then
+			self:_loadResource()
+		end
+	end
+
+	-- 也要看看是不是在常驻列表里，也要清理掉
+	if self._alwayExistLoader[identity] then
+		local loader = self._alwayExistLoader[identity].loader
+		if loader then
+			loader:destroy()
+		end
+		self._alwayExistLoader[identity] = nil
+	end
+
+end
+
+--[========================[
+
+	取消某一个loader的某个资源的加载
+
+	@param identity loader加载时候返回的唯一标识
+	@param resourceId 资源id，在创建loader时提供的
+
+	@note 注意，这个方法只针对已经加载完成的loader，当然一般这个loader都会放到常驻列表里，否则loader已经加载完
+	就会被清理掉
+
+]========================]
+
+function ResourceManager:cancelSomeoneByIdentity(identity, resourceId)
+
+	local matchLoader = nil
+
+	for i=1, #self._loaderQueue do
+		local loader = self._loaderQueue[i]
+		if loader.identity == identity then
+			if loader:isLoading() then
+				print("WARNING ! The loader with identity("..tostring(identity)..") is loading !")
+				return
+			else
+				matchLoader = loader.loader
+			end
+		end
+	end
+
+	if matchLoader then
+		matchLoader:cancelSomeone(resourceId)
+	end
+
+	-- 如果在常驻列表中找到，也要清理
+	if self._alwayExistLoader[identity] then
+		local loader = self._alwayExistLoader[identity].loader
+		if loader then
+			loader:cancelSomeone(resourceId)
+		end
+	end
+
+end
+
+-- 开始加载
+
+function ResourceManager:_loadResource()
+
+	if #self._loaderQueue == 0 then
+		self._isLoading = false
+		return
+	end
+
+	-- print("--------> Loading start: <<")
+
+	local loader = self._loaderQueue[1].loader
+	loader:startLoad()
+
+	-- loader:desc()
+
+end
+
+-- 加载完毕回调
+
+function ResourceManager:_onLoadFinish(loader)
+
+	local function onFinish()
+
+		if #self._loaderQueue == 0 then
+			self._isLoading = false
+			return
+		end
+
+		local index = 0
+		-- 当前的loader可能被抢占了，要找到加载完成的这个loader
+		for _index,_loaderContent in ipairs(self._loaderQueue) do
+			if _loaderContent.loader == loader then
+				index = _index
+				break
+			end
+		end
+
+		if self._loaderQueue[index].callback then
+			self._loaderQueue[index].callback(self._loaderQueue[index].identity)
+		end
+
+		-- 根据identity检索一下是否在常驻列表里
+		local alwayExistLoader = self._alwayExistLoader[self._loaderQueue[index].identity]
+
+		-- 如果不在常驻列表里，直接销毁loader
+		if not alwayExistLoader then
+			loader:destroy()
+		-- 否则移动至常驻列表
+		else
+			alwayExistLoader.loader = loader
+		end
+
+		table.remove(self._loaderQueue,index)
+
+		-- 再载入资源
+		self:_loadResource()
+
+	end
+
+	if self._isAdded then
+		local SchedulerHelper = require "app.common.SchedulerHelper"
+		SchedulerHelper.newScheduleOnce(function()
+			onFinish()
+		end, 0)
+	else
+		onFinish()
+	end
+
+end
+
+
+return ResourceManager

@@ -1,0 +1,284 @@
+
+-- ScrollTrackScript
+
+--[=======================[
+
+	滚动轨迹脚本
+
+	旨在根据指定的轨迹（track文件）来获得某一时刻的实际滚动信息参数
+
+]=======================]
+
+local strFind = string.find
+local strFmt = string.format
+local strLen = string.len
+local strSub = string.sub
+
+
+local ScrollTrackScript = class("ScrollTrackScript")
+
+-- 方向向上
+ScrollTrackScript.DIRECTION_UP = "direction_up"
+-- 方向向下
+ScrollTrackScript.DIRECTION_DOWN = "direction_down"
+
+--[=======================[
+
+	构造函数
+
+	@param trackFile 轨迹文件
+	@param direction 特效制作时随着帧数递进显示移动的方向
+
+]=======================]
+
+function ScrollTrackScript:ctor(trackFile, direction)
+
+	assert(direction == ScrollTrackScript.DIRECTION_DOWN or
+		direction == ScrollTrackScript.DIRECTION_UP, "Invalid scroll track direction: "..tostring(direction))
+
+	self._direction = direction == ScrollTrackScript.DIRECTION_DOWN and -1 or 1
+
+	-- 解析轨迹脚本
+	local track, trackLength, trackNums = self:_parseTrack(trackFile)
+
+	self._track = track
+	-- 轨道的步长数
+	self._trackLength = trackLength
+	-- 轨道数
+	self._trackNums = trackNums
+
+end
+
+--[=======================[
+
+	通过一系列参数获取当前轨迹的状态
+
+	@param step 当前轨迹的步点，这里的步点是按照百分比制的，从0一致往上，到1为一个周期，2为两个周期
+	@param trackId 原轨道id
+
+	@return 返回一个map，包含当前步点上的所有信息参数，如果找不到符合条件的，则返回nil
+
+	local state = {
+		position = cc.p(0, 0),
+		scaleX = 1,
+		scaleY = 1,
+		rotation = 0,
+		opacity = 255,
+		...
+	}
+
+]=======================]
+
+function ScrollTrackScript:getStateByStep(step, trackId)
+
+	-- 找到当前index索引的应该使用的轨道
+	-- 随着步点的增加，每过一个周期，就应该递进一个轨道。比如新一个周期，原来使用轨道2的关卡就应该使用轨道1了
+
+	-- 默认值，直接把显示关了
+	local defaultState = {
+		position = cc.p(0, 0),
+		scaleX = 1,
+		scaleY = 1,
+		rotation = 0,
+		opacity = 255,
+		visible = false
+	}
+
+	-- 那么实际使用的轨道是
+	trackId = self:getRealTrack(step, trackId)
+
+	-- 如果扣除索引之后轨道超出范围的，则直接返回默认状态
+	if trackId < 0 or trackId > self._trackNums then
+		return defaultState
+	end
+
+	-- 找到当前步点在轨迹中的值，要取整
+
+	local trackLength = self._trackLength
+
+	local frameIndex = ((math.floor(step * self._direction * trackLength) % trackLength) + trackLength) % trackLength
+	local fx = strFmt("f%s", frameIndex+1)
+
+	local track = self._track[strFmt("track%s", trackId)]
+	if not track or not track[fx] then
+		return defaultState
+	end
+
+	local state = track[fx].start
+
+	if state then
+		return {
+			position = cc.p(state.x, state.y),
+			scaleX = state.scaleX,
+			scaleY = state.scaleY,
+			rotation = state.rotation,
+			opacity = state.opacity,
+			visible = true,
+		}
+	end
+
+	return defaultState
+
+end
+
+--[=======================[
+
+	获取现阶段实际轨道的id
+	
+	@param step 步长
+	@param trackId 原轨道id
+
+	@return 返回实际的轨道id
+
+]=======================]
+
+function ScrollTrackScript:getRealTrack(step, trackId)
+
+	-- 目前的滚动周期
+	local stepCycle = math.ceil(step) * self._direction
+	-- 那么实际的轨道应该是
+	trackId = trackId - stepCycle
+
+	return trackId
+
+end
+
+--[=======================[
+
+	获得轨道数目
+
+	@return 返回实际的轨道id
+
+]=======================]
+
+function ScrollTrackScript:getTrackNums()
+
+	return self._trackNums
+
+end
+
+--[=======================[
+
+	获得方向
+
+	@return 返回方向
+
+]=======================]
+
+function ScrollTrackScript:getDirection()
+
+	return self._direction
+
+end
+
+-- 解析track脚本数据，返回解析的数据和时间线长度
+
+function ScrollTrackScript:_parseTrack(trackFile)
+
+	-- 先解析轨道数据文件
+	local track = decodeJsonFile(trackFile)
+
+	-- 整个轨迹的长度
+	local trackLength = nil
+	for k, event in pairs(track.events) do
+		-- 查找finish帧
+		if event == "finish" then
+			local length = string.sub(k, 2)
+			trackLength = tonumber(length)
+			assert(trackLength, "Invalid finish frame with key: "..tostring(k))
+			break
+		end
+	end
+
+	assert(trackLength, "Could not find the finish frame with track file: "..tostring(trackFile))
+
+	-- 轨道数
+	-- 默认轨道按照 track1, track2, ... 这样的方式来命名
+	local trackNums = 0
+	for k in pairs(track) do
+		local start, finish = strFind(k, "track%d+")
+		if start and finish == strLen(k) then
+			trackNums = trackNums + 1
+		end
+	end
+
+	assert(trackNums > 0, "There is not track layer in the file ??")
+
+	for layer, value in pairs(track) do
+		-- 先找轨道
+		if string.match(layer, "track%d+") then
+			-- 找出所有关键帧，提取数据
+			local frameIndexs = {}
+			for fx, data in pairs(value) do
+				if string.match(fx, "f%d+") then
+					local frameIndex = tonumber(string.sub(fx, 2))
+					table.insert(frameIndexs, frameIndex)
+				end
+			end
+			-- 按从小到大排序
+			table.sort(frameIndexs, function(a, b)
+				return a < b
+			end)
+
+			local function lastFrame(i, dst)
+				if not frameIndexs[i] then return nil end
+				return frameIndexs[i] < dst and frameIndexs[i] or lastFrame(i-1, dst)
+			end
+
+			local data = {}
+			setmetatable(data, {
+
+				__index = function(t, k)
+					
+					local start, finish = strFind(k, "f%d+")
+					if not start or finish < strLen(k) then
+						return value[k]
+					end
+
+					local percent = 0
+					local startFrame = value[k]
+					local nextFrame = startFrame
+
+					if not startFrame then
+						local frameIndex = tonumber(string.sub(k, 2))
+						-- 找到上一帧
+						local startFrameIndex = lastFrame(#frameIndexs, frameIndex)
+						if startFrameIndex then
+							startFrame = value[strFmt("f%s", startFrameIndex)]
+							nextFrame = startFrame
+							if startFrame.nextFrame then
+								nextFrame = value[startFrame.nextFrame]
+								percent = (frameIndex - startFrameIndex) / (startFrame.frames - 1)
+							end
+						end
+					end
+
+					if not startFrame then
+						return nil
+					end
+
+					return {
+						start = {
+							x = startFrame.start.x + (nextFrame.start.x - startFrame.start.x) * percent,
+							y = startFrame.start.y + (nextFrame.start.y - startFrame.start.y) * percent,
+							rotation = startFrame.start.rotation + (nextFrame.start.rotation - startFrame.start.rotation) * percent,
+							scaleX = startFrame.start.scaleX + (nextFrame.start.scaleX - startFrame.start.scaleX) * percent,
+							scaleY = startFrame.start.scaleY + (nextFrame.start.scaleY - startFrame.start.scaleY) * percent,
+							opacity = startFrame.start.opacity + (nextFrame.start.opacity - startFrame.start.opacity) * percent,
+						}
+					}
+
+				end
+			})
+
+			track[layer] = data
+
+		end
+	end
+
+	return track, trackLength, trackNums
+
+end
+
+
+return ScrollTrackScript

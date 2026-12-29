@@ -1,0 +1,316 @@
+--
+-- Author: QYQ
+-- Date: 2016-08-13 18:08:59
+--
+-- 周任务数据
+local BaseData = require("app.data.BaseData")
+local WeekTaskData = class("WeekTaskData", BaseData)
+
+-- 区域
+WeekTaskData.SYSTEM_TYPE_TITLE 		= 1 -- 头衔系统用
+WeekTaskData.SYSTEM_BUGUA_DRESS 	= 2 -- 常驻时装转盘
+
+function WeekTaskData:ctor( ... )
+	WeekTaskData.super.ctor(self)
+
+	self._weekTaskData = {} -- 服务器返回数据
+
+	self._weekCfgData = { -- 配置表数据
+		--[systemType] = {}
+	}
+
+	-- 过期时间，每周1零点
+	self._nextExpiredTime = self:_calNextExpiredTime()
+end
+
+-- 判断过期时间
+function WeekTaskData:isExpired( ... )
+	local currTime = G_ServerTime:getTime()
+
+	if currTime > self._nextExpiredTime then
+		return true
+	end
+
+	return false
+end
+
+-- 重置数据，过期时间
+function WeekTaskData:reset( ... )
+	self._weekCfgData = {}
+	self._nextExpiredTime = self:_calNextExpiredTime()
+end
+
+-- 设置周任务信息
+function WeekTaskData:setWeekTaskData( data )
+	-- 抛弃之前的数据
+	self._weekTaskData = {}
+
+	-- 遍历服务器返回
+	for i,info in ipairs(data) do
+		-- 组装数据
+		local task = {}
+		task.type = info.type
+		task.value = info.value
+		task.rewardIds = {}
+		for i,id in ipairs(info.reward_id) do
+			task.rewardIds[id] = true
+		end
+
+		self._weekTaskData[task.type] = task
+	end
+end
+
+-- 更新周任务信息
+function WeekTaskData:updateWeekTaskData( dataList )
+	-- 遍历返回
+	for i,info in ipairs(dataList) do
+		-- 组装新数据
+		local task = self._weekTaskData[info.type] or {}
+		task.type = info.type
+		task.value = info.value
+		task.rewardIds = {}
+		for i,id in ipairs(info.reward_id) do
+			task.rewardIds[id] = true
+		end
+
+		-- 有就替换，没有新加
+		self._weekTaskData[task.type] = task
+	end
+end
+
+-- 增加领奖信息
+function WeekTaskData:setWeekTaskReward( ids )
+	for _,id in pairs(ids) do
+		local weekTaskInfo = G_ConfigHelper.get("week_task_info",id)
+
+		-- 一般来说都是有进度内容，才可以领奖，不另外判断
+		self._weekTaskData[weekTaskInfo.require_type].rewardIds[id] = true
+	end
+end
+
+-- 获取周任务所有的领奖ID（暂时不用）
+function WeekTaskData:getWeekTaskRewardIDs( ... )
+	local retList = {}
+
+	for requireType,task in pairs(self._weekTaskData) do
+		for id,_ in pairs(task.rewardIds) do
+			table.insert(retList,id)
+		end
+	end
+
+	return retList
+end
+
+-- 获取根据周任务区域和requireType获取奖励id
+function WeekTaskData:getWeekRewardIdsByType( systemType, requireType )
+	local rewardIds = {}
+	if self._weekTaskData[requireType] ~= nil then
+		rewardIds = self._weekTaskData[requireType].rewardIds
+	end
+
+	local retList = {}
+	for id,_ in pairs(rewardIds) do
+		local weekTaskInfo = G_ConfigHelper.tryGet("week_task_info",id)
+		if weekTaskInfo and weekTaskInfo.system_type == systemType then
+			table.insert(retList, id)
+		end
+	end
+
+	return retList
+end
+
+-- 获取周任务单类型总个数
+function WeekTaskData:getWeekTaskCountByType( systemType, requireType )
+	local list = self:_getWeekTasksByType(systemType)
+
+	local requireTypeList = list[requireType]
+	if requireTypeList ~= nil then
+		return table.getn(requireTypeList)
+	end
+
+	return 0
+end
+
+-- 根据区域获取周任务信息
+function WeekTaskData:getWeekTaskData( systemType )
+	local list = self:_getWeekTasksByType(systemType)
+	local retList = {}
+
+	for type,typeList in pairs(list) do
+		local weekServerData = self._weekTaskData[type]
+		local retItem = {}
+		retItem.isReach = false
+		retItem.value = 0
+
+		local matchCfg = nil
+		local openLevel = 0
+		local getAward = false
+		for i,cfg in ipairs(typeList) do
+
+			local openFuncId = cfg.level_function_id
+			local funcInfo = G_ConfigHelper.tryGet("function_level_info",openFuncId)
+			if funcInfo then
+				openLevel = funcInfo.level
+			end
+
+			local get = false
+			if weekServerData ~= nil then
+				get = weekServerData.rewardIds[cfg.id] or false
+			end
+			getAward = get
+
+			if not get then
+				matchCfg = cfg
+				break
+			end
+
+			matchCfg = cfg
+		end
+
+		retItem.cfgData = matchCfg
+		retItem.maxValue = matchCfg.require_value
+		retItem.openLevel = openLevel
+		retItem.getAward = getAward
+		if weekServerData ~= nil then
+			retItem.isReach = weekServerData.value >= matchCfg.require_value
+			retItem.value = weekServerData.value
+		end
+
+		table.insert(retList,retItem)
+	end
+	return retList
+end
+
+
+-- 根据区域获取全部的周任务信息
+function WeekTaskData:getAllWeekTaskData( systemType )
+	local list = self:_getWeekTasksByType(systemType)
+
+	local retList = {}
+
+	for type,typeList in pairs(list) do
+		local weekServerData = self._weekTaskData[type]
+		local openLevel = 0
+		for _,cfg in ipairs(typeList) do
+
+			local retItem = {
+				isReach 		= false,
+				value 			= 0,
+				cfgData 		= nil,
+				maxValue 		= 0,
+				openLevel 		= 0,
+				getAward 		= false
+			}
+
+			local openFuncId = cfg.level_function_id
+			local funcInfo = G_ConfigHelper.tryGet("function_level_info",openFuncId)
+			if funcInfo then
+				openLevel = funcInfo.level
+			end
+
+			local get = false
+			if weekServerData ~= nil then
+				get = weekServerData.rewardIds[cfg.id] or false
+			end
+
+			retItem.cfgData 	= cfg
+			retItem.maxValue 	= cfg.require_value
+			retItem.openLevel 	= openLevel
+			retItem.getAward 	= get
+
+			if weekServerData ~= nil then
+				retItem.isReach = weekServerData.value >= cfg.require_value
+				retItem.value 	= weekServerData.value
+			end
+			retList[#retList + 1] = retItem
+		end
+	end
+	return retList
+end
+
+
+-- 根据区域获取配置表信息
+function WeekTaskData:_getWeekTasksByType( systemType )
+	if self._weekCfgData[systemType] ~= nil then
+		return self._weekCfgData[systemType]
+	end
+
+	local week_task_info = require("app.cfg.week_task_info")
+
+	local loopCount = week_task_info.getLength()
+	local retList = {}
+
+	for i=1,loopCount do
+		local task = week_task_info.indexOf(i)
+		assert(task, "Could not find the task info with ID:" .. tostring(i))
+
+		if systemType == task.system_type then
+			task.name = string.format(task.name, task.require_value)
+			if retList[task.require_type] == nil then
+				retList[task.require_type] = {}
+			end
+
+			table.insert(retList[task.require_type], task)
+		end
+	end
+
+	self._weekCfgData[systemType] = retList
+
+	return retList
+end
+
+-- 计算下次过期时间
+function WeekTaskData:_calNextExpiredTime( ... )
+	local daySeconds = 24 * 3600
+	local currTime = G_ServerTime:getTime()
+	local date = G_ServerTime:getDateObject(currTime)
+	local todayPassedSeconds = date.hour*3600 + date.min*60 + date.sec
+	local todayLeftSeconds = daySeconds - todayPassedSeconds
+	local weekDay = tonumber(os.date("%w",currTime))
+	if weekDay == 0 then
+		weekDay = 7
+	end
+
+	local leftExpiredTime = todayLeftSeconds + (7 - weekDay) * daySeconds
+	return currTime + leftExpiredTime
+end
+
+-->>Function
+--	Destription:	获取所有的可以领取的周任务奖励Id
+function WeekTaskData:getAllCanGetAwardList( systemType )
+	local idList = {}
+    local taskList = G_ConfigHelper.pack("week_task_info")
+	for _,taskInfo in pairs(taskList) do
+		local sData = self._weekTaskData[taskInfo.require_type]
+		if sData and taskInfo.system_type == systemType then
+			local rewardIds = sData.rewardIds
+			if rewardIds[taskInfo.id] ~= true
+				and sData.value >= taskInfo.require_value
+			then
+				idList[#idList + 1] = taskInfo.id
+			end
+		end
+	end
+	return idList
+end
+
+-->>Function
+--	Destription:	判断周奖励是否能够领奖，如果有返回任务数据
+function WeekTaskData:isCanGetAward( systemType )
+	local info = G_ConfigHelper.walk("week_task_info",function ( cfgInfo )
+    	local sData = self._weekTaskData[cfgInfo.require_type]
+		if sData and cfgInfo.system_type == systemType then
+			local rewardIds = sData.rewardIds
+			if rewardIds[cfgInfo.id] ~= true
+				and sData.value >= cfgInfo.require_value
+			then
+				return true
+			end
+			return false
+		end
+    end)
+
+	return info
+end
+
+return WeekTaskData

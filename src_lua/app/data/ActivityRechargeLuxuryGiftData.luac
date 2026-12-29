@@ -1,0 +1,311 @@
+-- ActivityRechargeLuxuryGiftData.lua
+
+--[====================[
+
+    充值豪礼活动数据类
+    专门用于处理使用1元免单券购买充值豪礼的情况
+
+]====================]
+
+local ActivityBaseData = require("app.data.ActivityBaseData")
+local ActivityRechargeLuxuryGiftData = class("ActivityRechargeLuxuryGiftData", ActivityBaseData)
+
+function ActivityRechargeLuxuryGiftData:ctor()
+    ActivityRechargeLuxuryGiftData.super.ctor(self)
+
+    -- 充值豪礼的活动ID（每次推送时可能会变化）
+    self._actId = 0
+
+    -- 充值豪礼的活动名字（用于识别活动）
+    self._activityName = ""
+
+    -- 充值豪礼的任务列表数据（从服务器返回的quest_list）
+    -- key: quest_id, value: {quest_id, progress, award_times, award_time, remaining_times}
+    self._questList = {}
+end
+
+function ActivityRechargeLuxuryGiftData:initData()
+    ActivityRechargeLuxuryGiftData.super.initData(self)
+
+    self._actId = 0
+    self._activityName = ""
+    self._questList = {}
+end
+
+-- 通过活动名字"充值豪礼"获取act_id
+function ActivityRechargeLuxuryGiftData:updateActIdByName()
+    local rechargeLuxuryTitle = G_lang.get("lang_activity_simple_pay_title_new_1") -- "充值豪礼"
+
+    if not G_Me.activityData.custom or not G_Me.activityData.custom.customList then
+        return false
+    end
+
+    for i, v in pairs(G_Me.activityData.custom.customList) do
+        if v.act and G_Me.activityData.custom:checkActVisible(v.act) then
+            -- 检查是否是充值类型活动且标题为"充值豪礼"
+            if v.act.act_type == require("app.const.ActivityConst").CUSTOM_TYPE_PAY and
+               v.act.title == rechargeLuxuryTitle then
+                self._actId = v.act.act_id
+                self._activityName = v.act.title
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+-- 获取充值豪礼的act_id
+function ActivityRechargeLuxuryGiftData:getActId()
+    return self._actId
+end
+
+-- 设置充值豪礼的act_id
+function ActivityRechargeLuxuryGiftData:setActId(actId)
+    self._actId = actId or 0
+end
+
+-- 获取充值豪礼的活动名字
+function ActivityRechargeLuxuryGiftData:getActivityName()
+    return self._activityName
+end
+
+-- 请求充值豪礼信息
+function ActivityRechargeLuxuryGiftData:requestInfo()
+    -- 先更新act_id
+    if not self:updateActIdByName() then
+        logWarn("ActivityRechargeLuxuryGiftData:requestInfo - 未找到充值豪礼活动")
+        return false
+    end
+
+    -- 发送请求
+    G_HandlersManager.activityHandler:sendGetChongZhiHaoLiInfo(self._actId)
+    return true
+end
+
+-- 接收充值豪礼信息（从sendGetChongZhiHaoLiInfo返回）
+-- 消息结构：S2C_GetNewDrawFreeOrder
+-- ret: 返回码
+-- act_id: 活动ID
+-- buy_num: IntMap数组，Key=quest_id, Value=通过1元免单券购买的次数（只包含已购买过的quest）
+function ActivityRechargeLuxuryGiftData:setInfo(data)
+    if type(data) ~= "table" then
+        return
+    end
+
+    -- 保存活动ID
+    local actId = rawget(data, "act_id") or 0
+    if actId > 0 then
+        self._actId = actId
+    end
+
+    -- 如果没有活动ID，无法继续
+    if self._actId == 0 then
+        return
+    end
+
+    -- 保存任务列表数据
+    self._questList = {}
+
+    -- 先从限时活动配置中获取所有quest，初始化默认数据
+    local custom = G_Me.activityData.custom:getActivityAllDataByActId(self._actId)
+    if custom and custom.questList then
+        for questId, questConfig in pairs(custom.questList) do
+            -- 获取限时活动消息中的充值次数和已领取次数
+            local progress = 0  -- 正常充值次数
+            local awardTimes = 0  -- 已领取次数（包括正常充值领取和1元免单券购买）
+            if custom.currentQuestList and custom.currentQuestList[questId] then
+                progress = custom.currentQuestList[questId].progress or 0
+                awardTimes = custom.currentQuestList[questId].award_times or 0
+            end
+
+            -- 为每个quest初始化默认数据（1元免单券购买次数为0）
+            -- 初始时假设所有已领取次数都是正常充值（因为还没有1元免单券购买数据）
+            self._questList[questId] = {
+                quest_id = questId,
+                free_order_buy_times = 0,               -- 1元免单券购买次数,因为1元充值券购买后是自动发奖，所以这也等于已领取次数
+                normal_award_times = awardTimes,        -- 正常充值已领取次数
+                progress = progress,  -- 正常充值次数
+                remaining_times = self:_calculateRemainingTimes(questId, 0, progress),  --总剩余次数
+            }
+        end
+    end
+
+    -- 再解析buy_num数组，更新通过1元免单券购买过的quest的数据
+    local buyNumList = rawget(data, "buy_num") or {}
+    for i, buyNumData in ipairs(buyNumList) do
+        local questId = rawget(buyNumData, "Key") or 0
+        local freeOrderBuyTimes = rawget(buyNumData, "Value") or 0
+
+        if questId > 0 and self._questList[questId] then
+            -- 更新1元免单券购买次数
+            self._questList[questId].free_order_buy_times = freeOrderBuyTimes
+
+            -- 重新计算剩余次数（使用progress而不是normal_award_times）
+            local progress = self._questList[questId].progress
+            self._questList[questId].remaining_times = self:_calculateRemainingTimes(questId, freeOrderBuyTimes, progress)
+        end
+    end
+
+    self:setInit()
+end
+
+-- 计算剩余购买次数
+-- @param questId 任务ID
+-- @param freeOrderBuyTimes 通过1元免单券购买的次数
+-- @param progress 正常充值次数
+function ActivityRechargeLuxuryGiftData:_calculateRemainingTimes(questId, freeOrderBuyTimes, progress)
+    -- 获取充值豪礼活动ID
+    local actId = self._actId
+    if actId == 0 then
+        return 0
+    end
+
+    -- 从限时活动配置中获取该活动的所有数据
+    local custom = G_Me.activityData.custom:getActivityAllDataByActId(actId)
+    if not custom or not custom.questList then
+        return 0
+    end
+
+    -- 获取该quest的配置
+    local questConfig = custom.questList[questId]
+    if not questConfig then
+        return 0
+    end
+
+    -- 获取总次数限制（从配置表的param2字段）
+    local totalTimes = tonumber(questConfig.param2) or 0
+
+    -- 剩余次数 = 总次数 - 1元免单券购买次数 - 正常充值次数
+    local remaining = totalTimes - freeOrderBuyTimes - progress
+    return remaining > 0 and remaining or 0
+end
+
+-- 当收到任务更新通知时,同步更新充值豪礼的剩余次数
+-- @param data S2C_UpdateCustomActivityQuest消息数据
+function ActivityRechargeLuxuryGiftData:updateQuestProgress(data)
+    if type(data) ~= "table" then
+        return
+    end
+
+    -- 检查是否有充值豪礼活动
+    if self._actId == 0 then
+        return
+    end
+
+    local user_quest = rawget(data, "user_quest")
+    if not user_quest or #user_quest == 0 then
+        return
+    end
+
+    -- 遍历更新的任务
+    for i = 1, #user_quest do
+        local quest = user_quest[i]
+        -- 只处理充值豪礼活动的任务
+        if quest.act_id == self._actId then
+            local questData = self._questList[quest.quest_id]
+            if questData then
+                local progress = quest.progress
+
+                -- 更新progress（正常充值次数）
+                questData.progress = progress
+
+                -- 正常充值已领取次数
+                questData.normal_award_times = quest.award_times
+
+                -- 重新计算剩余次数
+                questData.remaining_times = self:_calculateRemainingTimes(
+                    quest.quest_id,
+                    questData.free_order_buy_times,
+                    progress
+                )
+            end
+        end
+    end
+end
+
+-- 获取任务列表
+function ActivityRechargeLuxuryGiftData:getQuestList()
+    return self._questList
+end
+
+-- 根据quest_id获取任务数据
+function ActivityRechargeLuxuryGiftData:getQuestById(questId)
+    return self._questList[questId]
+end
+
+-- 获取剩余购买次数
+function ActivityRechargeLuxuryGiftData:getRemainingTimes(questId)
+    local quest = self._questList[questId]
+    if not quest then
+        return 0
+    end
+    return quest.remaining_times
+end
+
+-- 检查是否还能购买
+function ActivityRechargeLuxuryGiftData:canBuy(questId)
+    return self:getRemainingTimes(questId) > 0
+end
+
+-- 检查是否有充值豪礼活动
+function ActivityRechargeLuxuryGiftData:hasActivity()
+    return self:updateActIdByName()
+end
+
+-- 检查是否有足够的1元免单券
+-- @param questId 任务ID
+-- @return boolean 是否有足够的1元免单券
+function ActivityRechargeLuxuryGiftData:hasEnoughFreeOrderTicket(questId)
+    -- 1元免单券道具ID
+    local FREE_ORDER_TICKET_ID = 7500
+
+    -- 获取quest配置，获取需要的免单券数量（免单券数量 = 价格）
+    local actId = self._actId
+    if actId == 0 then
+        return false
+    end
+
+    local custom = G_Me.activityData.custom:getActivityAllDataByActId(actId)
+    if not custom or not custom.questList then
+        return false
+    end
+
+    local questConfig = custom.questList[questId]
+    if not questConfig then
+        return false
+    end
+
+    -- 从配置中获取价格（param1字段，单位：元），免单券需求数量 = 价格
+    local needCount = tonumber(questConfig.param1) or 0
+    if needCount == 0 then
+        return false
+    end
+
+    -- 检查背包中是否有足够的免单券
+    local hasCount = G_Responder.getNumByTypeAndValue(5, FREE_ORDER_TICKET_ID)
+
+    return hasCount >= needCount
+end
+
+-- 优先判断1元免单券，不够再判断充值券
+-- @param questId 任务ID
+-- @return string 返回购买方式："free_order"=使用1元免单券, "recharge_ticket"=使用充值券, "recharge"=需要充值, "none"=无法购买
+function ActivityRechargeLuxuryGiftData:checkPaymentMethod(questId)
+    -- 先检查是否还有剩余次数
+    local quest = self._questList[questId]
+    if not quest or quest.remaining_times <= 0 then
+        return "none"
+    end
+
+    -- 优先判断1元免单券
+    if self:hasEnoughFreeOrderTicket(questId) then
+        return "free_order"
+    end
+
+    -- 都不够，需要充值
+    return "recharge"
+end
+
+return ActivityRechargeLuxuryGiftData
+

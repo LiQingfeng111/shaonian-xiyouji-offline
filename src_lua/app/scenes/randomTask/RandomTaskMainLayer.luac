@@ -1,0 +1,282 @@
+--[[
+	Author:			shuihuo
+	Data:			2019年5月28日
+	Description:	三界悬赏
+	Version:		3.9.0
+]]
+local RandomTaskMainLayer = class("RandomTaskMainLayer",function()
+	return display.newLayer()
+end)
+
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+local RandomTaskConst = require "app.const.RandomTaskConst"
+
+function RandomTaskMainLayer:ctor(isFriendInvitation)
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._listView = nil
+	self._isFriendInvitation = isFriendInvitation
+	self._listDatas = {} --列表数据
+end
+
+function RandomTaskMainLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RANDOM_TASK_GET_INFO,self._onGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RANDOM_TASK_GET_AWARD,self._onGetTaskAward,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RANDOM_TASK_UPDATE,self._onTaskUpdate,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RANDOM_TASK_RECEIVE_INVITE,self._onUpdataInviteRedPoint,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_FLUSH_DATA, self._onFreshGetInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RANDOM_TASK_NOTIFY_FRIEND, self._showFriendTaskChange, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RANDOM_TASK_USER_OPERATE, self._onUserOperateTask, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RANDOM_TASK_INVITE_FRIEND, self._onInviteFriend, self)
+
+	G_Me.userBehaviorData:getCommonTipSetting("random_task_first_enter")
+	self:_initUI()
+	--没有缓存过数据、过期或断线重连了
+	if not G_Me.randomTaskData:hasCachedData() or G_Me.randomTaskData:isExpired() then
+		G_HandlersManager.randomTaskHandler:sendRandomTaskGetData()
+	else
+		self:_onGetInfo()
+	end
+end
+
+function RandomTaskMainLayer:_initData()
+	self._listDatas = G_Me.randomTaskData:getAllTaskIds()
+	local gotTaskIds = G_Me.randomTaskData:getGotTaskIds()
+	--好友任务排最前
+	table.sort(self._listDatas, function(a, b)
+		local aGot = gotTaskIds[a.id.."_"..a.owner] and 2 or 1
+		local bGot = gotTaskIds[b.id.."_"..b.owner] and 2 or 1
+		if aGot ~= bGot then
+			return aGot < bGot
+		end
+		local aIndex = a.owner == G_Me.userData.id and 2 or 1
+		local bIndex = b.owner == G_Me.userData.id and 2 or 1
+		if aIndex == bIndex then
+			local aStar = G_ConfigHelper.get("random_task_info", a.id).task_star
+			local bStar = G_ConfigHelper.get("random_task_info", b.id).task_star
+			return aStar > bStar
+		end
+		return aIndex < bIndex
+	end)
+end
+
+function RandomTaskMainLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode then
+		self._csbNode:removeFromParent(true)
+	    self._csbNode = nil
+	end
+	self._listView = nil
+end
+
+function RandomTaskMainLayer:_onGetInfo()
+	self._csbNode:getSubNodeByName("Panel_scroll"):setVisible(true)
+	self:_initData()
+	self:_updateListView()
+	self:_onUpdataInviteRedPoint()
+	self:_showFriendTaskChange()
+
+	--是否弹出好友邀请弹窗
+	if self._isFriendInvitation == true then
+		self._isFriendInvitation = false
+		G_Popup.newPopup(function()
+	        return require("app.scenes.randomTask.RandomTaskFriendInvitationPop").new()
+	    end)
+	end
+end
+
+--断线重连刷新界面
+function RandomTaskMainLayer:_onFreshGetInfo()
+    G_HandlersManager.randomTaskHandler:sendRandomTaskGetData()  --发送拉取消息
+end
+
+function RandomTaskMainLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("RandomTaskMainLayer","randomTask"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	--UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_activity01a"})
+	self._csbNode:getSubNodeByName("Panel_scroll"):setVisible(false)
+	self._csbNode:updateLabel("Text_tip_random_task", {
+		text = G_lang.get("lang_random_task_tip_info"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	self._csbNode:updateLabel("Text_tip_random_lb", {
+		G_lang.get("lang_random_task_tip_info2"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	self:_initButton()
+end
+
+function RandomTaskMainLayer:_initButton()
+	-- self._csbNode:updateButton("Button_back", function()
+	-- 	G_ModuleDirector:popModule()
+	-- end)
+	self._csbNode:updateButton("Button_help",function()
+		self:_openHelpPop()
+	end)
+
+	local nodeInvite = self._csbNode:getSubNodeByName("ProjectNode_invite")
+	UpdateNodeHelper.updateUIBigButton(nodeInvite,{
+		texture = G_Url:getUI_icon("icon_lv1_roadtowest_01"),
+		text = G_lang.get("lang_random_task_fried_invite"),
+		callback = handler(self, self._onFriendInvitation)
+	})
+end
+
+--选择列表
+function RandomTaskMainLayer:_updateListView(isChange)
+	if self._listView == nil then
+		local panelList = self._csbNode:getSubNodeByName("Panel_scroll")
+		local panelSize = panelList:getContentSize()
+		self._listView = require("app.ui.WListView").new(panelSize.width,panelSize.height,panelSize.width,240)
+		self._listView:setCreateCell(function(view,idx)
+			return require("app.scenes.randomTask.RandomTaskCell").new(handler(self,self._onInviteClick),handler(self,self._onGetAward))
+		end)
+		self._listView:setUpdateCell(function(view,cell,idx)
+			cell:updateCell(self._listDatas[idx+1])
+		end)
+		panelList:addChild(self._listView)
+		isChange = true
+	end
+
+	if isChange then
+		self._listView:setCellNums(#self._listDatas,false)
+	else
+		self._listView:updateCellNums(#self._listDatas)
+	end
+end
+
+--过期判断
+function RandomTaskMainLayer:_checkTimeIsOk()
+	if G_Me.randomTaskData:isExpired() then
+		G_Popup.tip(G_lang.get("common_data_expired"))
+		G_HandlersManager.randomTaskHandler:sendRandomTaskGetData()
+		return false
+    end
+    return true
+end
+
+--	Destription:领取任务奖励成功回调
+function RandomTaskMainLayer:_onGetTaskAward(data)
+	data = data or {}
+	local awards = rawget(data,"award")
+	if awards then
+		G_Popup.awardTips(awards)
+	end
+	
+	self:_updateListView()
+end
+
+--	Destription:好友邀请操作成功回调
+function RandomTaskMainLayer:_onUserOperateTask(data)
+    self:_initData()
+    local operateData = rawget(data,"friend_data") or {}
+    local operateType = rawget(operateData,"operate_type")
+    if operateType == RandomTaskConst.RANDOM_TASK_FRIEND_OP_OK then
+		self:_updateListView(true)
+    end
+end
+
+--邀请或取消邀请操作
+function RandomTaskMainLayer:_onInviteFriend(data)
+	data = data or {}
+	local operate = rawget(data,"operate_type")
+	if operate == RandomTaskConst.RANDOM_TASK_INVITE_CANCEL then
+		self:_updateListView()
+	end
+end
+
+-- 任务进度更新
+function RandomTaskMainLayer:_onTaskUpdate()
+	self:_updateListView()
+end
+
+-- 更新邀请红点信息
+function RandomTaskMainLayer:_onUpdataInviteRedPoint()
+	local nodeInvite = self._csbNode:getSubNodeByName("ProjectNode_invite")
+	UpdateNodeHelper.updateUIBigButton(nodeInvite,{
+		redPoint = G_Me.randomTaskData:getInviteRedPoint()
+	})
+end
+
+--显示好友任务被替换信息
+function RandomTaskMainLayer:_showFriendTaskChange(data)
+	local changeStr = ""
+	local changeData = G_Me.randomTaskData:getTaskFriendChange()
+	for _,v in pairs(changeData) do
+		local name = rawget(v,"name")
+		local str = G_lang.get("lang_random_task_change_text",{name=name})
+        changeStr = changeStr .. str .. "\n"
+    end
+
+    if changeStr ~= "" then
+    	require("app.common.ConfirmAlert").createConfirmText(nil,changeStr)
+    end
+
+    if type(data) == "table" then
+    	local operateDatas = rawget(data,"friend_data") or {}
+    	for i=1,#operateDatas do
+    		local operateData = operateDatas[i]
+    		local operateType = rawget(operateData,"operate_type") 
+    		if operateType ~= RandomTaskConst.RANDOM_TASK_FRIEND_OP_REJECT then
+	    		self:_updateListView()
+				break
+	    	end
+    	end
+    end
+end
+
+------------------------------------------------------------------
+--帮助
+function RandomTaskMainLayer:_openHelpPop()
+	G_Popup.newHelpPopup(nil, G_lang.get("lang_random_task_help_content"))
+
+	--刷新任务，测试用！！！！ QA测试完成后删除
+	-- if DEBUG_FPS then
+	-- 	G_HandlersManager.randomTaskHandler:sendRandomTaskResetTaskTest()
+	-- end
+end
+
+--来自好友邀请的任务
+function RandomTaskMainLayer:_onFriendInvitation()
+	if not self:_checkTimeIsOk() then return end
+
+	G_Popup.newPopup(function()
+        return require("app.scenes.randomTask.RandomTaskFriendInvitationPop").new()
+    end)
+end
+
+--邀请好友帮忙完成任务
+function RandomTaskMainLayer:_onInviteClick(taskData)
+	if not self:_checkTimeIsOk() then return end
+
+	if taskData == nil then return end
+
+	G_Popup.newPopup(function()
+        return require("app.scenes.randomTask.RandomTaskInviteFriendPop").new(taskData)
+    end)
+end
+
+function RandomTaskMainLayer:_onGetAward(taskData)
+	if taskData == nil then return end
+	if not self:_checkTimeIsOk() then return end
+
+	local id = taskData.id
+	local owner = taskData.owner
+
+	local cfg = G_ConfigHelper.get("random_task_info", id)
+	local canGet = G_Me.randomTaskData:hasAchievementById(id, owner, cfg)
+	if canGet then
+		--发送领取任务奖励
+		G_HandlersManager.randomTaskHandler:sendRandomTaskGetAward(id, owner)
+	else
+		--好友推送过来任务，功能id要换个读取
+		local isMeTask = G_Me.randomTaskData:isMyTaskById(id, owner)
+		local funId = isMeTask and cfg.function_id or cfg.function_id_friend
+		G_ModuleEntranceHelper.enterEntranceByFuncId(funId)
+	end
+end
+
+
+return RandomTaskMainLayer

@@ -1,0 +1,235 @@
+--[[
+	限时砍价数据类
+]]
+local BargainShopData = class("BargainShopData",require("app.data.BaseData"))
+local ConfigHelper = require("app.common.ConfigHelper")
+
+function BargainShopData:ctor()
+	BargainShopData.super.ctor(self)
+
+	self._isNeedFlushData = false --是否要刷新数据
+
+	self._returnGold = 0	--返还元宝数
+
+	--商店购买信息
+	self._shops = {
+		--[[
+			[shopId] = buyCount
+		]]
+	}
+end
+
+function BargainShopData:initData(data)
+	if type(data) ~= "table" then return end
+
+	--活动时间
+	self._startTime = rawget(data, "start_time") or 0
+	self._viewEndTime = rawget(data, "reward_time") or 0
+	self._endTime = rawget(data, "end_time") or 0
+	self._returnGold = rawget(data,"return_gold") or 0
+
+	--商店
+	self._shops = {}
+	local itemBuyCounts = rawget(data, "goods") or {}
+	for i = 1,#itemBuyCounts do
+		local buyCountData = itemBuyCounts[i]
+		self._shops[buyCountData.Key] = buyCountData.Value
+	end
+	self._isNeedFlushData = false
+
+	self:reset()
+end
+
+--活动变动全服通知，更新活动数据
+function BargainShopData:initNotifyData(data)
+	self._startTime = rawget(data, "start_time") or 0
+	self._viewEndTime = rawget(data, "reward_time") or 0
+	self._endTime = rawget(data, "end_time") or 0
+
+	if self:isAtOpen() then
+		self._isNeedFlushData = true
+	end
+end
+
+--购买更新数据
+function BargainShopData:updateBuyData(shopId,buyCount)
+	if shopId == nil then return end
+	
+	local oldCount = self._shops[shopId] or 0
+	self._shops[shopId] = oldCount + buyCount
+end
+
+--更新返还元宝数
+function BargainShopData:updateReturnGold(returnGold)
+	self._returnGold = returnGold or 0
+end
+
+--获取返还元宝数
+function BargainShopData:getReturnGold()
+	return self._returnGold
+end
+
+function BargainShopData:_isAtTime(startTime,endTime)
+	if type(startTime) ~= "number" or type(endTime) ~= "number" then
+		return false
+	end
+
+	local nowTime = G_ServerTime:getTime()
+	if startTime > 0 and endTime > 0 then
+		if nowTime >= startTime and nowTime < endTime then
+			return true
+		end
+	end
+
+	return false
+end
+
+--即将过期
+function BargainShopData:isWillExpired()
+    local endTime = self._viewEndTime > self._endTime and self._viewEndTime or self._endTime
+	local todayZero = G_ServerTime:timeFromSelectDay(endTime)
+	if todayZero >= endTime then
+		todayZero = todayZero - 86400
+	end
+    --local startTime = self._endTime
+
+    local time = G_ServerTime:getTime()
+
+    --结束前一天, 到领奖结束
+    return time >= todayZero and time < endTime
+
+end
+
+--是否要刷新数据
+function BargainShopData:isNeedFlushData()
+	return self._isNeedFlushData
+end
+
+--是否在开放时间里
+function BargainShopData:isAtOpen()
+	return self:_isAtTime(self._startTime,self._viewEndTime)
+end
+
+--是否在砍价的时间里
+function BargainShopData:isAtDiscountTime()
+	return self:_isAtTime(self._startTime,self._endTime)
+end
+
+--是否在购买时间内
+function BargainShopData:isAtBuyTime()
+	return self:_isAtTime(self._endTime,self._viewEndTime)
+end
+
+function BargainShopData:getStartTime()
+	return self._startTime
+end
+
+function BargainShopData:getEndTime()
+	return self._viewEndTime
+end
+
+function BargainShopData:getDiscountTime()
+	return self._endTime
+end
+
+--获取商品列表
+function BargainShopData:getShopList()
+	local ShopCfg = require("app.cfg.bargain_shop_item")
+	local len = ShopCfg.getLength()
+	local shopList = {}
+
+	for i = 1,len do
+		local cfg = ShopCfg.indexOf(i)
+		if G_Me.userData.level >= cfg.level_min and G_Me.userData.level <= cfg.level_max then
+			shopList[#shopList + 1] = {
+				cfg = cfg,
+				exchangeCount = self._shops[cfg.id] or 0,
+			}
+		end
+	end
+
+	table.sort(shopList,function(good1,good2)
+		local isCanBuy1 = good1.cfg.limit_times > good1.exchangeCount
+		local isCanBuy2 = good2.cfg.limit_times > good2.exchangeCount
+
+		if isCanBuy1 ~= isCanBuy2 then
+			return isCanBuy1
+		end
+
+		return good1.cfg.id < good2.cfg.id
+	end)
+
+	return shopList
+end
+
+--获取商品购买次数
+function BargainShopData:getShopBoughtCount(shopId)
+	return self._shops[shopId] or 0
+end
+
+--入口红点
+function BargainShopData:hasRedPointer()
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_BARGAIN_SHOP) then
+		return false
+	end
+	return self:hasRedPointerInTask()
+end
+
+--任务红点
+function BargainShopData:hasRedPointerInTask()
+	if self:isAtOpen() then
+		local CommonTaskSystemConst = require("app.const.CommonTaskSystemConst")
+		local taskDatas = G_Me.commonSystemTaskData:getTaskDataBySystem(CommonTaskSystemConst.BARGAIN_SHOP_TASK)
+		local taskCfg = require("app.cfg.bargain_shop_task")
+		local len = taskCfg.getLength()
+		for i=1,len do
+			local taskInfo = taskCfg.indexOf(i)
+			local taskData = taskDatas[taskInfo.require_type]
+			if taskData then
+				local rewardIds = taskData.rewardIds
+				local getAward = false
+				for j=1,#rewardIds do
+					if taskInfo.id == rewardIds[j] then
+						getAward = true
+						break
+					end
+				end
+				local canGet = not getAward and taskData.value >= taskInfo.require_value
+				if canGet then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+--当前可减的折扣
+function BargainShopData:getCurDiscount()
+	local curId = self:getCurDiscountId()
+
+	if curId > 0 then
+		return G_ConfigHelper.get("bargain_shop_discount",curId).size / 1000
+	end
+
+	return 0
+end
+
+--当前可减的折扣id
+function BargainShopData:getCurDiscountId()
+	local ResTypeConst = require("app.const.ResTypeConst")
+	local curProgressValue = G_Me.userData:getUserRes(ResTypeConst.BARGAIN_SHOP_PROGRESS)
+	local ShopDiscount = require("app.cfg.bargain_shop_discount")
+	local len = ShopDiscount.getLength()
+	local curId = 0
+	--表是有序的
+	for i = 1,len do
+		local cfg = ShopDiscount.indexOf(i)
+		if cfg.cost <= curProgressValue then
+			curId = cfg.id
+		end
+	end
+	return curId
+end
+
+return BargainShopData

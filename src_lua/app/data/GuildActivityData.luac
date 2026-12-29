@@ -1,0 +1,652 @@
+--
+-- Author: hedl
+-- Date: 2016-09-02 14:19:01
+-- 帮派活跃数据
+
+local BaseData = require("app.data.BaseData")
+local GuildActivityData=class("GuildActivityData",BaseData)
+local ConfigHelper = require("app.common.ConfigHelper")
+local GuildConst = require("app.const.GuildConst")
+
+GuildActivityData.TASK_CELL_STATE_NONE = 0 --为开启
+GuildActivityData.TASK_CELL_STATE_OPEN = 1 --开启
+GuildActivityData.TASK_CELL_STATE_REACH = 2 --完成任务，未领取奖励
+GuildActivityData.TASK_CELL_STATE_GETREWARD = 3 --完成任务，领取奖励
+
+GuildActivityData.TASK_TYPE_BOX = 99 --宝箱任务类型
+GuildActivityData.TASK_TYPE_NOT_BOX = 10001 --非宝箱任务类型
+
+GuildActivityData.GET_BOX_REWARD = 1    	--领取宝箱类型
+GuildActivityData.GET_SIMPLE_REWARD = 2  	--领取单个奖励
+GuildActivityData.GET_ALL_REWARD = 3        --一键领取奖励
+
+GuildActivityData.ACTIVITY_PREV = "activity_"
+
+function GuildActivityData:ctor( ... )
+	GuildActivityData.super.ctor(self)
+	self._confDataCache = {}
+	self:initData()
+end
+
+function GuildActivityData:initData( ... )
+	self._serverData = {}
+	self._serverDataUpdate = false
+--[[
+	message GuildDailyTask {
+		required uint32 type = 1;       //任务类型,与daily_reward_info.xml的类型一致
+		required uint32 value = 2;      //对应类型的当前积累值
+		repeated uint32 reward_id = 3;  //已领取过的ID集合
+	}
+	message GuildMemberActive {
+		optional uint64 user_id = 1;
+		optional SimpleUser simple_user = 2;
+		optional uint32 daily_active = 3;
+		optional uint32 week_active = 4;
+		optional uint32 today_contribution = 5; //今日贡献
+		optional uint32 contribution = 6; //贡献
+		optional uint32 position = 7; //职位
+	}
+}
+]]
+	self._confDataCache = {}    --数据类型缓存，（宝箱数据类型，活跃任务数据类型等）
+	self._serverData.tasks = {}  --GuildDailyTask
+	self._serverData.level = 0 	 --重置时间点的玩家等级
+	self._serverData.users = {}  --活跃用户信息
+	self._actvityMissionInfo = {} --活跃任务数据缓存
+
+	self._tempGuildActiveInfo = nil
+end
+
+
+--凌晨数据重置
+function GuildActivityData:setReset()
+	GuildActivityData.super.reset(self)
+	self:initData()
+end
+
+-- 今天是否开放  add by kaka
+function GuildActivityData:_isTaskOpen(task)
+
+	if type(task) ~= "table" then return false end
+
+	local guildData = G_Me.guildData:getGuildData()
+
+	if guildData == nil then return false end
+
+	local openDay = task.open_day
+	local openLevel = task.guild_level
+
+	local exp = guildData.exp or 0
+	local guildLv = require("app.scenes.guild.GuildUtils").getGuildLevel(exp)
+	if guildLv < openLevel then return false end
+
+	--wday 星期天为1，依次类推
+	local date = G_ServerTime:getDateObject()
+
+	local wday = 7
+	if date.wday > 1 then
+		wday = date.wday - 1
+	end
+	return string.match(openDay, tostring(wday)) ~= nil
+
+end
+
+function GuildActivityData:_initConfigList( ... )
+	--缓存数据，
+	local actvityMissMax = {}
+	local taskList = ConfigHelper.pack("activity_mission_info")
+	for i, oneTask in pairs(taskList) do
+		--先判断任务是否开启
+		if self:_isTaskOpen(oneTask) then
+			local saveData = oneTask
+			saveData = oneTask
+			saveData.isLastOneInType = true
+
+			local preId = oneTask.pre_id
+			if preId and preId > 0 then
+				local preTask = self._actvityMissionInfo[preId]
+				if preTask then
+					preTask.isLastOneInType = false
+				end
+			end
+
+			self._actvityMissionInfo[oneTask.id] = saveData
+		end
+	end
+
+end
+
+--从服务器刷新数据
+function GuildActivityData:updateTaskFromServer(data)
+
+	if data==nil or type(data)~="table" then
+        return
+    end
+
+
+	self:setReset()
+	self._serverData.tasks = {}
+	self._serverData.level =  rawget(data,"level") or self._serverData.level
+
+    local tasks = rawget(data,"tasks") or {}
+
+    for i=1, #tasks do
+        self:_setOneDailyTaskData(tasks[i])
+    end
+
+	self:_initConfigList()
+	self._serverDataUpdate = true
+end
+
+function GuildActivityData:refreshTaskFromServer(data)
+	if data==nil or type(data)~="table" then
+        return
+    end
+	local taskData =  rawget(data,"tasks") or {}
+
+	for i, addValue in ipairs(taskData) do
+		self:_setOneDailyTaskData(addValue)
+	end
+	self._confDataCache = {}
+end
+
+--是否是箱子类型奖励
+function GuildActivityData:isBoxTaskType(taskId)
+	if taskId and taskId > 0 then
+		local taskData = self._actvityMissionInfo[taskId]
+		if taskData == nil then
+			return false
+		end
+
+		if taskData.require_type == GuildActivityData.TASK_TYPE_BOX then
+			return true
+		end
+	end
+
+	return false
+end
+
+--设置一条任务数据，可以增量刷新
+function GuildActivityData:_setOneDailyTaskData( task )
+    -- body
+    if task==nil or type(task)~="table" then
+        return
+    end
+
+    local t = {}
+    t.type = task.type
+    t.value = task.value
+    if rawget(task, "reward_id") then
+        t.reward_id = task.reward_id
+    else
+        t.reward_id = {}
+    end
+    self._serverData.tasks[GuildActivityData.ACTIVITY_PREV..t.type] = t
+
+end
+
+
+--判定是否有小红点
+function GuildActivityData:hasRewardPoint()
+
+
+	--先判定任务小红点
+	if self:isShowActivityRed() == false then
+		return self:_hasBoxCanOpen()
+	end
+
+	return true
+end
+
+-->>Function
+--	Destription:	是否有活跃任务未领取
+function GuildActivityData:isShowActivityRed(  )
+	local taskList = self:getDailyTaskDatas(true)
+	for i, taskData in ipairs(taskList) do
+		if taskData.taskState == GuildActivityData.TASK_CELL_STATE_REACH then
+			return true
+		end
+	end
+	return false
+end
+--是否有宝箱未领取
+function GuildActivityData:_hasBoxCanOpen( ... )
+	local boxRewardConfigData = self:getBoxRewardConfigDatas()
+	if #boxRewardConfigData < 1 then return false end
+	local boxRewardData = self:getBoxRewardDatas()
+	local currentScore = boxRewardData and boxRewardData.value or 0
+	local gotRewardBoxIdList = {}
+	if nil ~= boxRewardData and boxRewardData["reward_id"] and #boxRewardData["reward_id"] > 0 then
+		gotRewardBoxIdList = boxRewardData["reward_id"]
+	end
+	if currentScore < tonumber(boxRewardConfigData[1]["require_value"]) then
+		return false
+	end
+
+	local canGetAward = false
+	for i = 1, #boxRewardConfigData do
+		local boxId = boxRewardConfigData[i]["id"]
+		if currentScore >= tonumber(boxRewardConfigData[i]["require_value"]) then
+			canGetAward = true
+			for j = 1, #gotRewardBoxIdList do
+				if tonumber(boxId) == tonumber(gotRewardBoxIdList[j]) then
+					canGetAward = false  --已经领过这个宝箱奖励
+					break
+				end
+			end
+			--有未领取的宝箱
+			if canGetAward then
+				break
+			end
+		end
+	end
+	return canGetAward
+end
+
+--获取帮派活动宝箱积分领奖情况
+function GuildActivityData:getBoxRewardDatas()
+    local boxRewardData = {}
+
+    local serverTasks = self._serverData.tasks
+    if serverTasks then
+        for k, task in pairs(serverTasks) do
+            if task.type == GuildActivityData.TASK_TYPE_BOX then
+				boxRewardData = task
+				break
+            end
+        end
+    end
+
+    return boxRewardData
+end
+
+
+--获取宝箱配置表数据
+function GuildActivityData:getBoxRewardConfigDatas()
+	--宝箱等级
+    local level = self._serverData.level
+    local scoreRewards = self:_getDailyTasksByType(GuildActivityData.TASK_TYPE_BOX)
+	local returnBoxs = {}
+
+	for i, data in pairs(scoreRewards) do
+		local cloneDate = clone(data)
+		if level >= cloneDate.level_min and level <= cloneDate.level_max then
+			--5.7.0 特权加活跃任务奖励
+			local addSize,addType,addValue = G_Me.guildLibraryData:addVipToModuleByType(GuildConst.LIBRARY_BOOK_ACTIVITY_TASK_PRI_TYPE)
+			for j = 1, 4 do
+				if addType == cloneDate["reward_type"..j] and addValue == cloneDate["reward_value"..j] then
+					cloneDate["reward_size"..j] = cloneDate["reward_size"..j] + addSize
+				end
+			end
+
+			table.insert(returnBoxs, cloneDate)
+		end
+	end
+
+    table.sort(returnBoxs, function(item1, item2)
+        return item1.require_value < item2.require_value
+    end)
+    return returnBoxs
+end
+
+
+--或许帮派活跃任务数据
+function GuildActivityData:getDailyTaskDatas(noSort)
+
+	local activityTasks = self:_getDailyTasksNotBoxType() --获取非宝箱类型的任务列表
+
+	--根据服务端的完成情况，刷新本地的完成情况
+	local function updateGetReawrd(serverTask,taskData)
+		--检查该任务是否已经开启
+		taskData.taskState = self:_getTaskState(taskData)
+		----------------------------------------------------
+		if serverTask == nil then
+			return
+		end
+		--根据服务器数据，检查该任务是否 可领取，已领取
+		taskData.value = serverTask.value
+		if serverTask.reward_id then
+			for j = 1,#serverTask.reward_id do
+				if serverTask.reward_id[j] == taskData.id then
+					taskData.getAward = true
+					break
+				end
+			end
+		end
+		taskData.taskState = self:_getTaskState(taskData)
+	end
+
+    for i, taskData in ipairs(activityTasks) do
+        local serverTask = self._serverData.tasks[GuildActivityData.ACTIVITY_PREV..taskData.require_type]
+        local openFuncId = taskData["function_id"]
+        local funInfo = nil
+        if openFuncId > 0 then
+           funInfo = ConfigHelper.get("function_level_info", openFuncId)
+           assert(funInfo, " can not find function_level_info in daily_reward_info id="..taskData.id)
+        end
+
+        taskData.openLevel = funInfo and funInfo.level or 0  --开启等级
+        taskData.value = 0
+        taskData.getAward = false  --默认没有领取
+		taskData.taskState = 0
+		updateGetReawrd(serverTask, taskData)
+    end
+
+	--排序任务列表
+	if noSort ~= true then
+        table.sort(activityTasks, function(item1, item2)
+            --领过奖排后面
+            if item1.getAward ~= item2.getAward then
+                return not item1.getAward
+            end
+
+            local canGet1 = item1.value >= item1.require_value
+            local canGet2 = item2.value >= item2.require_value
+
+            local isOpen1 = G_Me.userData.level > item1.openLevel
+            local isOpen2 = G_Me.userData.level > item2.openLevel
+
+            if canGet1 ~= canGet2 then
+                return canGet1
+            elseif isOpen1 ~= isOpen2 then
+                return isOpen1
+            elseif item1.openLevel ~= item2.openLevel then
+                return item1.openLevel <= item2.openLevel
+            elseif item1.order ~= item2.order then
+                return item1.order < item2.order
+            else
+                return item1.id < item2.id
+            end
+        end)
+    end
+
+
+    return activityTasks
+end
+
+--检查Id是否领过奖
+function GuildActivityData:_hasGetAward(requireType,id)
+    local taskData = self._serverData.tasks[GuildActivityData.ACTIVITY_PREV..requireType]
+
+    if taskData and rawget(taskData,"reward_id") then
+        for i, value in ipairs(taskData.reward_id) do
+			if value == id then
+				return true
+			end
+		end
+    end
+
+    return false
+end
+
+--获取非宝箱类型的任务列表
+function GuildActivityData:_getDailyTasksNotBoxType()
+
+	local function getCacheData()
+		if self._confDataCache[GuildActivityData.TASK_TYPE_NOT_BOX] ~= nil then
+			return self._confDataCache[GuildActivityData.TASK_TYPE_NOT_BOX]
+		end
+		return nil
+	end
+
+	--是否有缓存数据
+	local cacheData = getCacheData()
+	if cacheData == nil then
+		local taskDataList = {}
+		for i, oneTask in pairs(self._actvityMissionInfo) do
+			if oneTask.require_type ~= GuildActivityData.TASK_TYPE_BOX then
+				local requirementInfo = nil
+            	local needShow = false      --是否需要加入到任务列表
+            	local curGetAward = false   --当前任务是否领过奖
+				local taskName = oneTask["descripe"]
+				oneTask["name"] = string.format(taskName, oneTask["require_value"])
+
+				-- if oneTask.id == 21 then
+				-- 	dump(oneTask)
+				-- end
+
+				 --某类型第一个
+				if oneTask.pre_id == 0 then
+					curGetAward = self:_hasGetAward(oneTask.require_type,oneTask.id)
+					--没有领过或者是最后一个
+					if not curGetAward or oneTask.isLastOneInType then
+						needShow = true
+					end
+				else
+					--检查前置id 是否领奖
+					local preTaskData = self._actvityMissionInfo[oneTask.pre_id]
+					--前置任务是否领奖
+					local preGetAward = self:_hasGetAward(preTaskData.require_type,preTaskData.id)
+					--当前任务是否领奖
+					curGetAward = self:_hasGetAward(oneTask.require_type,oneTask.id)
+					--前置领过奖 并且（当前没领或者已是最后一个任务）
+					if preGetAward and (not curGetAward or oneTask.isLastOneInType ) then
+						needShow = true
+					end
+				end
+				--2.5.5 特殊处理，抢夺晶矿任务只在活动开启期间出现。
+                ---隔一周开启一次
+                if not G_Me.crystalData:isOpen() and oneTask.require_type == 8 then
+                	needShow = false
+                end
+
+
+				if needShow then
+					table.insert(taskDataList, oneTask)
+				end
+
+			end
+		end
+		self._confDataCache[GuildActivityData.TASK_TYPE_NOT_BOX] = taskDataList
+		return taskDataList
+	end
+
+	return cacheData
+
+end
+
+--根据系统类型获取帮派活动任务
+--@require_type  1日常任务达到xx积分，2帮派祭祀中获得xx个人贡献，3帮派副本挑战xx次，4激战南天门xx次，99表示进度宝箱
+--@needPack	返回数据是否打包，打包的话，返回是数据列表
+function GuildActivityData:_getDailyTasksByType(require_type,needPack)
+
+  	if needPack == nil then
+		needPack = true
+	end
+
+	local function getCacheData()
+		if self._confDataCache[require_type] ~= nil then
+			if needPack == false then-- needPack 为 false， 将数据解压
+				return unpack( self._confDataCache[require_type] )
+			end
+			return self._confDataCache[require_type]
+		end
+		return nil
+	end
+	--是否有缓存数据
+	local cacheData = getCacheData()
+
+	if cacheData == nil then
+		--默认读取的数据，应该没unpack的数据列表。
+		local taskList = {}
+		for i, data in pairs(self._actvityMissionInfo) do
+			if data.require_type == require_type then
+				table.insert(taskList,data)
+			end
+		end
+		--local taskList = ConfigHelper.find("activity_mission_info","require_type",require_type,true)
+		self._confDataCache[require_type] = taskList
+
+		if needPack == false then-- needPack 为 false， 将数据解压
+			return unpack(taskList)
+		end
+		return taskList
+	end
+
+	return cacheData
+end
+
+--获取帮派活跃资源类型
+--活跃积分
+function GuildActivityData:getResTypeConst( )
+	 local ResTypeConst = require("app.const.ResTypeConst")
+	 return ResTypeConst.GUILD_ACTIVITY_SCORE
+end
+
+--帮派活跃商店id
+function GuildActivityData:getShopId( )
+	 local ShopConst = require("app.const.ShopConst")
+	 return ShopConst.GUILD_ACTIVITY_FIX_SHOP
+end
+
+--获取活跃令
+function GuildActivityData:getActivityValue()
+	local shopId = self:getShopId()
+	local shopInfo = ConfigHelper.find("shop_info","shop_id",shopId)
+	local resourceType = shopInfo.resource_type
+	local resourceValue = shopInfo.resource_value
+
+	local numResValue = G_Responder.getNumByTypeAndValue(resourceType,resourceValue)
+
+	return numResValue,resourceType,resourceValue
+end
+
+--获得任务状态
+function GuildActivityData:_getTaskState(taskData)
+	local value = tonumber(taskData["value"])
+    local requireValue = tonumber(taskData["require_value"])
+
+    local isGetAward = taskData.getAward  --是否领奖
+    local isReach = value >= requireValue --是否达成领奖条件
+    local isOpen = G_Me.userData.level >= taskData.openLevel
+
+	local taskState = GuildActivityData.TASK_CELL_STATE_NONE
+
+	if not isGetAward and not isReach and isOpen then
+		taskState = GuildActivityData.TASK_CELL_STATE_OPEN
+		return taskState
+	end
+    if not isGetAward and isReach and isOpen then
+		taskState = GuildActivityData.TASK_CELL_STATE_REACH
+		return taskState
+	end
+	if isGetAward and isReach and isOpen then
+		taskState = GuildActivityData.TASK_CELL_STATE_GETREWARD
+		return taskState
+	end
+
+	return taskState
+end
+
+
+
+--是否需要请求物品数据
+function GuildActivityData:needRequestData()
+	--数据过期了
+	if self:isExpired() then
+		return true
+	end
+
+	--没有服务器数据
+	if self._serverDataUpdate == false then
+		return true
+	end
+
+	return false
+end
+
+function GuildActivityData:updateTempGuildActiveInfo(datas)
+	assert(type(datas) == "table","data is not table")
+	self._tempGuildActiveInfo = {}
+
+	--帮派活跃奖励的元宝
+	local awards =  datas.awards or {}
+	local award =  awards[1] or {}
+	self._tempGuildActiveInfo.awardGoldNum = award.size or 0
+
+	local users = {}
+	local totalActiveNum = 0
+	local serverUsers = datas.users or {}
+
+	for i = 1,#serverUsers do
+		local sUser = serverUsers[i]
+		local simpleUser = sUser.simple_user or {}
+		users[#users + 1] = {
+			userId = sUser.user_id,
+			dailyActive = sUser.daily_active,
+			weekActive = sUser.week_active,
+			todayContribution = sUser.today_contribution,
+			contribution = sUser.contribution,
+			position = sUser.position or 1,
+			joinTime = sUser.time,
+			simpleUser = simpleUser
+		}
+		totalActiveNum = totalActiveNum + sUser.week_active or 0
+	end
+
+	self._tempGuildActiveInfo.totalActiveNum = totalActiveNum
+	self._tempGuildActiveInfo.users = users
+end
+
+function GuildActivityData:resetTempGuildActiveInfo()
+	self._tempGuildActiveInfo = nil
+end
+
+--根据排序类型获取帮派成员列表
+function GuildActivityData:getTempGuildActiveInfo(sortType)
+
+	if self._tempGuildActiveInfo == nil then
+		return nil
+	end
+
+	local sortFunc = function(user1,user2)
+		if sortType == GuildConst.SORT_BY_DAY_ACTIVE_DESC then
+			if user1.dailyActive ~= user2.dailyActive then
+				return user1.dailyActive > user2.dailyActive
+			end
+		elseif sortType == GuildConst.SORT_BY_DAY_ACTIVE_ASC then
+			if user1.dailyActive ~= user2.dailyActive then
+				return user1.dailyActive < user2.dailyActive
+			end
+		elseif sortType == GuildConst.SORT_BY_WEEK_ACTIVE_DESC then
+			if user1.weekActive ~= user2.weekActive then
+				return user1.weekActive > user2.weekActive
+			end
+		elseif sortType == GuildConst.SORT_BY_WEEK_ACTIVE_ASC then
+			if user1.weekActive ~= user2.weekActive then
+				return user1.weekActive < user2.weekActive
+			end
+		end
+		return user1.position < user2.position
+	end
+	table.sort(self._tempGuildActiveInfo.users,sortFunc)
+
+	return self._tempGuildActiveInfo
+end
+
+-->>Function
+--	Destription:	获取宝箱以外所有可领取的帮派任务奖励id
+function GuildActivityData:getAllCanGetAwardList()
+	local idList = {}
+	local sData = self._serverData.tasks
+	for _,taskCfg in pairs(self._actvityMissionInfo) do
+		local sTaskInfo = sData[GuildActivityData.ACTIVITY_PREV..taskCfg.require_type]
+		if sTaskInfo and taskCfg.require_type ~= GuildActivityData.TASK_TYPE_BOX then
+			if sTaskInfo.value >= taskCfg.require_value then
+				local isHaveGotten = false
+				for _,rewardId in pairs(sTaskInfo.reward_id) do
+					if rewardId == taskCfg.id then
+						isHaveGotten = true
+						break
+					end
+				end
+
+				if isHaveGotten ~= true then
+					idList[#idList + 1] = taskCfg.id
+				end
+			end
+		end
+	end
+	return idList
+end
+return GuildActivityData

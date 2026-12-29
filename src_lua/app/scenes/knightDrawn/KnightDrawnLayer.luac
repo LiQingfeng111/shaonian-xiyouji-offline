@@ -1,0 +1,699 @@
+--
+-- Author: shuihuo
+-- Date: 2018-07-16 11:27:58
+--
+--[[
+    神将立绘主界面
+]]
+
+local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+local KnightDrawnConst = require "app.const.KnightDrawnConst"
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+
+local KnightDrawnLayer = class("KnightDrawnLayer", function ()
+    return display.newLayer()
+end)
+
+local DARK_COLOR = cc.c3b(0x66,0x66,0x66)
+
+function KnightDrawnLayer:ctor()
+    self:setNodeEventEnabled(true)
+
+    self._csbNode = nil
+    self._knightDrawnData = nil --绘图信息
+    self._currentPageIndex = 1  --当前页签默认1
+    self._iconList = {}         --神将iconlist
+    self._listView = nil        --奖励列表 
+    self._gameNode = nil        --立绘node
+    self._pieceId  = 0          --选中的碎片id
+    self._selectId = 0          --顶部menu选中
+    self._lastPower = 0         --战力数值
+    self._btnEffectNode = nil   --激活流光
+    self._pieceFragmentId = 0   --碎片对应id
+    self._layerColor = nil      --防止操作界面
+end
+
+function KnightDrawnLayer:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_DRAW_ACTIVATE, self._onActivate, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_DRAW_ACHIEVEMENT, self._onGetTaskAward, self)
+    self:_initUI()
+end
+
+function KnightDrawnLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+    self._btnEffectNode = nil
+    self._pieceId  = 0
+    self._selectId = 0
+    self._iconList = {}
+    self._listView = nil 
+
+    display:getRunningScene():clearTextSummary()
+end
+
+function KnightDrawnLayer:_initUI()
+    --适配处理
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("KnightDrawnLayer","knightDrawn"))
+    self:addChild(self._csbNode)
+
+    self._csbNode:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    --立绘数据
+    self._knightDrawnData = G_Me.knightDrawnData:getKnightDrawnPagesData()
+    
+    self._currentPageIndex = G_Me.knightDrawnData:getCurKnightDrawnId()
+    --显示按钮信息
+    self:_initButton()
+    --显示中间拼图信息
+    self:_showKnightImgInfo()
+
+    --跳转到相应索引界面
+    local defaultId = G_Me.knightDrawnData:getCurKnightDrawnId()
+    --顶部神将索引
+    self:_setSelectedId(defaultId, true)
+end
+
+--顶部icon位置索引
+function KnightDrawnLayer:_topListViewSetLocation(id)
+    local listView = self._csbNode:getSubNodeByName("ListView_totem")
+    local totalSize = listView:getInnerContainerSize().width
+    local showSize = listView:getContentSize().width
+    local PercentSize = totalSize - showSize
+    if PercentSize > 0 and id > 3 then
+        local desPos = (id - 1) * 134
+        listView:jumpToPercentHorizontal(desPos / PercentSize * 100)
+    end
+end
+
+function KnightDrawnLayer:_initButton()
+    -- body
+    --添加按钮处理
+    self:updateButton("Button_back", function ()
+        G_ModuleDirector:popModule()
+    end)
+
+    --属性界面
+    self:updateButton("Button_summary", function ()
+        G_Popup.newPopupWithTouchEnd(function ()
+            local datas = self._knightDrawnData[self._currentPageIndex]
+            if datas ~= nil then
+                local panel = require("app.scenes.knightDrawn.KnightDrawnAttrPop").new(datas)
+                return panel
+            end
+        end)
+    end)
+
+    --画卷任务界面
+    self:updateButton("Button_task", function ()
+        self:_onButtonTask()
+    end)
+
+    --画卷介绍界面
+    self:updateButton("Button_info", function ()
+        G_Popup.newPopup(function ()
+            local datas = self._knightDrawnData[self._currentPageIndex]
+            local panel = require("app.scenes.knightDrawn.KnightDrawnInfoPop").new(datas)
+            return panel
+        end)
+    end)
+    --画卷立绘界面
+    self:updateButton("Button_drawn", function ()
+        G_Popup.newPopupWithTouchEnd(function ()
+            local datas = self._knightDrawnData[self._currentPageIndex]
+            if datas ~= nil then
+                local panel = require("app.scenes.knightDrawn.KnightDrawnLiHuiPop").new(datas)
+                return panel
+            end
+        end,false,true)
+    end)
+    --画卷评论界面
+    self:updateButton("Button_talk", function ()
+        G_Popup.newPopup(function ()
+            local datas = self._knightDrawnData[self._currentPageIndex]
+            local panel = require("app.scenes.knightDrawn.KnightDrawnTalkPop").new(datas)
+            return panel
+        end)
+    end)
+
+    --信息、立绘、评论按钮
+    self:_updataLableOutline("Text_title_info","lang_knight_jianjie")
+    self:_updataLableOutline("Text_title_talk","lang_knight_pinglun")
+    self:_updataLableOutline("Text_title_drawn","lang_knight_lihui")
+    self:_updataLableOutline("Text_title_attr","lang_knight_drawn_lable_attr")
+    self:_updataLableOutline("Text_title_task","lang_knight_drawn_lable_task")
+
+    --拼图按钮
+    UpdateButtonHelper.updateNormalButton(self:getSubNodeByName("Button_light_up"),{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_active"),
+        callback = function()
+            local num =  G_Me.fragmentData:getFragNumByID(self._pieceFragmentId)
+            if num > 0 then
+                self._lastPower = G_Me.userData.power
+                G_HandlersManager.knightDrawnHandler:sendActivateKnightDraw(self._pieceId)
+            elseif self._pieceFragmentId > 0 then
+                G_Popup.newPopup(function ()
+                    local TypeConverter = require "app.common.TypeConverter"
+                    return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_FRAGMENT, self._pieceFragmentId)
+                end)
+            end
+        end
+    })
+end
+
+function KnightDrawnLayer:_onButtonTask()
+    -- body
+    local knightId = G_Me.knightDrawnData:getCurKnightDrawnId()
+    local compBool = G_Me.knightDrawnData:isKnightDrawnComplet(self._currentPageIndex)
+    if compBool then
+        G_Popup.tip(G_lang.get("lang_knight_task_limit1"))
+        return
+    end
+    if not compBool and self._currentPageIndex ~= knightId then
+        G_Popup.tip(G_lang.get("lang_knight_task_limit2"))
+        return
+    end
+    G_Popup.newPopup(function ()
+        local panel = require("app.scenes.knightDrawn.KnightDrawnTaskPop").new()
+        return panel
+    end)
+end
+
+function KnightDrawnLayer:_updataLableOutline(nodeName,str)
+    -- body
+    self:updateLabel(nodeName,{
+        text = G_lang.get(str),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+end
+
+--设置中心碎片消息
+function KnightDrawnLayer:_showCenterInfo()
+    local curId = G_Me.knightDrawnData:getCurKnightDrawnId()
+    local imgPuzzle = G_Url:getUIUrl("knightdrawn",self._knightDrawnData[self._currentPageIndex].puzzle)
+    self._gameNode:updateImageView("Image_lihui", {texture = imgPuzzle,visible = true,ignoreContentAdaptWithSize = false})
+    if self._currentPageIndex == curId then
+        --更新碎片信息
+        self:_updateKnightPiece()
+        return
+    end
+    local flag = self._currentPageIndex > curId
+    for i=1,KnightDrawnConst.DRAWN_PIECE_COLS do
+        local panelTouch = self._gameNode:getSubNodeByName("Panel_con_"..i)
+        panelTouch:setVisible(true)
+
+        local strNum = i >= 10 and (""..i) or ("0"..i)
+        local strImg = flag==false and "knightdrawn_a"..strNum or "knightdrawn_b"..strNum
+        strImg = G_Url:getUIUrl("knightdrawn", strImg)
+        panelTouch:updateImageView("Image_icon", {texture = strImg,visible = true,ignoreContentAdaptWithSize = false})
+        panelTouch:getSubNodeByName("Image_red_point"):setVisible(false)
+        self._gameNode:getSubNodeByName("Image_icon_sel_"..i):setVisible(false)    
+    end
+end
+
+function KnightDrawnLayer:_updataTaskRedPoint()
+    -- 红点刷新信息
+    local hasRed = G_Me.knightDrawnData:hasRedPointerInAchievement()
+    if self._csbNode then
+        local vis = (G_Me.knightDrawnData:getCurKnightDrawnId() == self._currentPageIndex) and hasRed
+        self._csbNode:getSubNodeByName("Image_red_task_point"):setVisible(vis)
+    end
+end
+
+--设置当前神将底部信息
+function KnightDrawnLayer:_showBottomInfo()
+    --隐藏掉底部信息
+    local knightId = G_Me.knightDrawnData:getCurKnightDrawnId()
+    self._csbNode:getSubNodeByName("Panel_active"):setVisible(false)
+    self._csbNode:getSubNodeByName("Panel_limit_con"):setVisible(false)
+    self._csbNode:getSubNodeByName("Panel_complete"):setVisible(self._currentPageIndex < knightId)
+
+    local compBool = G_Me.knightDrawnData:isKnightDrawnComplet(self._currentPageIndex)
+    self._csbNode:getSubNodeByName("Panel_fragment_con"):setVisible(compBool==false)
+    local data = self._knightDrawnData[self._currentPageIndex]
+    if data == nil then
+        return
+    end
+
+    local unlockLevel = data.unlockLevel
+    local myLevel = G_Me.userData.level
+
+    --显示解锁条件
+    local condIf = self._currentPageIndex == knightId and myLevel < unlockLevel
+    if self._currentPageIndex > knightId or condIf then
+        self._csbNode:getSubNodeByName("Panel_limit_con"):setVisible(true)
+        self._gameNode:updateLabel("Text_limit_word",{text = G_lang.get("lang_knight_unlock_level",{num=unlockLevel})})
+        local color1 = myLevel < unlockLevel and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_SCENE_ADD_PROPERTY
+        local lvlStr = myLevel .. "/" .. unlockLevel
+        self._gameNode:updateLabel("Text_limit_word_1",{text = lvlStr,color=color1})
+
+        --设置坐标
+        local word1 = self._gameNode:getSubNodeByName("Text_limit_word_1")
+        local limtWord = self._gameNode:getSubNodeByName("Text_limit_word")
+        word1:setPositionX(limtWord:getPositionX() + limtWord:getContentSize().width+10)
+
+        local kData = self._knightDrawnData[self._currentPageIndex-1]
+        local nameStr = kData ~= nil and kData.name or ""
+        self._gameNode:updateLabel("Text_limit_cond",{text = G_lang.get("lang_knight_drawn_ok",{name=nameStr})})
+        local color2 = self._currentPageIndex ~= knightId and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_SCENE_ADD_PROPERTY
+
+        local numTemp = self._currentPageIndex ~= knightId and 0 or 1
+        local condStr = G_lang.get("common_text_progress_value",{num = numTemp, totalNum=1})
+        self._gameNode:updateLabel("Text_limit_cond_1",{text = condStr,color=color2})
+
+        --设置坐标
+        local cond1 = self._gameNode:getSubNodeByName("Text_limit_cond_1")
+        local limtCond = self._gameNode:getSubNodeByName("Text_limit_cond")
+        cond1:setPositionX(limtCond:getPositionX() + limtCond:getContentSize().width+10)
+    end
+
+    --显示当前立绘信息
+    self._gameNode:updateLabel("Text_draw_ward1",{text = G_lang.get("lang_knight_drawn_comp")})
+    local attrs = self._knightDrawnData[self._currentPageIndex].attrs
+    local attrStr = ""
+    for i=1,#attrs do
+        local attr = attrs[i]
+        attrStr=attrStr..attr.name..":+"
+        local propertyValue = attr.attrSize
+        attrStr=attrStr..propertyValue.."  "
+    end
+    self._gameNode:updateLabel("Text_draw_word2", attrStr)
+
+    --默认显示选中的
+    if self._currentPageIndex == knightId and myLevel >= unlockLevel then
+        local compBool = G_Me.knightDrawnData:isKnightDrawnComplet(knightId)
+        self._csbNode:getSubNodeByName("Panel_complete"):setVisible(compBool)
+        self._csbNode:getSubNodeByName("Panel_active"):setVisible(compBool==false)
+    end
+end
+
+function KnightDrawnLayer:_showKnightImgInfo()
+    -- body
+    local scrollMap = self._csbNode:getSubNodeByName("ScrollView_map")
+    self._gameNode = self._csbNode:getSubNodeByName("ProjectNode_map")
+    local scrollMapSize = scrollMap:getContentSize()
+    local mapPanelCon = self._gameNode:getSubNodeByName("Panel_con")
+    local mapPanelSize = mapPanelCon:getContentSize()
+    self._gameNode:setContentSize(mapPanelSize)
+    local height = mapPanelSize.height > scrollMapSize.height and mapPanelSize.height or scrollMapSize.height
+    scrollMap:setInnerContainerSize(cc.size(scrollMapSize.width,height))
+
+    local addH = scrollMapSize.height - mapPanelSize.height
+    if addH > 0 then
+        self._gameNode:setPositionY(addH)
+    end
+    
+    self:_initNodeState()
+end
+
+--初始所有碎片状态
+function KnightDrawnLayer:_initNodeState()
+    for i=1,KnightDrawnConst.DRAWN_PIECE_COLS do
+        local panelTouch = self._gameNode:getSubNodeByName("Panel_con_"..i)
+        --不要吞没点击事件
+        panelTouch:setTag(i)
+        panelTouch:setSwallowTouches(false)
+        panelTouch:addTouchEventListenerEx(function(sender, eventType)
+            if(eventType == ccui.TouchEventType.ended)then
+                local moveOffsetY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+                if moveOffsetY < 20 then --点击触摸处理
+                    self:_showAwardInfo(sender:getTag())
+                    --self:_onActivate(data)
+                end
+            end
+        end)
+    end
+end
+
+--更新碎片信息
+function KnightDrawnLayer:_updateKnightPiece()
+    -- body
+    local awards = G_Me.knightDrawnData:getPieceAwardList()
+    local costs = G_Me.knightDrawnData:getPieceCostsList()
+
+    local selectId = 0
+    local needSel = false
+    local pieceInfo = G_Me.knightDrawnData:getKnightPieceInfo()
+    for i=1,KnightDrawnConst.DRAWN_PIECE_COLS do
+        local panelTouch = self._gameNode:getSubNodeByName("Panel_con_"..i)
+        local hasGet = pieceInfo[i]
+        local hasNum = G_Me.fragmentData:getFragNumByID(costs[i].value)
+
+        local strNum = i >= 10 and (""..i) or ("0"..i)
+        local strImg = hasGet and "knightdrawn_a"..strNum or "knightdrawn_b"..strNum
+        strImg = G_Url:getUIUrl("knightdrawn", strImg)
+        panelTouch:updateImageView("Image_icon", {texture = strImg,visible = true,ignoreContentAdaptWithSize = false})
+        panelTouch:getSubNodeByName("Image_red_point"):setVisible(hasGet==false and hasNum>0)
+        panelTouch:getSubNodeByName("Image_red_point"):setScale(0.8)
+        self._gameNode:getSubNodeByName("Image_icon_sel_"..i):setVisible(false)
+
+        --优先选中有碎片且排最前的
+        if not hasGet and not needSel then
+            if selectId == 0 then
+                selectId = i
+            end
+            if hasNum > 0 then
+                selectId = i
+                needSel = true
+            end
+        end
+    end
+
+    --默认选中一个可以点击的
+    if selectId > 0 then
+        self:_showAwardInfo(selectId)
+    end
+end
+
+function KnightDrawnLayer:_hideKnightPiece()
+    -- body
+    for i=1,KnightDrawnConst.DRAWN_PIECE_COLS do
+        local panelTouch = self._gameNode:getSubNodeByName("Panel_con_"..i)
+        panelTouch:getSubNodeByName("Image_icon"):setVisible(false)
+        panelTouch:getSubNodeByName("Image_red_point"):setVisible(false)
+        self._gameNode:getSubNodeByName("Image_icon_sel_"..i):setVisible(false)
+    end
+
+    self._csbNode:getSubNodeByName("Panel_active"):setVisible(false)
+    self._csbNode:getSubNodeByName("Panel_limit_con"):setVisible(false)
+    self._csbNode:getSubNodeByName("Panel_complete"):setVisible(true)
+end
+
+--显示奖励信息
+function KnightDrawnLayer:_showAwardInfo(id)
+    -- body
+    local index = id --12个碎片的索引
+    --未完成或已激活不显示
+    local compBool = G_Me.knightDrawnData:isKnightDrawnComplet(self._currentPageIndex)
+    if compBool or G_Me.knightDrawnData:getCurKnightDrawnId() ~= self._currentPageIndex then
+        return
+    end
+
+    local awards = G_Me.knightDrawnData:getPieceAwardList()
+    local costs = G_Me.knightDrawnData:getPieceCostsList()
+    local award = awards[index]
+    local cost = costs[index]
+    if award == nil or cost == nil then
+        return
+    end
+
+    --已经点亮过的处理
+    local pieceInfo = G_Me.knightDrawnData:getKnightPieceInfo()
+    if pieceInfo[id] == true then
+        G_Popup.tip(G_lang.get("lang_knight_piece_ok"))
+        return
+    end
+
+    self:_playButtonAnimation(false)
+
+    for k=1,KnightDrawnConst.DRAWN_PIECE_COLS do
+        self._gameNode:getSubNodeByName("Image_icon_sel_"..k):setVisible(false)
+    end
+    if self._currentPageIndex <= G_Me.knightDrawnData:getCurKnightDrawnId() then
+        self._gameNode:getSubNodeByName("Image_icon_sel_"..id):setVisible(true)
+    end
+
+    --显示底部消耗品信息
+    local TypeConverter = require "app.common.TypeConverter"
+    local param = TypeConverter.convert(cost)
+    local pieceNum = G_Me.fragmentData:getFragNumByID(param.value)
+    local resColor = pieceNum > 0 and G_Colors.COLOR_SCENE_ADD_PROPERTY or G_Colors.COLOR_POPUP_NOTE
+    self._gameNode:updateLabel("label_res1", {text = pieceNum.."/1", visible = true,color=resColor})
+    self._gameNode:updateImageView("icon1", {texture = param.icon_mini,visible = true,ignoreContentAdaptWithSize = false})
+
+    --选中id
+    self._pieceId = id
+    self._pieceFragmentId = param.value
+    local state = pieceNum > 0 and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_NORMAL
+    UpdateButtonHelper.updateNormalButton(self:getSubNodeByName("Button_light_up"),{state=state})
+    self:_playButtonAnimation(pieceNum > 0)
+
+    local num = #award
+    if num ==0 then return end
+
+    if self._listView == nil then
+        self._listView = self._csbNode:getSubNodeByName("ListView_award")
+        self._listView:setTag(self._listView:getPositionX())
+    end
+    self._listView:removeAllItems()
+    for i=1,num do
+        local icon = require("app.common.CreateIconNodeHelper").createCommonIconItemNode()
+        local info = award[i]
+        local params = {type = info.type,value = info.value,size = info.size}
+        UpdateNodeHelper.updateCommonIconItemNode(icon,params)
+
+        local iconBg = ccui.Layout:create()
+        iconBg:setContentSize(90,90)
+        iconBg:setScale(0.6)
+        iconBg:addChild(icon)
+        icon:setPosition(50,75)
+        self._listView:pushBackCustomItem(iconBg)
+    end
+    self._listView:setTouchEnabled(num>3)
+    local tempX = self._listView:getTag()
+    local tempA = 45
+    if num == 1 then
+        tempX = tempX + tempA
+    elseif num > 2 then
+        tempX = tempX - tempA
+    end
+    self._listView:setPositionX(tempX)
+end
+
+--选中的列表菜单
+function KnightDrawnLayer:_setSelectedId(id, isLocation)
+    --id为drawid绘图id
+    --transId为切换的顶部menue索引
+    local transId = id
+    for i=1,#self._knightDrawnData do
+        if self._knightDrawnData[i].id == transId then
+            transId = i
+            break
+        end
+    end
+
+    if self._selectId == transId then
+        return
+    end
+
+    self:_updateMenuList()
+    local listView = self._csbNode:getSubNodeByName("ListView_totem")
+    local children = listView:getChildren()
+    if children[self._selectId] ~= nil then
+        children[self._selectId]:updateImageView("Image_selected", {visible = false})
+    end
+
+    self._selectId = transId
+    if children[self._selectId] ~= nil then
+        children[self._selectId]:updateImageView("Image_selected", {visible = true})
+        if isLocation == true then
+            self:performWithDelay(function ()
+                self:_topListViewSetLocation(id)
+            end, 0.1)
+        end
+    end
+
+    self:_updateKnightImg(id)
+end
+
+--更新顶部菜单信息
+function KnightDrawnLayer:_updateMenuList( ... )
+    local listView = self._csbNode:getSubNodeByName("ListView_totem")
+    for i,totemCfg in ipairs(self._knightDrawnData) do
+        local totemNode = self._iconList[i]
+        if totemNode == nil then
+            totemNode = self:_createMenuIcon(totemCfg)
+            listView:pushBackCustomItem(totemNode)
+            self._iconList[i] = totemNode
+        end
+        self:_updateMenuIcon(totemNode, totemCfg)
+    end
+end
+
+function KnightDrawnLayer:_updateMenuIcon( totemNode, totemCfg )
+    totemNode:updateLabel("Text_name", totemCfg.name)
+    totemNode:updateImageView("Image_totem_icon", G_Url:getIcon_knight(totemCfg.icon))
+    totemNode.cfgData = totemCfg
+
+    local id = G_Me.knightDrawnData:getCurKnightDrawnId()
+    local image = totemNode:getSubNodeByName("Image_totem_icon")
+    if G_Me.knightDrawnData:isKnightDrawnComplet(totemCfg.id) or id == totemCfg.id then
+        image:setColor(G_Colors.COLOR_SCENE_DESC_NOTE)
+        totemNode:setColor(G_Colors.COLOR_SCENE_DESC_NOTE)
+    else
+        image:setColor(DARK_COLOR)
+        totemNode:setColor(DARK_COLOR)
+    end
+end
+
+function KnightDrawnLayer:_createMenuIcon(cfgData)
+    local totemNode = cc.CSLoader:createNode(G_Url:getCSB("KnightDrawnPageCell","knightDrawn"))
+    local contentNode = totemNode:getSubNodeByName("Panel_content")
+    contentNode:removeFromParent(false)
+
+    local nameUI = contentNode:updateLabel("Text_name", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+    nameUI:setLocalZOrder(1)
+
+    contentNode:updateImageView("Image_selected", {visible = false})
+    contentNode:updateButton("Button_totem", function ()
+        self:_onIconClick(cfgData)
+    end)
+
+    local node = display.newNode()
+    local clipNode = cc.ClippingNode:create()
+    local template = display.newSprite(G_Url:getUI_common("img_com_boardteam09"))
+    clipNode:setPosition(68,68)
+    clipNode:setStencil(template)
+    clipNode:setInverted(false)
+    clipNode:setAlphaThreshold(0)
+    node:addChild(clipNode)
+    contentNode:addChild(node)
+
+    local image = ccui.ImageView:create(G_Url:getUI_common("img_com_loading01"))
+    image:setName("Image_totem_icon")
+    clipNode:addChild(image)
+
+    return contentNode
+end
+
+function KnightDrawnLayer:_playButtonAnimation(isPlay)
+    if self._btnEffectNode == nil and isPlay then 
+        local light = self:getSubNodeByName("Button_light_up")
+        local RoundEffectHelper = require "app.common.RoundEffectHelper"
+        self._btnEffectNode = RoundEffectHelper.addNormalBtnRoundEffect(light)
+    elseif self._btnEffectNode and not isPlay then
+        self._btnEffectNode:removeFromParent(true)
+        self._btnEffectNode = nil
+    end
+end
+
+--更新神将立绘信息
+function KnightDrawnLayer:_updateKnightImg(id)
+    self._currentPageIndex = id
+    self:_showBottomInfo()
+    self:_showCenterInfo()
+    self:_updataTaskRedPoint()
+end
+
+function KnightDrawnLayer:_onIconClick(cfgData)
+    if cfgData ~= nil then
+        self:_setSelectedId(cfgData.id)
+    end
+end
+
+--飘字
+function KnightDrawnLayer:_showAttrsChangeTips(id)
+    local attrList = self._knightDrawnData[id].attrs
+    local endY = display.cy
+    if attrList ~= nil then
+        local normalList = {}
+        local params={}
+        for k, attr in pairs(attrList) do
+            local attrName = attr.name
+            local attrValue = attr.attrSize
+            local param ={}
+            param.content= G_lang.get("lang_instrument_seal_sprite_attr_text",{text = attrName,numStr = attrValue})
+            param.startPosition = cc.p(0,0)
+            param.dstPosition = cc.p(50,900)
+            param.group = 2
+            table.insert(params,param)
+        end
+        display:getRunningScene():clearTextSummary()
+        endY = G_Popup.summary(params)
+    end
+    self:_showPowerChange(endY)
+end
+
+function KnightDrawnLayer:_showPowerChange(endY)
+    local nowPower  = G_Me.userData.power
+    local difPower  = nowPower - self._lastPower
+    self._lastPower = nowPower
+
+    if difPower > 0 then
+        G_Popup.newPowerAddEffect(difPower,endY + 80)
+    end
+end
+
+function KnightDrawnLayer:_layerColorInit(state)
+    -- body
+    if self._layerColor == nil then
+        self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+        -- 然后屏蔽事件击穿
+        self._layerColor:setTouchEnabled(true)
+        self._layerColor:setVisible(state)
+        self._layerColor:registerScriptTouchHandler(function(event,x,y)
+            if event == "began" then
+                return true
+            end
+        end)
+        display.getRunningScene():addChild(self._layerColor,2001)
+    end
+    self._layerColor:setTouchEnabled(state)
+end
+
+function KnightDrawnLayer:_showPieceEffect(awards,id,finish)
+    -- body
+    if id > KnightDrawnConst.DRAWN_PIECE_COLS or id < 1 then return end
+    local posTotal = KnightDrawnConst.POSTOTAL
+    local poslist = KnightDrawnConst.POSLIST
+    local effectList = KnightDrawnConst.EFFECTLIST
+    local effectName = effectList[id].n
+    local pieceEffect = require("app.effect.EffectNode").new(effectName)
+    pieceEffect:play()
+    pieceEffect:setAutoRelease(true)
+    pieceEffect:setPosition(cc.p(poslist[id][1],poslist[id][2]))
+    pieceEffect:setRotation(effectList[id].r)
+
+    local panelTouch = self._gameNode:getSubNodeByName("Panel_fragment_con")
+    panelTouch:addChild(pieceEffect)
+
+    self:performWithDelay(function ()
+        --更新碎片信息
+        self:_updateKnightPiece()
+        G_Popup.awardTips(awards, function()
+            if finish == true then
+                local totalEffect = require("app.effect.EffectNode").new("effect_draw_complete")
+                totalEffect:play()
+                totalEffect:setAutoRelease(true)
+                totalEffect:setPosition(cc.p(posTotal[1],posTotal[2]))
+                panelTouch:addChild(totalEffect)
+                self:_finshShow()
+            else
+                self:_layerColorInit(false)
+            end
+        end)
+    end, 1)
+end
+
+function KnightDrawnLayer:_finshShow()
+    -- body
+    self:performWithDelay(function ()
+        self:_hideKnightPiece()
+        self:_updateMenuList()
+        self:_showAttrsChangeTips(self._currentPageIndex)
+        self:_layerColorInit(false)
+    end, 0.5)
+end
+
+--消息处理
+--拼图点亮信息
+function KnightDrawnLayer:_onActivate(data)
+    local awards = data.award or {}
+    if #awards > 0 then
+        self:_playButtonAnimation(false)
+        self:_layerColorInit(true)
+        self:_showPieceEffect(awards,data.id,data.finish)
+    end
+end
+
+--任务完成信息
+function KnightDrawnLayer:_onGetTaskAward(data)
+    self:_updataTaskRedPoint()
+    self:_updateKnightPiece()
+end
+
+return KnightDrawnLayer

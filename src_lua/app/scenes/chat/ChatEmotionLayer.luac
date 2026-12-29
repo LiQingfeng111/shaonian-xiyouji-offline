@@ -1,0 +1,300 @@
+--[==[
+    通用表情选择弹框
+]==]
+local ChatEmotionCell = require("app.scenes.chat.ChatEmotionCell")
+local ChatDynamicCell = require("app.scenes.chat.ChatDynamicCell")
+local ChatEmotionBigCell = require("app.scenes.chat.ChatEmotionBigCell")
+
+
+local ChatConst = require("app.const.ChatConst")
+
+local ChatEmotionLayer = class("ChatEmotionLayer", function()
+    return cc.LayerColor:create(cc.c4b(0, 0, 0, 255*0.6))
+end)
+
+function ChatEmotionLayer:ctor(index, channel, needShowBig)
+    self._csbNode = nil
+    self._tabContainer = nil
+    self._panelSize = nil
+    self._data = nil
+    self._timer = nil
+
+    self._selectIndex = index or G_Me.chatData:getEmotionIndex()
+    self._currentChannel = channel or 0 ---当前的频道
+    self._needShowBig = needShowBig or false
+    self._tabViewList = nil
+
+    self:setNodeEventEnabled(true)
+    self:setTouchEnabled(true)
+    self:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    self:registerScriptTouchHandler(function(event,x,y)
+        if event == "began" then
+            return true
+        elseif event == "ended" then
+            self:removeFromParent()
+        end
+    end)
+end
+
+function ChatEmotionLayer:_initView()
+    self._data = {}
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ChatEmotionLayer", "chat"))
+    self._csbNode:setAnchorPoint(0.5,0)
+    self:addChild(self._csbNode)
+    self._csbNode:setPosition(display.cx, 0)
+
+    self._tabContainer = self._csbNode:getSubNodeByName("Node_page_tab")
+    local len = require("app.cfg.expression_info").getLength()
+    local tabNum = 0
+    for i = 1, len do
+        if self._data[i] == nil then
+            self._data[i] = {}
+        end
+        local cfgInfo = G_ConfigHelper.get("expression_info",i)
+        if cfgInfo.size == ChatConst.SMALL_EMOJI or (cfgInfo.size == ChatConst.BIG_EMOJI and self._needShowBig) then
+            tabNum = tabNum + 1
+        end
+        for j = 1, cfgInfo.num do
+            if cfgInfo.dynamic_type == ChatConst.STATIC_EMOJI then
+                table.insert(self._data[i],j,i*100 + j)
+            elseif cfgInfo.dynamic_type == ChatConst.DYNAMIC_EMOJI and self._needShowBig then
+                table.insert(self._data[i],j,i*10000 + j)
+            end
+        end
+    end
+    local container = self._csbNode:getSubNodeByName("Panel_listView")
+    container:setCustomScrollThreshold(100)
+    self._panelSize = container:getContentSize()
+
+    local lastSelectTab
+    for i=1, tabNum do
+        local tabBtn = cc.CSLoader:createNode(G_Url:getCSB("ChatEmotionTabCell","chat"))
+        self._tabContainer:addChild(tabBtn)
+        local emotionImage = tabBtn:getSubNodeByName("Image_emotion")
+        local tabSelected = tabBtn:getSubNodeByName("Image_tab_selected")
+        local resTouch = tabBtn:getSubNodeByName("Panel_touch")
+        tabBtn:setPositionX((i-1)*(resTouch:getContentSize().width + 4))
+        tabSelected:setVisible(false)
+        if nil == lastSelectTab and i == self._selectIndex then
+            lastSelectTab = tabSelected
+            tabSelected:setVisible(true)
+        end
+        local tabConfig = require("app.cfg.expression_info").indexOf(i)
+        emotionImage:loadTexture(G_Url:getUI_icon(tabConfig.icon))
+        resTouch:addClickEventListener(function ( ... )
+            if i== self._selectIndex then return end
+            if lastSelectTab then
+                lastSelectTab:setVisible(false)
+            end
+            lastSelectTab = tabSelected
+            tabSelected:setVisible(true)
+            self:_onTabShow(i)
+        end)
+    end
+    self:_onTabShow( self._selectIndex)
+end
+
+function ChatEmotionLayer:_getListView()
+    local listView = nil
+    local expressionConfig = G_ConfigHelper.get("expression_info", self._selectIndex)
+    if expressionConfig.dynamic_type == ChatConst.STATIC_EMOJI then
+        listView = require("app.ui.WListView").new(self._panelSize.width, self._panelSize.height,
+            self._panelSize.width, expressionConfig.size == ChatConst.SMALL_EMOJI and 67 or 170, true)
+        listView:setCreateCell(function(view,index)
+            if expressionConfig.size == ChatConst.SMALL_EMOJI then
+                return ChatEmotionCell.new(handler(self, self._onClickEmotion))
+            elseif expressionConfig.size == ChatConst.BIG_EMOJI then
+                return ChatEmotionBigCell.new(handler(self, self._onClickEmotion))
+            end
+        end)
+        listView:setUpdateCell(function(view,cell,index)
+            cell:updateView(self._data,self._selectIndex,index)
+        end)
+    elseif expressionConfig.dynamic_type == ChatConst.DYNAMIC_EMOJI then
+        listView = require("app.ui.WListView").new(self._panelSize.width, self._panelSize.height, self._panelSize.width, 170, true)
+        listView:setCreateCell(function(view,index)
+            return ChatDynamicCell.new(handler(self, self._onClickEmotion))
+        end)
+        listView:setUpdateCell(function(view,cell,index)
+            cell:updateView(self._data,self._selectIndex,index)
+        end)
+    end
+    return listView
+end
+
+function ChatEmotionLayer:_onClickEmotion(data, index)
+	if not data then return end
+	local emotionID = data[self._selectIndex][index]
+    local isEmotionCanUse = G_Me.chatData:isEmotionCanUseByGroup(self._selectIndex)
+    local emotionCfg = G_ConfigHelper.get("expression_info", self._selectIndex)
+    if isEmotionCanUse then --表情可用
+        if emotionCfg.size == ChatConst.SMALL_EMOJI then
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAT_SELECTE_FACE, nil, false, emotionID)
+        elseif emotionCfg.size == ChatConst.BIG_EMOJI then
+            local canSend = G_Me.chatData:isCanSendMsg()
+			if canSend then
+				self:_onSendDynamicEmoji(emotionID)
+			else
+				G_Popup.tip(G_ConfigHelper.get("function_level_info",G_FunctionConst.FUNC_CHAT).comment)
+			end
+        end
+    else --获取途径
+        local isEnough, emotionActiveItemInfo = G_Me.chatData:getEmotionActiveItemInfoByGroup(self._selectIndex)
+        if nil ~= emotionActiveItemInfo then
+            if isEnough then
+                require("app.common.ConfirmAlert").createNotifyConfirmText(nil, G_lang.get("lang_user_chat_emotion_item_active_tip",{name=emotionActiveItemInfo.name}),function()
+                    G_HandlersManager.PropsHandler:sendUseItem(emotionActiveItemInfo.id)
+                end)
+            else
+                local TypeConverter = require("app.common.TypeConverter")
+                local ItemGuiderPop = require("app.scenes.common.guiderPop.ItemGuiderPop")
+                if G_Me.chatData:isChatOpen() then
+                    self:_onFloatingClose()
+                    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAT_FLOATING_CLOSE, nil, false)
+                end
+                G_Popup.newPopup(function()
+                    return ItemGuiderPop.new(TypeConverter.TYPE_ITEM, emotionActiveItemInfo.id, false)
+                end)
+            end
+        else
+            G_Popup.langTip("chat_emotion_unavaliable")
+        end
+    end
+
+end
+
+function ChatEmotionLayer:_onSendDynamicEmoji(emotionID)
+    local coolTime = G_Me.chatData:getCoolTime(self._currentChannel)
+    if coolTime > 0 then
+        G_Popup.langTip("chat_too_much")
+        return
+    end
+    if emotionID <= 0 or emotionID == nil then
+        G_Popup.tip(G_lang.get("common_input_empty_waring"))
+        return
+    end
+    local str = "#" .. tostring(emotionID) .. "#"
+    G_HandlersManager.chatHandler:sendChat(self._currentChannel, str)
+    G_Me.chatData:onSendMsgSuccess(self._currentChannel)
+    self:removeSelf()
+end
+
+function ChatEmotionLayer:_onTabShow(index)
+    self._selectIndex= index
+    G_Me.chatData:setEmotionIndex(index)
+    if self._tabViewList == nil then
+        self._tabViewList = {}
+    end
+    --当前切页面板不存在则创建
+    local view = self._tabViewList[index]
+    if view == nil then
+        local panelList = self._csbNode:getSubNodeByName("Panel_listView")
+        view = self:_getListView()
+        self._tabViewList[index] = view
+        panelList:addChild(view)
+    end
+    --切页面板全部不显示
+    for i=1,require("app.cfg.expression_info").getLength() do
+        local view = self._tabViewList[i]
+        if view then
+            view:setVisible(false)
+        end
+    end
+    --跟新当前切页面板
+    self:_updateListView()
+    self:_updateTimeNode()
+end
+
+function ChatEmotionLayer:_updateListView()
+    local listView = self._tabViewList[self._selectIndex]
+    local expressionConfig = G_ConfigHelper.get("expression_info", self._selectIndex)
+    self._csbNode:updateLabel("Text_name", expressionConfig.title)
+    local cellNum = expressionConfig.size == ChatConst.SMALL_EMOJI and ChatConst.CHAT_EMOTION_CELL_NUM or ChatConst.CHAT_EMOTION_BIG_CELL_NUM
+    if listView then
+        listView:setCellNums(math.ceil(#self._data[self._selectIndex]/cellNum))
+        listView:setVisible(true)
+    end
+end
+
+function ChatEmotionLayer:onEnter()
+    self:_initView()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVNET_USE_ITEM_SUCCESS, self._onUseItemSuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAT_EMOTION_CLOSE, self._onFloatingClose, self)  --事件回调机制暂时不改，这块就先不优化，线上也存在这种情况
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO, self._onRefreshTimeInfo, self)
+end
+
+function ChatEmotionLayer:_onUseItemSuccess(msg)
+    G_Popup.langTip("common_item_use_success")
+    local itemId = msg.id
+    local itemInfo = require ("app.cfg.item_info").get(itemId)
+    local ItemConst =require ("app.const.ItemConst")
+    if itemInfo.item_type == ItemConst.ITEM_TYPE_EMOTION_ACTIVE then
+        G_Popup.tip(itemInfo.tips)
+        self:_updateListView()
+    end
+end
+
+function ChatEmotionLayer:_onFloatingClose()
+    self:removeFromParent()
+end
+
+function ChatEmotionLayer:_onRefreshTimeInfo()
+    self:_updateTimeNode()
+end
+
+function ChatEmotionLayer:_updateTimeNode()
+    self:_removeTimer()
+    local validState, endTime = G_Me.chatData:getEmotionValidStateByGroup(self._selectIndex)
+    local text = ""
+    if validState == ChatConst.NOT_VALID then
+        text = G_lang.get("chat_emotion_not_valid")
+        self._csbNode:updateLabel("Text_time", text)
+    elseif validState == ChatConst.FOREVER_VALID then
+        text = G_lang.get("chat_emotion_forever_valid")
+        self._csbNode:updateLabel("Text_time", text)
+    elseif validState == ChatConst.VALID then
+        self:_addTimer()
+    end
+end
+
+function ChatEmotionLayer:_addTimer()
+    self:_removeTimer()
+	self._timer = GlobalFunc.addTimer(1, handler(self, self._updateTimeLeft))
+    self:_updateTimeLeft()
+end
+
+--移除计时器
+function ChatEmotionLayer:_removeTimer()
+    if self._timer then
+        GlobalFunc.removeTimer(self._timer)
+        self._timer = nil
+    end
+end
+
+function ChatEmotionLayer:_updateTimeLeft()
+    local validState, endTime = G_Me.chatData:getEmotionValidStateByGroup(self._selectIndex)
+    local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+    if leftSeconds < 1 then
+        self:_removeTimer()
+        self._csbNode:updateLabel("Text_time", G_lang.get("chat_emotion_not_valid"))
+    else
+        --local time = G_ServerTime:getLeftDHMSFormat(endTime)
+        self._csbNode:updateLabel("Text_time", G_lang.get("chat_emotion_lefttime", {time = G_ServerTime:getLeftFormat(endTime)}))
+    end
+end
+
+function ChatEmotionLayer:onExit()
+    self:_removeTimer()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._csbNode then
+        self._csbNode:removeFromParent()
+        self._csbNode = nil
+    end
+    self._tabViewList = nil
+    self._tabContainer = nil
+    self._data = nil
+    self._panelSize = nil
+end
+
+return ChatEmotionLayer

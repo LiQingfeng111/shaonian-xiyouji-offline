@@ -1,0 +1,616 @@
+--
+-- Author: lyChen
+-- Date: 2016-09-12 16:59:06
+--
+local SoulDiscoveryData = class("SoulDiscoveryData",require("app.data.BaseData"))
+
+SoulDiscoveryData.UNIT_ACTIVE = 3 --激活
+SoulDiscoveryData.UNIT_DEAD = 2 -- 死亡
+SoulDiscoveryData.UNIT_FIGHTING = 1 -- pk中
+SoulDiscoveryData.UNIT_LOCK = 0 -- 未解锁
+
+function SoulDiscoveryData:ctor( ... )
+	-- body
+	SoulDiscoveryData.super.ctor(self)
+	self._mapData = {} --当前章节的地图数据
+	self._mapDetailList = {}
+	self._isDataReady = false
+	self._mapLastStates = {}
+
+	self._boxAppearEffectLastState = false --上一次宝箱是否已显示过激活特效
+end
+
+--
+function SoulDiscoveryData:setBoxAppearEffectLastState( bool )
+	-- body
+	self._boxAppearEffectLastState = bool
+end
+
+function SoulDiscoveryData:getBoxAppearEffectLastState( ... )
+	-- body
+	return self._boxAppearEffectLastState
+end
+
+--0点重置（这里只重置 挑战次数、重置次数，宝箱开启次数
+function SoulDiscoveryData:resetCounts( ... )
+	-- body
+	self:reset()
+	self._mapData["resetCount"] = 0
+end
+
+--重置章节
+function SoulDiscoveryData:resetAllData( buffData )
+	-- body
+	self._isDataReady = true
+	
+	self._mapData["fightCount"] = 0
+	self._mapData["boxOpenCount"] = 0
+	self._mapData["chapter"] = 1
+	local resetCount = self._mapData["resetCount"] or 0
+	self._mapData["resetCount"] = resetCount + 1
+
+	self._mapData["units"] = self:_createMapUnits(rawget(buffData,"units"))
+
+	self:_updateAllUnitState()
+
+	self:recordMapUnitLastState()
+
+	self:setBoxAppearEffectLastState(false)
+end
+
+--设置初始化数据
+function SoulDiscoveryData:setAllData( buffData )
+	-- body
+	self:reset()
+	self._isDataReady = true
+	-- required uint32 ret = 1;
+	-- optional uint32 checkpoint = 2; //第几关
+	-- optional uint32 reset_times = 3; //已重置次数
+	-- optional uint32 fight_times = 4; //已挑战次数
+	-- optional uint32 idx = 5;// 挑战位置  第13位表示宝箱 0表示初始状态
+	-- repeated ExpeditonUnit units = 6;
+	-- optional uint32 loot_times = 7; //宝箱已开启次数
+	self._mapData["chapter"] = rawget(buffData,"checkpoint") or 1
+	self._mapData["resetCount"] = rawget(buffData,"reset_times") or 0
+	self._mapData["fightCount"] = rawget(buffData,"fight_times") or 0
+	self._mapData["boxOpenCount"] = rawget(buffData,"loot_times") or 0
+	self._mapData["units"] = self:_createMapUnits(rawget(buffData,"units"))
+	---客户端自己更新状态（后端只保存 0-1-2 三种状态 激活状态不保存只动态判断）
+	self:_updateAllUnitState()
+
+	self:recordMapUnitLastState()
+
+	local isPassed = self:isNowChapterPassed()
+	local boxOpenCount = self._mapData["boxOpenCount"]
+	self:setBoxAppearEffectLastState(isPassed == true and boxOpenCount == 0)
+end
+
+--判断入口数据是否准备好
+function SoulDiscoveryData:isDataReady( ... )
+	-- body
+	return self._isDataReady
+end
+
+--地图数据单元
+function SoulDiscoveryData:_createMapUnits( valueList )
+	-- body
+	-- optional uint64 uid = 1;//uid
+	-- optional string name = 2;//昵称
+	-- optional uint64 power = 3;//战力
+	-- optional uint32 state = 4;// 0 正常显示 1 - 战斗中 2 - 已击杀 （3-激活 客户端状态)
+	-- optional uint32 title = 6;
+	-- optional uint32 hp = 7; //剩余血量百分比
+	local list = {}
+	local units = valueList or {} -- 必须有12个,3个为一层(后端约定)
+	for i=1,#units do
+		local item = units[i]
+		local t = {}
+		t["baseId"] = rawget(item,"base_id") or 0
+		t["name"] = rawget(item,"name") or ""
+		t["power"] = rawget(item,"power") or 0
+		t["state"] = rawget(item,"state") or 0
+		t["level"] = rawget(item,"level") or 0
+		t["title"] = rawget(item,"title") or 0
+		t["hpPercent"] = rawget(item,"hp") or 100
+		t["gloryLevel"] = rawget(item,"glory_level") or 0
+		t["idx"] = i
+		list[#list+1] = t
+	end
+
+	return list
+end
+
+--更新指定地图单元的显示状态
+function SoulDiscoveryData:_updateMapUnitState( idx,state )
+	-- body
+	local units = self._mapData["units"] or {}
+	for i=1,#units do
+		local item = units[i]
+		if item["idx"] == idx then
+			item["state"] = state
+			break
+		end
+	end
+end
+
+--更新指定地图单元的血量
+function SoulDiscoveryData:_updateMapUnitHp( idx,hpPercent )
+	-- body
+	local units = self._mapData["units"] or {}
+	for i=1,#units do
+		local item = units[i]
+		if item["idx"] == idx then
+			item["hpPercent"] = hpPercent
+			break
+		end
+	end
+end
+
+--刷新所有地图单元状态（后端只保存 0-1-2 三种状态 激活状态不保存只动态判断）
+function SoulDiscoveryData:_updateAllUnitState( ... )
+	-- body
+	local units = self._mapData["units"] or {}
+	for i=1,#units do
+		local item = units[i]
+		local idx = item["idx"]
+		local state = item["state"]
+		--默认第一排3个是激活状态
+		if idx <= 3 then
+			if state == SoulDiscoveryData.UNIT_LOCK then
+				item["state"] = SoulDiscoveryData.UNIT_ACTIVE --激活
+			end
+		end
+
+		state = item["state"]
+
+		if state == SoulDiscoveryData.UNIT_DEAD then
+			self:_updateNearUnitsStateAfterKill(idx)
+		end
+		
+	end
+	
+end
+
+--根据索引获取层数
+function SoulDiscoveryData:getFloorByIdx( idx )
+	-- body
+	return math.ceil(idx/3)--(跟后端约定好的)
+end
+
+--获取指定idx对应的2围坐标 (x 1-3 y从1开始)
+function SoulDiscoveryData:getPosByIdx( idx )
+	-- body
+	local endX = (idx-1)%3 + 1
+	local endY = math.ceil(idx/3)
+	return endX,endY
+end
+
+--根据x，y获取地图中对应的索引idx
+function SoulDiscoveryData:getIdxByPos( x,y )
+	-- body
+	if x < 1 then x = 1 end
+	if x > 3 then x = 3 end
+	if y < 1 then y = 1 end
+	if y > 5 then y = 5 end
+	local idx = x + (y-1)*3
+	return idx
+end
+
+--获取被击杀的idx最大值
+function SoulDiscoveryData:getMapMaxDeadIdx( ... )
+	-- body
+	local idx = 0
+
+	local units = self._mapData["units"] or {}
+	for i=#units,1,-1 do
+		local item = units[i]
+		local state = item["state"]
+		local itemIdx = item["idx"]
+		if state == SoulDiscoveryData.UNIT_DEAD then
+			idx = itemIdx
+			break
+		end
+	end
+
+	return idx
+end
+
+--获取挑战的路径节点
+function SoulDiscoveryData:getActiveMapIdxList( ... )
+	-- body
+	local list = {}
+	local endWithDead = false
+
+	local units = self._mapData["units"] or {}
+	for i=1,#units do
+		local item = units[i]
+		local state = item["state"]
+		local idx = item["idx"]
+		if state ~= SoulDiscoveryData.UNIT_LOCK then
+			list[#list+1] = idx
+		end
+	end
+
+	if #list > 0 then
+		local lastIdx = list[#list]
+		local lastUnitData = self:getMapUnitData(lastIdx)
+		endWithDead = lastUnitData["state"] == SoulDiscoveryData.UNIT_DEAD
+	end
+
+	return list,endWithDead
+end
+
+--获取指定的地图单元数据
+function SoulDiscoveryData:getMapUnitData( idx )
+	-- body
+	local units = self._mapData["units"] or {}
+	for i=1,#units do
+		local item = units[i]
+		if item["idx"] == idx then
+			return clone(item)
+		end
+	end
+
+	return nil
+end
+
+
+--获取当前地图在第几关
+function SoulDiscoveryData:getNowMapChapter( ... )
+	-- body
+	local chapter = self._mapData["chapter"] or 1
+	return chapter
+end
+
+--剩余挑战次数
+function SoulDiscoveryData:getFightCount( ... )
+	-- body
+	local fightCount = self._mapData["fightCount"] or 0
+	return fightCount
+end
+
+--剩余重置次数
+function SoulDiscoveryData:getResetCount( ... )
+	-- body
+	local resetCount = self._mapData["resetCount"] or 0
+	return resetCount
+end
+
+--剩余重置次数
+function SoulDiscoveryData:getBoxOpenCount( ... )
+	-- body
+	local openCount = self._mapData["boxOpenCount"] or 0
+	return openCount
+end
+
+--更新开启宝箱次数
+function SoulDiscoveryData:setBoxOpenCount( value )
+	-- body
+	if type(value) ~= "number" then return end
+	self._mapData["boxOpenCount"] = value
+end
+
+--当前地图章节是否通关
+function SoulDiscoveryData:isNowChapterPassed( ... )
+	-- body
+	local bool = false
+	local units = self._mapData["units"] or {}
+	for i=1,#units do
+		local item = units[i]
+		local idx = item["idx"]
+		local state = item["state"]
+		if idx >= 10 and state == SoulDiscoveryData.UNIT_DEAD then
+			bool = true
+			break
+		end
+	end
+
+	return bool
+end
+
+--进入下一关后重新设置地图数据
+function SoulDiscoveryData:setNextChapterData( buffData )
+	-- body
+	if self._mapData["chapter"] ~= nil then
+		local currChapter = rawget(buffData,"checkpoint") or 1
+		self._mapData["chapter"] = currChapter
+		self._mapData["boxOpenCount"] = 0
+	end
+
+	local list = self:_createMapUnits(rawget(buffData,"units"))
+	self._mapData["units"] = list
+	self:_updateAllUnitState()
+	self:_resetMapUnitLastState()
+end
+
+--设置对手详情数据
+function SoulDiscoveryData:setMapDetailData( idx,buffData )
+	-- body
+	local user = rawget(buffData,"user") or {}
+	local detail = rawget(buffData,"detail") or {}
+
+	local uerDetail = GlobalFunc.parseSimpleUser(user)
+	local knightDetailList = {}
+	for i=1,#detail do
+		local item = detail[i] or nil
+		local t = {}
+		t["baseId"] = rawget(item,"base_id") or 0
+		t["hpPercent"] = rawget(item,"hp") or 100
+		knightDetailList[#knightDetailList+1] = t
+	end
+
+	self._mapDetailList["idx_"..tostring(idx)] = {
+		user = uerDetail,
+		knightDetail = knightDetailList,
+	}
+
+end
+
+--获取对手详情数据
+function SoulDiscoveryData:getMapDetailData( idx )
+	-- body
+	return self._mapDetailList["idx_"..tostring(idx)] or nil
+end
+
+--击杀后更新相邻地图单元的状态
+function SoulDiscoveryData:_updateNearUnitsStateAfterKill( idx )
+	-- body
+	local mapUnitData = self:getMapUnitData(idx)
+	
+	if mapUnitData == nil then return end
+
+	if mapUnitData["state"] ~= SoulDiscoveryData.UNIT_DEAD then return end
+
+	local posX,posY = self:getPosByIdx(idx)
+
+	local lfIdx = self:getIdxByPos(posX-1,posY)
+	local rtIdx = self:getIdxByPos(posX+1,posY)
+	local upIdx = self:getIdxByPos(posX,posY+1)
+	local downIdx = self:getIdxByPos(posX,posY-1)
+
+	local lfData = self:getMapUnitData(lfIdx)
+	local rtData = self:getMapUnitData(rtIdx)
+	local upData = self:getMapUnitData(upIdx)
+	local downData = self:getMapUnitData(downIdx)
+
+	if lfData ~= nil and lfData["state"] == SoulDiscoveryData.UNIT_LOCK then
+		self:_updateMapUnitState(lfIdx,SoulDiscoveryData.UNIT_ACTIVE)
+	end
+
+	if rtData ~= nil and rtData["state"] == SoulDiscoveryData.UNIT_LOCK then
+		self:_updateMapUnitState(rtIdx,SoulDiscoveryData.UNIT_ACTIVE)
+	end
+	
+	if upData ~= nil and upData["state"] == SoulDiscoveryData.UNIT_LOCK then
+		self:_updateMapUnitState(upIdx,SoulDiscoveryData.UNIT_ACTIVE)
+	end
+	
+	if downData ~= nil and downData["state"] == SoulDiscoveryData.UNIT_LOCK then
+		self:_updateMapUnitState(downIdx,SoulDiscoveryData.UNIT_ACTIVE)
+	end
+end
+
+--获取当前挑战对象的idx
+function SoulDiscoveryData:getNowFightIdx( ... )
+	-- body
+	local fightIdx = 0
+
+	local units = self._mapData["units"] or {}
+	for i=1,#units do
+		local item = units[i]
+		local state = item["state"]
+		local idx = item["idx"]
+		if state == SoulDiscoveryData.UNIT_FIGHTING then
+			fightIdx = idx
+			break
+		end
+	end
+
+	return fightIdx
+end
+
+--点击挑战后更新变更的数据
+function SoulDiscoveryData:updateDataAfterPk( buffData )
+	-- body
+	local idx = rawget(buffData,"idx") or 0
+	local hpPercent = rawget(buffData,"hp") or 0
+	local detail = rawget(buffData,"detail") or {}
+	local report = rawget(buffData,"report") or {}
+	local isKilled = report.is_win or false
+	local isFast = rawget(buffData,"fast") or false
+	if isFast == true then
+		isKilled = rawget(buffData,"fight_result") or false
+	end
+
+	--更新主界面的剩余血量
+	self:_updateMapUnitHp(idx,hpPercent)
+
+	--当前的挑战对象只能有一个
+	local lastFightIdx = self:getNowFightIdx()
+	if lastFightIdx ~= idx then
+		self:_updateMapUnitState(lastFightIdx,SoulDiscoveryData.UNIT_ACTIVE)
+	end
+
+	--更新当前挑战对象的状态
+	local mapUnit = self:getMapUnitData(idx)
+	if mapUnit ~= nil then
+		if isKilled then
+			self:_updateMapUnitState(idx,SoulDiscoveryData.UNIT_DEAD)
+		else
+			self:_updateMapUnitState(idx,SoulDiscoveryData.UNIT_FIGHTING)
+		end
+	end
+	
+	--重新计算所有地图单元的状态
+	self:_updateAllUnitState()
+
+	--更新挑战次数
+	local fightCount = self:getFightCount()
+	self._mapData["fightCount"] = fightCount + 1
+end
+
+--记录所有地图单元的状态
+function SoulDiscoveryData:recordMapUnitLastState( ... )
+	-- body
+	self._mapLastStates = {}
+	local units = self._mapData["units"] or {}
+	for i=1,#units do
+		local itemData = units[i]
+		local idx = itemData["idx"] or 1
+		local state = itemData["state"] or 0
+		self._mapLastStates[i] = {idx = idx,state = state}
+	end
+end
+
+--重置所有地图状态
+function SoulDiscoveryData:_resetMapUnitLastState( ... )
+	-- body
+	self._mapLastStates = {}
+end
+
+--获取指定地图单元的上一次状态
+function SoulDiscoveryData:getMapUnitLastState( idx )
+	-- body
+	for i=1,#self._mapLastStates do
+		local itemData = self._mapLastStates[i]
+		if itemData["idx"] == idx then
+			return itemData["state"]
+		end
+	end
+
+	return SoulDiscoveryData.UNIT_LOCK
+end
+
+--宝箱是否显示
+function SoulDiscoveryData:isBoxShowRed( ... )
+	-- body
+	return self:isNowChapterPassed() and (self:getBoxOpenCount() == 0)
+end
+
+--判断是否有红点提示
+function SoulDiscoveryData:hasRedPoint( ... )
+	-- body
+	local bool = false
+	if self._isDataReady then
+	
+		local fightCount = self:getFightCount()
+		local info = require("app.cfg.parameter_info").get(1007)
+		assert(info,"parameter_info can't find id = "..tostring(1007))
+		local maxFightCount = tonumber(info.content)
+		local leaveFightCount = math.max(maxFightCount - fightCount,0)
+		local resetCount = self:getResetCount()
+
+		local isFightCountShowRed = leaveFightCount > 0
+		local isBoxOpenCountShowRed = self:isBoxShowRed()
+		local isRedCountShowRed = resetCount == 0
+
+		bool = isFightCountShowRed or isBoxOpenCountShowRed or isRedCountShowRed
+	else
+		bool = G_Me.redPointData:isSoulDiscoveryShowRed()
+	end
+
+	return bool
+end
+
+--判断当前的节点是否显示扫荡按钮
+function SoulDiscoveryData:isCurrIdxCanSweep( idx )
+	-- body
+	local unitData = self:getMapUnitData(idx) or {}
+	if unitData.state == SoulDiscoveryData.UNIT_ACTIVE or unitData.state == SoulDiscoveryData.UNIT_FIGHTING then
+		local currX,currY = self:getPosByIdx(idx)
+		local maxY = 0
+		for i=4,1,-1 do
+			local tempIdx = self:getIdxByPos(currX, i)
+			local tempData = self:getMapUnitData(tempIdx) or {}
+			if tempData.state == SoulDiscoveryData.UNIT_ACTIVE or tempData.state == SoulDiscoveryData.UNIT_FIGHTING then
+				maxY = i
+				break
+			end
+		end
+
+		return maxY == currY
+	end
+	return false
+end
+
+--获取当前节点的可扫荡idx列表
+function SoulDiscoveryData:getFastPkListByIdx( idx )
+	-- body
+	local list = {}
+	local unitData = self:getMapUnitData(idx) or {}
+	if unitData.state == SoulDiscoveryData.UNIT_ACTIVE or unitData.state == SoulDiscoveryData.UNIT_FIGHTING then
+		local currX,currY = self:getPosByIdx(idx)
+		for i=currY,4 do
+			local tempIdx = self:getIdxByPos(currX, i)
+			local tempData = self:getMapUnitData(tempIdx) or {}
+			if tempData.state ~= SoulDiscoveryData.UNIT_DEAD then
+				list[#list+1] = tempIdx
+			end
+		end
+	end
+	return list
+end
+
+function SoulDiscoveryData:getLeaveFightCount( ... )
+	-- body
+	local info = require("app.cfg.parameter_info").get(1007)
+	assert(info,"parameter_info can't find id = 1007")
+	local maxFightCount = tonumber(info.content)
+	local fightCount = self:getFightCount()
+	local leaveFightCount = math.max(maxFightCount - fightCount,0)
+	return leaveFightCount
+end
+
+function SoulDiscoveryData:getMaxAllDefeatedRows()
+	local units = self._mapData["units"] or {}
+	local maxRow = 0
+	for i = 1,4 do
+		local isAllDefeats = true
+		for j = 1,3 do
+			local idx = G_Me.soulDiscoveryData:getIdxByPos(j,i)
+			local useData = G_Me.soulDiscoveryData:getMapUnitData(idx)
+
+			isAllDefeats = useData ~= nil
+			if useData and useData.state ~= G_Me.soulDiscoveryData.UNIT_DEAD then
+				isAllDefeats = false
+			end
+		end
+		if isAllDefeats then
+			maxRow = i
+		end
+	end
+
+	return maxRow
+end
+
+function SoulDiscoveryData:getMinPowerAttackIdx()
+	local units = self._mapData["units"] or {}
+	local minIdx = 0
+	local minPower
+	for i = 1,4 do
+		for j = 1,3 do
+			local idx = G_Me.soulDiscoveryData:getIdxByPos(j,i)
+			local useData = G_Me.soulDiscoveryData:getMapUnitData(idx)
+
+			if useData and (useData.state == SoulDiscoveryData.UNIT_ACTIVE or useData.state == SoulDiscoveryData.UNIT_FIGHTING) then
+				if minPower == nil or minPower > useData.power then
+					minIdx = idx
+					minPower = useData.power
+				end
+			end
+		end
+	end
+
+	return minIdx
+end
+
+--获取免费重置次数
+function SoulDiscoveryData:getRemainFreeResetCount()
+	local resetCount = self:getResetCount()
+	local maxNum,initNum,priceId = require("app.common.CommonBuyCount").getFuncCostValues(10003)
+	local remainCount = initNum - resetCount
+
+	return remainCount > 0 and remainCount or 0
+end
+
+return SoulDiscoveryData

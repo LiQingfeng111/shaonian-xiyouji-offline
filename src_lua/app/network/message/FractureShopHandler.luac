@@ -1,0 +1,161 @@
+--[[
+	骨折商店网络处理器
+]]
+local ConfigHelper = require("app.common.ConfigHelper")
+
+local FractureShopHandler = class("FractureShopHandler", require("app.network.message.HandlerBase"))
+
+function FractureShopHandler:initHandler()
+	-- 初始化骨折商店的网络消息处理
+	uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_GetFractureInfo, self.on_GetFractureShopInfo, self)
+	uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_GetFractureDiscount, self.on_GetFractureDiscount, self)
+	uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_GetFractureGear, self.on_GetFractureGear, self)
+	uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_FractureBuy, self.on_FractureBuy, self)
+end
+
+-- ==================== 基础信息 ====================
+
+--根据档位配置id获取奖励
+function FractureShopHandler:_getAwardsByTier(tier)
+	if tier == 0 then
+		return {}
+	end
+
+	local config = require("app.cfg.scratch_info")
+	local awards = {}
+	local cfg = config.get(tier)
+	if cfg then
+		-- 只添加type不为0的奖励,实现动态奖励数量
+		if cfg.type ~= 0 then
+			awards[#awards + 1] = {
+				type = cfg.type,
+				value = cfg.value,
+				size = cfg.size
+			}
+		end
+		if cfg.type2 ~= 0 then
+			awards[#awards + 1] = {
+				type = cfg.type2,
+				value = cfg.value2,
+				size = cfg.size2
+			}
+		end
+		if cfg.type3 ~= 0 then
+			awards[#awards + 1] = {
+				type = cfg.type3,
+				value = cfg.value3,
+				size = cfg.size3
+			}
+		end
+	end
+	return awards
+end
+
+--获取骨折商店信息
+function FractureShopHandler:sendGetFractureShopInfo()
+	local msgBuffer = protobuf.encode("cs.C2S_GetFractureInfo", {})
+	self:sendMsg(NetMsg_ID.ID_C2S_GetFractureInfo, msgBuffer)
+end
+
+--骨折商店信息返回
+function FractureShopHandler:on_GetFractureShopInfo(msgId, msg, len)
+	local decodeBuffer = self:_decodeBuf("cs.S2C_GetFractureInfo", msg, len)
+    if type(decodeBuffer) ~= "table" then
+        return
+    end
+
+	dump(decodeBuffer, "骨折商店信息")
+    if decodeBuffer.ret == G_NetMsgError.RET_OK then
+        G_Me.fractureShopData:setData(decodeBuffer)
+
+		-- 如果档位已经确定,读取配置的奖励
+		local tier = G_Me.fractureShopData:getTier()
+		if tier > 0 then
+			local awards = self:_getAwardsByTier(tier)
+			G_Me.fractureShopData:setAwards(awards)
+		end
+
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_FRACTURE_SHOP_GET_INFO, nil, false, decodeBuffer)
+    end
+end
+
+-- ==================== 老虎机 折扣====================
+--发送老虎机请求
+function FractureShopHandler:sendPlaySlotMachine()
+	local msgBuffer = protobuf.encode("cs.C2S_GetFractureDiscount", {})
+	self:sendMsg(NetMsg_ID.ID_C2S_GetFractureDiscount, msgBuffer)
+end
+
+--老虎机结果返回
+function FractureShopHandler:on_GetFractureDiscount(msgId, msg, len)
+		local decodeBuffer = self:_decodeBuf("cs.S2C_GetFractureDiscount", msg, len)
+	if type(decodeBuffer) ~= "table" then
+		return
+	end
+dump(decodeBuffer, "老虎机折扣结果")
+	if decodeBuffer.ret == G_NetMsgError.RET_OK then
+		local discount = rawget(decodeBuffer, "discount_num")
+		local progress = rawget(decodeBuffer, "discount_progress") or 0
+		G_Me.fractureShopData:setDiscount(discount)
+		G_Me.fractureShopData:setProgress(progress)
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_FRACTURE_SHOP_SLOT_RESULT, nil, false, decodeBuffer)
+
+		--收到折扣结果后,发送刮刮乐查询(抽到5折时，初始确定的如果是2048档位，会重新随机)
+		self:sendScrape(1)
+	end
+end
+
+-- ==================== 刮刮乐 档位====================
+--发送刮刮乐请求
+function FractureShopHandler:sendScrape(typ)
+	local msgBuffer = protobuf.encode("cs.C2S_GetFractureGear", {
+		gear_tyep = typ 	--1 查询档位和奖励 2刮
+	})
+	self:sendMsg(NetMsg_ID.ID_C2S_GetFractureGear, msgBuffer)
+end
+
+--刮刮乐结果返回
+function FractureShopHandler:on_GetFractureGear(msgId, msg, len)
+	local decodeBuffer = self:_decodeBuf("cs.S2C_GetFractureGear", msg, len)
+	if type(decodeBuffer) ~= "table" then
+		return
+	end
+dump(decodeBuffer, "刮刮乐结果")
+	if decodeBuffer.ret == G_NetMsgError.RET_OK then
+		local tier = rawget(decodeBuffer, "gear_num") -- 现在是配置id
+		local opertionType = rawget(decodeBuffer, "gear_tyep")
+		G_Me.fractureShopData:setTier(tier)
+		G_Me.fractureShopData:setIsScratched(opertionType == 2)
+
+		--根据配置id获取奖励
+		local awards = self:_getAwardsByTier(tier)
+		G_Me.fractureShopData:setAwards(awards)
+
+		--是刮奖操作才发送事件
+		if opertionType == 2 then
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_FRACTURE_SHOP_SCRATCH_RESULT, nil, false, decodeBuffer)
+		end
+	end
+end
+
+function FractureShopHandler:on_FractureBuy(msgId, msg, len)
+	local decodeBuffer = self:_decodeBuf("cs.S2C_FractureBuy", msg, len)
+	if type(decodeBuffer) ~= "table" then
+		return
+	end
+dump(decodeBuffer, "骨折商店充值结果")
+	if decodeBuffer.ret == G_NetMsgError.RET_OK then
+		local isBuy = rawget(decodeBuffer, "is_buy") == 1
+		G_Me.fractureShopData:setIsBuy(isBuy)
+
+		--弹出获得的奖励
+		local awards = rawget(decodeBuffer, "awards")
+		if #awards > 0 then
+			G_Popup.awardSummary(awards)
+		end
+
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_FRACTURE_SHOP_RECHARGE_RESULT, nil, false, decodeBuffer)
+	end
+end
+
+return FractureShopHandler

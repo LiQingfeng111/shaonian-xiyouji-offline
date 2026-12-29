@@ -1,0 +1,895 @@
+--
+-- Author: QYQ
+-- Date: 2016-11-03 14:41:19
+--
+local PetPuzzleMainLayer = class("PetPuzzleMainLayer", function ( ... )
+	return cc.Layer:create()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local SceneEffectHelper = require("app.common.SceneEffectHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local ShopConst = require("app.const.ShopConst")
+
+local EffectNode = require("app.effect.EffectNode")
+
+-- 神兽之力个数
+local SOUL_POWER_COUNT = 4
+
+-- 神兽之力的图片
+local SOUL_POWER_IMAGE = 
+{
+	"6017",
+	"6019",
+	"6018",
+	"6020",
+}
+
+function PetPuzzleMainLayer:ctor( ... )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil			-- 布局
+	self._resEffect = nil		-- 资源飘字特效
+	self._knightList = {}		-- 对手UI列表
+
+	self._laterRefresh = true	-- 刷新协议自动返回，延迟刷新
+	self._knightAni = true		-- 是否需要播放人物出现动画
+	self._showRes = false		-- 是否需要展示神兽之力获取
+	self._boxEffect = nil		-- 箱子特效
+
+	self._knightState = {false, false, false, false} -- 各位置神将是否还存活
+
+	-- 记录兽魂&神兽之力的值
+	G_Me.petPuzzleData:recordAllSoulPower()
+	G_Me.petPuzzleData:recordSoul()
+end
+
+function PetPuzzleMainLayer:onEnter( ... )
+	-- 过期重置
+	if G_Me.petPuzzleData:isExpired() then
+		G_Me.petPuzzleData:resetData()
+	end
+
+	-- 初始化
+	self:_initUI()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PETPUZZLE_INFO,			self._onGetInfo,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PETPUZZLE_REFRESH,		self._onRefresh,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PETPUZZLE_FIGHT,		self._onFight,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PETPUZZLE_VIEW,			self._onView,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PETPUZZLE_OPENBOX,		self._onOpenBox,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PETPUZZLE_RESET,		self._onReset,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_AWARD,		self._onGetDaily,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_ALL_AWARD,	self._onGetDaily,	self)
+
+	-- 已经接收过数据，直接刷新上一次数据
+	if G_Me.petPuzzleData:isReceivedData() then
+		self:_onGetInfo()
+
+	-- 请求协议
+	else
+		G_HandlersManager.petPuzzleHandler:sendAcientEntry()
+	end
+end
+
+function PetPuzzleMainLayer:onExit( ... )
+	self:_unInitUI()
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self:stopAllActions()
+end
+
+-- 清除挑战对手的信息
+function PetPuzzleMainLayer:onCleanup( ... )
+	G_Me.petPuzzleData:setPkEnemyData(nil)
+end
+
+function PetPuzzleMainLayer:_initUI( ... )
+	-- 布局加载
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("PetPuzzleMainLayer","petPuzzle"))
+	self:addChild(self._csbNode)
+
+	-- 自适应
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_mythical",false)--5.8.0优化，使用代码创建-神兽洞天
+	self._csbNode:getSubNodeByName("Image_title_bg"):setVisible(false)
+	self._csbNode:getSubNodeByName("Image_title"):setVisible(false)
+
+	-- 背景居中
+	local imageBg = self._csbNode:getSubNodeByName("Image_bg")
+	if display.height < 960 then
+		imageBg:setPosition(display.cx, display.cy - 50)
+	else
+		imageBg:center()
+	end
+
+	-- 返回按钮
+	local backNode = self._csbNode:getSubNodeByName("ProjectNode_back")
+	backNode:updateButton("Button_back", handler(self, self._onBackClick))
+
+	-- 帮助按钮
+	local helpNode = self._csbNode:getSubNodeByName("ProjectNode_help")
+	helpNode:updateButton("Button_help", handler(self, self._onHelpClick))
+
+	-- 中间的宝箱点击区域
+	local panelBox = self._csbNode:getSubNodeByName("Panel_box")
+	panelBox:addTouchEventListenerEx(handler(self, self._onBoxClick))
+
+	-- 描边
+	local nodeBottom = self._csbNode:getSubNodeByName("Node_bottom")
+	nodeBottom:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	local panelTop = self._csbNode:getSubNodeByName("Panel_top")
+	panelTop:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	self._csbNode:updateLabel("Text_reward_hint", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	-- 更新奖励按钮
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_reward"),
+	{
+		texture = G_Url:getUI_icon("icon_lv1_jiangli"),
+		callback = handler(self, self._onRewardClick),
+		text = G_lang.get("lang_petpuzzle_daily_reward")
+	})
+
+	-- 更新排行榜按钮
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_rank"),
+	{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onRankClick),
+		text = G_lang.get("common_title_rank"),
+	})
+
+	-- 更新商店按钮
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_shop"),
+	{
+		texture = G_Url:getUI_icon("main_lv2_mythicalshop"),
+		callback = handler(self, self._onShopClick),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").PET_SOUL_SHOP),
+		redPoint = G_Me.shopCommonData:getRandomShopData():isShopShowRedPoint(ShopConst.PET_SOUL_SHOP)
+	})
+
+	-- 更新刷新按钮
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_refresh"),
+	{
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("common_btn_to_refresh"),
+		callback = handler(self, self._onRefreshClick),
+		delay = 1000,
+	})
+
+	-- 更新四种神兽之力和对手
+	for i = 1,SOUL_POWER_COUNT do
+		-- 初始化神兽之力显示
+		self:_initSoulPower(i)
+
+		-- 创建对手
+		local knight = require("app.scenes.petPuzzle.PetPuzzleKnightNode").new(i, handler(self, self._onKnightClick))
+		-- 设置空数据，先显示默认样式
+		knight:setInfo()
+
+		-- 添加
+		local node = self._csbNode:getSubNodeByName("Node_knight_" .. i)
+		node:addChild(knight)
+
+		-- 记录在列表里
+		self._knightList[i] = knight
+	end
+
+	-- 去掉点击阻挡
+	self:_setMask(false)
+	self:_addSceneEffect()
+
+	self:_addResBuffNode()
+end
+
+--添加战区资源Buff显示
+function PetPuzzleMainLayer:_addResBuffNode()
+	local resList = {
+		[1] = {
+			type = TypeConverter.TYPE_NEW_RES,
+			value = require("app.const.ResTypeConst").PET_SOUL_ID,
+		},
+	}
+	local buffNode = UpdateNodeHelper.addResBuffNode(self._csbNode, resList, G_FunctionConst.FUNC_PET_PUZZLE)
+	if buffNode then
+		buffNode:setPositionY(display.height - 360)
+	end
+end
+
+function PetPuzzleMainLayer:_unInitUI( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	if self._resEffect ~= nil then
+		self._resEffect:removeFromParent()
+		self._resEffect = nil
+	end
+
+	-- 有动画是绑定在self上，所以删除所有子控件
+	self:removeAllChildren()
+
+	self._boxEffect = nil
+
+	-- 列表清空
+	self._knightList = {}
+end
+
+function PetPuzzleMainLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local effect = require("app.effect.EffectNode").new("effect_ancient_bg")
+		effect:play()
+		self._csbNode:getSubNodeByName("Node_effect"):addChild(effect)
+	end
+end
+
+-- 设置是否屏蔽点击
+function PetPuzzleMainLayer:_setMask( mask )
+	self._csbNode:updateNodeByName("Panel_mask", {visible = mask})
+end
+
+-- 更新兽魂资源显示
+function PetPuzzleMainLayer:_updateResNode( withOutAni )
+	withOutAni = checkbool(withOutAni)
+
+	local currSoul = G_Me.petPuzzleData:getCurrentSoul()
+	local lastSoul = G_Me.petPuzzleData:getRecordSoul()
+
+	local resNode = self._csbNode:getSubNodeByName("ProjectNode_res")
+	local ResTypeConst = require("app.const.ResTypeConst")
+
+	-- 如果比记录的大，要求显示飘字
+	if currSoul > lastSoul then
+		-- 先更新成记录的值
+		UpdateNodeHelper.updateCommonSysResNode(resNode, TypeConverter.TYPE_NEW_RES, ResTypeConst.PET_SOUL_ID, lastSoul, true)
+		-- 播放飘字
+		self:_playSceneEffect(currSoul - lastSoul)
+		G_Me.petPuzzleData:recordSoul()
+	-- 比记录的小或者一样，直接显示
+	else
+		UpdateNodeHelper.updateCommonSysResNode(resNode, TypeConverter.TYPE_NEW_RES, ResTypeConst.PET_SOUL_ID, currSoul, withOutAni)
+		-- 更新完之后更新记录值
+		G_Me.petPuzzleData:recordSoul()
+	end
+end
+
+-- 飘字动画
+function PetPuzzleMainLayer:_playSceneEffect( upValue )
+	local resNode = self._csbNode:getSubNodeByName("ProjectNode_res")
+
+	-- 找到上次攻击的玩家位置
+	local enemyData = G_Me.petPuzzleData:getPkEnemyData()
+	if enemyData == nil then
+		return
+	end
+	local enemyPos = enemyData.position + 1
+	local enemyNode = self._knightList[enemyPos]
+	local startPos = enemyNode:convertToWorldSpace(cc.p(0,0))
+	local endPos = resNode:convertToWorldSpace(cc.p(-30,0))
+	
+	-- 如果存在飘字，先移除，目前逻辑应该不会存在这种情况，保险起见
+	if self._resEffect ~= nil then
+		self._resEffect:removeFromParent()
+		self._resEffect = nil
+	end
+
+	-- 飘字调用
+	self._resEffect = SceneEffectHelper.getNewResEffectByPos(startPos, endPos, upValue, handler(self,self._updateResNode))
+	self:addChild(self._resEffect)
+
+	-- 记录值
+	G_Me.petPuzzleData:recordSoul()
+end
+
+-- 播放获取到的神兽之力的动画
+function PetPuzzleMainLayer:_playSoulPowerEffect( ... )
+	-- 先屏蔽点击
+	self:_setMask(true)
+
+	-- 更新记录好的神兽之力的值
+	self:_updateRecordPower()
+	--self:_updateRecordGroundLine()
+
+	-- 把对手列表刷新成上一次挑战前的样子
+	self:_updateLastKnights()
+
+	-- 播放动画
+	self:_playMovingEffect()
+
+	-- 标志位清除
+	self._showRes = false
+end
+
+-- 播放神兽之力的动画表现
+function PetPuzzleMainLayer:_playMovingEffect( ... )
+	-- 先获取上次挑战的对手，如果有数据记录错误，直接刷新成最新的挑战列表
+	local enemyData = G_Me.petPuzzleData:getPkEnemyData()
+	if enemyData == nil then
+		self:_onEffectEnd()
+		return
+	end
+
+	-- 记录位置，和获取量
+	local enemyPos = enemyData.position + 1
+	local powerNum = enemyData.soul
+
+	-- 记录起点和终点控件
+	local enemyNode = self._knightList[enemyPos]
+	local iconImage = self._csbNode:getSubNodeByName("Image_icon_" .. enemyPos)
+
+	-- 位置转换成全局坐标
+	local enemyPosition = enemyNode:convertToWorldSpace(cc.p(0,0))
+	local iconPosition = iconImage:convertToWorldSpace(cc.p(iconImage:getContentSize().width / 2, iconImage:getContentSize().height / 2))
+
+	-- 对手人物播放消失动画
+	enemyNode:playDisapperEffect()
+	self:_setKnightState(enemyPos, false)
+
+	-- 根据获取的数量，生成神兽之力图标，计算位置
+	for i=1,powerNum do
+		-- 创建图标
+		local newIcon = ccui.ImageView:create(G_Url:getCommonResIcon(SOUL_POWER_IMAGE[enemyPos]))
+		local selfEnemyPos = self:convertToNodeSpace(enemyPosition)
+		local selfIconPos = self:convertToNodeSpace(iconPosition)
+		selfEnemyPos.y = selfEnemyPos.y + 70
+		-- 设置初始位置，人物中心
+		newIcon:setPosition(selfEnemyPos)
+
+		-- 添加图标
+		self:addChild(newIcon,1)
+
+		-- 移动action
+		local move1 = cc.MoveTo:create(0.5,self:_getMovingFirstPos(selfEnemyPos, i, powerNum))
+		local delay = cc.DelayTime:create(0.2)
+		local move2 = cc.MoveTo:create(0.3,selfIconPos)
+		local remove = cc.RemoveSelf:create()
+		if i == powerNum then
+			local call = cc.CallFunc:create(function ( ... )
+				self:_onEffectEnd(enemyPos)
+			end)
+			local seq = cc.Sequence:create(move1, delay, move2, remove, call)
+			newIcon:runAction(seq)
+		else
+			local seq = cc.Sequence:create(move1, delay, move2, remove)
+			newIcon:runAction(seq)
+		end
+	end
+
+	-- 延迟，调用移动结束
+	-- self:performWithDelay(function ( ... )
+	-- 	self:_onEffectEnd(enemyPos)
+	-- end, 1)
+end
+
+function PetPuzzleMainLayer:_setKnightState( index, isUp )
+	local knight = self._knightList[index]
+	if knight == nil then
+		return
+	end
+
+	isUp = checkbool(isUp)
+
+	if self._knightState[index] ~= isUp then
+		self._knightState[index] = isUp
+	end
+end
+
+function PetPuzzleMainLayer:_isAllKnightDead( ... )
+	for i,isUp in ipairs(self._knightState) do
+		if isUp then
+			return false
+		end
+	end
+
+	return true
+end
+
+-- 计算第一次移动到的点的位置
+-- pos 初始位置
+-- i 第几个
+-- total 总共有几个
+function PetPuzzleMainLayer:_getMovingFirstPos( pos, i, total )
+	-- 传参有问题，返回
+	if i > total then
+		return pos
+	end
+
+	-- 计算位置，定圆心，计算角度偏移XY
+	local calPos = cc.p(pos.x, pos.y)
+	local offsetX = math.sin((i - 1) * math.pi * 2 / total) * 50
+	local offsetY = math.cos((i - 1) * math.pi * 2 / total) * 50
+
+	-- 把偏移添加上去
+	calPos.x = calPos.x + offsetX
+	calPos.y = calPos.y + offsetY
+
+	return calPos
+end
+
+-- 神兽之力表现结束
+function PetPuzzleMainLayer:_onEffectEnd( index )
+	-- 去除屏蔽点击
+	self:_setMask(false)
+
+	-- 更新到最新的挑战列表
+	self:_updateKnights()
+
+	-- 更新神兽之力数量，带动画
+	for i=1,SOUL_POWER_COUNT do
+		self:_updateSoulPower(i, i ~= index)
+	end
+
+	--self:_updateGroundLine(false)
+
+	-- 记录所有的神兽之力
+	G_Me.petPuzzleData:recordAllSoulPower()
+end
+
+-- 初始化神兽之力显示
+function PetPuzzleMainLayer:_initSoulPower( index )
+	-- 根据位置，更新图标
+	self._csbNode:updateImageView("Image_icon_" .. index, {texture = G_Url:getCommonResIcon(SOUL_POWER_IMAGE[index]), ignoreContentAdaptWithSize = false})
+
+	-- 刷新显示
+	self:_updateSoulPower(index, true)
+end
+
+-- 刷新神兽之力显示
+function PetPuzzleMainLayer:_updateSoulPower( index, withOutAni )
+	withOutAni = checkbool(withOutAni)
+
+	-- 当前和最大值
+	local max = G_Me.petPuzzleData:getCurrentNeedSoulPower()
+	local cur = G_Me.petPuzzleData:getSoulPowerByIndex(index)
+
+	-- 更新数字显示
+	local text = self._csbNode:updateLabel("Text_count_" .. index, cur .. "/" .. max)
+
+	-- 进度条
+	local loading = self._csbNode:getSubNodeByName("LoadingBar_" .. index)
+
+	-- 如果有动画
+	if not withOutAni then
+		local effect = EffectNode.new("effect_qhzb_d")
+		effect:play()
+		effect:setAutoRelease(true)
+		effect:setScaleX(0.4)
+		effect:setPosition(loading:getContentSize().width / 2, loading:getContentSize().height / 2)
+
+		-- 加动画
+		loading:addChild(effect)
+
+		-- 文字放大缩小动画
+		text:runAction(cc.Sequence:create(cc.ScaleTo:create(0.2,1.5),cc.DelayTime:create(0.1),cc.ScaleTo:create(0.2,1)))
+	end
+
+	loading:setPercent(math.min(cur / max * 100, 100))
+end
+
+-- 更新记录的神兽之力
+function PetPuzzleMainLayer:_updateRecordPower( ... )
+	local max = G_Me.petPuzzleData:getCurrentNeedSoulPower()
+
+	-- 跟上面的函数类似
+	for i=1,SOUL_POWER_COUNT do
+		local cur = G_Me.petPuzzleData:getRecordSoulPowerByIndex(i)
+		self._csbNode:updateLabel("Text_count_" .. i, cur .. "/" .. max)
+
+		local loading = self._csbNode:getSubNodeByName("LoadingBar_" .. i)
+		loading:setPercent(math.min(cur / max * 100, 100))
+	end
+end
+
+-- 更新提示，神兽之力总数
+function PetPuzzleMainLayer:_updateHint( ... )
+	local max = G_Me.petPuzzleData:getCurrentNeedSoulPower()
+
+	self._csbNode:updateLabel("Text_reward_hint", G_lang.get("lang_petpuzzle_hint", {num = max}))
+end
+
+-- 更新挑战次数
+function PetPuzzleMainLayer:_updateChallengeCount( ... )
+	self._csbNode:updateLabel("Text_challengeCount", G_lang.get("lang_petpuzzle_challenge_count", {num = G_Me.petPuzzleData:getChallengedLeftCount()}))
+end
+
+-- 更新刷新次数
+function PetPuzzleMainLayer:_updateRefreshCount( ... )
+	local freeCount = G_Me.petPuzzleData:getRefreshFreeCount()
+
+	-- 有免费次数
+	if freeCount > 0 then
+		self._csbNode:updateLabel("Text_refreshCount", G_lang.get("lang_petpuzzle_refresh_count", {num = freeCount}))
+		self._csbNode:updateLabel("Text_refresh_title", "")
+		self._csbNode:updateLabel("Text_refresh_value", "")
+		self._csbNode:updateImageView("Image_gold", {visible = false})
+
+	-- 没有免费次数
+	else
+		self._csbNode:updateLabel("Text_refreshCount", "")
+		self._csbNode:updateLabel("Text_refresh_title", G_lang.get("lang_petpuzzle_refresh"))
+		self._csbNode:updateLabel("Text_refresh_value", G_Me.petPuzzleData:getRefreshCost())
+		self._csbNode:updateImageView("Image_gold", {visible = true})
+
+	end
+end
+
+-- 更新挑战对手
+function PetPuzzleMainLayer:_updateKnights( ... )
+	-- 先清空状态
+	for i,knight in ipairs(self._knightList) do
+		knight:setInfo()
+	end
+
+	if self:_isAllKnightDead() then
+		self._knightAni = true
+	end
+
+	-- 获取挑战列表
+	local enemies = G_Me.petPuzzleData:getEnemyList()
+	local upKnights = {}
+
+	for i,enemy in ipairs(enemies) do
+		local position = enemy.position + 1
+		local knight = self._knightList[position]
+
+		if enemy.defeated == false then
+			upKnights[position] = true
+		end
+
+		-- 如果需要动画，播放动画
+		if self._knightAni == true and enemy.defeated == false then
+			knight:setInfo(enemy)
+			knight:playAppearEffect()
+			self:_setKnightState(position, true)
+		else
+			knight:setInfo(enemy)
+		end
+	end
+
+	for i=1,SOUL_POWER_COUNT do
+		if not upKnights[i] then
+			local knight = self._knightList[i]
+			knight:setInfo(nil)
+			self:_setKnightState(i, false)
+		end
+	end
+
+	-- 动画标志位清除
+	self._knightAni = false
+end
+
+-- 更新上一次挑战的列表
+function PetPuzzleMainLayer:_updateLastKnights( ... )
+	for i,knight in ipairs(self._knightList) do
+		knight:setInfo()
+	end
+
+	local enemies = G_Me.petPuzzleData:getLastEnemyList()
+
+	for i,enemy in ipairs(enemies) do
+		local position = enemy.position + 1
+		local knight = self._knightList[position]
+
+		knight:setInfo(enemy)
+	end
+end
+
+-- 更新宝箱红点
+function PetPuzzleMainLayer:_updateRedPoint( ... )
+	local canOpen = G_Me.petPuzzleData:isBoxCanFreeOpen()
+	self._csbNode:updateImageView("Image_redpoint", {visible = canOpen})
+
+	if canOpen then
+		if self._boxEffect == nil then
+			local img = self:getSubNodeByName("Node_effect")
+			local effect = EffectNode.new("effect_shenshou_box")
+			effect:play()
+			--effect:setPosition(img:getContentSize().width / 2 + 15, img:getContentSize().height / 2 - 27)
+			effect:setScale(1.4)
+
+			self._boxEffect = effect
+
+			img:addChild(effect)
+		end
+	else
+		if self._boxEffect ~= nil then
+			self._boxEffect:removeFromParent()
+			self._boxEffect = nil
+		end
+	end
+end
+
+-- 更新每日任务红点
+function PetPuzzleMainLayer:_updateRewardRedPoint( ... )
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_reward"),
+	{
+		redPoint = G_Me.petPuzzleData:isRewardRed()
+	})
+end
+
+function PetPuzzleMainLayer:_updateGroundLine( withOutAni )
+	withOutAni = checkbool(withOutAni)
+
+	local panel = self._csbNode:getSubNodeByName("Panel_line")
+	for i=1,SOUL_POWER_COUNT do
+		local lineNode = panel:getSubNodeByName("Node_" .. i)
+
+		local max = G_Me.petPuzzleData:getCurrentNeedSoulPower()
+		local cur = G_Me.petPuzzleData:getSoulPowerByIndex(i)
+
+		local maxShowCount = 3
+
+		local showCount = math.min(maxShowCount - (max - cur), maxShowCount)
+
+		local aniCount = 0
+		for j=1,maxShowCount do
+			local visible = j <= showCount
+			local line = lineNode:getSubNodeByName("Image_line" .. j)
+
+			if visible ~= line:isVisible() then
+				line:setVisible(visible)
+				if not withOutAni then
+					line:setOpacity(0)
+					line:runAction(cc.Sequence:create(cc.DelayTime:create(aniCount * 0.3),cc.FadeIn:create(0.3)))
+					aniCount = aniCount + 1
+				end
+			end
+		end
+	end
+end
+
+function PetPuzzleMainLayer:_updateRecordGroundLine( ... )
+	local panel = self._csbNode:getSubNodeByName("Panel_line")
+	for i=1,SOUL_POWER_COUNT do
+		local lineNode = panel:getSubNodeByName("Node_" .. i)
+
+		local max = G_Me.petPuzzleData:getCurrentNeedSoulPower()
+		local cur = G_Me.petPuzzleData:getRecordSoulPowerByIndex(i)
+
+		local maxShowCount = 3
+
+		local showCount = math.min(maxShowCount - (max - cur), maxShowCount)
+
+		for j=1,maxShowCount do
+			lineNode:updateNodeByName("Image_line" .. j, {visible = j <= showCount})
+		end
+	end
+end
+
+function PetPuzzleMainLayer:_updateBox( ... )
+	local currentBox = G_Me.petPuzzleData:getCurrentBoxIndex()
+
+	-- 0代表开完了，默认显示最后一个箱子的样式
+	if currentBox == 0 then
+		self._csbNode:updateImageView("Image_stone", {texture = G_Url:getUIUrl("mythical" ,"mythical_jewels06"), ignoreContentAdaptWithSize = false})
+	else
+		self._csbNode:updateImageView("Image_stone", {texture = G_Url:getUIUrl("mythical" ,"mythical_jewels0" .. currentBox), ignoreContentAdaptWithSize = false})
+	end
+end
+
+-- 按钮等回调
+------------------------------------------------------------------------------------
+
+function PetPuzzleMainLayer:_onBackClick( ... )
+	G_ModuleDirector:popModule()
+end
+
+function PetPuzzleMainLayer:_onHelpClick( ... )
+	G_Popup.newHelpPopup(nil, G_lang.get("lang_petpuzzle_help_content"))
+end
+
+function PetPuzzleMainLayer:_onBoxClick( sender, event )
+	local box = self._csbNode:getSubNodeByName("Image_box")
+
+	if event == ccui.TouchEventType.began then
+		box:setScale(1.2)
+
+		return true
+	elseif event == ccui.TouchEventType.ended then
+		-- 有免费可以开，开免费
+		if G_Me.petPuzzleData:isBoxCanFreeOpen() then
+			G_HandlersManager.petPuzzleHandler:sendAcientLoot(0, true)
+
+		-- 没有，弹出窗口
+		else
+			G_Popup.newPopup(function ( ... )
+				return require("app.scenes.petPuzzle.PetPuzzleBoxPopup").new()
+			end)
+		end
+
+		box:setScale(1)
+	elseif event == ccui.TouchEventType.canceled then
+
+		box:setScale(1)
+	end
+end
+
+function PetPuzzleMainLayer:_onRewardClick( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.petPuzzle.PetPuzzleRewardPopup").new()
+	end)
+end
+
+function PetPuzzleMainLayer:_onRankClick( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.petPuzzle.PetPuzzleRankPopup").new()
+	end)
+end
+
+function PetPuzzleMainLayer:_onShopClick( ... )
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_PET_SHOP, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.PET_SOUL_SHOP)
+	end)
+end
+
+function PetPuzzleMainLayer:_onRefreshClick( ... )
+	-- 过期重置
+	if G_Me.petPuzzleData:isExpired() then
+		G_Me.petPuzzleData:resetData()
+		G_HandlersManager.petPuzzleHandler:sendAcientEntry()
+
+		return
+	end
+
+	local freeCount = G_Me.petPuzzleData:getRefreshFreeCount()
+
+	-- 有免费次数，刷新，并调整标志位值
+	if freeCount > 0 then
+		G_HandlersManager.petPuzzleHandler:sendAcientReset()
+		self._laterRefresh = false
+		self._knightAni = true
+
+	-- 没有，计算消耗
+	else
+		local challengeCount = G_Me.petPuzzleData:getChallengedLeftCount()
+		if challengeCount > 0 then
+			local cost = G_Me.petPuzzleData:getRefreshCost()
+			G_Responder.enoughGold(cost, function ( ... )
+				G_HandlersManager.petPuzzleHandler:sendAcientReset()
+				self._laterRefresh = false
+				self._knightAni = true
+			end)
+		else
+			G_Popup.tip(G_lang.get("lang_petpuzzle_notneed_refresh"))
+		end
+	end
+end
+
+function PetPuzzleMainLayer:_onKnightClick( data )
+	if data == nil then
+		return
+	end
+	
+	-- 有挑战次数
+	local challengeCount = G_Me.petPuzzleData:getChallengedLeftCount()
+
+	-- 小于0，提示
+	if challengeCount <= 0 then
+		G_Popup.tip(G_lang.get("lang_petpuzzle_no_count"))
+
+		return
+	end
+
+	-- 记录挑战的对手信息，仅能通过详情发起挑战，所以在这里记录
+	G_Me.petPuzzleData:setPkEnemyData(data)
+	G_Me.petPuzzleData:recordAllSoulPower()
+	-- 发送详情请求
+	G_HandlersManager.petPuzzleHandler:sendAcientView(data.position)
+end
+
+-- 协议回应
+-----------------------------------------------------------------------------------
+
+-- 界面协议
+function PetPuzzleMainLayer:_onGetInfo( ... )
+	self:_updateResNode(true)
+	self:_updateChallengeCount()
+	self:_updateRefreshCount()
+	self:_updateRedPoint()
+	self:_updateRewardRedPoint()
+	self:_updateHint()
+	self:_updateBox()
+
+	if self._showRes then
+		self:_playSoulPowerEffect()
+	else
+		self:_updateKnights()
+		--self:_updateGroundLine(true)
+		for i = 1,SOUL_POWER_COUNT do
+			self:_updateSoulPower(i, true)
+		end
+	end
+end
+
+-- 刷新挑战列表
+function PetPuzzleMainLayer:_onRefresh( ... )
+	if self._laterRefresh then
+		return
+	end
+
+	self:_updateRefreshCount()
+	self:_updateKnights()
+
+	self._laterRefresh = true
+end
+
+-- 挑战
+function PetPuzzleMainLayer:_onFight( decodeBuffer )
+	-- 只有赢了才需要显示动画
+	if decodeBuffer.report.is_win then
+		self._showRes = true
+	end
+
+	G_ModuleDirector:pushModuleWithAni(nil,function()
+		return require("app.scenes.petPuzzle.PetPuzzleBattleScene").new(decodeBuffer)
+	end)
+end
+
+-- 查看对手详细信息
+function PetPuzzleMainLayer:_onView( decodeBuffer )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.petPuzzle.PetPuzzleEnemyDetailPopup").new(decodeBuffer)
+	end)
+end
+
+-- 开箱子
+function PetPuzzleMainLayer:_onOpenBox( decodeBuffer )
+	local boxes = decodeBuffer.box or {}
+	local isFree = decodeBuffer.free or false
+
+	-- 可能会连开几个箱子，需求要批量开，这里由服务器全部返回，客户端按每个箱子的内容显示
+	local showBox = 1
+
+	local function showAwards( box )
+		local topText = G_lang.get("lang_petpuzzle_box_levelN" , {level = tostring(box.index + 1)})
+		local bottomText = G_lang.get("lang_petpuzzle_next_level")
+
+		G_Popup.awardSummary(box.awards, topText, bottomText, function ( ... )
+			showBox = showBox + 1
+			-- 还有下一个需要显示，显示
+			if boxes[showBox] ~= nil then
+				showAwards(boxes[showBox])
+
+			-- 没有了，而且是免费开，打开那个箱子界面
+			else
+				if isFree then
+					G_Popup.newPopup(function ( ... )
+						return require("app.scenes.petPuzzle.PetPuzzleBoxPopup").new()
+					end)
+				end
+			end
+		end)
+	end
+
+	showAwards(boxes[showBox])
+
+	-- 更新神兽之力，如果是免费，会扩展上限
+	if isFree then
+		for i = 1,SOUL_POWER_COUNT do
+			self:_updateSoulPower(i, true)
+		end
+	end
+
+	-- 更新红点和提示
+	self:_updateRedPoint()
+	self:_updateHint()
+	--self:_updateGroundLine(true)
+	self:_updateBox()
+end
+
+-- 重置宝箱（需求改变，弃用）
+function PetPuzzleMainLayer:_onReset( ... )
+	self:_updateRedPoint()
+end
+
+-- 获取到日常任务，更新红点
+function PetPuzzleMainLayer:_onGetDaily( ... )
+	self:_updateRewardRedPoint()
+end
+
+return PetPuzzleMainLayer

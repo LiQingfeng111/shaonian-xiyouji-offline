@@ -1,0 +1,222 @@
+local ShopItemLayer = class("ShopItemLayer", function () return display.newLayer() end)
+
+local FixedShopConfigConst = require "app.const.FixedShopConfigConst" 
+local ShopUtils = require "app.scenes.shopCommon.ShopUtils"
+local TypeConverter = require "app.common.TypeConverter"
+local ShopFixedInfo = require "app.cfg.shop_fixed_info"
+
+ShopItemLayer.EXP_CARD_PROP_ID = 102 --经验卡商品ID
+ShopItemLayer.EXP_TREASURE_PROP_ID = 107 --经验宝物商品ID
+
+----
+---一元宝道具层
+---
+function ShopItemLayer:ctor()
+    self:setAnchorPoint(0, 0)
+    self:setNodeEventEnabled(true)
+    self._cellHeight = 155
+    self._propDataList = nil --商品数据列表
+    self._locationGoodsId = 0
+end
+
+function ShopItemLayer:setLocationGoodsId( goodsId )
+    -- body
+    self._locationGoodsId = goodsId
+end
+
+-- function ShopItemLayer:setOneYuanItem( isOneYuan )
+--     self._isOneYuanItem = isOneYuan
+--     self._propDataList = self:getPropDataList()
+-- end
+
+function ShopItemLayer:setCellHeight(value)
+    -- body
+    self._cellHeight = value
+end
+
+function ShopItemLayer:initUISize(contentSize)
+    self:setContentSize(contentSize)
+end
+
+function ShopItemLayer:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOP_INFO_NTF, self._onDataReday, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BUY_SHOP_RESULT, self._onBuySuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_VIP_STATE_CHANGE, self._onVipChanged, self)
+    G_Me.shopCommonData:requestShopData(FixedShopConfigConst.FIXED_SHOP_ID)
+end
+
+function ShopItemLayer:_initItems()
+    self._propDataList = self:getPropDataList()
+    local contentSize = self:getContentSize()
+    self._propListView = require("app.ui.WListView").new(contentSize.width,contentSize.height, 598, self._cellHeight, true)
+    self._propListView:setCreateCell(function(view,idx)
+        local cell = self:getCellClass()
+        return cell
+    end)
+    self._propListView:setUpdateCell(function(view,cell,idx)
+        cell:updateCell(view, idx, self._propDataList[idx + 1],self._locationGoodsId) --数据下标从0开始
+    end)
+    self._propListView:setCellNums(#self._propDataList, true, 0)
+    self._propListView:setPositionX(20)
+
+    self:addChild(self._propListView)
+end
+
+---调用cell的更新方法
+function ShopItemLayer:doHandlerUpdate(cell, param)
+    cell:updatePropCount(param)
+end
+
+----获取当前数据列表
+function ShopItemLayer:getPropDataList()
+    local dataList = G_Me.shopCommonData:getShopData(FixedShopConfigConst.FIXED_SHOP_ID,3) or {}
+    dump(dataList)
+    --HD提审包差异化
+    -- if G_GameSetting:isAppHDTsPackage() then
+    --     table.sort(dataList,function(a,b)
+    --         return a.fixedCfg.arrange > b.fixedCfg.arrange
+    --     end)
+    -- end
+
+    return dataList
+
+end
+
+----获取cell类
+function ShopItemLayer:getCellClass()
+    return require("app.scenes.shop.ShopPropCell").new(handler(self, self._onPropItemClicked))
+end
+
+function ShopItemLayer:_onDataReday( ... )
+    -- body
+    self:_updateList()
+    if self._propListView == nil then return end
+
+    local cellIdx = 0
+    if self._locationGoodsId ~= nil and self._locationGoodsId ~= 0 then
+        local num = #self._propDataList
+        local goodsId = self._locationGoodsId
+        for i=1,num do
+            local itemData = self._propDataList[i]
+            if itemData ~= nil and itemData["goodsId"] == goodsId then
+                cellIdx = i-1
+                break
+            end
+        end
+        self._propListView:setLocation(cellIdx, false)
+    end
+end
+
+function ShopItemLayer:_updateList()
+    if self._propListView == nil then
+        self:_initItems()
+    else 
+        self:_updateItems()
+    end
+end
+
+function ShopItemLayer:getPropDataById(propId)
+    local fixedShopData = G_Me.shopCommonData:getFixedShopData()
+    return fixedShopData:getGoodsData(FixedShopConfigConst.FIXED_SHOP_ID, propId)
+end
+
+function ShopItemLayer:_onPropItemClicked(propId)
+    local propData = self:getPropDataById(propId)
+    local _, maxBuyNum = G_Me.shopCommonData:getFixedShopData():getGoodsCount(propData.fixedCfg.shop_id,propData.fixedCfg.id)
+    local isFull, leftNum = false, 0
+
+    if propId == ShopItemLayer.EXP_CARD_PROP_ID then
+        isFull, leftNum = G_Responder.isPackFull(TypeConverter.TYPE_KNIGHT)
+        if isFull then return end
+        maxBuyNum = math.min(leftNum, maxBuyNum)
+    elseif propId == ShopItemLayer.EXP_TREASURE_PROP_ID then
+        isFull, leftNum = G_Responder.isPackFull(TypeConverter.TYPE_TREASURE)
+        if isFull then return end
+        maxBuyNum = math.min(leftNum, maxBuyNum)
+    end
+
+    --弹出购买数量选择窗口
+    G_Popup.buyConfirm({
+        id = propId,
+        maxBuyNum = FixedShopConfigConst.NUM_BAN_TYPE_UNLIMIT ~= propData.fixedCfg.num_ban_type and maxBuyNum or nil,
+        nums = self:_getPropNumsBuyData(propData),
+        buySize = propData.fixedCfg.size,
+        amountChange = function (amount, change)    --当前数量，修正数量
+            local finalAmount = amount + change
+            finalAmount = finalAmount < 1 and 1 or finalAmount
+            finalAmount = finalAmount > maxBuyNum and maxBuyNum or finalAmount
+            return finalAmount, propData.fixedCfg.price * finalAmount + ShopUtils.getGoodsTotalAddPrice(propData.fixedCfg.price_add_id, propData.buyCount + 1, finalAmount)
+        end,
+    }, function (num, totalPrice, id)
+        if num == 0 then return end
+
+        local priceType = propData.fixedCfg.price_type
+        local priceValue = propData.fixedCfg.price_value
+        ShopUtils.checkCostEnough(priceType, priceValue, totalPrice, function ()
+            G_HandlersManager.shopCommonHandler:sendBuyShopGoods(FixedShopConfigConst.FIXED_SHOP_ID, id, num)
+        end)
+    end, {
+        type = propData.fixedCfg.price_type,
+        value = propData.fixedCfg.price_value,   
+    })
+end
+
+function ShopItemLayer:_getPropNumsBuyData(propData)
+    return G_Responder.getNumByTypeAndValue(propData.fixedCfg.type, propData.fixedCfg.value)
+end
+
+function ShopItemLayer:_updateItems()
+    local newList = self:getPropDataList() or {}
+
+    if #newList ~= #self._propDataList then
+        self._propDataList = newList
+        self._propListView:setCellNums(#self._propDataList, false)
+    else
+        self._propDataList = newList
+        self._propListView:updateCellNums(#self._propDataList)
+    end
+end
+
+function ShopItemLayer:_onVipChanged()
+    self:_updateItems()
+end
+
+function ShopItemLayer:_onBuySuccess(data)
+    local items = self._propListView:getCreatedCells()
+    local count = #items
+    local cacheNum = 0
+    for i = 1, count do
+        local item = items[i]
+        if item:getPropId() == data.goods_id then
+           cacheNum = item:getPropBuyCount()
+           break
+        end
+    end
+
+    if self:_needShowSuccessTip() then
+        local items = self:_getItemListByGoodsId(data.goods_id, data.buy_count - cacheNum)
+        G_Popup.awardTips(items)
+    end
+
+    self:_updateItems()
+end
+
+---是否需要显示购买成功提示
+function ShopItemLayer:_needShowSuccessTip()
+    return true
+end
+
+function ShopItemLayer:_getItemListByGoodsId(goodsId, num)
+    local shopItemInfo = ShopFixedInfo.get(goodsId)
+
+    return {{type = shopItemInfo.type, value = shopItemInfo.value, size = shopItemInfo.size * num}}
+end
+
+function ShopItemLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    self:removeChild(self._propListView)
+    self._propListView = nil
+    self._locationGoodsId = 0
+end
+
+return ShopItemLayer

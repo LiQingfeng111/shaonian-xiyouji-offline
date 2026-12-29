@@ -1,0 +1,609 @@
+--[[
+    仙阵养成数据类
+
+    author: li_j
+    date: 2018-10
+    version: 3.3.0
+]]
+local MatrixData = class("MatrixData")
+
+local MatrixConst = require("app.const.MatrixConst")
+
+function MatrixData:ctor()
+    --当前养成数据信息,key = 阵眼id，value = 阵眼等级
+    --[[
+        matrixServerData = {
+            id = level,
+        }
+    ]]
+    self._matrixServerData = {
+
+    }
+    self._matrixLvlInfo = nil   --每个阵眼对应的仙阵id
+    self._matrixList = nil
+    --[[
+        缓存仙阵的节点信息,包含中心阵眼id，和周围节点信息
+        centerId = xxx,
+        nodeList = {xx,xx,xx}
+    ]]
+    self._matrixNodeInfo = nil
+    self._skillAddInfo = nil
+end
+
+--仙阵表键
+function MatrixData:_getMatrixKey(matrixId)
+    return "matrix_"..matrixId
+end
+
+--仙阵表键
+function MatrixData:_getMatrixNodeKey(nodeId)
+    return "node_"..nodeId
+end
+
+-- 初始化缓存信息
+function MatrixData:_initData()
+    self._matrixServerData = {}
+    self._matrixList = nil
+    --只要初始化一次就行
+    self:_initMatrixNodeInfo()
+    self:_initMatrixList()
+end
+
+function MatrixData:_initMatrixList()
+    if self._matrixList == nil then
+
+        self._matrixList = {}
+        local matrixCfgInfo = require("app.cfg.matrix_info")
+
+        local length = matrixCfgInfo.getLength()
+        for i=1, length do
+            local matrixInfo = matrixCfgInfo.indexOf(i)
+            if self._matrixList[matrixInfo.type] == nil then
+                self._matrixList[matrixInfo.type] = {}
+            end
+            self._matrixList[matrixInfo.type][#self._matrixList[matrixInfo.type] + 1] = {
+                id = matrixInfo.matrix_id,
+                preId = matrixInfo.pre_id,
+                --isLock = self:isMatrixLock(matrixInfo.matrix_id),
+            }
+        end
+
+        for key, value in pairs(self._matrixList) do
+            --插入敬请期待
+            value[#value + 1] = {
+                id = MatrixConst.UNINITED_ID,
+            }
+        end
+    end
+end
+
+
+--设置服务器数据 数据结构：{{node_id = level},{node_id = level},...}
+function MatrixData:setServerData(serverData)
+    self:_initData()
+
+    local serverMatrixData = rawget(serverData,"matrix_data") or {}
+    
+    for i=1, #serverMatrixData do
+        local nodeData = serverMatrixData[i]
+        local nodeId = nodeData.Key
+        local nodeLevel = nodeData.Value
+
+        self._matrixServerData["node_"..nodeId] = {
+            id = nodeId,
+            level = nodeLevel
+        }
+    end
+end
+
+--更新服务器数据 数据结构：{{node_id = level},{node_id = level},...}
+--[[
+    message S2C_UpdateMatrix {
+        required uint32 ret = 1;
+        optional uint32 matrix_id = 2;
+        optional uint32 level = 3;
+    }
+]]
+function MatrixData:updateServerData(serverData)
+    local nodeId = rawget(serverData,"matrix_id") or 0
+    local nodeLevel = rawget(serverData,"level") or 0
+
+    if nodeId > 0 then
+        local nodeKey = self:_getMatrixNodeKey(nodeId)
+        if not self._matrixServerData[nodeKey] then
+            self._matrixServerData[nodeKey] = {
+                id = nodeId,
+                level = nodeLevel
+            }
+        else
+            self._matrixServerData[nodeKey].level = nodeLevel
+        end
+    end
+end
+
+--新增一键升级
+function MatrixData:updateAutoData(serverData)
+    local matrixList = rawget(serverData,"new_level") or {}
+    for i = 1,#matrixList do
+        local nodeId = matrixList[i].Key
+        local nodeLevel = matrixList[i].Value
+
+        if nodeId > 0 then
+            local nodeKey = self:_getMatrixNodeKey(nodeId)
+            if not self._matrixServerData[nodeKey] then
+                self._matrixServerData[nodeKey] = {
+                    id = nodeId,
+                    level = nodeLevel
+                }
+            else
+                self._matrixServerData[nodeKey].level = nodeLevel
+            end
+        end
+    end
+
+end
+
+
+--初始化仙阵节点信息
+function MatrixData:_initMatrixNodeInfo( ... )
+    if self._matrixNodeInfo == nil then
+        self._matrixNodeInfo = {}
+        self._matrixLvlInfo = {}
+        local matrixCfgInfo = require("app.cfg.matrix_info")
+        local length = matrixCfgInfo.getLength()
+        for i=1, length do
+            local matrixInfo = matrixCfgInfo.indexOf(i)
+            local matrixId = matrixInfo.matrix_id
+
+            local nodeList = {}
+            local nodeStrList = string.split(matrixInfo.nodelist,";")
+            for index = 1, #nodeStrList do
+                nodeList[#nodeList+1] = {
+                    nodeId = tonumber(nodeStrList[index]),
+                    maxLevel = self:_getMatrixNodeMaxLv(tonumber(nodeStrList[index]))
+                }
+                self._matrixLvlInfo[nodeStrList[index]] = matrixInfo.matrix_id
+            end
+
+            local matrixKey = self:_getMatrixKey(matrixId)
+            if not self._matrixNodeInfo[matrixKey] then
+                local maxLevel, moreLevel = self:_getMatrixNodeMaxLv(matrixInfo.center_id)
+                self._matrixNodeInfo[matrixKey] = {
+                    centerId = {
+                        matrixId = matrixId,
+                        nodeId = matrixInfo.center_id,
+                        maxLevel = maxLevel,
+                        moreLevel = moreLevel,
+                    },
+                    nodeList = nodeList,
+                }
+                self._matrixLvlInfo[tostring(matrixInfo.center_id)] = matrixInfo.matrix_id
+            end
+        end
+    end
+end
+--获取仙阵节点配置信息（只需要初始化一次就行，缓存的数据不会变化）
+function MatrixData:_getMatrixNodeInfo( ... )
+    
+    self:_initMatrixNodeInfo()
+
+    return self._matrixNodeInfo
+end
+
+
+--获取仙阵信息
+function MatrixData:getMatrixListByTypeId(typeId)
+    return self._matrixList[typeId] or {}
+end
+
+--获取仙阵眼节点id对应的等级
+function MatrixData:getMatrixNodeLvById(nodeId)
+    if type(nodeId) ~= "number" or nodeId <= 0 then return 0 end
+    local nodeKey = self:_getMatrixNodeKey(nodeId)
+    --默认初始为0级
+    local level = 0
+    if self._matrixServerData[nodeKey] then
+        level = self._matrixServerData[nodeKey].level
+    end
+    
+    return level
+end
+
+--根据仙阵id获取仙阵周围节点列表
+function MatrixData:getMatrixNodeListById(matrixId)
+    local matrixKey = self:_getMatrixKey(matrixId)
+    local matrixNodeInfos = self:_getMatrixNodeInfo()
+
+    local matrixNodeData = matrixNodeInfos[matrixKey]
+
+    assert(matrixNodeData,"MatrixData:find matrix node info error !")
+
+    return matrixNodeData.nodeList or {}
+end
+
+--获取当前最后一个解锁的仙阵id
+function MatrixData:getLatestUnLockMatrixId(typeId)
+    local matrixList = self:getMatrixListByTypeId(typeId)
+    --找到最后一个解锁的, 除去“敬请期待”
+    for i=1, #matrixList-1 do
+        local isLock = self:isMatrixLock(matrixList[i].id)
+        --该仙阵有红点
+        local isMatrixRed = self:_isMatrixRed(matrixList[i].id)
+        --该仙阵未解锁
+        if isLock then
+            return matrixList[i].preId, i - 1
+        --该仙阵有红点
+        elseif isMatrixRed then
+            return matrixList[i].id, i
+        end
+    end
+    --都解锁，定位到最后一个解锁的，除去“敬请期待”
+    return matrixList[#matrixList-1].id, #matrixList - 1
+end
+
+--根据仙阵id获取仙阵中心节点id
+function MatrixData:getMatrixCenterNodeById(matrixId)
+    local matrixKey = self:_getMatrixKey(matrixId)
+    local matrixNodeInfos = self:_getMatrixNodeInfo()
+
+    local matrixNodeData = matrixNodeInfos[matrixKey]
+
+    assert(matrixNodeData,"MatrixData:find matrix node info error !")
+
+    return matrixNodeData.centerId
+end
+
+--判断是否是阵心
+function MatrixData:isCenterNode(nodeId)
+    if type(nodeId) ~= "number" or nodeId <= 0 then return false end
+
+    local matrixNodeInfos = self:_getMatrixNodeInfo()
+    --查找是否是阵心
+    for k, v in pairs(matrixNodeInfos) do
+        local centerInfo = v.centerId
+        if nodeId == centerInfo.nodeId then
+            return true
+        end
+    end
+
+    return false 
+end
+
+--仙阵是否解锁
+function MatrixData:isMatrixLock(matrixId)
+    if type(matrixId) ~= "number" or matrixId <= 0 then return false end
+
+    local matrixInfo = G_ConfigHelper.get("matrix_info",matrixId)
+    --默认第一个解锁开放，后续的仙阵开放根据前一个仙阵所有阵眼升级等级决定
+    local preMatrixId = matrixInfo.pre_id
+    --第一个默认解锁开放，前一仙阵所有阵眼升级等级达到条件也开放
+    if preMatrixId > 0 then
+        local matrixNodeList = self:_getMatrixNodeInfo()
+        local matrixKey = self:_getMatrixKey(preMatrixId)
+        local preMatrixNodeInfo = matrixNodeList[matrixKey]
+        --前一仙阵所有阵眼升级等级都达到条件？
+        local preNodeList = preMatrixNodeInfo.nodeList
+        local openLv = matrixInfo.open_condition
+        for i=1, #preNodeList do
+            local nodeId = preNodeList[i].nodeId
+            local nodeLv = self:getMatrixNodeLvById(nodeId)
+            if nodeLv < openLv then
+                return true
+            end
+        end
+    end
+    
+    return false 
+end
+
+--仙阵突破下级是否达到条件
+function MatrixData:getMatrixBreakLimitLv(matrixId)
+    local nodeList = self:getMatrixNodeListById(matrixId)
+    local centerId = self:getMatrixCenterNodeById(matrixId)
+    local centerBreakLv = self:getMatrixNodeLvById(centerId.nodeId)
+
+    local nextLv = centerBreakLv + 1
+    local matrixLvCfgInfo = require("app.cfg.matrix_lvup_info").get(centerId.nodeId, nextLv)
+
+    local isLimit = false
+    local limitLv = 0
+    if matrixLvCfgInfo then
+        limitLv = matrixLvCfgInfo.level_limit
+        for i=1, #nodeList do
+            local nodeLv = self:getMatrixNodeLvById(nodeList[i].nodeId)
+            if nodeLv < limitLv then
+                isLimit = true
+                break
+            end
+        end
+    end
+
+    return isLimit, limitLv
+end
+
+--获取指定id的节点下一级解锁后会获得的技能id,没有则返回0，已满级则返回nil
+function MatrixData:getSkillIdNextLevelById(id)
+    local centerId = self:getMatrixCenterNodeById(id)
+    local centerBreakLv = self:getMatrixNodeLvById(centerId.nodeId)
+    local nextLv = centerBreakLv + 1
+    local matrixLvCfgInfo = nil
+    while require("app.cfg.matrix_lvup_info").get(centerId.nodeId, nextLv) ~= nil do
+        matrixLvCfgInfo = require("app.cfg.matrix_lvup_info").get(centerId.nodeId, nextLv)
+        local skill = matrixLvCfgInfo.skill
+        if checknumber(skill) > 0 then
+            return skill, nextLv
+        end
+        nextLv = nextLv + 1
+    end
+    return nil
+end
+
+--仙阵节点最大等级
+function MatrixData:_getMatrixNodeMaxLv(nodeId)
+    if type(nodeId) ~= "number" or nodeId <= 0 then return 0 end
+
+    local maxLevel = 1
+    local moreAttrLevel = 0 --解锁更多属性的等级
+    local matrixLvCfgInfo = require("app.cfg.matrix_lvup_info")
+    local oriConfig = matrixLvCfgInfo.get(nodeId,1)
+
+    while matrixLvCfgInfo.get(nodeId,maxLevel) ~= nil do
+        if moreAttrLevel <= 0 then
+            local config = matrixLvCfgInfo.get(nodeId,maxLevel)
+            if config["attr_type3"] ~= 0 and oriConfig["attr_type3"] == 0 then
+                moreAttrLevel = maxLevel
+            end
+        end
+        maxLevel = maxLevel + 1
+    end
+
+    maxLevel = maxLevel - 1
+
+    return maxLevel, moreAttrLevel
+end
+
+--仙阵节点是否能够升级或突破
+function MatrixData:isMatrixNodeCanLevelUp(nodeId)
+    if not nodeId or nodeId <= 0 then return false end
+
+    local nodeLv = self:getMatrixNodeLvById(nodeId)
+    --是否有下一级？
+    local nextCfgInfo = require("app.cfg.matrix_lvup_info").get(nodeId, nodeLv + 1)
+    if nextCfgInfo then
+        local isCostEnough = true
+        for i=1, MatrixConst.COST_NUM do
+            if nextCfgInfo["cost_type"..i] > 0 and isCostEnough then
+                local costItem = {
+                    type = nextCfgInfo["cost_type"..i],
+                    value = nextCfgInfo["cost_value"..i],
+                    size = nextCfgInfo["cost_size"..i]
+                }
+
+                isCostEnough = isCostEnough and (G_Responder.getNumByTypeAndValue(costItem.type, costItem.value) >= costItem.size)
+            end
+        end
+        --找到升级材料足够的，直接返回
+        if isCostEnough then
+            return true
+        end
+    end
+
+    return false
+end
+
+--获取通过阵心激活技能产生的阵眼属性百分比加成系数
+function MatrixData:getSkillAddPercentBySkillId(skillId)
+    self._skillAddInfo = self._skillAddInfo == nil and {} or self._skillAddInfo
+    if self._skillAddInfo[skillId] == nil then
+        local matrixAddInfo = {}
+        local config = G_ConfigHelper.get("common_production_privilege", skillId)
+        if config.function_id == G_FunctionConst.FUNC_MATRIX_YANG or config.function_id == G_FunctionConst.FUNC_MATRIX then
+            matrixAddInfo[config.extra_param] = config.extra_attr / 1000
+        end
+        self._skillAddInfo[skillId] = matrixAddInfo
+    end
+    return self._skillAddInfo[skillId]
+end
+
+--获取当前仙阵养成总属性（用于战力计算）
+function MatrixData:getAllMatrixAttr()
+    local levelAttrList, breakAttrList = self:getBreakAndLvMatrixAttrs()
+    local allAttrList = GlobalFunc.combineAllAttrList(levelAttrList, breakAttrList)
+
+    return allAttrList
+end
+
+--获取所有突破和所有升级总属性表
+function MatrixData:getBreakAndLvMatrixAttrs(typeId)
+    local breakAttrList = {}--突破属性
+    local levelAttrList = {}--升级属性
+
+    local MatrixConst = require("app.const.MatrixConst")
+    local matrixLvUpInfo = require("app.cfg.matrix_lvup_info")
+    for k, nodeInfo in pairs(self._matrixServerData) do
+        local nodeId = nodeInfo.id
+        local nodeLevel = nodeInfo.level
+        local matrixCfgInfo = G_ConfigHelper.get("matrix_lvup_info",nodeId, nodeLevel)
+        local cNodeInfo = self:getMatrixCenterNodeById(self._matrixLvlInfo[tostring(nodeId)])
+        local centerServerData = self._matrixServerData["node_"..cNodeInfo.nodeId]
+        local centerLvl = centerServerData ~= nil and centerServerData.level or 0
+        local centerMatrixLevelInfo = centerLvl > 0 and G_ConfigHelper.get("matrix_lvup_info",cNodeInfo.nodeId, centerLvl) or {}
+        local skillId = centerMatrixLevelInfo.skill or 0
+        local addInfo = skillId > 0 and self:getSkillAddPercentBySkillId(skillId) or {}
+        local addPer = addInfo[cNodeInfo.nodeId] or 0
+        local matrixId = self._matrixLvlInfo[tostring(matrixCfgInfo.id)]
+        if matrixId ~= nil then
+            local matrixConfig = G_ConfigHelper.get("matrix_info",matrixId)
+            --中心阵眼等级为仙阵突破等级
+            if typeId == nil or matrixConfig.type == typeId then
+                if self:isCenterNode(nodeId) then
+                    --计算当前等级对应的属性（配置表属性值已累计）
+                    for i=1, MatrixConst.ATTR_NUM do
+                        if matrixLvUpInfo.hasKey("attr_type"..i) and matrixCfgInfo["attr_type"..i] > 0 then
+                            GlobalFunc.addAttr(breakAttrList, matrixCfgInfo["attr_type"..i],matrixCfgInfo["attr_value"..i])
+                        end
+                    end
+                else
+                    --计算当前等级对应的属性（配置表属性值已累计）
+                    for i=1, MatrixConst.ATTR_NUM do
+                        if matrixLvUpInfo.hasKey("attr_type"..i) and matrixCfgInfo["attr_type"..i] > 0 then
+                            GlobalFunc.addAttr(levelAttrList, matrixCfgInfo["attr_type"..i],matrixCfgInfo["attr_value"..i] * (1 + addPer))
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for key, value in pairs(levelAttrList) do
+        levelAttrList[key] = math.floor(value)
+    end
+
+    --dump(levelAttrList)
+    --dump(breakAttrList)
+
+    return levelAttrList, breakAttrList
+end
+
+--是否显示仙阵红点
+function MatrixData:isMatrixShowRed()
+    if self._matrixList == nil then
+        return false
+    end
+    for key, value in pairs(self._matrixList) do
+        if checkbool(self:isMatrixShowRedById(key)) then
+            return true
+        end
+    end
+    return false
+end
+
+function MatrixData:getUnlockInfoByType(typeId)
+    local MatrixConst = require("app.const.MatrixConst")
+    if typeId == MatrixConst.TYPE_YIN then
+        return {
+            level = G_Responder.getFunctionLevel(G_FunctionConst.FUNC_MATRIX)
+        }
+    end
+    if typeId == MatrixConst.TYPE_YANG then
+        return {
+            level = G_Responder.getFunctionLevel(G_FunctionConst.FUNC_MATRIX_YANG),
+            num = tonumber(G_ConfigHelper.getParameterValue("matrix_yan_unlock"))
+        }
+    end
+    if typeId == MatrixConst.TYPE_SKY then 
+        return {
+            level = G_Responder.getFunctionLevel(G_FunctionConst.FUNC_MATRIX_SKY),
+            num = tonumber(G_ConfigHelper.getParameterValue("matrix_yan_unlock"))
+        }
+    end
+end
+
+function MatrixData:isTotalMatrixUnlockByType(typeId)
+    local MatrixConst = require("app.const.MatrixConst")
+    local SpiderCaveConst = require("app.const.SpiderCaveConst")
+
+    if typeId == MatrixConst.TYPE_YIN and not G_Responder.funcIsOpened(G_FunctionConst.FUNC_MATRIX) then
+        return false
+    end
+    if typeId == MatrixConst.TYPE_YANG and
+        (not G_Responder.funcIsOpened(G_FunctionConst.FUNC_MATRIX_YANG) or 
+        G_Me.spiderCaveData:getMaxChapter(SpiderCaveConst.COMMON_TYPE) < tonumber(G_ConfigHelper.getParameterValue("matrix_yan_unlock"))) then
+        return false
+    end
+    if typeId == MatrixConst.TYPE_SKY and  
+        (not G_Responder.funcIsOpened(G_FunctionConst.FUNC_MATRIX_SKY) or
+        G_Me.spiderCaveData:getMaxChapter(SpiderCaveConst.SPECIL_TYPE) < tonumber(G_ConfigHelper.getParameterValue("matrix_yan_unlock"))) then
+        return false
+    end
+    return true
+end
+
+function MatrixData:isMatrixShowRedById(typeId)
+    if not self:isTotalMatrixUnlockByType(typeId) then
+        return false
+    end
+    local matrixList = self:getMatrixListByTypeId(typeId)
+    --判断所有解锁仙阵的升级和突破红点情况,排除最后一个
+    for i=1, #matrixList-1 do
+        local matrixId = matrixList[i].id
+        local isLock = self:isMatrixLock(matrixId)
+        if not isLock then
+            local isMatrixRed = self:_isMatrixRed(matrixId)
+            if isMatrixRed then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+--单个仙阵是否可以升级或突破
+function MatrixData:_isMatrixRed(matrixId)
+    return self:_isMatrixLevelRed(matrixId) or self:isMatrixBreakRed(matrixId)
+end
+
+--升级是否有红点？
+function MatrixData:_isMatrixLevelRed(matrixId)
+    local nodeList = self:getMatrixNodeListById(matrixId)
+    --升级是否有红点？
+    for i=1, #nodeList do
+        local nodeId = nodeList[i].nodeId
+        if self:isMatrixNodeCanLevelUp(nodeId) then
+            return true
+        end
+    end
+
+    return false
+end
+
+--突破是否有红点？
+function MatrixData:isMatrixBreakRed(matrixId)
+    local centerNodeId = self:getMatrixCenterNodeById(matrixId)
+    local isLimit, limitLv = self:getMatrixBreakLimitLv(matrixId)
+    --突破是否限制？
+    if not isLimit then
+        --突破是否有红点？
+        if self:isMatrixNodeCanLevelUp(centerNodeId.nodeId) then
+            return true
+        end
+    end
+
+    return false
+end
+
+--获取达到等级level阵眼个数
+function MatrixData:getNodeNumReachLevel(level)
+   local num = 0
+   for id,nLevelData in pairs(self._matrixServerData) do
+        if nLevelData.level >= level and not self:isCenterNode(nLevelData.id) then
+            num = num + 1
+        end
+    end
+    return num
+end
+
+--获取阵心总突破等级
+function MatrixData:getTotalCenterNodeLevelById(typeId)
+    local level = 0
+    local matrixList = self:getMatrixListByTypeId(typeId)
+    for i =1,#matrixList do
+        if matrixList[i].id ~= MatrixConst.UNINITED_ID then
+            local nodeData = self:getMatrixCenterNodeById(matrixList[i].id)
+            local nodeLv = self:getMatrixNodeLvById(nodeData.nodeId)
+            level = level + nodeLv
+        end
+    end
+    return level
+end
+
+function MatrixData:getTotalCenterNodeLevel()
+    local level = 0
+    for key, value in pairs(self._matrixList) do
+        local mLevel = self:getTotalCenterNodeLevelById(key)
+        level = level + mLevel
+    end
+    return level
+end
+
+return MatrixData

@@ -31,14 +31,16 @@
 - 内容：Lua 5.1→5.3 兼容垫片、按模块名从 `/luac/` 加载明文 Lua 的 `package.loaders`、按真实报错补齐的 cocos2d-x 桥接桩
 - 验收：`framework.init` 65 模块 0 报错，`class()` / `display` / `FunctionConst` 均为原版代码产出
 
-### P1 · 桥接层补全 + 离线数据与协议桩
-- 目标：原版 `app.global.GlobalVar` 完整初始化，108 个 TOPMENU 入口的 Lua 场景模块 `require` 零报错
-- 动作：
-  1. 按 `tools/lua_runtime_e2e.html` 给出的真实报错逐项补 `cc.*` 标准方法（不猜、不批量造）
-  2. 补 `upgrade.NativeProxy` / `LuaJavaBridge` 离线桩，返回与真机一致的设备/版本信息
-  3. 补 `G_Me` / `uf_eventManager` / `G_NetworkManager` 离线数据桩，用已入仓的 280 张原版配置表驱动
-  4. 写 `tools/sync_original_lua.py`，按需把 108 入口涉及的原版 Lua 同步进仓（不整包塞 128M）
-- 验收：`GlobalVar` 0 报错；≥90/108 入口对应 Lua 场景模块加载成功；每模块记录 `src:line`
+### P1 · 桥接层补全 + 离线数据与协议桩（已完成）
+- 实测结果：`app.global.GlobalVar` 完整初始化（749 原版模块 0 报错）；**369 个入口对应原版 Lua 场景模块 `require` 0 失败**（累计 1471 原版模块依赖闭包）；**原版 `MainCityLayer.new()` 由 `_initUI()` 完整构造成功**，含原版 CSB 节点树（`Panel_con`/`Panel_more`）、`ProjectNode` 外链递归展开、原版 `EffectNode` 帧引擎读取真实 plist/json。
+- 新增桥接（全部按真实报错逐项落位，未改一行业务 Lua）：
+  - `cjson`（JS JSON 双向转换）、`zlib`/`protobuf`/`lpeg` C 模块桩、`io.open` 内存 VFS、`tolua.*`、`LuaJavaBridge` 设备/版本桩
+  - `cc.CSLoader:createNode` 直接加载 `csb_json/` 原版节点树并递归展开 `ProjectNode` 外链 CSB
+  - `cc.FileUtils:getStringFromFile` / `getValueMapFromFile` 桥接到 `assets/` 原版资源与 plist frames 解析
+  - `cc.Node` 节点树 + `ccui.*` + `cc.Label`/`cc.SpriteLighten`/`sp.SpineCache` 标准 cocos2d-x 方法
+  - `runtime/offline-stub.lua`：仅补 `G_PlatformProxy:getLoginServer()` 等服务端/原生返回值
+- 入仓：`tools/sync_original_lua.py` 按真实依赖闭包同步 1469 份原版明文 Lua 到 `src_lua/`（33MB，非整包 128MB）
+- 验收：`tools/lua_runtime_e2e.html` **8/8**；`node tools/lua_probe.js --scan` **369/369**；`--new app.scenes.mainCity.MainCityLayer` 成功返回 table
 
 ### P2 · 原版 Lua 驱动真实 UI 渲染
 - 目标：把 `cc.Layer` / `cc.Sprite` / `cc.LabelView` / `cc.Button` / `GUIReader` 桥接到已完成的 `csb-render.js` + `csb-scene.js`

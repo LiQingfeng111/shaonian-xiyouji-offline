@@ -1,0 +1,2163 @@
+--平台相关接口代理类，基类
+
+local PlatformProxy = class("PlatformProxy")
+local sharedDirector = cc.Director:getInstance()
+local ComSdkUtils = require("upgrade.ComSdkUtils")
+
+function PlatformProxy:ctor()
+    self._server = nil
+    self._token = ""
+    self._wantAutoEnterGame = false
+    self._opId = 0
+    self._platform_uid = ""      --平台用户id，不带平台相关的前缀
+    self._osdk_user_id = ""      --sdk那边的平台用户id，不同平台前缀不一样，比self._platform_uid多了前缀如0060015
+    self._needReturnToLogin = false
+    self._isOpenOutlineTip = false
+    self._isEnterGame = false --是否进入游戏
+    self._isLowMachine = nil
+    self._isLoginForbidden = false   --是否禁止登陆
+    self._isFlrState = false        --是否触发防拉人机制
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LOGIN_SUCCESS, self._onLoginSuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_FLUSH_DATA, handler(self, self._onRecvFlushData), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NEED_CREATE_ROLE, handler(self, self._onNeedCreateRole), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NEED_RELOGIN, handler(self, self._onNeedRelogin), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MAINTAIN, handler(self, self._onMaintain), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CREATED_ROLE, handler(self, self._onCreatedRole), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_USER_LEVELUP, handler(self, self._onLevelUp), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BAN_USER, handler(self, self._onBanUser), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPORARY_BAN, handler(self, self._onTempBanUser), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TOKEN_EXPIRED, handler(self, self._onTokenExpired), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NOT_ALLOWED, handler(self, self._onNotAllowed), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_WRONG_VERSION, handler(self, self._onWrongVersion), self)
+    -- uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ROLL_NOTICE,  self._onRollNotice, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHANGE_SCENE, handler(self, self._onChangeScene), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_UUID_NOT_ACTIVATE, handler(self, self._onUUIDNotActivate), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_STOP_REGISTER, handler(self, self._onStopRegister), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_UNKNOWN_ERROR, handler(self, self._onUnknownError), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KICKOUTUSER, self._onKickOutUser, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ANIADDICTION_NOTIFY, self._onAntiAddictionNotify, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ANTI_OUT_LINE,self._onAntiOutLine,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NEW_OR_OLD_STATUS, handler(self, self._onChoseNewOrOld), self)
+
+    self:addKeyBackListener()
+end
+
+-- supersdk
+function PlatformProxy:initSDK()
+
+end
+
+-- sharesdk
+function PlatformProxy:initShareSDK()
+
+end
+
+-- function PlatformProxy:_onNativeCallback(data)
+
+--     return false
+-- end
+
+function PlatformProxy:beforeLogin()
+
+end
+
+-- 登陆, 登陆全过程为:
+-- 使用Proxy登陆platform, 然后登陆游族平台的统一verify接口取到token 然后使用token登陆游戏服务器
+function PlatformProxy:loginPlatform()
+    assert(nil, "PlatformProxy:login should be overwrite by specific platform proxy, such as TestProxy ")
+end
+
+function PlatformProxy:enterGame()
+
+    --关闭登录
+    if G_Setting.get("close_login") == "0" then
+        require("app.ui.OffLinePop").create(G_lang.get("lang_login_forbidden"))
+        return
+    end
+
+    --禁止登陆
+    if self._isLoginForbidden then 
+        self:showTips()
+        return
+    end
+
+    --触发防拉人
+    if self._isFlrState then
+        require("app.ui.OffLinePop").create(G_lang.get("handler_flr_error_flr",{msg="[92]"}))
+        return
+    end
+
+    if self:hasToken() then
+        G_Me.isReadyLogin = true  --准备登录，用于loading特殊动画显示
+        --self:showDebugInfo("PlatformProxy:enterGame 11, has token")
+        self:loginGame()
+    else
+        self._wantAutoEnterGame = true
+        --self:showDebugInfo("PlatformProxy:enterGame 22, no token")
+        self:_loginPlatform()
+    end
+    self._isEnterGame = true
+end
+
+function PlatformProxy:getToken(url, osdk_user_id, callback)
+    --参考serverlist.json中login字段
+    --如内网：http://192.168.240.186/tools/token.php
+    --线上：http://gm.snxyjbt.youzu.com//tools/token.php
+    url = url .. "?op_id=" .. self:getOpId() .. "&uid=" .. osdk_user_id
+
+    local http_request = uf_netManager:createHTTPRequestGet(url, function(event)
+
+        local ok = (event.name == "completed")
+        local request = event.request
+        if not ok then
+            -- 请求失败，显示错误代码和错误消息
+            -- print("error code = " .. request:getErrorCode() .. ", msg = " .. request:getErrorMessage())
+            return
+        end
+
+        local code = request:getResponseStatusCode()
+        if code ~= 200 then
+            -- 请求结束，但没有返回 200 响应代码
+            -- print("status code = " .. code)
+            return
+        end
+
+        local response = request:getResponseString()
+        -- print("response = " .. response)
+        local t = json.decode(response)
+        if t then
+            --获得了token
+            if t.status == 1 then
+
+                 -- print("token=" ..t["osdk_ticket"])
+                local osdk_ticket = t["osdk_ticket"]
+                print("TestProxy:getToken success--------------")
+
+                self:_onGetToken(osdk_ticket)
+
+                if type(callback) == "function" then
+                    callback(osdk_ticket)
+                end
+
+                if t and t.userinfo and t.userinfo.user_id then
+                    G_Me.platformData:setUserID(tostring(t.userinfo.user_id)) -- 这个uid是平台返回的， 用户登陆游戏后可能会被修改
+                end
+
+                if osdk_ticket ~= nil then
+                    local ticketInfoStr = require("framework.crypto").decodeBase64(osdk_ticket)
+                    if ticketInfoStr then
+                        local ticketInfo = json.decode(ticketInfoStr)
+                        if ticketInfo and ticketInfo.osdk_user_id then
+                            G_Me.platformData:setYzuid(ticketInfo.osdk_user_id)
+                        end
+                    end
+                end
+            else
+                print("该账号暂时无法登录")
+            end
+        else
+            print("token decode error!!!")
+        end
+
+    end)
+
+    http_request:start()
+end
+
+function PlatformProxy:_onGetToken(token)
+    self._token = token
+    --logError("PlatformProxy:_onGetToken 11, token="..self._token)
+    if self._wantAutoEnterGame or NO_ENTER_GAME then
+        self._wantAutoEnterGame = false
+        G_Me.isReadyLogin = true  --准备登录，用于loading特殊动画显示
+        -- logError("PlatformProxy:_onGetToken 22")
+        self:loginGame()
+    end
+end
+
+-- 连接上游戏服务器后开始登陆游戏,
+function PlatformProxy:loginGame()
+    -- if buglyLog then
+    --     local traceback = string.split(debug.traceback("", 2), "\n")
+    --     buglyLog(3, "PlatformProxy", "G_PlatformProxy.loginGame from: " .. string.trim(traceback[3]))
+    -- end
+    --required string channel_id = 3;
+    --required string device_id = 4;
+    local channel_id = self:getChanelId()
+    local device_id = self:getAdDeviceId()
+    local server = self:getLoginServer()
+
+    --logError("PlatformProxy:loginGame server_id="..server.id)
+    if not server then return end
+    -- dump(self._token)
+    G_HandlersManager.coreHandler:sendLoginGame(self._token, server.id, channel_id, device_id)
+end
+
+function PlatformProxy:logoutPlatform()
+    require("app.common.ConfirmAlert").createConfirmText(G_lang.get("sdk_title_tishi"), G_lang.get("sdk_exit_message"), function()
+        self._token = ""
+        self._platform_uid = ""
+        self._osdk_user_id = ""
+        self:setUid("")
+        self._rechageStatus = nil
+        self:returnToLogin()
+    end)
+end
+
+function PlatformProxy:getDeviceId()
+    return "test device"
+end
+
+function PlatformProxy:getAdDeviceId()
+    -- return "test device"
+
+    local str = "Windows Simulator"
+
+    local curAppVersion = G_NativeProxy.getAppVersion() or "1.2.0"
+    local tarAppVersion = "1.2.0"
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+
+    local content = {
+        device = str,
+        moblie = G_NativeProxy.model,
+        ad = compare >= 0 and ComSdkUtils.call("getCollectionData", nil, "string") or ""
+    }
+
+    str = json.encode(content)
+    dump(str)
+
+    return str
+
+end
+
+function PlatformProxy:getChanelId()
+    return  ""
+end
+
+--登陆游戏成功, 此时应该还没取到角色数据
+function PlatformProxy:_onLoginSuccess(isCreateRole)
+    --此时保存成功登陆的服务器ID
+    local server = self:getLoginServer()
+    G_ServerList:setLastServerId(server.id, server.name)
+    G_NetworkManager:startServerTimeService()
+    --这里我们不需要等对时返回,理论上来说这条协议是网关返回,所以肯定是第一条返回的
+    G_HandlersManager.coreHandler:sendFlush(isCreateRole) -- 获取基本数据
+end
+
+--create role just now
+function PlatformProxy:_onCreatedRole()
+
+end
+
+--when level up
+function PlatformProxy:_onLevelUp()
+
+end
+
+--取到了角色的基本数据, 详情参考C2S_FLASH_DATA
+function PlatformProxy:_onRecvFlushData()
+    if G_Me.isFlushDataReady then
+        --这不是第一次刷新数据，游戏中断网重连
+        G_NetworkManager:onLoginedGame()
+
+        self:_sendLoginRequestOnce()
+
+        local topBar = G_widgets:getTopBar()
+        if topBar and topBar:getParent() then
+            topBar:resumeWidget(false)
+        end
+    else
+        --这是第一刷新数据，每次登录成功后收到
+
+        --巡山
+        if G_Responder.funcIsOpened(G_FunctionConst.FUNC_MOUNTAIN) then
+            G_HandlersManager.mountainHandler:sendEnterCityListUI(G_Me.userData.id, G_Me.userData.name)
+        end
+
+        --主动拉取老玩家回归活动数据  后端不方便放在flush里
+        if G_Responder.funcIsOpened(G_FunctionConst.FUNC_BACKSERVER_RETURN) then
+            G_HandlersManager.backServerHandler:sendGetInfo(0)
+        end
+
+        local guildData = G_Me.guildData:getGuildData()
+		local guildId = G_Me.userData.guild_id
+		--请求帮派信息, 解决很多涉及帮派的玩法，跳转到帮派时没有帮派数据的异常问题
+		if guildData == nil and guildId > 0 then
+			G_HandlersManager.guildHandler:sendQueryGuildMall(guildId)
+		end
+
+        self:_sendLoginRequestOnce()
+
+        G_Me.isFlushDataReady = true
+        G_Me.isReadyLogin = false
+        G_widgets:getWaiting():reset()
+
+        -- uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_ALL_DATA_READY, nil, false)
+        G_NetworkManager:onLoginedGame()
+        -- G_SceneManager:enterScene("mainCity.MainCityScene")
+
+        -- -- 清理新手引导
+        -- G_GuideManager:reset()
+        -- 弹幕重置
+        G_SubtitleService:reset()
+
+        G_GameService:start()
+
+        if G_Me.userData.level < 2 then
+            if G_Responder.newCheckSkipGuide() then
+                G_Popup.newPopup(function()
+                    return require("app.scenes.guide.GuideSkipPop").new()
+                end)
+                return
+            else
+            end
+        end
+
+        --清理新手引导
+        G_GuideManager:reset()
+        -- 如果有新手引导，则会进入新手引导流程，否则进入正常流程
+        G_GuideManager:hasGuide(function()
+            G_ModuleDirector:replaceModule(nil, function()
+                return require("app.scenes.mainCity.MainCityScene").new()
+            end)
+        end)
+
+        self:_onLoginedGame()
+    end
+end
+
+-- 老玩家选择新手老手后，再去进入主城
+function PlatformProxy:_onChoseNewOrOld()
+    G_GuideManager:hasGuide(function()
+        G_ModuleDirector:replaceModule(nil, function()
+            return require("app.scenes.mainCity.MainCityScene").new()
+        end)
+    end)
+
+    self:_onLoginedGame()
+
+end
+
+--每次登录成功后，发送一些只需要拉取一次数据的协议
+function PlatformProxy:_sendLoginRequestOnce()
+
+    G_HandlersManager.commonHandler:sendGetPlayInfo()
+
+end
+
+--
+function PlatformProxy:_onLoginedGame()
+
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_FINISH_LOGIN, nil, false)
+
+    if G_NativeProxy.platform == "ios" then
+        self:addLocalNotications()
+    elseif G_NativeProxy.platform == "android" then
+        -- 做兼容处理，1.1.9出去的整包才可以支持推送，否则就不支持
+        local targetVersion = "1.1.9"
+        local curVersion = G_NativeProxy.getAppVersion()
+        if G_NativeProxy.versionCompare(curVersion, targetVersion) >= 0 then
+            self:addLocalNotications()
+        end
+    end
+
+    --请求是否是高V玩家
+    -- G_GameSetting:requestIsVipUser()
+
+end
+
+-- 需要创建角色
+function PlatformProxy:_onNeedCreateRole()
+
+    --如果配置了渠道关闭注册提示，则不允许注册
+    --2019.2.14运营需求，防止折扣渠道拉人
+    local tip = G_Setting.get("close_register_tip")
+    if tip ~= nil and tip ~= "" then
+        require("app.ui.OffLinePop").create(tip, true)
+        return
+    end
+
+    --特殊情况下不进入游戏
+    if NO_ENTER_GAME then
+        --logError("PlatformProxy:_onNeedCreateRole")
+        return
+    end
+
+    local server = self:getLoginServer()
+    G_ServerList:setLastServerId(server.id, server.name)
+
+    local scene = display.getRunningScene()
+    if scene.name and scene.name == "CreateRoleScene" then
+        --
+        G_NetworkManager:onLoginedGame()
+    else
+        --
+        local createRole = function ()
+            G_ModuleDirector:popToRootAndReplaceModule(nil, function()
+                return require("app.scenes.createRole.CreateRoleScene").new()
+            end)
+        end
+        --
+        if G_GuideManager:isGuideEnabled() then
+            G_GuideManager:hasOpeningGuide(createRole)
+        else
+            createRole()
+        end
+    end
+end
+
+--角色在他处登陆
+function PlatformProxy:_onNeedRelogin()
+    G_NetworkManager:reset()
+    require("app.ui.OffLinePop").create(G_lang.get("sdk_platform_relogin"), true)
+end
+
+--维护中
+function PlatformProxy:_onMaintain()
+    G_NetworkManager:reset()
+    require("app.ui.OffLinePop").create(G_lang.get("sdk_platform_mantain"), true)
+end
+
+--玩家被封禁
+function PlatformProxy:_onBanUser()
+    G_NetworkManager:reset()
+    require("app.ui.OffLinePop").create(G_lang.get("sdk_platform_ban_user"), true)
+end
+
+--临时封号
+function PlatformProxy:_onTempBanUser()
+    G_NetworkManager:reset()
+    require("app.ui.OffLinePop").create(G_lang.get("sdk_platform_temp_ban"), true)
+end
+
+--token 过期
+function PlatformProxy:_onTokenExpired()
+    G_NetworkManager:reset()
+    require("app.ui.OffLinePop").create(G_lang.get("sdk_platform_token_expired"), true)
+end
+
+--not allow
+function PlatformProxy:_onNotAllowed()
+    G_NetworkManager:reset()
+
+    local txt = G_lang.get("sdk_platform_allowed")
+    local server = self:getLoginServer()
+    local openTime = tonumber(server.first_opentime)
+    if openTime ~= nil then
+        local m = os.date("%m",openTime)
+        local d = os.date("%d",openTime)
+        local t = os.date("%H:%M",openTime)
+        txt = G_lang.get("sdk_platform_open_time",{month = m,day = d,time = t})
+    end
+
+    local tip = G_Setting.get("server_not_allowed_tip")
+    if tip ~= nil and tip ~= "" then
+        txt = tip
+    end
+    require("app.ui.OffLinePop").create(txt, true)
+end
+
+-- 版本号错误
+function PlatformProxy:_onWrongVersion()
+    G_NetworkManager:reset()
+    self._needReturnToLogin = true
+    require("app.ui.OffLinePop").create(G_lang.get("sdk_platform_version"), true)
+end
+
+-- 账号未激活
+function PlatformProxy:_onUUIDNotActivate()
+    G_NetworkManager:reset()
+    require("app.ui.OffLinePop").create(G_lang.get("sdk_platform_uuid_not_activate"), true)
+end
+
+-- 限制注册
+function PlatformProxy:_onStopRegister()
+    G_NetworkManager:reset()
+
+    local opId = self:getOpId()
+
+    -- self:showDebugInfo("PlatformProxy:_onStopRegister opId = "..opId)
+
+    --应用宝平台特殊要求
+    if opId == "2151" or opId == "2443" then
+        require("app.ui.OffLinePop").create(G_lang.get("sdk_platform_stop_register_in_yingyongbao"), false)
+    else
+        require("app.ui.OffLinePop").create(G_lang.get("sdk_platform_stop_register"), false)
+    end
+end
+
+-- 登陆未知错误
+function PlatformProxy:_onUnknownError(sender,decodeBuffer)
+    G_NetworkManager:reset()
+
+    local msg = G_lang.get("sdk_platform_unknown_error")
+    if decodeBuffer ~= nil and decodeBuffer.ret ~= nil then
+        local msgInfo = require("app.cfg.net_msg_error").get(decodeBuffer.ret)
+        if msgInfo ~= nil then
+            msg = msgInfo.error_msg
+        else
+            msg = msg .. ":" .. decodeBuffer.ret
+        end
+    end
+
+    require("app.ui.OffLinePop").create(msg, true)
+end
+
+-- 踢下线
+function PlatformProxy:_onKickOutUser(decodeBuffer)
+    if type(decodeBuffer) ~= "table" then
+        return
+    end
+
+    local reason = rawget(decodeBuffer,"reason") or 0
+    local msg = G_lang.get("sdk_platform_kickoutuser")
+    if reason == 3 then
+        msg = G_lang.get("lang_anti_addiction_kickout_tip")
+    elseif reason == 4 then
+        local startTime = rawget(decodeBuffer,"start_time")
+        local endTime = rawget(decodeBuffer,"end_time")
+        if startTime and endTime then
+            msg = G_lang.get("lang_anti_addiction_kickout_tip2",{
+                startTime = G_ServerTime:fromatHHMM(startTime),
+                endTime = G_ServerTime:fromatHHMM(endTime)
+            })
+        else
+            msg = G_lang.get("lang_anti_addiction_kickout_tip1")
+        end
+    elseif reason == 5 then
+        msg = G_lang.get("lang_anti_addiction_ban_loging_tip")
+    end
+
+    local adultType = rawget(decodeBuffer,"adult_type") or 0
+    local fcmStatus = rawget(decodeBuffer,"fcm_status") or 0
+    if fcmStatus == 4 then
+        self:showGuestRealNameView()
+        return
+    end
+    if fcmStatus > 0 then
+        msg = G_lang.get("lang_anti_addiction_ban_loging_tip_default1")
+    end
+
+    G_NetworkManager:reset()
+    require("app.ui.OffLinePop").create(msg,true)
+end
+
+--防沉迷时长提示
+function PlatformProxy:_onAntiAddictionNotify(decodeBuffer)
+    local isNeedTip = false
+    local remainTime = rawget(decodeBuffer,"remain_time")
+    local antiType = (rawget(decodeBuffer,"adult_type") or 0) == 2 and 1 or 2
+    local rechageStatus = rawget(decodeBuffer,"recharge_status")
+    if rechageStatus then
+        self._rechageStatus = rechageStatus
+    end
+    --今天是否有防沉迷提示
+    if G_Me.userBehaviorData:getDayTipSetting("anti_tip_key") then
+        isNeedTip = true
+    end
+    if remainTime and isNeedTip and self._isOpenOutlineTip == false then
+        local tipStr = G_lang.get("lang_anti_addiction_time_tip"..antiType,{
+            remainTime = remainTime
+        })
+        self._isOpenOutlineTip = true
+        local func = function()
+            self._isOpenOutlineTip = false
+            G_Me.userBehaviorData:setDayTipSetting("anti_tip_key")
+        end
+        G_Popup.newNotifyPopup(function()
+            return require("app.common.ConfirmAlert").createSingleConfirmText(nil,tipStr,func,func,true)
+        end,false,0.7,false,cc.Scene.NOTIFY_LEVEL_ANTI)
+        return
+    end
+end
+
+--在线时长达到上限被防沉迷了
+function PlatformProxy:_onAntiOutLine(data)
+    local strCon = nil
+    if data and data.antiType and data.antiType > 0 then
+        strCon = G_lang.get("lang_anti_addiction_ban_loging_tip_default2")
+     --新的防沉迷需求
+    elseif data and data.fcmStatus and data.fcmStatus > 0 then
+        strCon = G_lang.get("lang_anti_addiction_ban_loging_tip_default3")
+    end
+    self:showTips(strCon)
+end
+
+function PlatformProxy:getFcmUrl()
+    return "https://fcm.youzu.com/fcm/v2/get/info"
+    --return "http://qafcm.youzu.com/fcm/v2/get/info"
+end
+
+function PlatformProxy:getFcmKey()
+    return "ARBKVJPG"
+end
+
+function PlatformProxy:getFullFcmUrl()
+    local params = {
+        app_id = "GameId"..self:getGameId(),
+        game_id = self:getGameId(),
+        account = self:getSdkUserID(),
+        device_id = ComSdkUtils.call("getDeviceId", nil, "string"),
+        timeline = G_ServerTime:getTime(),
+    }
+
+    local HtmlHelper = require("app.scenes.showH5.HtmlHelper")
+
+    --将参数按字典升序，用&连接
+    local urlParams = HtmlHelper.concatUrlParams(params, false)
+
+    --将key拼接到末尾，md5加密生成签名, 转成小写
+    local signParams = urlParams..self:getFcmKey()
+
+    local md5Sign = require("framework.crypto").md5(signParams)
+
+    local fullUrl = self:getFcmUrl()
+
+    fullUrl = fullUrl.."?"..urlParams.."&sign="..md5Sign
+
+    return fullUrl
+
+end
+
+--是否需要检查防沉迷状态
+function PlatformProxy:needCheckFcmStatus()
+
+    --关闭了检查
+    if G_Setting.get("close_check_fcm") == "1" then
+        return false
+    end
+
+    --qa包和渠道包不检查
+    if not self:isYouZuOpId() then
+        return false
+    end
+    --新版整包不检查， sdk实现了
+    if G_NativeProxy.versionCompare(G_NativeProxy.getAppVersion(), "5.7.70") > 0 then
+        return false
+    end 
+    return true
+end
+
+--请求防沉迷状态, add on 2021.9 国家政策新要求
+function PlatformProxy:requestFcmStatus()
+
+    if not self:needCheckFcmStatus() then return false end
+
+    self._isLoginForbidden = false
+
+    local url = self:getFullFcmUrl()
+
+    local xhr = cc.XMLHttpRequest:new()
+    xhr.responseType = cc.XMLHTTPREQUEST_RESPONSE_STRING
+    xhr:open("POST", url)
+
+    local function onResponse()
+        -- G_widgets:getWaiting():showWaiting(false)
+        if xhr.readyState == 4 and (xhr.status >= 200 and xhr.status < 207) then
+            if xhr.response ~= nil and xhr.response ~= "" then
+                local params = json.decode(xhr.response)
+                --G_Popup.tip(params.code)
+                --成功返回
+                if params and params.code == "30100" then
+                    local data = params.data
+                    --G_Popup.tip(type(data))
+                    if data and data[1] and data[1].is_fcm == 1 then
+                        self._isLoginForbidden = true
+                        self:showTips()
+                    end
+                end
+            end
+        end
+        xhr:unregisterScriptHandler()
+    end
+
+    xhr:registerScriptHandler(onResponse)
+    xhr:send()
+
+    -- G_widgets:getWaiting():showWaiting(true)
+
+end
+
+--弹出提示
+function PlatformProxy:showTips(tips)
+    tips = tips or G_lang.get("lang_anti_addiction_ban_loging_tip_default1")
+    G_Popup.newPopupAtTop(function()
+        return require("app.common.ConfirmAlert").createSingleConfirmText(nil,tips,nil,nil,true)
+    end)
+end
+
+--
+function PlatformProxy:setUid(uid)
+    self._platform_uid = uid
+    -- self:showDebugInfo("PlatformProxy:setUid self._platform_uid = " .. uid)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_UPDATE_UID, nil, false)
+end
+
+--
+-- function PlatformProxy:getDefaultRoleName()
+--     return "role" .. tostring(os.time())
+-- end
+
+--1和nil是可充值，0是禁充状态
+function PlatformProxy:getRechageStatus()
+    return self._rechageStatus
+end
+
+--获取推荐的服务器, 用于登陆显示
+function PlatformProxy:getRecommendServer()
+    --获取上次登陆的server id
+    local lastServer = G_ServerList:getLastServer()
+    local server
+    if lastServer ~= nil then
+        server = lastServer
+    else
+        local maxLevel = 0
+        local listRole = G_ServerRoleList:getList()
+        for i,role in ipairs(listRole) do
+            local roleLevel = tonumber(role.grade)
+            if roleLevel >= maxLevel then
+                maxLevel = roleLevel
+                server = G_ServerList:getServerById(tonumber(role.server_id))
+            end
+        end
+    end
+
+    if server == nil then
+        server = G_ServerList:getFirstServer()
+    end
+
+    return server
+end
+
+function PlatformProxy:setLoginServer(server)
+    self._server = server
+end
+
+function PlatformProxy:getLoginServer()
+    if self._server == nil then
+        return self:getRecommendServer()
+    end
+    return self._server
+end
+
+--获取当前服务器开服时间
+function PlatformProxy:getLoginServerOpenTime()
+    local server = self:getLoginServer()
+    local openTime = tonumber(server.first_opentime or 1467856800)
+    return openTime
+end
+
+
+function PlatformProxy:getLoginUserName()
+    if self._platform_uid and self._platform_uid ~= "" then
+        return G_lang.get("sdk_platform_logined")
+    end
+
+    return G_lang.get("sdk_platform_notlogined")
+end
+
+function PlatformProxy:hasToken()
+    return self._token ~= ""
+end
+
+function PlatformProxy:getTokenTicket()
+    return tostring(self._token)
+end
+
+function PlatformProxy:getOpId()
+    return tostring(ComSdkUtils.getOpId())
+end
+
+function PlatformProxy:getGameId()
+    return "156"  --tostring(ComSdkUtils.getGameId())
+end
+
+--判断是否是永测服
+function PlatformProxy:isOnlineTest()
+    return tostring(ComSdkUtils.getGameOpId()) == "1297"
+end
+
+--判断是否应用宝平台
+function PlatformProxy:isQQPlatform()
+    return tostring(ComSdkUtils.getGameOpId()) == "1304"
+end
+
+-- 平台用户ID, (所有服务器上, 该用户都是这个ID)
+function PlatformProxy:getPlatformUid()
+    return self._platform_uid
+end
+
+--sdk存储的平台用户ID, (不同平台前缀不一样)
+--注意和self._platform_uid区别，通常为0060015_self._platform_uid
+--与gm后台玩家查询显示的 “平台账户id” 一致
+function PlatformProxy:getSdkUserID()
+    return self._osdk_user_id
+end
+
+function PlatformProxy:clear()
+    uf_eventManager:removeListenerWithTarget(self)
+end
+
+function PlatformProxy:returnToLogin()
+    if buglyLog then
+        buglyLog(3, "PlatformProxy", "returnToLogin")
+    end
+    G_RollNotice:clear()
+    cc.enable_global(function()
+        G_Me = nil
+        G_Me = require("app.data.Me").new()
+        G_RollNotice = nil
+        G_RollNotice = require("app.scenes.rollnotice.SubtitleNoticeNode").new()
+    end)
+    local opid = self:getOpId()
+
+    -- pp,haima 特殊处理,平台登陆后无法再次登录,其他渠道目前是可以的
+    -- haima不再需要了，这里要兼容老版本的sdk @by 2017.2.7
+    -- pp也不需要了，这里也要兼容老版本
+    if (opid == "2103" and G_NativeProxy.versionCompare(G_NativeProxy.getAppVersion(), "1.9.6") == -1) or
+        (opid == "2138" and G_NativeProxy.versionCompare(G_NativeProxy.getAppVersion(), "1.6.19") == -1) then
+        ComSdkUtils.call("logout")
+    end
+    --BT4专服2(小7)重新登录无法拉起
+    if opid == "3308" or opid == "2822" then
+        ComSdkUtils.call("logout")
+    end
+
+    -- self:showDebugInfo("PlatformProxy:returnToLogin token="..self._token)
+
+    if opid == "2103" then
+        -- pp现在无法重新登录，所以这里不清空一些数据，从2.2.20版本以前的才清空，否则不清空
+        if G_NativeProxy.versionCompare(G_NativeProxy.getAppVersion(), "2.2.20") < 0 then
+            self._token = ""
+            self._platform_uid = ""
+            self._osdk_user_id = ""
+        end
+    else
+        self._token = ""
+        self._platform_uid = ""
+        self._osdk_user_id = ""
+    end
+
+    G_widgets:getWaiting():showWaiting(false)
+    G_NetworkManager:reset()
+    G_HandlersManager:unInitHandlers()
+    G_GuideManager:clear()
+    ComSdkUtils.configFresh = false  -- 手动关闭热更新true
+    local scene = display.getRunningScene()
+    if self._needReturnToLogin == false and scene.name and scene.name == "LoginScene" then
+        --
+    else
+        G_ModuleDirector:popToRootAndReplaceModule(nil, function()
+            return require("app.scenes.login.LoginScene").new()
+        end)
+    end
+    self._isEnterGame = false
+    self._needReturnToLogin = false
+end
+
+function PlatformProxy:addKeyBackListener()
+    if self._listener == nil then
+        local listener = cc.EventListenerKeyboard:create()
+        listener:registerScriptHandler(function (keyCode, event)
+            if keyCode == cc.KeyCode.KEY_BACK then
+                self:_onDeviceBackClick()
+
+            elseif keyCode == cc.KeyCode.KEY_MENU  then
+                --label:setString("MENU clicked!")
+            end
+        end, cc.Handler.EVENT_KEYBOARD_RELEASED )
+
+        local eventDispatcher = sharedDirector:getEventDispatcher()
+        eventDispatcher:addEventListenerWithFixedPriority(listener, 1)
+        self._listener = listener
+    end
+end
+
+function PlatformProxy:removeKeyBackListener()
+    if self._listener ~= nil then
+        local eventDispatcher = sharedDirector:getEventDispatcher()
+        eventDispatcher:removeEventListener(self._listener)
+        self._listener = nil
+    end
+end
+
+
+-- 设备返回键触发
+function PlatformProxy:_onDeviceBackClick()
+
+    if G_ModuleDirector:getIsRootModule() then
+        -- 在登录界面和主城提示退出游戏
+        self:wantExitGame()
+    else
+        if G_GuideManager:isRunning() or G_ModuleDirector:getBattleRunning() then
+            return
+        end
+        -- 返回上一层级
+        G_ModuleDirector:popModule()
+    end
+end
+
+
+---real really exit game!!
+function PlatformProxy:_exitGame()
+    cc.Director:getInstance():endTolua()
+end
+
+function PlatformProxy:_defaultExitGame()
+    if not self._isShowAlert then
+        require("app.common.ConfirmAlert").createNotifyConfirmText(G_lang.get("sdk_title_tishi"), G_lang.get("sdk_exit_game"),
+        function()
+            self:_exitGame()
+            self._isShowAlert = false
+        end,
+        function ()
+            self._isShowAlert = false
+        end)
+        self._isShowAlert = true
+    end
+end
+
+--玩家要退出游戏
+function PlatformProxy:wantExitGame()
+    self:_defaultExitGame()
+end
+
+
+--系统公告
+function PlatformProxy:_onRollNotice(decodeBuffer)
+    --------------TODO
+end
+
+--场景切换
+function PlatformProxy:_onChangeScene()
+
+end
+
+function PlatformProxy:addLocalNotications()
+    G_NotifycationManager:registerNotifycation()
+end
+
+function PlatformProxy:hasForum()
+    return false
+end
+
+function PlatformProxy:openForum()
+
+end
+
+function PlatformProxy:hasPersonalCenter()
+    return false
+end
+
+function PlatformProxy:openPersonalCenter()
+
+end
+
+function PlatformProxy:hasCustomerService()
+    return false
+end
+
+function PlatformProxy:openCustomerService()
+
+end
+
+--获取gm后台前端配置里的app充值id，默认是appsotre档
+--对应recharge_info表中的appid字段
+function PlatformProxy:getAppId()
+    local appid = G_Setting.get("appid")
+    if appid ~= nil and appid ~= "" then
+        return appid
+    end
+
+    return "1"
+end
+
+-- price：商品价格，对应recharge_info price字段
+-- productId：商品id，对应recharge_info product_id字段
+-- productName：商品名，对应recharge_info name字段
+-- payExtra = json.encode({
+--     extratype = 1, 充值类型（0:默认充值， 1：购买月卡，2：回归西充值）
+--     extraid = 商品id, 对应recharge_info id字段
+--     extraappid = 渠道id，对应recharge_info appid字段
+-- })
+function PlatformProxy:recharge(price, productId, productName, payExtra)
+    -- 是否开放充值
+    if G_Setting.get("open_recharge") == "0" then
+        G_Popup.tip(G_lang.get("lang_vip_recharge_not_open"))
+        return 1
+    end
+
+    if self:checkHasEnoughRechargeTicket(price, productId, productName, payExtra) then
+        return 1
+    end
+
+    return 0
+end
+
+function PlatformProxy:pay(price, productId, productName, payExtra)
+    --继承类实现
+end
+
+--代金券是否足够
+function PlatformProxy:checkHasEnoughRechargeTicket(price, productId, productName, payExtra)
+    local money = tonumber(price)
+    local ItemConst = require("app.const.ItemConst")
+    local TypeConverter = require("app.common.TypeConverter")
+
+    local itemIds = {
+        ItemConst.ITEM_RECHARGE_MONEY_ADD_ID,  --优先检查补偿代金券
+        ItemConst.ITEM_RECHARGE_MONEY_ID
+    }
+
+    for i=1, #itemIds do
+        local itemId = itemIds[i]
+        local count = G_Me.propsData:getPropItemNum(itemId)
+    
+        --代金券足够
+        if money <= count then
+            local extraType = 0     --默认充值
+            local id  = 0        --具体直充id
+            if payExtra then
+                local payExtraTb = json.decode(payExtra)
+                --如果有传购买类型
+                if payExtraTb.extratype then
+                    extraType = tonumber(payExtraTb.extratype)
+                end
+                if payExtraTb.param then
+                    id = tonumber(payExtraTb.param)
+                end
+
+            end
+            local itemInfo = TypeConverter.convert({type=TypeConverter.TYPE_ITEM, value=itemId})
+            require("app.common.ConfirmAlert").createConfirmRichText(nil,
+                G_lang.get("lang_recharge_money_context",{
+                    name = itemInfo.cfg.name,
+                    ticketNum = count
+                }),
+                function ( )
+                    --直接使用道具
+                    G_HandlersManager.PropsHandler:sendUseItem(itemId, money, extraType, id)
+                end, 
+                function ( )
+                    self:pay(price, productId, productName, payExtra)
+                end, false)
+            return true
+        end
+    end
+
+    return false
+end
+
+function PlatformProxy:hasShare()
+    return false
+end
+--
+function PlatformProxy:share(platform, content, title, text, image, url)
+
+end
+--QQ空间
+function PlatformProxy:shareQZone(content, title, text, image, url)
+
+end
+--QQ好友
+function PlatformProxy:shareQQFriend(content, title, text, image, url)
+
+end
+--微信好友
+function PlatformProxy:shareWechatSession(content, title, text, image, url)
+
+end
+--微信朋友圈
+function PlatformProxy:shareWechatTimeline(content, title, text, image, url)
+
+end
+function PlatformProxy:getShareUrl()
+    local url = G_Setting.get("share_url")
+    if url == nil or url == "" then
+        url = ""
+    end
+
+    return url
+end
+function PlatformProxy:getShareImageUrl()
+    local url = G_Setting.get("share_image_url")
+    if url == nil or url == "" then
+        url = ""
+    end
+
+    return url
+end
+function PlatformProxy:showImageNotice( ... )
+
+end
+
+
+--小游精灵入口是否显示
+function PlatformProxy:isGameSpriteVisible( ... )
+
+    local isOpen = G_Setting.get("open_game_sprite") == "1"
+
+    if DEBUG_FPS then
+        isOpen = true
+    end
+
+    --后台配置不开放
+    if not isOpen then return false end
+
+    --整包要支持h5sdk， 平台那边不允许跳转浏览器
+    return self:isSupportH5Sdk()
+end
+
+--小游精灵入口是否显示红点
+function PlatformProxy:isGameSpriteShowRed(  )
+
+    if not self:isGameSpriteVisible() then
+        return false
+    end
+    --每天第一次都显示红点
+    return G_Me.userBehaviorData:getDayTipSetting("web_game_sprite")
+end
+
+--在线客服入口是否显示
+function PlatformProxy:isOnlineGmVisible( ... )
+
+    local isOpen = G_Setting.get("open_online_gm") == "1"
+
+    if DEBUG_FPS then
+        isOpen = true
+    end
+
+    --后台配置不开放
+    if not isOpen then return false end
+
+    --没有新消息不显示
+    if not G_GameSetting:hasOnlineMsg() then return false end
+
+    --要整包支持h5sdk才显示， 平台那边不允许跳转浏览器
+    return self:isSupportH5Sdk()
+end
+
+------------------免流量sdk  begin -------------------
+
+--当前渠道、当前整包是否支持免流量
+function PlatformProxy:isSupportTM()
+
+    -- local op = self:getOpId()
+
+    -- --部分渠道支持
+    -- if op == "2141"  --联想
+    --     or op == "2115" or op == "2183" or op == "2152" -- oppo 4399 魅族
+    --     or op == "2102" or op == "2210" or op == "2139" -- 百度91  乐视  金立
+    --     or op == "2140" or op == "2110" or op == "2106" then -- 酷派  UC安卓  游族安卓
+
+    --     local curAppVersion = G_NativeProxy.getAppVersion()
+    --     local tarAppVersion = "2.8.50"   --整包版本号
+    --     local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+    --     --整包版本号大于这个值才支持
+    --     return compare > 0 and 1 or 0
+    -- end
+
+    return -1
+end
+
+-- 已订购  return 1
+-- 未订购  return -1
+-- 重新激活 return 0
+function PlatformProxy:getTMBuyStatus()
+
+    if self:isSupportTM() > 0 then
+        local buy = ComSdkUtils.call("IsTMTrafficEnabled", nil, "boolean")
+        if buy then
+            local service = ComSdkUtils.call("GetTMServiceStatus", nil, "int")
+            local wspx = ComSdkUtils.call("GetTMWspxStatus", nil, "int")
+            --服务不可用
+            if service ~= 0 and (wspx == 8 or wspx == 9 or wspx == 10) then
+                return 0
+            end
+            return 1
+        end
+    end
+
+    return -1
+
+end
+
+-- 已订购
+-- 未订购
+-- 重新认证
+-- 以上三种状态均打开这个
+function PlatformProxy:openTMServiceView()
+    if self:isSupportTM() > 0 then
+        ComSdkUtils.call("OpenTMServiceView")
+    end
+end
+
+-- 未购买 return 0
+-- "免流量"    return 1
+-- "免流异常"  --> 包含重新认证  return -1
+-- wifi return 2
+function PlatformProxy:getTMServiceStatus()
+
+    if self:isSupportTM() > 0 then
+        local enabled = ComSdkUtils.call("IsTMTrafficEnabled", nil, "boolean")
+        local networkType = G_NativeProxy.native_call("getCurNetworkType", nil, "int")
+        local service = ComSdkUtils.call("GetTMServiceStatus", nil, "int")
+        local wspx = ComSdkUtils.call("GetTMWspxStatus", nil, "int")
+
+        if enabled then
+            -- wifi ==> networkType == 1
+            if networkType == 1 then
+                return 2  --wifi
+            else
+                if service == 0 and wspx == 0 then
+                    return 1      -- 服务可用，正常
+                else
+                    if wspx == 1 then
+                        return 0  -- 服务可用未订购
+                    end
+                    return -1      --异常状态，需重新认证
+                end
+            end
+        end
+    end
+
+    return 0
+end
+
+------------------免流量sdk end-------------------
+
+------------------直播sdk  begin -------------------
+function PlatformProxy.isSupportLive()
+    return false
+end
+
+--初始化sdk模块
+function PlatformProxy:initLiveSdk()
+
+end
+
+--登录直播sdk
+function PlatformProxy:signLiveSdk()
+
+end
+
+--打开直播（首页）
+function PlatformProxy:openLive()
+
+end
+
+--停止正在访问的直播间
+function PlatformProxy:closeLiveStudio()
+
+end
+
+--恢复正在播放中的直播间ID
+function PlatformProxy:resumeLiveStudio()
+
+end
+
+function PlatformProxy:isShowLiveSdk()
+    return false
+end
+
+function PlatformProxy:enableLiveDebug()
+
+end
+
+--注销直播
+function PlatformProxy:signOutLiveSdk()
+
+end
+
+------------------直播sdk  end -------------------
+
+
+------------------h5sdk  begin -------------------
+
+--是否支持h5sdk
+function PlatformProxy:isSupportH5Sdk(appVersion)
+
+    if DEBUG_FPS then
+        return true
+    end
+
+    if (G_NativeProxy.platform ~= "ios" and G_NativeProxy.platform ~= "android") then
+        return false
+    end
+
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    if curAppVersion then
+        local tarAppVersion = appVersion or "3.1.0"   --整包版本号
+        local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+        return compare > 0  --新整包才支持
+    end
+    return false
+end
+
+
+--通用的打开H5页面方式,在底层统一调用openH5View方法
+--h5url 链接地址
+--webType 打开方式
+function PlatformProxy:openH5View(h5url, isOutSideExplorer)
+
+    dump(h5url)
+
+    local isSupportH5 = self:isSupportH5Sdk()
+
+    local server = self:getLoginServer()
+    local serverId = server and server.id or ""
+    local serverName = server and server.name or ""
+
+    --支持h5sdk
+    if isSupportH5 and not isOutSideExplorer then
+
+        --打开某些页面时，暂停游戏背景音，避免重叠，add on 2021.6.23 by kaka
+        --新整包支持关闭h5后恢复音效
+        local curAppVersion = G_NativeProxy.getAppVersion()
+        local compare = G_NativeProxy.versionCompare(curAppVersion, "5.6.60")
+        if compare > 0 then
+            G_AudioManager:stopBGM()
+        end
+
+        --为了兼容其他h5活动页面，这里特殊处理参数传入方式
+        if G_NativeProxy.platform == "android" then
+            --h5接口需要的参数列表
+            local h5Params = {
+                h5url = h5url,  --H5页面地址
+                ticket = self:getTokenTicket(),  --登录票据，可用于用户验证
+                server_id = tostring(serverId), --区服编号
+                server_name = tostring(serverName), --区服名称
+                role_id = tostring(G_Me.userData.id), --角色id
+                role_name = tostring(G_Me.userData.name), --角色名
+                level = tostring(G_Me.userData.level), --角色等级
+                vip_grade = tostring(G_Me.vipData:getVipLevel()), --VIP等级
+                opid = self:getOpId(), --运营商id
+                gameId = self:getGameId()  --游戏id 156
+            }
+            --转成json格式
+            local jsonParams = json.encode(h5Params)
+            -- require("app.common.ConfirmAlert").createConfirmText(nil, jsonParams, function()
+            --     ComSdkUtils.call("openH5View",{
+            --         {jsonParams}
+            --     })
+            -- end)
+            ComSdkUtils.call("openH5View",{
+               {jsonParams}
+            })
+
+        elseif G_NativeProxy.platform == "ios" then
+            --ios需要的h5参数形式
+            local h5Params = {
+                {h5url = h5url},  --H5页面地址
+                {ticket = self:getTokenTicket()},  --登录票据，可用于用户验证
+                {server_id = tostring(serverId)}, --区服编号
+                {server_name = tostring(serverName)}, --区服名称
+                {role_id = tostring(G_Me.userData.id)}, --角色id
+                {role_name = tostring(G_Me.userData.name)}, --角色名
+                {level = tostring(G_Me.userData.level)}, --角色等级
+                {vip_grade = tostring(G_Me.vipData:getVipLevel())}, --VIP等级
+                {opid = self:getOpId()}, --运营商id
+                {gameId = self:getGameId()},   --游戏id 156
+            }
+            -- require("app.common.ConfirmAlert").createConfirmText(nil, h5url, function()
+            --     ComSdkUtils.call("openH5View",h5Params)
+            -- end)
+            ComSdkUtils.call("openH5View",h5Params)
+        end
+    --老的包，用浏览器打开网页
+    else
+        G_NativeProxy.openURL(h5url)
+    end
+
+end
+
+--获取人拉人h5平台相关参数：便于测试中修改
+--return：url(gm后台配置), actId, appId，appKey
+function PlatformProxy:getH5ShareParams(url)
+    url = url or "http://uh5.youzu.com/show/bind"  --测试地址 http://qauh5.youzu.com/show/bind
+    local actId = 157 --226   --活动数据id， 测试id
+    local appId = 10  --7     --应用id， 测试id
+    local appKey = self:getCommonH5Appkey()  --"oZiVIVwNs3sCt91nuov5"  --临时签名key
+
+    return url, actId, appId, appKey
+end
+
+--url 配置的网址
+function PlatformProxy:getH5ShareUrl(url)
+    local isSupportH5 = self:isSupportH5Sdk()    --是否支持h5sdk
+    local fullUrl, actId, appId, appKey = self:getH5ShareParams(url)
+
+    --生成签名需要的参数：按照参数名字母升序排列，同时需要urldecode下
+    local params = {
+        [1] = "act_id="..actId,     --数据id，h5平台分配
+        [2] = "appid="..appId,      --应用id，h5平台分配的
+        [3] = "open_server_time="..self:getLoginServerOpenTime(),   --服务器开服时间
+        [4] = "sid="..tostring(self:getLoginServer().id),  --服务器id
+        [5] = "sname="..string.urldecode(self:getLoginServer().name), --服务器名
+        [6] = "uid="..tostring(G_Me.userData.id), --角色id
+        [7] = "uname="..string.urldecode(G_Me.userData.name), --角色名
+    }
+
+    --签名生成方法
+    local urlParam = table.concat(params, "&")  --参数&连接
+    local signParams = urlParam .. appKey
+    local md5Params = require("framework.crypto").md5(signParams)
+    md5Params = string.lower(md5Params)
+
+    local accountId = self:getSdkUserID()  --平台uid
+    local opid = self:getOpId()  --运营商id
+    local env = isSupportH5 and 1 or 0  --h5平台需要判断是老包还是新包
+    local is_code = 0  --h5平台区分是官方包还是渠道包
+
+    --游族安卓、游族越狱、app包
+    if opid == "2106" or opid == "2107" or opid == "2120" then
+        is_code = 1
+    end
+
+    --越狱ios包不支持分享，因为没有分享参数
+    if G_NativeProxy.platform == "ios" and opid ~= "2107" then
+        env = 0
+    end
+
+    --修改服务器名和角色名，比较坑, url不能有中文，需要urlencode编码
+    params[5] = "sname="..string.urlencode(self:getLoginServer().name)
+    params[7] = "uname="..string.urlencode(G_Me.userData.name)
+
+    --连接字符串
+    urlParam = table.concat(params, "&")
+
+    fullUrl = fullUrl.."?"..urlParam.."&account="..accountId.."&op_id="..opid.."&sign="..md5Params.."&env="..env.."&is_code="..is_code
+
+    return fullUrl
+
+end
+
+--打开人拉人h5页面
+function PlatformProxy:openH5ShareView(url, isOut)
+    local fullUrl = self:getH5ShareUrl(url)
+    self:openH5View(fullUrl, isOut)
+end
+
+--打开合成人参果活动，内置h5sdk打开
+function PlatformProxy:openH5GameView(url, isOut)
+    local fullUrl = self:getH5ShareUrl(url)
+    self:openH5View(fullUrl, isOut)
+end
+
+----------------------add on 5.6.50 by kaka
+
+--获取通用的appkey
+function PlatformProxy:getCommonH5Appkey()
+    return "IcMRayXeoANOQLkREGp7"
+end
+
+--作为后续通用的生成url和签名方法
+function PlatformProxy:getH5UrlSign(actId, signEncode)
+    local appKey = self:getCommonH5Appkey()
+
+    local server = self:getLoginServer()
+    local isSupportH5 = self:isSupportH5Sdk()    --是否支持h5sdk
+
+    local knightData = G_Me.teamData:getKnightDataByPos(1)
+
+    local isBoy = knightData and knightData.cfgData.sex == 1 or false
+
+    --生成签名需要的参数：按照参数名字母升序排列，同时需要urldecode下
+    local params = {
+        account = self:getSdkUserID(),
+        game_id = self:getGameId(),
+        op_id = self:getOpId(),
+        act_id = actId or 0,   --默认传0
+        server_id = server.id,
+        server_name = server.name,  --可能有中文
+        role_id = G_Me.userData.id,
+        role_name = G_Me.userData.name,   --可能有中文
+        env = isSupportH5 and 1 or 0, --0老 1新
+        sex = isBoy and 1 or 0,    --0女 1男
+        sign_time = G_ServerTime:getTime()   --时间秒
+    }
+
+    if signEncode then
+        params.server_name = string.urlencode(params.server_name)
+        params.role_name = string.urlencode(params.role_name)
+    end
+
+    local HtmlHelper = require("app.scenes.showH5.HtmlHelper")
+
+    --将参数按字典升序，用&连接
+    local urlParams = HtmlHelper.concatUrlParams(params, false)
+
+    --将appkey拼接到末尾，md5加密生成签名, 转成小写
+    local signParams = urlParams..appKey
+    local md5Sign = require("framework.crypto").md5(signParams)
+    md5Sign = string.lower(md5Sign)
+
+    --url中中文参数要encode
+    params.server_name = string.urlencode(params.server_name)
+    params.role_name = string.urlencode(params.role_name)
+    urlParams = HtmlHelper.concatUrlParams(params, false)
+
+    return urlParams, md5Sign
+end
+
+--打开网页直播 
+function PlatformProxy:openOnliveView(url, isOut)
+    local fullUrl = url or "https://prvsn.youzu.com/live2021.html"
+    local urlParams, sign = self:getH5UrlSign()
+    fullUrl = fullUrl.."?"..urlParams.."&sign="..sign
+    self:openH5View(fullUrl, isOut)
+end
+
+--打开h5活动页面
+--actType，对应h5_activity_info里的id，懒得定义常量了
+function PlatformProxy:openH5ActivityView(actType)
+
+    G_Me.hotActivityData:setHasViewActivity(actType)
+    
+    local url = G_Me.hotActivityData:getUrl(actType)
+    local openOut = G_Me.hotActivityData:isOpenOut(actType)
+
+    --常规h5活动
+    if actType == 1 then
+        self:openH5View(url, openOut)
+    --h5游戏
+    elseif actType == 2 then
+        self:openH5GameView(url, openOut)
+    --呼朋唤友（人拉人）活动
+    elseif actType == 3 then
+        self:openH5ShareView(url, openOut)
+    --锦鲤活动
+    elseif actType == 4 then
+        self:openJinLiView(url, openOut)
+    --直播入口
+    elseif actType == 6 then
+        self:openOnliveView(url, openOut)
+    end
+end
+
+----------------------end 5.6.50 
+
+--获取锦鲤活动平台相关参数： 便于测试中修改
+--return：url(gm后台配置)，appKey
+function PlatformProxy:getH5Params(url)
+    url = url or "https://hd.youzu.com/xy/eleven/index"  --测试地址 https://hd.youzu.com/xy/eleven/index
+    local appKey = self:getCommonH5Appkey()
+    return url,appKey
+end
+
+
+--打开锦鲤活动
+--url 配置的网址
+function PlatformProxy:openJinLiView(url, isOut)
+    local fullUrl = self:getH5ShareUrl(url)
+    self:openH5View(fullUrl, isOut)
+end
+
+--打开h5活动，有新老包的区别
+--url 配置的网址
+-- function PlatformProxy:openH5Activity(url)
+--     local fullUrl = self:_getH5Url(url)
+--     self:openH5View(fullUrl)
+-- end
+
+function PlatformProxy:_getH5Url(oUrl)
+    local isSupportH5 = self:isSupportH5Sdk()    --是否支持h5sdk
+    local url,appkey = self:getH5Params(oUrl)
+    --生成签名需要的参数：按照参数名字母升序排列，同时需要urldecode下
+    local params = {
+        [1] = "account="..tostring(self:getSdkUserID()),  --账号
+        [2] = "op_id="..tostring(self:getOpId()), --平台id
+        [3] = "role_id="..tostring(G_Me.userData.id), --角色id
+        [4] = "role_name="..tostring(G_Me.userData.name), --角色名
+        [5] = "server_id="..self:getLoginServer().id, --服务器id
+    }
+    --签名生成方法
+    local urlParam = table.concat(params, "&")  --参数&连接
+    local signParams = urlParam..appkey
+    local md5Params = require("framework.crypto").md5(signParams)
+    md5Params = string.lower(md5Params)
+
+    local opid = self:getOpId()  --运营商id
+    local is_new = isSupportH5 and 1 or 0 --h5平台需要判断是老包还是新包
+
+    --越狱ios包不支持分享，因为没有分享参数
+    if G_NativeProxy.platform == "ios" and opid ~= "2107" then
+        is_new = 0
+    end
+
+    --local is_code = 0  --h5平台区分是官方包还是渠道包
+    params[4] = "role_name="..string.urlencode(G_Me.userData.name)
+    --连接字符串
+    urlParam = table.concat(params, "&")
+
+    return url.."?"..urlParam.."&sign="..md5Params.."&is_new="..is_new.."&rand_seed="..math.random()
+end
+
+
+------------------h5sdk  end -------------------
+
+--用于真机调试-显示调试信息
+function PlatformProxy:showDebugInfo(info)
+    if not info then return end
+
+    if G_NativeProxy.platform == "ios" or G_NativeProxy.platform == "android" then
+    	local curAppVersion = G_NativeProxy.getAppVersion()
+        local tarAppVersion = "3.8.0"   --整包版本号
+        local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+        if compare > 0 then
+        	ComSdkUtils.call("showDebugInfo", {{info=info}})
+        end
+    else
+        print("PlatformProxy showDebugInfo: "..info)
+    end
+end
+
+------------------是否支持直充 -------------------
+function PlatformProxy:isSupportRechagePartion()
+    return true
+end
+
+function PlatformProxy:getOsdkTicket()
+    return nil
+end
+
+--是否游族官方渠道
+function PlatformProxy:isYouZuOpId()
+
+    local opId = self:getOpId()
+
+    return  opId == "2107" or --appstore
+            opId == "2106" or --游族android官包
+            opId == "2380" or --游族tap分包
+            opId == "3132" or --游族摸摸鱼分包
+            opId == "2120"    --游族ios
+end
+
+
+--是否支持隐私政策
+function PlatformProxy:isSupportPrivacyPolicy()
+	--官方渠道包4.0.0版本就支持了，其他渠道要4.3.50整包以后才支持
+    if G_GameSetting:isASOTsPackage() then return false end
+
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = self:isYouZuOpId() and "4.0.0" or "4.3.50"  --整包版本号
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+    return compare > 0
+end
+
+--显示隐私政策
+function PlatformProxy:showPrivacyPolicy()
+	if not G_GameSetting:isAppHDTsPackage() then
+	    local isSupportH5 = self:isSupportPrivacyPolicy()
+	    self:showDebugInfo("showPrivacyPolicy "..(isSupportH5 and 1 or 0))
+	    if isSupportH5 then
+	    	local opId = self:getOpId()
+            local curAppVersion = G_NativeProxy.getAppVersion()
+
+    		local isYouzuApp = opId == "2107"  --app主包还是走原来机制
+    		if isYouzuApp and G_NativeProxy.versionCompare(curAppVersion, "1.0.1") <= 0 then
+	        	ComSdkUtils.call("showPrivacyPolicyView")
+            elseif opId == "2847" or opId == 2847 or opId == "3308" or opId == 3308 then
+                self:openH5View("http://secret.mangtuhuyu.cn/",true)
+	        else
+	        	--游族安卓包和越狱ios包，4.0.0-4.3.50的整包，也调老的接口
+	        	if self:isYouZuOpId() and G_NativeProxy.versionCompare(curAppVersion, "4.3.50") <= 0 then
+	        		ComSdkUtils.call("showPrivacyPolicyView")
+	        	else
+	        		ComSdkUtils.call("openPrivacy")
+	        	end
+	        end
+	    end
+	end
+end
+
+--是否显示游族客服入口
+--5.5.50添加，隐私合规政策需要添加账号销毁功能
+function PlatformProxy:hasYzCustomerService()
+    --官方渠道包5.5.50版本
+    if self:isYouZuOpId() then
+        local curAppVersion = G_NativeProxy.getAppVersion()
+        local tarAppVersion = "5.5.55"  --整包版本号
+        local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+        if compare > 0 then
+            return ComSdkUtils.call("hasYzCustomerService", nil, "boolean")
+        end
+    end
+
+    return false
+end
+
+--进入游族客服
+--版本号 version：5.5.50
+--服务器ID serverID:1123450001
+--服务器名称 serverName:QA测试服
+--角色ID roleID:420123412341234
+--角色名 roleName:QA小管家
+function PlatformProxy:enterYzCustomerService()
+    G_Me.userBehaviorData:setLocalCommonData("yz_customer_service",true)
+    local version = VERSION_RES
+    local server = self:getLoginServer()
+    local param = {
+        {version = VERSION_RES},
+        {serverID = tostring(server.id)},
+        {serverName = tostring(server.name)},
+        {roleID = tostring(G_Me.userData.id)},
+        {roleName = tostring(G_Me.userData.name)}
+    }
+    ComSdkUtils.call("enterYzCustomerService",param)
+end
+
+---add on 2021.12 增加儿童隐私政策和第三方信息共享隐私
+
+function PlatformProxy:isSupportNewPrivacyPolicy()
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = "5.9.50"  --整包版本号
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+    return compare > 0
+
+end
+
+--打开儿童隐私保护指引
+function PlatformProxy:showChildAgreement()
+    local isSupport = self:isSupportNewPrivacyPolicy()
+    self:showDebugInfo("showChildAgreement "..(isSupport and 1 or 0))
+    if isSupport then
+         ComSdkUtils.call("openChildAgreement")
+    end
+end
+
+--打开第三方信息共享清单
+function PlatformProxy:showThirdAgreement()
+    local isSupport = self:isSupportNewPrivacyPolicy()
+    self:showDebugInfo("showThirdAgreement "..(isSupport and 1 or 0))
+    if isSupport then
+         ComSdkUtils.call("openThirdAgreement")
+    end
+end
+
+--打开系统设置
+function PlatformProxy:showSystemSetting()
+    local isSupport = self:isSupportNewPrivacyPolicy()
+    self:showDebugInfo("showSystemSetting "..(isSupport and 1 or 0))
+    if isSupport then
+         ComSdkUtils.call("openSystemSetting")
+    end
+end
+
+
+-------------end 2012.12
+
+--平台防拉人
+function PlatformProxy:checkFlrState()
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = "5.8.65"  --整包版本号
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+
+    --新的整包
+    if compare < 0 then
+        return
+    end
+    self._isFlrState = false
+    local param = {
+        {userId = self:getSdkUserID()},
+        {gameId = self:getGameId()},
+        {opId = self:getOpId()}
+    }
+    ComSdkUtils.call("checkFlrState",param)
+end
+
+function PlatformProxy:isYzCustomerShowRed(  )
+
+    if not self:hasYzCustomerService() then
+        return false
+    end
+    --每天第一次都显示红点
+    return not G_Me.userBehaviorData:getLocalCommonCheck("yz_customer_service")
+end
+
+
+
+--获取用户协议地址
+--废弃，改用下面的sdk接口弹出
+function PlatformProxy:getUserAgreementLink()
+	--hd包用这个地址
+    local opId = self:getOpId()
+	if G_GameSetting:isAppHDTsPackage() then
+        return "http://pay.kaige68.com/kaige/regagreement/index"
+    else
+        return "http://m.youzu.com/xy"
+    end
+end
+
+--显示用户协议
+function PlatformProxy:showUserService()
+
+    if G_GameSetting:isASOTsPackage() then return end
+
+	local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = "4.3.50"  --整包版本号
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+
+    local opId = self:getOpId()
+    local isYouzuApp = opId == "1822"  --app主包还是走原来机制
+
+    --新的整包用sdk接口
+    if isYouzuApp and G_NativeProxy.versionCompare(curAppVersion, "4.9.0") >= 0 then
+        ComSdkUtils.call("openUserService")
+    elseif opId == "2847" or opId == 2847 or opId == "3308" or opId == 3308 then
+        self:openH5View("http://protocol.mangtuhuyu.cn/",true)
+    elseif not isYouzuApp and compare > 0 then
+    	ComSdkUtils.call("openUserService")
+    --老的包走原来机制
+    else
+		local url = self:getUserAgreementLink()
+    	self:openH5View(url)
+	end
+end
+
+
+--是否需要勾选用户协议
+function PlatformProxy:needShowAgreement()
+    --提审包默认勾选上
+    if G_Setting.get("appstore_version") == "1" then return false end
+
+	local storage = require("app.storage.storage")
+    local data = storage.load(storage.path("login_file"))
+    if data ~= nil then
+        return not data.entered
+    end
+    storage.save(storage.path("login_file"), {entered = false})
+    return true
+end
+
+--设置勾选用户协议，只有勾选同意才会调用
+function PlatformProxy:setShowAgreement(agree)
+	local storage = require("app.storage.storage")
+    local data = storage.load(storage.path("login_file"))
+    if data then
+    	storage.save(storage.path("login_file"), {entered = checkbool(agree)})
+    end
+end
+
+---add on 2024.02.21 增加系统公告显示功能
+function PlatformProxy:isShowNoticeDeletion()
+    --对比版本号信息
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = "6.3.0"  --整包版本号
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+
+    -- local isShowByVersion = compare > 0 or DEBUG_FPS
+    local isShowByVersion = true
+    
+    --获取渠道id
+    local opId = self:getOpId()
+    --根据渠道id判断是否需要显示
+    local notShowOpId = {}
+    for op = 1,#notShowOpId do
+        if isShowByVersion and opId == notShowOpId[op] then
+            return false
+        end
+    end
+
+    --获取服务器id
+    local sever = self:getLoginServer()
+    if sever then
+        local severId = self:getLoginServer().id
+        --根据服务器id判断是否需要显示
+        local notShowSeverId = {}
+        for sv = 1,#notShowSeverId do
+            if isShowByVersion and severId == notShowSeverId[sv] then
+                return false
+            end
+            if isShowByVersion and severId == tostring(notShowSeverId[sv]) then
+                return false
+            end
+        end
+    end
+
+    --只要版本号大于此版本号，就显示公告按钮
+    return isShowByVersion
+
+end
+
+--打开实名认证
+
+function PlatformProxy:showGuestRealNameView()
+    if G_GameSetting:isASOTsPackage() then return end
+
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = "4.5.60"  --整包版本号
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+
+    if self:isYouZuOpId() and compare > 0 then
+        ComSdkUtils.call("showGuestRealNameView")
+    elseif G_NativeProxy.isNewDeviceUtils() then
+        ComSdkUtils.call("showGuestRealNameView")
+    end
+end
+
+--获取实名认证消息
+function PlatformProxy:doGetVerifiedInfo()
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local tarAppVersion = "4.7.50"  --整包版本号
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+    local opId = self:getOpId()
+    --现在只有oppo
+    if compare >= 0 and opId == "2115" then
+        ComSdkUtils.call("invokeModuleFunc",{
+            {funcName = "doGetVerifiedInfo"},
+            {jsonParams = ""}
+        })
+    end
+end
+
+-->>Function
+--    Destription:    是否是性能模式，主要针对低端机
+function PlatformProxy:isLowMachine( )
+    if G_NativeProxy.platform == "ios" then
+        if self._isLowMachine == nil then
+            self._isLowMachine = self:getIOSDeviceModelLv() == 0
+        end
+    elseif G_NativeProxy.platform == "android" then
+        if self._isLowMachine == nil then
+            if G_NativeProxy.isNewDeviceUtils() then
+                self._isLowMachine = self:getAndroidDeviceModelLvNew() == 0
+            else
+                self._isLowMachine = self:getAndroidDeviceModelLv() == 0
+            end
+        end
+    else
+        self._isLowMachine = true
+    end
+    return self._isLowMachine
+end
+
+--仅用cpu作为判断依据，获取的不准，暂时不修改java类
+function PlatformProxy:getAndroidDeviceModelLv()
+	if type(G_NativeProxy.model) == "string" then
+    	self:showDebugInfo("PlatformProxy:getAndroidDeviceModelLv model=  "..G_NativeProxy.model)
+    end
+
+    local memory = 0
+    if type(G_NativeProxy.memory) == "string" then
+    	memory = tonumber(string.sub(G_NativeProxy.memory, 1, -4))    --总内存  返回的是这种1.61 GB Byte
+    	memory = cpuFreq or 0
+    end
+    local cpuFreq = 0
+    if G_NativeProxy.cpu then
+    	cpuFreq = tonumber(G_NativeProxy.cpu)     --cpu当前频率 1690000  荣耀play
+    	cpuFreq = cpuFreq or 0
+    end
+    self:showDebugInfo("PlatformProxy:getAndroidDeviceModelLv memory=   "..memory.."   cpuFreq="..cpuFreq)
+
+ 	-- if DEBUG_FPS then
+  --   	require("app.common.ConfirmAlert").createConfirmText(nil," memory=   "..memory.."   cpuFreq="..cpuFreq)
+  --   end
+
+    local level = 0         --评分等级
+
+    local cpuLv = 0         --cpu频率等级
+
+    if cpuFreq > 0 then
+        local cpuFreqMHz = cpuFreq / 10000
+        -- 1: 低端   -- 2: 中端  -- 3: 高端
+        cpuLv = cpuFreqMHz <= 150 and 1 or (cpuFreqMHz <= 180 and 2 or 3)
+    end
+
+    if cpuLv > 1 then
+        level = cpuLv - 1
+    end
+
+    return level
+end
+
+--获取android设备型号标识评分等级
+-- return level:  0：低, 1: 中, 3：高
+function PlatformProxy:getAndroidDeviceModelLvNew()
+    --self:showDebugInfo("PlatformProxy:getAndroidDeviceModelLvNew model=  "..tostring(G_NativeProxy.model))
+    --self:showDebugInfo("PlatformProxy:getAndroidDeviceModelLvNew 1memory=  "..tostring(G_NativeProxy.memory).."   cpuFreq="..tostring(G_NativeProxy.cpu))
+    local memory = tonumber(G_NativeProxy.memory) or 0    --总内存  返回的是这种1.61 GB Byte
+    local maxFreq = tonumber(G_NativeProxy.maxCpuFreq) or 0      --cpu当前频率 KHZ  --用DeviceUtils getMaxCpuFreq更合适
+    --self:showDebugInfo("PlatformProxy:getAndroidDeviceModelLvNew 2memory=   "..memory.."   maxFreq="..maxFreq)
+
+    local level = 0         --评分等级
+
+    local memLv = 0         --内存等级
+    local cpuLv = 0         --cpu频率等级
+
+    --现有的整包方法，获取内存不准
+    if memory ~= nil and memory > 0  then
+        local memoryMB = memory / (1024 * 1024)
+        -- 1: 3G以下 低端  -- 2: 4G 中端  -- 3: 4G以上 高端
+        memLv = memoryMB < 3000 and 1 or ( memoryMB <= 4000 and 2 or 3)
+    end
+
+    if maxFreq ~= nil and maxFreq > 0 then
+        local cpuFreqMHz = maxFreq / 1000
+        -- 1: 2GHz 低端   -- 2: 2.2 2.3GHz 中端  -- 3: 高端
+        cpuLv = cpuFreqMHz <= 2000 and 1 or (cpuFreqMHz <= 2500 and 2 or 3)
+    end
+
+    --cpu未知， 以内存作为依据
+    if cpuLv == 0 then
+        level = memLv > 2 and 2 or (memLv == 2 and 1 or 0)
+    else
+        --综合考虑内存和cpu
+        if memLv == 2 and cpuLv >= 1 then
+            level = 1
+        elseif memLv > 2 then
+            level = cpuLv > 1 and 2 or 1
+        end
+    end
+
+    return level
+end
+
+
+--获取IOS设备型号标识
+function PlatformProxy:getIosDeviceModel()
+    local deviceString, ret = G_NativeProxy.native_call("getDeviceString", nil, "string")
+
+    if ret and deviceString then
+        deviceString = tostring(deviceString)
+        local iphoneIndex = string.find(deviceString, "iPhone")
+        local ipadIndex = string.find(deviceString, "iPad")
+        local ipodIndex = string.find(deviceString, "iPod")
+
+        local deviceDesc = "unknown"
+        local modelStr = ""
+        if iphoneIndex then
+            deviceDesc = "iphone"
+            modelStr = string.gsub(deviceString, "iPhone", "")
+        elseif ipadIndex then
+            deviceDesc = "ipad"
+            modelStr = string.gsub(deviceString, "iPad", "")
+        elseif ipodIndex then
+            deviceDesc = "ipod"
+            modelStr = string.gsub(deviceString, "iPod", "")
+        end
+
+        local modelLv = -1
+        if modelStr ~= "" then
+            local index = string.find(modelStr, ",")
+            if index and index > 0 then
+                local bigVersion = tonumber(string.sub(modelStr, 1, index - 1))
+                local smallVersion = tonumber(string.sub(modelStr, index + 1))
+                if bigVersion ~= nil and smallVersion ~= nil then
+                    modelLv = bigVersion * 100 + smallVersion
+                end
+            end
+        end
+
+        return deviceDesc, modelLv
+    end
+
+    return "unknown", -1
+end
+
+
+-- 获取IOS设备型号标识评分等级
+-- return level:  0：低, 1: 中, 3：高
+function PlatformProxy:getIOSDeviceModelLv()
+    local deviceDesc, modelLv = self:getIosDeviceModel()
+
+    self:showDebugInfo("PlatformProxy:getIOSDeviceModelLv "..deviceDesc.."   modelLv="..modelLv)
+
+    local level = 0
+
+    if deviceDesc == "unknown" or modelLv == -1 then
+        return level
+    end
+
+    if deviceDesc == "iphone" then
+        -- 101          iPhone 1G
+        -- 102          iPhone 3G
+        -- 201          iPhone 3GS
+        -- 301 302 303  iPhone 4
+        -- 401          iPhone 4S
+        -- 501 502      iPhone 5
+        -- 503 504      iPhone 5c
+        -- 601 602      iPhone 5s
+        -- 702          iPhone 6
+        -- 701          iPhone 6 Plus
+        -- 801          iPhone 6s
+        -- 802          iPhone 6s Plus
+        -- 804          iPhone SE
+        -- 901 903      iPhone 7
+        -- 902 904      iPhone 7 Plus
+        -- 1001 1004    iPhone 8
+        -- 1002 1005    iPhone 8 Plus
+        -- 1003 1006    iPhone X
+        -- 1102         iPhone XS
+        -- 1104 1106    iPhone XS Max
+        -- 1108         iPhone XR
+        -- 1201         iPhone 11
+        -- 1203         iPhone 11 Pro
+        -- 1205         iPhone 11 Pro Max
+
+        if modelLv < 800 then   -- iphone6 iphone6plus及以下
+            level = 0
+        elseif modelLv < 900 then  -- iphone6s iphone6splus及以下
+            level = 1
+        else
+            level = 2
+        end
+    elseif deviceDesc == "ipad" then
+        -- 101 102          iPad 1
+        -- 201 202 203 204  iPad 2
+        -- 205 206 207      iPad mini
+        -- 301 302 303      iPad 3
+        -- 304 305 306      iPad 4
+        -- 401 402 403      iPad Air
+        -- 404 405 406      iPad mini 2
+        -- 407 408 409      iPad mini 3
+        -- 501 502          iPad mini 4
+        -- 503 504          iPad Air 2
+        -- 603 604 607 608  iPad Pro
+        -- 611 612          iPad 5
+        -- 701 702 703 704  iPad Pro 2
+        -- 705 706          iPad 6
+        -- 801 dao 808      iPad Pro 3
+        -- iPad Air 3
+        -- iPad mini 5
+
+        if modelLv < 600 then   -- ipad air2及以下
+            level = 0
+        elseif modelLv < 700 then  -- ipad5及以下
+            level = 1
+        else
+            level = 2
+        end
+    elseif deviceDesc == "ipod" then
+        -- 101 iPod touch 1G
+        -- 201 iPod touch 2G
+        -- 301 iPod touch 3G
+        -- 401 iPod touch 4G
+        -- 501 iPod touch 5G
+        -- 701 iPod touch 6G
+        -- iPod touch 7G
+
+        if modelLv < 600 then   -- ipod5及以下
+            level = 0
+        elseif modelLv < 800 then  -- ipod6及以下
+            level = 1
+        else
+            level = 2
+        end
+    end
+
+    return level
+end
+
+function PlatformProxy:setTestOpidAndGameid()
+    self._token = ""
+    self._platform_uid = ""
+    self._osdk_user_id = ""
+    self:setUid("")
+    self._rechageStatus = nil
+    self._server = nil
+    self:returnToLogin()
+end
+
+return PlatformProxy

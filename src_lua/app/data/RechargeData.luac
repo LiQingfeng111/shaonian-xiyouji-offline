@@ -1,0 +1,320 @@
+
+--===================
+--存储和更新充值数据
+--===================
+local RechargeData = class("RechargeData", require("app.data.BaseData"))
+local RechargeUnit = require "app.data.RechargeUnit"
+
+local RechargeInfo = require "app.cfg.recharge_info"
+
+RechargeData.TYPE_RECHARGE = 0 ---单条充值类型
+
+function RechargeData:ctor()
+    RechargeData.super.ctor(self)
+    self._rechargeList = {} ---包含RechargeUnit的列表
+    self._serverDatas = {}
+    self._inited = false
+
+    self._hasRecharged = false --是否充值过，首冲相关
+    self._hasGotRechargeAward = true --是否领取过首冲奖励。
+
+    -- 小额充值限制，目前只有苹果
+    self._rechargeLimitCount = 0
+
+    --重置充值请求状态：0 未请求， 1，正在请求， 2请求结束
+    self._requestFlag = 0
+end
+
+---设置初始化数据
+function RechargeData:init()
+    if not self._inited then
+        self:_initData()
+        for i = 1, #self._serverDatas do
+            local data = self._serverDatas[i]
+            for j = 1, #self._rechargeList do
+                local rechargeUnit = self._rechargeList[j]
+                if rechargeUnit:getInfo().price == data then
+                    rechargeUnit:setHasBought(true) --设置为已经购买
+                end
+            end
+        end
+
+        self._inited = true
+    end
+end
+
+function RechargeData:setServerData(datas)
+    self._serverDatas = datas or {}
+    self._inited = false
+
+    --有请求充值重置
+    if self._requestFlag == 1 then
+        self._requestFlag = 2
+    end
+
+end
+
+
+----设置购买商品成功。如果是充值的话。更新本地数据
+function RechargeData:setBuyProductSuccess(decodeBuffer)
+    self:init()
+
+    --正常充值给了商品id，使用代金券的情况下只给了价钱
+    local productId = rawget(decodeBuffer,"product_id") or 0
+    local price = rawget(decodeBuffer,"gold") or 0
+
+    --dump(decodeBuffer)
+
+    for i = 1, #self._rechargeList do
+        local rechargeUnit = self._rechargeList[i]
+        local info = rechargeUnit:getInfo()
+        if info.product_id == productId or tonumber(info.price) == price then
+            local Const = require("app.const.RechargeConst")
+            local rechargeType = rawget(decodeBuffer,"recharge_type") or Const.RECHARGE_NORMAL_TYPE
+            if rechargeType == Const.RECHARGE_NORMAL_TYPE then
+                --除了普通的充值以外所有的充值都不记录首充档位
+                rechargeUnit:setHasBought(true) --设置为已购买
+            end
+            break
+        end
+    end
+end
+
+---获取所有的充值数据
+function RechargeData:getRechargeList()
+    return self._rechargeList
+end
+
+---获取商店充值所有的充值数据
+function RechargeData:getShopRechargeList()
+    local Const = require("app.const.RechargeConst")
+    local shopRechargeList = {}
+    -- 按照RECHARGE_SHOP_RECHARGE_ID数组的顺序来添加充值项
+    for j = 1,#Const.RECHARGE_SHOP_RECHARGE_ID do
+        for i = 1,#self._rechargeList do
+            if self._rechargeList[i]:getInfo().product_id == Const.RECHARGE_SHOP_RECHARGE_ID[j] then
+                table.insert(shopRechargeList,self._rechargeList[i])
+                break
+            end
+        end
+    end
+    return shopRechargeList
+end
+
+---根据商品ID获取充值的数据
+function RechargeData:getRechargeUnitByProductId(productId)
+    for i = 1, #self._rechargeList do
+        local rechargeUnit = self._rechargeList[i]
+        if rechargeUnit:getInfo().product_id == productId then
+            return rechargeUnit
+        end
+    end
+end
+
+---根据商品价格获取充值的数据
+--前提是价格是唯一的
+function RechargeData:getRechargeUnitByPrice(price)
+    for i = 1, #self._rechargeList do
+        local rechargeUnit = self._rechargeList[i]
+        if rechargeUnit:getInfo().price == tostring(price) then
+            return rechargeUnit
+        end
+    end
+end
+
+function RechargeData:setHasRecharged(value)
+    self._hasRecharged = value
+end
+
+function RechargeData:setHasGotRechargeAwards(value)
+    self._hasGotRechargeAward = value
+end
+
+function RechargeData:hasRecharged()
+    return self._hasRecharged
+end
+
+function RechargeData:hasGotRechargeAwards()
+    return self._hasGotRechargeAward
+end
+
+function RechargeData:hasRedPoint()
+    return self._hasRecharged and not self._hasGotRechargeAward
+end
+
+-- @override
+function RechargeData:isExpired()
+    -- 只针对苹果才有过期，这个过期主要是指小额限购次数
+    return self:_isLimited() and RechargeData.super.isExpired(self) or false
+end
+
+-- @override
+function RechargeData:reset()
+    RechargeData.super.reset(self)
+    self._rechargeLimitCount = 0
+end
+
+--[====================[
+
+    设置小额充值限制次数
+
+    @param count 已充值的次数，没有则为0
+
+]====================]
+
+function RechargeData:setTinyRechargeCount(count)
+    self._rechargeLimitCount = count or 0
+end
+
+--[====================[
+
+    获得小额充值已充值次数
+
+    @return 苹果渠道小额充值已充值次数，其他渠道返回0
+
+]====================]
+
+function RechargeData:getTinyRechargeCount()
+    return self:_isLimited() and self._rechargeLimitCount or 0
+end
+
+--[====================[
+
+    当前是否已经到达上限
+
+    @return 是否到达，bool
+
+]====================]
+
+function RechargeData:isLimitedRecharge()
+    if self:_isLimited() then
+        if self:isExpired() then
+            self:reset()
+        end
+        return self._rechargeLimitCount >= 10 or false
+    else
+        return false
+    end
+end
+
+-- 返回当前渠道是否受到充值限制
+-- @return 是否受限，bool
+
+function RechargeData:_isLimited()
+    -- 目前只有苹果
+    return G_PlatformProxy:getOpId() == "2107"
+end
+
+function RechargeData:_initData()
+    self._rechargeList = {}
+    local count = RechargeInfo.getLength()
+    local currentAppId = G_PlatformProxy:getAppId()
+    local opid = tonumber(G_PlatformProxy:getOpId())
+
+    local packageName = G_NativeProxy.getPackageName()
+    -- 区分具体商品项的
+    local shopInfos = {}
+
+    for i = 1, count do
+
+        local rechargeInfo = RechargeInfo.indexOf(i)
+        -- 添加过滤苹果2048的充值
+        if rechargeInfo.card_type == RechargeData.TYPE_RECHARGE and tostring(rechargeInfo.appid) == currentAppId and
+            ((opid ~= 2107 and       --appstore
+                opid ~= 2458 and     --麒麟游 （已下架）
+                opid ~= 2470 and     --游族易 （已下架）
+                opid ~= 2473 and     --雪糕 （已下架）
+                opid ~= 2512) or     --浮空岛
+                rechargeInfo.price ~= "2048")
+            then
+
+            -- 联通商品id特殊处理
+            if currentAppId == "2156" and rechargeInfo.package ~= "0" then
+                rechargeInfo.product_id = string.format("%s|%s", tostring(rechargeInfo.package), tostring(rechargeInfo.product_id))
+            end
+
+            local rechargeUnit = RechargeUnit.new()
+            rechargeUnit:setInfo(rechargeInfo)
+
+            -- 通过名字和价格做key，这样不太容易重合
+            local key = string.format("%s | %s", tostring(rechargeInfo.name), tostring(rechargeInfo.price))
+
+            -- 根据价格做区分，一个价格应该只有一档
+            if not shopInfos[key] then
+                shopInfos[key] = rechargeUnit
+                -- if rechargeInfo.price == "1" then
+                --     --1元档位提审包需要显示
+                --     if G_Setting.get("appstore_version") == "1" then
+                --         self._rechargeList[#self._rechargeList + 1] = rechargeUnit
+                --     end
+                -- else
+                    self._rechargeList[#self._rechargeList + 1] = rechargeUnit
+                -- end
+            else
+                -- 这一档已经有了，那么要区分下了，是不是当前包名匹配的
+                if packageName and rechargeInfo.package ~= "0" and rechargeInfo.package == packageName then
+                    -- 匹配的话，更新info
+                    local unit = shopInfos[key]
+                    unit:setInfo(rechargeInfo)
+                end
+            end
+        end
+    end
+
+end
+
+---------------------------------------- 3.0 功能
+
+--充值重置记录
+-- function RechargeData:clearRechargeRecord()
+--     self._serverDatas = {}
+--     for j = 1, #self._rechargeList do
+--         local rechargeUnit = self._rechargeList[j]
+--         rechargeUnit:setHasBought(false)
+--     end
+-- end
+
+function RechargeData:getRequestFlag()
+    return self._requestFlag
+end
+
+function RechargeData:setRequestFlag(state)
+    self._requestFlag = state or 0
+end
+
+function RechargeData:needRequestFlag()
+    if self._requestFlag > 0 then return false end  --请求过了不再请求
+
+    return self:isResetRechargeOpen()
+end
+
+--是否开启充值重置
+function RechargeData:isResetRechargeOpen()
+
+    local beginParam = G_ConfigHelper.getParameterValue("firstcharge_doublegold_begintime")
+    local endParam = G_ConfigHelper.getParameterValue("firstcharge_doublegold_endtime")
+
+    --时间格式:"20180723",转化成时间戳
+    local byear,bmonth,bday = G_ServerTime:getYMDByValue(tonumber(beginParam))
+    local eyear,emonth,eday = G_ServerTime:getYMDByValue(tonumber(endParam))
+    local beginTime = G_ServerTime:getTimeStampByParams(byear,bmonth,bday)
+    local endTime = G_ServerTime:getTimeStampByParams(eyear,emonth,eday)
+    local nowTime = G_ServerTime:getTime()
+    return nowTime >= beginTime and nowTime < endTime
+
+end
+
+--获取充值档相应信息
+function RechargeData:getRechargeInfo(price)
+    if type(price) ~= "number" or price <= 0 then return nil end
+    local rechargeList = self:getRechargeList()
+    for i=1,#rechargeList do
+        local rechargeInfo = rechargeList[i]:getInfo()
+        if price == tonumber(rechargeInfo.price) then
+            return rechargeInfo
+        end
+    end
+    return nil
+end
+
+return RechargeData

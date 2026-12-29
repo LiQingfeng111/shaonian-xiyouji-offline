@@ -1,0 +1,643 @@
+--[[
+	九天射日主界面
+	au:567
+	date:2021/02/26
+	ver:5.5.0
+]]
+
+local SunShootLayer = class("SunShootLayer",function()
+	return display.newLayer("SunShootLayer")
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TypeConverter = require("app.common.TypeConverter")
+
+SunShootLayer.NORMAL_AWARD_COUNT = 6
+SunShootLayer.TIMER_INTERVAL = 4
+
+function SunShootLayer:ctor( ... )
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+
+	self._bowOnceNode = nil			--单发弓特效父节点
+	self._bowPluralNode = nil		--六连弓特效父节点
+	self._bowOnceEffect = nil		--单发弓特效
+	self._bowPluralEffect = nil		--六连弓特效
+	self._arrowEffects = {}			--箭特效
+	self._sunLightEffects = {}		--太阳特效
+	self._hitCount = 0		--射箭击中计数，用于判断恭喜获得的时机
+
+	self._timer = nil		--道具变化渐隐显示计时器
+	self._eventTimer = nil	--倒计时计时器
+	self._isPlural = nil	--是否选择的六连射
+	self._isLock = false	--按下
+	self._inputTxt = nil	--测试用输入框
+end
+
+function SunShootLayer:onEnter( ... )
+	self._isLock = false
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SUN_SHOOT_GET_INFO,	self._onGetInfo,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SUN_SHOOT_DRAW_SUCCESS,	self._onDrawSuccess,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SUN_SHOOT_CHOOSE_AWARD,	self._onAwardChoose,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_RESULT,	self._updateRes,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SUN_SHOOT_ERROR,	self._onSunShootError,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SUN_SHOOT_TEST_DRAW_SUCCESS,	self._onTestDrawSuccess,	self)
+
+	self:_initUI()
+
+	-- G_HandlersManager.sunShootHandler:sendSunShootGetInfo()
+	if not G_Me.sunShootData:hasCachedData() or G_Me.sunShootData:isExpired() then
+		G_HandlersManager.sunShootHandler:sendSunShootGetInfo()
+	else
+		self:_onGetInfo()
+	end
+end
+
+function SunShootLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SunShootLayer","sunShoot"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	--背景图片
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {
+		imgUrl = "bg_activity_sunshoot",
+		alignType = display.CENTER_BOTTOM,
+	})
+	--帮助和返回
+	UpdateNodeHelper.addHelpAndBackNode(self._csbNode, handler(self, self._onHelpClick))
+	self._csbNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	local costType, costValue = G_Me.sunShootData:getCostTypeValueSize()
+	self._csbNode:updateLabel("Text_res_title",	G_lang.get("common_txt_colon_item",{name = TypeConverter.getName(costType, costValue)}))
+
+	self._bowOnceNode = self._csbNode:getSubNodeByName("Node_once_bow_effect")
+	self._bowPluralNode = self._csbNode:getSubNodeByName("Node_plural_bow_effect")
+
+	self:_initUIBtn()
+	self:_initBtn()
+	self:_initAward()
+	self:_updateView()
+
+	-- self._timer = GlobalFunc.addTimer(SunShootLayer.TIMER_INTERVAL, handler(self, self._updateNormalAward))
+	self:_updateNormalAward()
+	self._eventTimer = GlobalFunc.addTimer(1, handler(self, self._updateTimeInfo))
+	self:_updateTimeInfo()
+	self:_resetBowEffect()
+
+	self._inputTxt = require("app.scenes.common.CommonInputBox").new(
+		cc.size(320, 36),
+		G_Url:getUI_createRole("create_role_input_bg"),
+		100,
+		22,
+		nil,
+		true
+	)
+	self._csbNode:getSubNodeByName("Panel_shoot_num_debug"):setVisible(DEBUG_FPS)
+	self._csbNode:getSubNodeByName("Panel_shoot_num_debug"):addChild(self._inputTxt)
+end
+
+function SunShootLayer:_initUIBtn()
+	local costType, costValue = G_Me.sunShootData:getCostTypeValueSize()
+	local params = {
+		type = costType,
+		value = costValue
+	}
+	local costInfo = TypeConverter.convert(params)
+	local exchangeBtn = self._csbNode:getSubNodeByName("ProjectNode_exchange")
+	UpdateNodeHelper.updateUIBigButton(exchangeBtn,{
+		texture = costInfo.icon,
+		text = G_lang.get("common_item_exchange_item"),
+		callback = handler(self, self._onExchangeClick),
+		redPoint = false,
+	})
+
+	local chooseBtn = self._csbNode:getSubNodeByName("ProjectNode_choose")
+	UpdateNodeHelper.updateUIBigButton(chooseBtn,{
+		texture = G_Url:getUI_icon("icon_activity_sunshoot01"),
+		text = G_lang.get("lang_sun_shoot_choose_title"),
+		callback = handler(self, self._onChooseClick),
+		redPoint = false,
+	})
+
+	local previewBtn = self._csbNode:getSubNodeByName("ProjectNode_preview")
+	UpdateNodeHelper.updateUIBigButton(previewBtn,{
+		texture = G_Url:getUI_icon("icon_view01"),
+		text = G_lang.get("common_pop_reward_preview"),
+		callback = handler(self, self._onPreviewClick),
+		redPoint = false,
+	})
+end
+
+function SunShootLayer:_initBtn()
+	self._csbNode:updateButton("Button_once", handler(self, self._onOnceBtnClick))
+	self._csbNode:updateButton("Button_plural", handler(self, self._onPluralBtnClick))
+	local allBtn = self._csbNode:getSubNodeByName("ProjectNode_all_btn_debug")
+	local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+	UpdateButtonHelper.updateNormalButton(allBtn, {
+		desc = G_lang.get("lang_sun_shoot_debug_shoot"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = handler(self, self._onAllBtnClick),
+		visible = DEBUG_FPS,
+	})
+end
+
+function SunShootLayer:_initAward()
+	local addImg = self._csbNode:getSubNodeByName("Image_add")
+	require("app.scenes.team.TeamUtils").playBreathEffect(addImg, 1)
+	addImg:addClickEventListenerEx(handler(self, self._onChooseClick))
+end
+
+function SunShootLayer:_resetBowEffect( ... )
+	self:_removeOnceBowEffect()
+	self._bowOnceEffect = require("app.effect.EffectNode").new("effect_jiandaiji01_changjing_jtsr")
+	self._bowOnceEffect:setScale(0.5)
+	self._bowOnceEffect:setRotation(45)
+	self._bowOnceNode:addChild(self._bowOnceEffect)
+
+	self:_removePluralBowEffect()
+	self._bowPluralEffect = require("app.effect.EffectNode").new("effect_jiandaiji02_changjing_jtsr")
+	self._bowPluralEffect:setScale(0.5)
+	self._bowPluralEffect:setRotation(-45)
+	self._bowPluralNode:addChild(self._bowPluralEffect)
+
+	self:_removeSunLightEffect()
+	for i = 1, SunShootLayer.NORMAL_AWARD_COUNT do
+		local lightEffect = require("app.effect.EffectNode").new("effect_huo01_changjing_jtsr")
+		lightEffect:play()
+		self._csbNode:getSubNodeByName("ProjectNode_award_" .. i):getChildByName("Node_effect_light"):addChild(lightEffect)
+		self._sunLightEffects[i] = lightEffect
+	end
+end
+
+function SunShootLayer:_updateView( ... )
+	-- body
+	self:_updateRes()
+	self:_updateAward()
+	self:_updateGuaranteedTime()
+end
+
+function SunShootLayer:_updateGuaranteedTime(  )
+	if G_Me.sunShootData:getIsAwarded() then
+		self._csbNode:updateLabel("Text_guaranteed_title",	G_lang.get("lang_sun_shoot_got_guaranteed"))
+	else
+		local leftGuaranteedTime = G_Me.sunShootData:getLeftGuaranteedTime()
+		self._csbNode:updateLabel("Text_guaranteed_title",	G_lang.get("lang_sun_shoot_guaranteed_left_times",{num = leftGuaranteedTime}))
+	end
+end
+
+function SunShootLayer:_updateNormalAward( ... )
+	local awards = G_Me.sunShootData:getShowAwardInfo()
+	local timeInterval = G_SpeedManager:getSpeedValue() * SunShootLayer.TIMER_INTERVAL
+	for i = 1, SunShootLayer.NORMAL_AWARD_COUNT do
+		local awardNode = self._csbNode:getSubNodeByName("ProjectNode_award_" .. i)
+		if #awards <= 0 then
+			return
+		end
+		local changeFunc = function ( ... )
+			local order = math.random(#awards)
+
+			local cParam = {
+				type = awards[order].reward_type,
+				value = awards[order].reward_value
+			}
+			cParam = TypeConverter.convert(cParam)
+			awardNode:updateImageView("Image_item", {
+				texture = cParam.icon,
+				texType = cParam.icon_tex_type,
+			})
+			awardNode:updateLabel("Text_item_num", {
+				text = "x" .. awards[order].reward_size,
+				outlineColor = true
+			})
+		end
+		changeFunc()
+		local action1 = cc.FadeTo:create(timeInterval / 4, 179)
+		local action2 = cc.DelayTime:create(timeInterval / 2)
+		local actionChange = cc.CallFunc:create(changeFunc)
+		local action3 = cc.FadeTo:create(timeInterval / 4, 0)
+		local seq = cc.Sequence:create(action1,action2,action3,actionChange)
+		local rep = cc.RepeatForever:create(seq)
+		awardNode:stopAllActions()
+		awardNode:getSubNodeByName("Node_show_info"):runAction(rep)
+		-- awardNode:getSubNodeByName("Text_item_num"):runAction(rep)
+	end
+end
+
+function SunShootLayer:_updateAward()
+	local chooseId = G_Me.sunShootData:getChooseId()
+	self._csbNode:getSubNodeByName("ProjectNode_main_award"):setVisible(chooseId ~= 0)
+	self._csbNode:getSubNodeByName("Image_add"):setVisible(chooseId == 0)
+	if chooseId ~= 0 then
+		local awardInfo = G_ConfigHelper.get("activity_sun_shoot", chooseId)
+		local param = {
+			type = awardInfo.reward_type,
+			value = awardInfo.reward_value,
+			size = awardInfo.reward_size,
+		}
+		UpdateNodeHelper.updateCommonIconItemNode(self._csbNode:getSubNodeByName("ProjectNode_main_award"), param)
+	end
+end
+
+function SunShootLayer:_updateRes()
+	local freeCount = G_Me.sunShootData:getFreeCount()
+	local ticketNum = G_Me.sunShootData:getTicketNum()
+	local costType, costValue, costSize = G_Me.sunShootData:getCostTypeValueSize()
+
+	local onceCost = self._csbNode:getSubNodeByName("Node_res_once")
+	UpdateNodeHelper.updateCommonResNode(onceCost, {
+		type = costType,
+		value = costValue,
+		size = costSize,
+		amountColor = ticketNum >= costSize and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+		outlineColor = true,
+		visible = freeCount <= 0
+	})
+
+	local pluralCost = self._csbNode:getSubNodeByName("Node_res_plural")
+	UpdateNodeHelper.updateCommonResNode(pluralCost, {
+		type = costType,
+		value = costValue,
+		size = costSize * (SunShootLayer.NORMAL_AWARD_COUNT - freeCount),
+		amountColor = ticketNum >= costSize * (SunShootLayer.NORMAL_AWARD_COUNT - freeCount) and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+		outlineColor = true,
+	})
+
+	self._csbNode:getSubNodeByName("Text_free_count"):setVisible(freeCount > 0)
+
+	UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("ProjectNode_res"),{
+		type = costType,
+		value = costValue,
+		size = ticketNum,
+		amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		amountSize = 20 / 0.8,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		withNumAni = true,
+	})
+
+	self._csbNode:updateLabel("Text_count_debug",{
+		text = G_lang.get("lang_sun_shoot_count", {num = G_Me.sunShootData:getDebugCount()}),
+		visible = DEBUG_FPS,
+	})
+end
+
+function SunShootLayer:_updateTimeInfo( ... )
+	local _, _, endTime = G_Me.sunShootData:getTimeInfo()
+	self._csbNode:updateLabel("Text_time_value", G_ServerTime:getLeftDHMSFormat(endTime))
+end
+
+------------------------------协议回调------------------------------
+
+function SunShootLayer:_onGetInfo( ... )
+	self:_updateView()
+end
+
+function SunShootLayer:_onTestDrawSuccess( data )
+	local count = 0
+	local bigAwards = rawget(data, "big_award") or {}
+	local totalCount = rawget(data, "count") or 0
+	local str = G_lang.get("lang_sun_shoot_test_award_con1", {num = totalCount})
+	for i = 1, #bigAwards do
+		count = count + bigAwards[i]
+		str = str .. G_lang.get("lang_sun_shoot_test_award_con2", {num = bigAwards[i]})
+	end
+	if count < totalCount then
+		str = str .. G_lang.get("lang_sun_shoot_test_award_empty_con", {num = totalCount - count})
+	end
+	G_Popup.newHelpPopup(G_lang.get("lang_sun_shoot_test_award_sub"), str)
+	self:_updateRes()
+	self:_updateGuaranteedTime()
+end
+
+function SunShootLayer:_onDrawSuccess( data )
+	for i = 1, SunShootLayer.NORMAL_AWARD_COUNT do
+		if self._arrowEffects[i] then
+			self._arrowEffects[i]:removeFromParent()
+			self._arrowEffects[i] = nil
+		end
+	end
+
+	--抽中大奖要重选
+	local isBigAward = rawget(data, "big_award") or false
+	if isBigAward then
+		G_Me.sunShootData:resetChooseId()
+	end
+
+	local num = rawget(data, "count") or 0
+	if num == 0 then
+		return
+	end
+
+	local isPlural = num > 1 or self._isPlural == true
+	self._hitCount = 0
+	--随机射中位置
+	local randomRange = SunShootLayer.NORMAL_AWARD_COUNT
+	local randomList = {}
+	for i = 1, randomRange do
+		randomList[i] = {
+			order = i,
+			weight = math.random(100)
+		}
+	end
+	table.sort( randomList, function ( a, b )
+		return a.weight < b.weight
+	end )
+	--播放射箭特效
+	if isPlural then
+		if self._bowPluralEffect then
+			self._bowPluralEffect:removeFromParent()
+			self._bowPluralEffect = nil
+		end
+
+		self._bowPluralEffect = require("app.effect.EffectNode").new("effect_lagong02_changjing_jtsr", function ( event )
+			if event == "finish" then
+				self:_playArrowAction(self._bowPluralNode, num, rawget(data, "awards") or {}, isBigAward, randomList)
+			end
+		end)
+
+		self._bowPluralEffect:setScale(0.5)
+		self._bowPluralEffect:setRotation(-45)
+		self._bowPluralNode:addChild(self._bowPluralEffect)
+
+		self._bowPluralEffect:play()
+	else
+		if self._bowOnceEffect then
+			self._bowOnceEffect:removeFromParent()
+			self._bowOnceEffect = nil
+		end
+
+		self._bowOnceEffect = require("app.effect.EffectNode").new("effect_lagong01_changjing_jtsr", function ( event )
+			if event == "finish" then
+				self:_playArrowAction(self._bowOnceNode, 1, rawget(data, "awards") or {}, isBigAward, randomList)
+			end
+		end)
+		self._bowOnceEffect:setScale(0.5)
+		self._bowOnceEffect:setRotation(45)
+		self._bowOnceNode:addChild(self._bowOnceEffect)
+
+		--单发时弓要旋转对向射中的目标
+		local order = randomList[1].order
+		local awardNode = isBigAward and self._csbNode:getSubNodeByName("ProjectNode_main_award") 
+					or self._csbNode:getSubNodeByName("ProjectNode_award_" .. order)
+		local endPoint = self._csbNode:getSubNodeByName("Node_awards"):convertToWorldSpace(cc.p(awardNode:getPositionX(), awardNode:getPositionY()))
+		local startPoint = cc.p(self._bowOnceNode:getPositionX(), self._bowOnceNode:getPositionY())
+
+		local diffX = endPoint.x - startPoint.x
+		local diffY = endPoint.y - startPoint.y
+		local raid = math.atan2(diffX, diffY)
+		local angle = math.deg(raid)
+		self._bowOnceEffect:setRotation(angle)
+
+		self._bowOnceEffect:play()
+	end
+end
+
+function SunShootLayer:_playArrowAction( effectNode, num, awards, isBigAward, randomList )
+	self:_removeArrowEffect()
+	local speed = math.ceil(1400 / G_SpeedManager:getSpeedValue())
+
+	--恭喜获得
+	local awardPopFunc = function ()
+		local layer = require("app.scenes.common.CommonAwardShowLayer").new(awards,nil,nil,nil,nil,function ( ... )
+			self._isLock = false
+			for i = 1, SunShootLayer.NORMAL_AWARD_COUNT do
+				local awardNode = self._csbNode:getSubNodeByName("ProjectNode_award_" .. i)
+				awardNode:setVisible(true)
+			end
+			self._csbNode:getSubNodeByName("ProjectNode_main_award"):setVisible(true)
+			self:_resetBowEffect()
+			self:_updateRes()
+			self:_updateGuaranteedTime()
+			if isBigAward then
+				self:_updateAward()
+			end
+		end,{notAgain = true})
+		display.getRunningScene():addToPopupLayer(layer)
+
+	end
+
+	local countFunc = function ( event )
+		if event == "finish" then
+			self._hitCount = self._hitCount + 1
+			if self._hitCount >= num then
+				awardPopFunc()
+			end
+		end
+	end
+
+	local hitFunc = function ( awardNode, count )
+		local arrowEffect = require("app.effect.EffectNode").new("effect_jiandaiji03_changjing_jtsr")
+		effectNode:addChild(arrowEffect)
+		arrowEffect:setScale(0.5)
+		arrowEffect:play()
+		local endPoint = self._csbNode:getSubNodeByName("Node_awards"):convertToWorldSpace(cc.p(awardNode:getPositionX(), awardNode:getPositionY()))
+		local startPoint = effectNode:convertToWorldSpace(cc.p(arrowEffect:getPositionX(), arrowEffect:getPositionY()))
+
+		local diffX = endPoint.x - startPoint.x
+		local diffY = endPoint.y - startPoint.y
+		local raid = math.atan2(diffX, diffY)
+		local angle = math.deg(raid)
+		arrowEffect:setRotation(angle)
+		if num == 1 then
+			if false == self._isPlural then
+				self._bowOnceEffect:setRotation(angle)
+			elseif true == self._isPlural then
+				self._bowPluralEffect:setRotation(angle)
+			end
+		end
+		local distanceX = endPoint.x - startPoint.x > 0 and 640 or -640
+		local distance1 = (endPoint.x - startPoint.x) / math.sin(raid)
+		local distance2 = distanceX / math.sin(raid)
+		local action1 = cc.MoveBy:create(distance1 / speed, cc.p(endPoint.x - startPoint.x, endPoint.y - startPoint.y))
+		local action2 = cc.MoveBy:create(distance2 / speed, cc.p(distanceX, distanceX * diffY / diffX))
+		local disappearAction = cc.CallFunc:create(function ( )
+			awardNode:setVisible(false)
+			local disappearEffect = require("app.effect.EffectNode").new("effect_shouji02_changjing_jtsr", countFunc)
+			disappearEffect:setPosition(cc.p(endPoint.x, endPoint.y))
+			disappearEffect:setAutoRelease(true)
+			disappearEffect:play()
+			self._csbNode:addChild(disappearEffect)
+		end)
+		local seq = cc.Sequence:create(action1, disappearAction, action2)
+		arrowEffect:runAction(seq)
+		self._arrowEffects[count] = arrowEffect
+	end
+
+	local normalCount = isBigAward and num - 1 or num
+
+	for i = 1, normalCount do
+		local order = randomList[i].order
+		local awardNode = self._csbNode:getSubNodeByName("ProjectNode_award_" .. order)
+		hitFunc(awardNode, i)
+	end
+	if isBigAward then
+		local awardNode = self._csbNode:getSubNodeByName("ProjectNode_main_award")
+		hitFunc(awardNode, num)
+	end
+end
+
+function SunShootLayer:_onAwardChoose( ... )
+	self:_updateAward()
+end
+
+function SunShootLayer:_onSunShootError()
+	self._isLock = false
+end
+
+------------------------------点击回调------------------------------
+
+function SunShootLayer:_onExchangeClick( ... )
+	local SunShootConst = require("app.const.SunShootConst")
+	local params = {}
+	params.limitFunc = SunShootConst.EXCHANGE_LIMIT_FUNC
+	params.maxCount = G_Me.sunShootData:getMaxCount()
+	params.leftCount = G_Me.sunShootData:getLeftBuyCount()
+	params.desc = G_lang.get("lang_artifact_drop_left_desc")
+	G_Popup.newExchangePop(SunShootConst.EXCHANGE_LIMIT_FUNC, params, {SunShootConst.EXCHANGE_NO_LIMIT_FUNC})
+end
+
+function SunShootLayer:_onOnceBtnClick( ... )
+	if self._isLock then
+		return
+	end
+	local chooseId = G_Me.sunShootData:getChooseId()
+	if chooseId == 0 then
+		G_Popup.langTip("lang_sun_shoot_not_choose_award")
+		G_Popup.newPopup(function()
+			return require("app.scenes.sunShoot.SunShootAwardChoosePop").new()
+		end,nil,nil,true)
+		return
+	end
+	local freeCount = G_Me.sunShootData:getFreeCount()
+	local ticketNum = G_Me.sunShootData:getTicketNum()
+	local costType, costValue, costSize = G_Me.sunShootData:getCostTypeValueSize()
+	if ticketNum < costSize and freeCount <= 0 then
+		self:_onExchangeClick()
+		G_Popup.langTip("lang_sun_shoot_no_ticket", {name = TypeConverter.getName(costType, costValue)})
+		return
+	end
+
+	self._isPlural = false
+	self._isLock = true
+	G_HandlersManager.sunShootHandler:sendSunShoot(1)
+end
+
+function SunShootLayer:_onPluralBtnClick( ... )
+	if self._isLock then
+		return
+	end
+	local chooseId = G_Me.sunShootData:getChooseId()
+	if chooseId == 0 then
+		G_Popup.langTip("lang_sun_shoot_not_choose_award")
+		G_Popup.newPopup(function()
+			return require("app.scenes.sunShoot.SunShootAwardChoosePop").new()
+		end,nil,nil,true)
+		return
+	end
+	local freeCount = G_Me.sunShootData:getFreeCount()
+	local ticketNum = G_Me.sunShootData:getTicketNum()
+	local costType, costValue, costSize = G_Me.sunShootData:getCostTypeValueSize()
+	if ticketNum < costSize * (SunShootLayer.NORMAL_AWARD_COUNT - freeCount) then
+		self:_onExchangeClick()
+		G_Popup.langTip("lang_sun_shoot_no_ticket", {name = TypeConverter.getName(costType, costValue)})
+		return
+	end
+	self._isPlural = true
+	self._isLock = true
+	G_HandlersManager.sunShootHandler:sendSunShoot(SunShootLayer.NORMAL_AWARD_COUNT)
+end
+
+function SunShootLayer:_onAllBtnClick( ... )
+	self:_onSearch()
+end
+
+function SunShootLayer:_onSearch()
+	local shootNum = self._inputTxt:getText()
+	if checknumber(shootNum) < 0 then
+		G_Popup.langTip("lang_sun_shoot_test_award_num_error")
+		return
+	end
+	G_HandlersManager.sunShootHandler:sendSunTestShoot(tonumber(shootNum))
+end
+
+function SunShootLayer:_onHelpClick( ... )
+	G_Popup.newHelpPopup(G_lang.get("lang_sun_shoot_help_sub"), G_lang.get("lang_sun_shoot_help_content", {num = G_ConfigHelper.getParameterValue("activity_sun_guaranteed") - 1}))
+end
+
+function SunShootLayer:_onChooseClick( ... )
+	G_Popup.newPopup(function()
+		return require("app.scenes.sunShoot.SunShootAwardChoosePop").new()
+	end,nil,nil,true)
+end
+
+function SunShootLayer:_onPreviewClick( ... )
+	G_Popup.newPopup(function()
+		return require("app.scenes.sunShoot.SunShootPreviewPop").new()
+	end)
+end
+------------------------------各种remove------------------------------
+
+function SunShootLayer:_removeTimer( ... )
+	if self._timer then
+		GlobalFunc.removeTimer(self._timer)
+		self._timer = nil
+	end
+
+	if self._eventTimer then
+		GlobalFunc.removeTimer(self._eventTimer)
+		self._eventTimer = nil
+	end
+end
+
+function SunShootLayer:_removeEffects()
+	self:_removeOnceBowEffect()
+	self:_removePluralBowEffect()
+	self:_removeSunLightEffect()
+	self:_removeArrowEffect()
+end
+
+function SunShootLayer:_removeOnceBowEffect( ... )
+	if self._bowOnceEffect then
+		self._bowOnceEffect:removeFromParent()
+		self._bowOnceEffect = nil
+	end
+end
+
+function SunShootLayer:_removePluralBowEffect( ... )
+	if self._bowPluralEffect then
+		self._bowPluralEffect:removeFromParent()
+		self._bowPluralEffect = nil
+	end
+end
+
+function SunShootLayer:_removeSunLightEffect( ... )
+	for i = 1, SunShootLayer.NORMAL_AWARD_COUNT do
+		if self._sunLightEffects[i] then
+			self._sunLightEffects[i]:removeFromParent()
+			self._sunLightEffects[i] = nil
+		end
+	end
+end
+
+function SunShootLayer:_removeArrowEffect( ... )
+	for i = 1, SunShootLayer.NORMAL_AWARD_COUNT do
+		if self._arrowEffects[i] then
+			self._arrowEffects[i]:removeFromParent()
+			self._arrowEffects[i] = nil
+		end
+	end
+end
+
+function SunShootLayer:onExit( ... )
+	uf_eventManager:removeListenerWithTarget(self)
+	self:_removeEffects()
+	self:_removeTimer()
+	self._isPlural = nil
+
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+end
+
+return SunShootLayer

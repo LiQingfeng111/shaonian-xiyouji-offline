@@ -1,0 +1,529 @@
+
+-- SubtitleService
+
+--[=========================[
+
+	弹幕服务
+
+	旨在提供不间断的弹幕请求和输送的服务，并显示到界面上。直到手动关闭
+
+]=========================]
+
+local storage = require "app.storage.storage"
+
+local SubtitleFormat = import ".SubtitleFormat"
+local SubtitleFormatParser = import ".SubtitleFormatParser"
+local SubtitleMotionConfig = import ".SubtitleMotionConfig"
+local SubtitleServiceTask = import ".SubtitleServiceTask"
+
+local subtitle_info = require "app.cfg.subtitle_info"
+
+local Url = require "app.setting.Url"
+local ConfigHelper = require "app.common.ConfigHelper"
+
+local director = cc.Director:getInstance()
+
+local SubtitleService = class("SubtitleService")
+
+function SubtitleService:ctor()
+	--- 这些poolId 不足时不读取本地弹幕 荣耀型弹幕系统公告
+	self._excludePoolIdList = {2,3,4,5,6,7,8}
+	-- 是否开启
+	self._enabled = true
+
+	-- 默认弹幕数量
+	self._subtitleCount = 0
+
+	-- 位置缓存
+	self._positions = {}
+
+	-- 弹幕根节点
+	self._subtitleRootNode = nil
+
+	-- 弹幕计划任务池
+	local taskPool = {container = {}}
+	self._subtitleTaskPool = taskPool
+
+	self._pause = false
+	-- 增加任务
+	taskPool.addTask = function(type, value, task)
+		local key = tostring(type).."_"..tostring(value)
+		assert(not taskPool.container[key], "There is a task name: "..key.." already here !")
+		taskPool.container[key] = task
+	end
+
+	taskPool.containTask = function(type, value)
+		local key = tostring(type).."_"..tostring(value)
+		return checkbool(taskPool.container[key])
+	end
+
+	-- 移除任务
+	taskPool.removeTask = function(type, value)
+		local task = taskPool.container[tostring(type).."_"..tostring(value)]
+		taskPool.container[tostring(type).."_"..tostring(value)] = nil
+		return task
+	end
+
+	taskPool.removeAllTask = function()
+		local tasks = taskPool.container
+		taskPool.clear()
+		return tasks
+	end
+
+	taskPool.getAllTask = function()
+		local tasks = {}
+		for k, task in pairs(taskPool.container) do
+			tasks[#tasks+1] = task
+		end
+		return tasks
+	end
+
+	taskPool.clear = function()	
+		taskPool.container = {}
+	end
+
+end
+
+function SubtitleService:reset()
+
+	local cache = storage.load(storage.rolePath("subtitleEnabled"))
+	self._enabled = not cache and true or cache == 0
+
+	self:stopAllTaskAndClear()
+
+end
+
+--[=========================[
+
+	推送弹幕至界面
+
+	@param subtitle 弹幕消息
+	@param sceneId 弹幕来自哪个服务器
+	@param isMySelf 是不是我自己
+
+]=========================]
+
+function SubtitleService:pushSubtitle(subtitle, sceneId, isMySelf ,motionType,pool_id)
+
+	if not self:isOpened() then return end
+	local pooldId = pool_id or -1
+
+	local isInExcludeIds = table.indexof(self._excludePoolIdList,pooldId)
+	if isInExcludeIds == false then
+		if not self._enabled then return end
+	end
+
+	-- 看看屏幕上还有没有位置，没有就不显示了
+	local position = SubtitleMotionConfig.position()
+	if not position then return end
+
+	-- 解析subtitle
+	local jsonSubtitle = SubtitleFormatParser.parse(subtitle)
+	-- 解析失败或不合法则直接返回，说明此弹幕不是json格式的，也就是可能是非法的
+	if not jsonSubtitle or #jsonSubtitle.subtitle == 0 then return end
+
+	-- 弹幕根节点
+	if self._subtitleRootNode and not self._subtitleRootNode:isRunning() then
+		if self._subtitleRootNode:getParent() then
+			self._subtitleRootNode:removeFromParent()
+		end
+	end
+
+	local subtitleRootNode = self._subtitleRootNode
+	if not subtitleRootNode then
+		subtitleRootNode = display.newNode()
+		subtitleRootNode:retain()
+		self._subtitleRootNode = subtitleRootNode
+
+		local runningScene = director:getRunningScene()
+		if runningScene then
+			runningScene:addToSubtitleLayer(subtitleRootNode)
+		end
+	end
+
+	-- 创建弹幕显示用根节点
+	local subtitleNode = display.newNode()
+	subtitleNode:setCascadeOpacityEnabled(true)
+	subtitleRootNode:addChild(subtitleNode)
+
+	-- 头像
+	local faceId = jsonSubtitle.head.fid or 101
+	local faceResId = faceId
+	---系统的弹幕 faceId是666 特殊处理 （又是特殊处理） 不能配到数据表中
+	if faceId ~= 666 then
+		local info = ConfigHelper.find("subtitle_face_info", "id", faceId)
+		faceResId = info.res_id
+	end
+
+	local faceHead = ccui.ImageView:create(Url:getIcon_subtitleFace(faceResId))
+	subtitleNode:addChild(faceHead)
+	faceHead:setAnchorPoint(cc.p(0, 0))
+
+    faceHead:setScale(0.5)
+
+	-- 富文本
+	local richText = ccui.RichText:create()
+	richText:setCascadeOpacityEnabled(true)
+
+	richText:setRichText(jsonSubtitle.subtitle)
+
+	-- 这里先格式化字符串否则无法获取尺寸
+	richText:formatText()
+
+	-- 根据尺寸调整位置，因为设置锚点作用位置太怪异
+	local size = richText:getVirtualRendererSize()
+	
+	local node = display.newNode()
+	node:setCascadeOpacityEnabled(true)
+
+	node:setAnchorPoint(cc.p(0, 0))
+	node:setContentSize(size)
+	node:addChild(richText)
+	subtitleNode:addChild(node)
+
+	richText:setPosition(cc.p(size.width/2, size.height/2))
+
+	local faceSize = faceHead:getBoundingBox()
+	node:setPosition(cc.p(faceSize.width, 0))
+
+	subtitleNode:setContentSize(cc.size(faceSize.width + size.width, math.max(faceSize.height, size.height)))
+	
+	if isMySelf then
+		-- 背景底
+		local bg = ccui.ImageView:create(Url:getUI_subtitle("subtitle_bg"), ccui.TextureResType.localType)
+		bg:setScale9Enabled(true)
+
+		local _subtitleSize = subtitleNode:getContentSize()
+		_subtitleSize.width, _subtitleSize.height = _subtitleSize.width + 10, _subtitleSize.height + 10
+
+		bg:setContentSize(cc.size(_subtitleSize.width, _subtitleSize.height))
+
+		subtitleNode:addChild(bg, -1)
+		bg:setPosition(bg:getContentSize().width/2 - 5, bg:getContentSize().height/2 - 5)
+	end
+
+	-- 播放动画
+	-- 获取弹幕所在高度
+	position:retain()
+	subtitleNode:setPosition(cc.p(display.width, position:getPos()))
+
+	-- 缓存位置
+	self._positions[position:getPos()] = position
+
+	-- 弹幕条数计数
+	self._subtitleCount = self._subtitleCount + 1
+
+	-- 获取实际node的rect
+	local subtitleNodeRect = subtitleNode:getCascadeBoundingBox()
+
+	---运动方式
+	motionType = motionType or 0
+
+	subtitleNode:setVisible(false)
+	subtitleNode:runAction(cc.Sequence:create(
+		-- 随机延迟
+		cc.DelayTime:create(math.random(0, 50) * 0.1),
+		cc.Show:create(),
+		SubtitleMotionConfig.action(motionType == 0 and math.random(4) or motionType, -subtitleNodeRect.width, position),
+		cc.RemoveSelf:create(),
+		cc.CallFunc:create(function()
+			self._subtitleCount = self._subtitleCount - 1
+			position:release()
+			self._positions[position:getPos()] = nil
+		end)
+	))
+
+end
+
+--[=========================[
+
+	判断当前的type，value是否有效
+
+	type value表示subtitle_info表中的字段
+
+	@param type 系统分类
+	@param value 系统功能对应id
+
+]=========================]
+
+function SubtitleService:isValid(type, value)
+	
+	return checkbool(subtitle_info.get(type, value))
+end
+
+--[=========================[
+
+	开启某种类型的弹幕
+
+	type value表示subtitle_info表中的字段
+
+	@param type 系统分类
+	@param value 系统功能对应id
+
+]=========================]
+
+function SubtitleService:start(type, value)
+	--铁拳屏蔽部分场景弹幕
+	if G_PlatformProxy:getOpId() == "2654" or G_PlatformProxy:getOpId() == "3025" then
+		if type == 1 or type == 5 then
+			return
+		end
+	end
+	if not self:isOpened() then return end
+
+	-- 先找当前类型的弹幕，并保存下来
+	local info = subtitle_info.get(type, value)
+	if not info then return end
+
+	self._curSubtitleInfo = info
+
+	local functionId = tonumber(info.function_id)
+	if functionId > 0 then
+		local functionInfo = require("app.cfg.function_level_info").get(functionId)
+		assert(functionInfo,"function_level_info can't find id = "..tostring(functionId))
+		if functionInfo.level > G_Me.userData.level then
+			return
+		end
+	end
+
+	-- 获取弹幕池id，根据此id来获取弹幕消息
+	local pool_id = info.pool_id
+
+	-- 如果当前弹幕不启用，则返回
+	local isInExcludeIds = table.indexof(self._excludePoolIdList,pool_id)
+	if isInExcludeIds == false then
+		if not self._enabled then return end
+	end
+
+	-- 已经开启当前类型的弹幕，也返回
+	if self._subtitleTaskPool.containTask(type, value) then
+		return
+	end
+
+	self:stopAllTaskAndClear()
+
+	-- 新建任务 并添加至容器
+	local task = SubtitleServiceTask.new(pool_id, function(task)
+		local subtitles = task:getSubtitle()
+		for i=1, #subtitles do
+			local motionType = task:getMotionType()
+			self:pushSubtitle(subtitles[i].subtitle, subtitles[i].sceneId,false,motionType,pool_id)
+		end
+	end,self._excludePoolIdList)
+
+	-- 开始任务指定初始条数
+	task:start(1)
+
+	self._subtitleTaskPool.addTask(type, value, task)
+
+end
+
+--[=========================[
+
+	终止某种类型的弹幕
+
+	type value表示subtitle_info表中的字段
+
+	@param type 系统分类
+	@param value 系统功能对应id
+
+]=========================]
+
+function SubtitleService:stop(type, value)
+
+	if not self:isOpened() then return end
+	if not self._enabled then return end
+
+	-- 清理屏幕
+	self:stopAllTaskAndClear()
+
+	self._curSubtitleInfo = nil
+
+end
+
+--[=========================[
+
+	清理计划任务并清理屏幕
+
+]=========================]
+
+function SubtitleService:stopAllTaskAndClear()
+
+	local tasks = self._subtitleTaskPool.removeAllTask()
+
+	for k, task in pairs(tasks) do
+		task:stop()
+	end
+
+	for k, position in pairs(self._positions) do
+		position:release()
+	end
+
+	self._positions = {}
+
+	-- 清理屏幕
+	self:clear()
+
+end
+
+--[=========================[
+
+	设置是否开启弹幕
+
+	@param enable 是否开启 boolean
+
+]=========================]
+
+function SubtitleService:setEnabled(enable)
+	
+	if not self:isOpened() then return end
+
+	if self._enabled == enable then return end
+
+	self._enabled = enable
+
+	-- 把当前的任务全部取消
+	if not self._enabled then
+		self:stopAllTaskAndClear()
+	else
+		if self._curSubtitleInfo then
+			self:start(self._curSubtitleInfo.type, self._curSubtitleInfo.value)
+		end
+	end
+
+	storage.save(storage.rolePath("subtitleEnabled"), self._enabled and 0 or 1)
+
+end
+
+--[=========================[
+
+	弹幕是否开启
+
+	@return 弹幕是否开启，包含本地条件判断和弹幕本身的开启条件 boolean
+
+]=========================]
+
+function SubtitleService:isEnabled()
+
+	return self:isOpened() and self._enabled
+
+end
+
+--[=========================[
+
+	弹幕是否开放
+	这里开放是指达到等级开启条件
+
+	@return 弹幕是否开放
+
+]=========================]
+
+function SubtitleService:isOpened()
+	return G_Responder.funcIsOpened(G_FunctionConst.FUNC_SUBTITLE)
+end
+
+--[=========================[
+
+	弹幕是否显示
+	这里开放是指达到等级开启的显示条件
+
+	@return 弹幕是否显示
+
+]=========================]
+
+function SubtitleService:isShow()
+	-- GM配置开关
+	if G_Setting.get("close_subtitle_service") == "1" then
+        return false
+    end
+
+	return G_Responder.funcIsVisible(G_FunctionConst.FUNC_SUBTITLE)
+end
+
+--[=========================[
+
+	清理屏幕
+
+]=========================]
+
+function SubtitleService:clear()
+
+	if self._subtitleRootNode then
+		self._subtitleRootNode:removeAllChildren()
+		if self._subtitleRootNode:isRunning() and self._subtitleRootNode:getParent() then
+			self._subtitleRootNode:removeFromParent()
+		end
+		self._subtitleRootNode:release()
+		self._subtitleRootNode = nil
+	end
+
+end
+
+--[=========================[
+
+	显示/隐藏在屏幕上的弹幕
+
+]=========================]
+
+function SubtitleService:show()
+	self:_setSubtitleVisible(true)
+end
+
+function SubtitleService:hide()
+	self:_setSubtitleVisible(false)
+end
+
+function SubtitleService:_setSubtitleVisible(visible)
+
+	-- 只是控制是否显示而已
+	if self._subtitleRootNode then
+		self._subtitleRootNode:setVisible(visible)
+	end
+
+end
+
+--[=========================[
+
+	暂停/恢复在屏幕上的弹幕
+
+	这里指的只是暂停显示，但是计划任务还在
+
+]=========================]
+
+function SubtitleService:pause()
+	self:_setSubtitleState(true)
+end
+
+function SubtitleService:resume()
+	self:_setSubtitleState(false)
+end
+
+function SubtitleService:_setSubtitleState(pause)
+	self._pause = pause
+	-- 停止弹幕动画
+	if self._subtitleRootNode then
+		local subtitleRootNode = self._subtitleRootNode
+		local children = subtitleRootNode:getChildren()
+		for i=1, #children do
+			local child = children[i]
+			if pause then
+				child:pause()
+			else
+				child:resume()
+			end
+		end
+	end
+
+	-- 还要暂停计划任务的通知
+	local tasks = self._subtitleTaskPool.getAllTask()
+	for k, task in pairs(tasks) do
+		if pause then
+			task:pause()
+		else
+			task:resume()
+		end
+	end
+
+end
+
+return SubtitleService

@@ -1,0 +1,354 @@
+local UserBibleData = class("UserBibleData")
+
+local UserBibleConfigConst = require("app.const.UserBibleConfigConst")
+local UserBiblePageUnit = require("app.data.UserBiblePageUnit")
+local UserBibleUnit = require("app.data.UserBibleUnit")
+function UserBibleData:ctor()
+    self._serverData = {}
+    self._mainPageBibles = {
+        ---根据顺序排列的UserBiblePageUnit数组
+    } --主线碎片数据
+    self._extraPageBibles = {
+        ---根据顺序排列的UserBiblePageUnit数组
+    } --支线碎片数据
+
+    self._currentMainProgress = 0 ---主线当前页面领取进度
+    self._currentExtraProgress = 0 ---支线当前页面领取进度
+
+    self._userBibleActiveAttrsList = {}
+end
+
+function UserBibleData:setUserBibleData(data)
+    self._userBibleActiveAttrsList = {}
+    self._serverData = data
+    self:_initPageDatas()
+    local gotBibels = rawget(data, "got_bibles") or {}
+    table.sort(gotBibels, function (a, b)
+        return a.id < b.id
+    end)
+
+    local function updateState(pageBibles, gotBibleData, bibleType)
+        local gotBibleId = gotBibleData.id
+        local rewardFlag = gotBibleData.reward_flag
+        for j = 1, #pageBibles do
+            local pageBible = pageBibles[j]
+            local items = pageBible:getItems()
+            for k = 1, #items do
+                local bible = items[k]
+                if bible:getId() == gotBibleId then
+                    -------处理说明，现在后端定义的是每个珠宝对应的一个可以领取的奖励
+                    ----而且只有最后一个不是默认领取的，所以前面四个珠宝在点亮之后，
+                    ----reward_flag属性，都为2（已领取），如果最后一个没有领取的话，
+                    ---说明本章的奖励未领取。所以，有收到这个数据，说明已经点亮，
+                    ---然后只在最后一个判断奖励。
+                    local lastItem = pageBible:getLastItem()
+                    if lastItem:getId() == gotBibleId then
+                        pageBible:setClear() ---设置为全部点亮
+                        if rewardFlag == UserBibleConfigConst.BEEN_GOT then
+                            pageBible:setGotReward() ---设置为已经领取了奖励
+                            ------当本章奖励领取之后，默认开启下一关
+                            local nextPage = pageBibles[pageBible:getIndex() + 1]
+                            if nextPage ~= nil then
+                                nextPage:setOpen()
+                            end
+                        end
+                    end
+                    pageBible:setOpen() ---将当前页设置为开启状态
+                    bible:setLighting(true)
+                    break
+                end
+            end
+        end
+    end
+    local count = #gotBibels
+    for i = 1, count do
+        updateState(self._mainPageBibles, gotBibels[i], UserBibleConfigConst.MIAN_GROWTH)
+        updateState(self._extraPageBibles, gotBibels[i], UserBibleConfigConst.EXTRA_GROWTH)
+
+        local id = gotBibels[i].id
+        local info = require("app.cfg.main_growth_info").get(id)
+        assert(info,"can't find main_growth_info with id = "..tostring(id))
+        self._userBibleActiveAttrsList[#self._userBibleActiveAttrsList+1] = {type=info.attribute_type,value=info.attribute_value}
+    end
+    ---默认第一个主线是解锁的
+    local firstMainPageBible = self._mainPageBibles[1]
+    firstMainPageBible:setOpen()
+
+    self:_updateProgress()
+end
+
+function UserBibleData:getBibleActiveAttrsList()
+    -- body
+    return self._userBibleActiveAttrsList
+end
+
+function UserBibleData:_updateProgress()
+    ------获取当前主线和支线的进度
+    self._currentMainProgress = 0
+    self._currentExtraProgress = 0
+    for i = 1, #self._mainPageBibles do
+        local mainPage = self._mainPageBibles[i]
+        if mainPage:getOpen() then
+            self._currentMainProgress = self._currentMainProgress + 1
+        end
+    end
+    print("on UserBibleData:_updateProgress ", self._currentMainProgress)
+end
+
+---根据表的数据生成一所有的碎片数据
+function UserBibleData:_initPageDatas()
+    self._mainPageBibles = {}
+    self._extraPageBibles = {}
+    local pageTable = require("app.cfg.main_growth_chapter")
+    local count = pageTable.getLength()
+    local growthTable = require("app.cfg.main_growth_info") 
+    local growthCount = growthTable.getLength()
+    local pageUnit 
+    for i = 1, count do
+        local pageData = pageTable.indexOf(i)
+        pageUnit = UserBiblePageUnit.new()
+        pageUnit:setInfo(pageData)
+        if pageData.type == UserBibleConfigConst.MIAN_GROWTH then ---获取或者生成章节数据
+            self._mainPageBibles[#self._mainPageBibles + 1] = pageUnit
+        elseif pageData.type == UserBibleConfigConst.EXTRA_GROWTH then
+            self._extraPageBibles[#self._extraPageBibles + 1] = pageUnit
+        else
+            dump(pageData)
+            assert(false, "Invalide growthType in main_growth_chapter ", tostring(pageData.type))
+        end
+
+        local growthData
+        for j = 1, growthCount do ------- 将所有属于这个章节的珠子加入
+            growthData = growthTable.indexOf(j)
+            if growthData.chapter_id == pageUnit:getId() then
+                local growthItem = UserBibleUnit.new()
+                growthItem:setInfo(growthData)
+                growthItem:setPicUrl(pageUnit:getIconUrl())
+                pageUnit:addItem(growthItem)
+            end
+        end
+        ------加完所有的item 之后，指定最后一个item
+        local items = pageUnit:getItems()
+        items[#items]:set2EndOfChapter()
+        items[#items]:setChapterTips(pageUnit:getTips())
+    end
+
+    table.sort(self._mainPageBibles, function (a, b)
+        if a:getNextId() == 0 then -------最后一个的值为0
+            return false
+        else
+            return a:getNextId() < b:getNextId()
+        end
+    end) 
+
+
+    -- table.sort(self._extraPageBibles, function (a, b)
+    --     if a:getNextId() == 0 then -------最后一个的值为0
+    --         return false
+    --     else
+    --         return a:getNextId() < b:getNextId()
+    --     end
+    -- end)
+
+    ------设置页面的index值
+    for i = 1, #self._mainPageBibles do
+        self._mainPageBibles[i]:setIndex(i)
+    end
+
+    for i = 1, #self._extraPageBibles do
+        self._extraPageBibles[i]:setIndex(i)
+    end
+end
+
+---获取当前进度的页数据
+----返回当前进度的page对象，以及下标
+----
+function UserBibleData:getCurrentPageBible(bibleType)
+    if bibleType == UserBibleConfigConst.MIAN_GROWTH then
+        print("in the data ~~~~~", #self._mainPageBibles, self._currentMainProgress, self._mainPageBibles[self._currentMainProgress])
+        return self._mainPageBibles[self._currentMainProgress], self._currentMainProgress
+    elseif bibleType == UserBibleConfigConst.EXTRA_GROWTH then
+        return self._extraPageBibles[self._currentExtraProgress], self._currentExtraProgress
+    else
+        assert(false, "Invalide bibleType" .. tostring(bibleType))
+    end
+end
+
+----点亮碎片
+----@bibleId 服务器传来的点亮的ID
+function UserBibleData:setBibleLighting(bibleId)
+    local bibleData = require("app.cfg.main_growth_info").get(bibleId)
+    assert(bibleData, "Invalide bible id :" .. tostring(bibleId))
+
+    local pageCount = #self._mainPageBibles
+
+    for i = 1, pageCount do
+        local userBiblePageUnit = self._mainPageBibles[i]
+        local items = userBiblePageUnit:getItems()
+        for i = 1, #items do
+            local item = items[i]
+            if item:getId() == bibleId and not item:getLighting() then
+                -----点亮了单个珠宝
+                item:setLighting(true)
+                print("now bible lighted `~~~~~~~~~~")
+                print(item:getId())
+                ---解锁新的章节
+                if item:isEndOfChapter() then
+                    print("current chapter is clear", userBiblePageUnit:getId(), userBiblePageUnit:getIndex())
+                    userBiblePageUnit:setClear()
+                    print(userBiblePageUnit:getRewardType(), userBiblePageUnit:getIndex(), self._mainPageBibles[userBiblePageUnit:getIndex() + 1])
+                    if userBiblePageUnit:getRewardType() ~= UserBibleConfigConst.REWARD_MULTY then 
+                        local nextPage = self._mainPageBibles[userBiblePageUnit:getIndex() + 1]
+                        if nextPage ~= nil then
+                            nextPage:setOpen()
+                            self:_updateProgress()
+                            print("new chapter is open", nextPage:getId(), nextPage:getIndex())
+                        end
+                        userBiblePageUnit:setGotReward()
+                    end
+                end
+
+                local addParams = {type = item:getAttributeType(),value = item:getAttributeValue()}
+                self._userBibleActiveAttrsList[#self._userBibleActiveAttrsList+1] = addParams
+                return
+            end
+        end
+    end
+end
+
+-----获取选择奖励后更新章节状态
+function UserBibleData:setGotSelectOneReward(itemId)
+    local count = #self._mainPageBibles
+    for i = 1, count do
+        local pageUnit = self._mainPageBibles[i]
+        local items = pageUnit:getItems()
+        for j = 1, #items do
+            local item = items[j]
+            if item:getId() == itemId then
+                pageUnit:setGotReward()
+                print("now get rewards~~~~~~updateddd")
+                local nextPage = self._mainPageBibles[self._currentMainProgress + 1]
+                if nextPage ~= nil then
+                    nextPage:setOpen()
+                    print("seled new is open ~~", nextPage:getId())
+                    self:_updateProgress()
+                end
+            end
+        end
+        
+    end
+end
+
+-----根据下标获取页签数据
+function UserBibleData:getPageBibleDataByIndex(index)
+    return self._mainPageBibles[index]
+end
+
+function UserBibleData:getPageBibleDataById(id)
+    for i = 1,#self._mainPageBibles do
+        local pageBible = self._mainPageBibles[i]
+        if pageBible:getId() == id then
+            return pageBible
+        end
+    end
+
+    return nil
+end
+
+---根据ID获取珠宝数据
+function UserBibleData:getBibleDataById(id)
+    local tableData = require("app.cfg.main_growth_info").get(id)
+    assert(tableData, "can't fint bible data of Id " .. tostring(id))
+
+    local chapterId = tableData.chapter_id
+    local pageBible = self:getPageBibleDataById(chapterId)
+    return pageBible:getItemById(id)
+end
+
+---获取单页数据
+function UserBibleData:getBiblePagesDataByType(bibleType)
+    if bibleType == UserBibleConfigConst.MIAN_GROWTH then
+        return self._mainPageBibles
+    elseif bibleType == UserBibleConfigConst.EXTRA_GROWTH then
+        return self._extraPageBibles
+    else
+        assert(false, "Invalide tyep value " .. tostring(bibleType))
+    end
+end
+
+----表示属性的类型 propertyId
+----返回 属性加成的中文名,所有的加成值之和,属性类型
+function UserBibleData:getMainAttributeAdditionValue(attributeId)
+    local AttributeTable = require("app.cfg.attribute_info")
+    local data = AttributeTable.get(attributeId)
+    assert(data, "can't fint attribute_info of id" .. tostring(attributeId))
+    local growthTable = require("app.cfg.main_growth_info")
+
+    local count = #self._mainPageBibles
+    local total = 0
+    for i = 1, count do
+        local pageUnit = self._mainPageBibles[i]
+        local items = pageUnit:getItems()
+        local itemCount = #items
+        for j = 1, itemCount do
+            local item = items[j]
+            if item:getAttributeType() == attributeId and item:getLighting() then
+                total = total + item:getAttributeValue()
+            end
+        end
+    end
+
+    return data.cn_name , data.type, total
+end
+
+---===========
+---根据真经的三选一ID来获取该真经的三选一的奖励
+---===========
+function UserBibleData:getSelectAwardItemsById(id)
+    local BoxInfo = require("app.cfg.box_info")
+    local items = {}
+    local data = BoxInfo.get(id)
+    assert(data, "can't find in box_info of id = " .. tostring(id))
+
+    for i = 1, 3 do
+        if data["choice_type_" .. i] ~= 0 then
+            local item = {
+            type = data["choice_type_" .. i],
+            value = data["choice_value_" .. i],
+            size = data["choice_size_" .. i],}
+            items[#items + 1] = item
+        end
+    end
+
+    return items
+end
+
+---是否有小红点
+function UserBibleData:hasRedPoint()
+    return self:hasReward2SelectMain() or self:hasEnoughItemsMain()
+end
+
+---是否有没有领取的多选一奖励
+function UserBibleData:hasReward2SelectMain()
+    local currentBible = self._mainPageBibles[self._currentMainProgress]
+    if not currentBible:getGotReward() and currentBible:getClear() and
+        currentBible:getRewardType() == UserBibleConfigConst.REWARD_MULTY then
+        return true
+    else
+        return false
+    end
+end
+
+---是否有足够的碎片领取当前页
+function UserBibleData:hasEnoughItemsMain()
+    local currentBible = self._mainPageBibles[self._currentMainProgress]
+    local currentBibleUnit = currentBible:getProgressItem()
+    if currentBibleUnit ~= nil then
+        local name, needNum , currentNum = currentBibleUnit:getCostData()
+        return currentNum >= needNum
+    else
+        return false
+    end
+end
+
+return UserBibleData

@@ -1,0 +1,154 @@
+--
+-- Author: lyChen
+-- Date: 2016-09-29 21:06:31
+--
+local ChapterConfigConst = require("app.const.ChapterConfigConst")
+local EliteChapterData = class("EliteChapterData",function()
+	return require("app.data.ChapterBaseData").new(ChapterConfigConst.ELITE_CHAPTER)
+end)
+function EliteChapterData:ctor( ... )
+	-- body
+	self._justClearChapterId = nil ----刚刚通关的主线章节ID
+end
+
+--重置所有章节的数据。
+function EliteChapterData:reset()
+	for i = 1, #self._clientChapters do
+		self._clientChapters[i]:reset()
+	end
+end
+
+--收到服务器数据之后，进行初始化处理
+function EliteChapterData:_afterSetServerData(serverDataList)
+	-- body
+	local dataList = serverDataList or {}
+	if #dataList < 1 then
+		local firstChapterUnit = self:getChapterDataByID(self._firstChapterId)
+		firstChapterUnit:setChapterFlag(ChapterConfigConst.STATE_OPEN_ACTIVE)
+	end
+	local numChapterHasProgress = math.max(#dataList,1)
+	local nextChapterUnit = nil
+	local list = self:getChapterDataList()
+	if numChapterHasProgress < #list and list[numChapterHasProgress]:getChapterFlag() == ChapterConfigConst.STATE_OPEN_CLEAR then
+		nextChapterUnit = list[numChapterHasProgress+1]
+	end
+
+	if nextChapterUnit ~= nil then
+		local userLevel = G_Me.userData.level
+		if nextChapterUnit:getCfgInfo().need_level <= userLevel then
+			nextChapterUnit:setChapterFlag(ChapterConfigConst.STATE_OPEN_ACTIVE)
+		else
+			nextChapterUnit:setChapterFlag(ChapterConfigConst.STATE_NOT_OPEN_PRE_LEVEL_NOT_ENOUGH)
+		end
+	end
+end
+
+---更新关卡状态  在C2S_ExecuteStage 协议收到后调用(这个接口是最重要的)
+function EliteChapterData:setStageStatus( chapterId,stageId,status )
+	-- body
+	if status == nil or type(status) ~= "table" then return end
+	if not status.is_finished then return end
+	
+	local chapterUnit = self:getChapterDataByID(chapterId)
+	local nextChapterId = chapterUnit:getCfgInfo().next_chapter_id  -- 下一个章节ID
+
+	local chapterStageUnit = self:getStageDataByCidSid(chapterId,stageId)
+	if chapterStageUnit == nil then return end
+	--标记更新状态前 当前关卡是否已经通关
+	local lastIsFinished = chapterStageUnit:isFinished()
+	self:_updateStageStatus(chapterId,stageId, status)
+	
+	--重新统计章节的总星数
+	local chapterTotalStars = 0
+	local stages = chapterUnit:getStages()
+	for i = 1, #stages do
+		chapterTotalStars = chapterTotalStars + stages[i]:getStar()
+	end
+
+	chapterUnit:setCurrentStar(chapterTotalStars)
+
+	--更具当前星数 更新对应宝箱状态
+	if chapterTotalStars >= chapterUnit:getCfgInfo().copperbox_star 
+		and chapterUnit:getBreward() == ChapterConfigConst.BOX_NOT_GOT then
+		self:setBrewardStatus(chapterId, ChapterConfigConst.BOX_NOT_GOT)
+	end
+	if chapterTotalStars >= chapterUnit:getCfgInfo().silverbox_star 
+		and chapterUnit:getSreward() == ChapterConfigConst.BOX_NOT_GOT then
+		self:setSrewardStatus(chapterId, ChapterConfigConst.BOX_NOT_GOT)
+	end
+	if chapterTotalStars >= chapterUnit:getCfgInfo().goldbox_star
+	 and chapterUnit:getGreward() == ChapterConfigConst.BOX_NOT_GOT then
+		self:setGrewardStatus(chapterId, ChapterConfigConst.BOX_NOT_GOT)
+	end
+	
+	if lastIsFinished then return end
+	--验证更新当前及下一章节状态
+	local nextStage = self:getStageDataByCidSid(chapterId,chapterStageUnit:getCfgInfo().next_id)
+	if nextStage == nil then
+		print("章节通关")
+		chapterUnit:setChapterFlag(ChapterConfigConst.STATE_OPEN_CLEAR)  --标记本章节通关
+		local userLevel = G_Me.userData.level
+
+		self._justClearChapterId = chapterUnit:getId()
+		--首次通关之后，记录最后进入的章节位置
+		G_Me.allChapterData:setLastChapterIndex(ChapterConfigConst.ELITE_CHAPTER, chapterUnit:getOrder())
+		if nextChapterId == 0 then
+			print("全部章节通关")
+			-- uf_eventManager:dispatchEvent(event)  抛出全部章节通关事件
+		else
+			local nextChapterUnit=self:getChapterDataByID(nextChapterId)
+			if nextChapterUnit~=nil then
+				if nextChapterUnit:getCfgInfo().need_level <= userLevel then
+					nextChapterUnit:setChapterFlag(ChapterConfigConst.STATE_OPEN_ACTIVE)
+					-- uf_eventManager:dispatchEvent(event)  抛出开启新章节事件
+				else
+					nextChapterUnit:setChapterFlag(ChapterConfigConst.STATE_NOT_OPEN_PRE_LEVEL_NOT_ENOUGH)
+				end
+			end
+		end
+	else
+		--TODO
+	end
+
+end
+
+
+function EliteChapterData:findChapterByOrder(order)
+	for i = 1, #self._clientChapters do
+		local chapter = self._clientChapters[i]
+		if chapter:getOrder() == order then
+			return chapter
+		end
+	end
+	return nil
+end
+
+--获取刚刚通关的主线章节ID
+function EliteChapterData:getJustClearChapterId()
+	local temp = self._justClearChapterId
+	self._justClearChapterId = nil
+	return temp
+end
+
+--获取展示的章节数据列表
+function EliteChapterData:getShowChaptersData()
+	-- body
+	local list = {}
+	local isPreActive = false
+	for i = 1, #self._clientChapters do
+		local chapter = self._clientChapters[i] 
+		list[#list + 1] = chapter ---此处需要多加一个，显示一个未开启的关卡
+
+		if isPreActive then
+			break
+		end
+
+		if chapter:getChapterFlag() == ChapterConfigConst.STATE_OPEN_ACTIVE then
+			isPreActive = true
+		end
+	end
+
+	return list
+end
+
+return EliteChapterData

@@ -1,0 +1,1561 @@
+--
+-- Author: hedl
+-- Date: 2016-10-31 14:19:01
+-- 封神之战数据
+
+local BaseData = require("app.data.BaseData")
+local MagicMountainData=class("MagicMountainData",BaseData)
+local ConfigHelper = require("app.common.ConfigHelper")
+local storage = require("app.storage.storage")
+
+MagicMountainData.MAX_SKILL_TYPE_COUNT = 4 --封神之战服务器技能类型数量上限，目前是4
+MagicMountainData.ID_PREV = "beGod_"
+MagicMountainData.SHOP_ID = 173
+MagicMountainData.PLAYER_INFO_FILE = "magicmount.data"
+
+function MagicMountainData:ctor()
+	MagicMountainData.super.ctor(self)
+
+	self._shopDataHash = {}--商店数据
+	self._serverData = {}--封神之战数据
+	self._playerStage = 1
+	self._shopIdList = {105}
+	self._localPlayerData = {} --玩家本地数据
+	self._localPlayerData.startTime = 0
+	self._localPlayerData.endTime = 0
+	self._localPlayerData.stageLevel = 1
+	self._localPlayerData.showHonnerPoint = 1
+	self._awardStage = {}     --箱子奖励领取记录
+	--日志数据
+	self._logAddScore = 0
+	self._logNewLogCount = 0
+	self._logCount = 0
+	self._logLevel = 0
+	self._logScore = 0
+
+	self._enterHonner = false
+	self._enterPeek = false
+	self._enterLimitShop = false --是否进入限时商店
+
+	--4.4.0封神之战布阵数据
+	self._formationData = {
+		--[[
+			[session] = {
+				[pos] = knightIndex
+			}
+		]]
+	}
+	--4.4.0封神之战阵容数据
+	self._knights = {
+		--[[
+			[pos] = knightId
+		]]
+	}
+	--比赛类型
+	self._battleType = 1
+
+	--老的限时商店数据
+	self._oldLimitCanBuyMap = {}
+
+	self._isAutoBattle = false --[6.0.6]-优化：新增连续多次挑战
+	self._autoBattleCount = 0
+
+	self:initData()
+end
+
+function MagicMountainData:setAutoBattle(isAuto)
+	self._isAutoBattle = isAuto == true
+end
+
+function MagicMountainData:getAutoBattle()
+	return self._isAutoBattle
+end
+
+function MagicMountainData:addAutoBattleCount()
+	self._autoBattleCount = self._autoBattleCount + 1
+	local maxCount = tonumber(G_ConfigHelper.getParameterValue("mountainmagic_challenge_times"))
+	-- local isMax = false
+	local isMax = maxCount <= self._autoBattleCount
+
+	return isMax
+end
+
+function MagicMountainData:resetAutoBattleCount()
+	self._autoBattleCount = 0
+end
+
+function MagicMountainData:getCurAutoBattleCount()
+	return self._autoBattleCount or 0
+end
+
+function MagicMountainData:getShopInfo()
+	if self._shopInfo == nil then
+		self._shopInfo =  ConfigHelper.find("shop_info","shop_id",MagicMountainData.SHOP_ID)
+	end
+	return self._shopInfo 
+end
+
+--活动是否领奖结束
+function MagicMountainData:isOver()
+	local nowTime = G_ServerTime:getTime()
+
+	if self._serverData.endTime > 0 and self._serverData.startTime > 0 then
+		if nowTime >= self._serverData.startTime and nowTime >= self._serverData.endTime then
+			return true
+		end
+	end
+
+	return false
+end
+
+--活动是否领奖结束
+function MagicMountainData:isInTheGame()
+	local nowTime = G_ServerTime:getTime()
+	local nowWeekyDay = G_ServerTime:getServerWeekDay()
+	local times = G_ServerTime:getTimeStringNoDay(nowTime)
+	local HHMMSS = string.split(times,":")
+	if tonumber(nowWeekyDay) == 2 and tonumber(HHMMSS[1]) < 12 then
+		return false
+	else
+		if self._serverData.endTime > 0 and self._serverData.startTime > 0 then
+			if nowTime > self._serverData.startTime and nowTime < self._serverData.endTime then
+				return true
+			end
+		end
+
+		if self._serverData.endTime == 0 then
+			return true
+		end
+	end
+
+	return false
+end
+
+--活动30分钟后开启，倒计时界面
+-- function MagicMountainData:getStartSec()
+-- 	local nowTime = G_ServerTime:getTime()
+-- 	if nowTime > self._serverData.startTime  then
+-- 		return nil
+-- 	end
+	
+-- 	if nowTime <= self._serverData.startTime  then
+-- 		local timeLeft =  G_ServerTime:getLeftSeconds(self._serverData.startTime) 
+-- 		if timeLeft < 0 then
+-- 			return nil
+-- 		end
+
+-- 		if timeLeft >= 1800 then
+-- 			return nil
+-- 		end
+
+--         local minute = (timeLeft-timeLeft%60)/60
+--         local second = timeLeft%60
+
+--         local text = ""
+
+--         if minute <10 then
+--             text = text .. "0".. minute .. ":"
+--         else
+--             text = text .. minute .. ":"
+--         end 
+        
+--         if second <10 then
+--             text = text .. "0".. second
+--         else
+--             text = text .. second
+--         end
+-- 		return text
+-- 	end
+-- end
+
+--初始化八卦赐福数据
+function MagicMountainData:initData( ... )
+	self._levelListInfo = nil
+	self._serverData = {}
+
+	
+	self._serverDataUpdate = false
+	
+	self._serverData.startTime = 0 --起始时间
+	self._serverData.endTime = 0   --活动结束时间
+	self._serverData.count = 0  --战斗次数
+	self._serverData.awardMap = {}
+
+	self._serverData.allServereRank = 0 --全服排行榜
+	self._serverData.groupRank = 0 --战区排行
+	self._serverData.serverRank =  0 --单服排行
+	self._serverData.stageLevel = 1 --段位
+	self._serverData.score = 0 --分数
+    self._serverData.maxLevel = 0 --最大段位
+	self._serverData.seasonAward =  0 --季赛奖励
+	self._serverData.seasonCount =  0 --季赛次数
+	self._serverData.seasonWinCount = 0 --季赛胜利次数
+	self._oldLimitCanBuyMap = {}
+	self._scoreRewardDirty = true 	-- 是否需要重新计算标志位
+end
+
+
+--[[
+	message lingShanPaly {
+	optional uint32 count = 1;
+	repeated uint32 award = 2;
+	optional uint32 max_level = 3;
+	repeated lingShanPalyLog logs = 4;
+	repeated lingShanPalySeasonAward season_award = 5;
+}
+]]
+
+--从服务器刷新数据
+function MagicMountainData:updateFromServer(data)
+	
+	if type(data)~="table" then 
+       return 
+    end
+
+    self:reset()
+    
+	self._serverData.startTime =  rawget(data,"start_time") or 0 
+	self._serverData.endTime = rawget(data,"end_time") or 0 
+	self._serverData.allServereRank = rawget(data,"all_server_rank") or 0 --全服排行榜
+	self._serverData.groupRank = rawget(data,"group_rank") or 0 --战区排行
+	self._serverData.serverRank = rawget(data,"server_rank") or 0 --单服排行
+	self._serverData.stageLevel = rawget(data,"level") or 1 --段位
+	self._serverData.score = rawget(data,"score") or 0 --分数
+	self._serverData.nextScore = rawget(data,"next_score") or 0 --下赛季积分
+
+	self._logNewLogCount = rawget(data, "log_count") or 0
+
+	
+	
+	self:_initSkillList()
+end
+
+--是否能领取某个段位奖励
+function MagicMountainData:canGetStageAward( stageId )
+
+	--红点规则：本期活动开启了才能领段位奖励， 0点-10点是可以领奖的
+	if type(stageId) ~= "number" then 
+		return false 
+	end
+
+	return self._serverData.stageLevel >= stageId and not self:hasGotAwardById(stageId)
+end
+
+function MagicMountainData:hasGotAwardById(id)
+	if not id and id <= 1 then return false end
+	return self._awardStage[id]
+end
+
+--领奖更新
+function MagicMountainData:updateAwardRecord(data)
+	local setId = rawget(data,"ids")
+	if setId then
+		for i = 1,#setId do
+			self._awardStage[setId[i]] = true
+		end
+	end
+end
+
+-- --更新场次布阵数据
+-- function MagicMountainData:updateForamtions(formations)
+-- 	formations = formations or {}
+-- 	for i = 1,#formations do
+-- 		local key = formations[i].Key + 1
+-- 		local curSessionFormation = {}
+-- 		self._formationData[key] = curSessionFormation
+-- 		local serverForamtion = rawget(formations[i],"Values") or {}
+-- 		for j = 1,#serverForamtion do
+-- 			curSessionFormation[serverForamtion[j].Key] = serverForamtion[j].Value
+-- 		end
+-- 	end
+-- end
+
+-- --更新阵容数据
+-- function MagicMountainData:updateKnights(knights)
+-- 	knights = knights or {}
+-- 	local cknights = {}
+-- 	for i = 1,#knights do
+-- 		local knightId = rawget(knights[i],"knight_id")
+-- 		if knightId then
+-- 			cknights[#cknights + 1] = {
+-- 				knightId = knightId,
+-- 				power = rawget(knights[i],"power") or 0
+-- 			}
+-- 		end
+-- 	end
+-- 	self._knights = cknights
+-- end
+
+--缓存开始时间和结束时间
+function MagicMountainData:setBasePlayInfo(data)
+	
+	if type(data)~="table" then 
+       return 
+    end
+
+    self._serverData = self._serverData or {}
+	self._serverData.startTime =  rawget(data,"begin_time") or 0 
+	self._serverData.endTime = rawget(data,"end_time") or 0
+	self:setBattleType(rawget(data,"extra_param"))
+end
+
+function MagicMountainData:setBattleType(battleType)
+	local BeGodConst = require("app.const.BeGodConst")
+	if battleType and battleType ~= 0 then
+		self._battleType = battleType
+	else
+		--默认是常规战
+		self._battleType = BeGodConst.BATTLE_TYPE_6V6
+	end 
+end
+
+--存储玩家信息
+function MagicMountainData:_loadPlayerInfo()
+	--非赛季时间不加载
+
+	
+	local beGodPlayerInfo = {
+		stageLevel = 1,
+		startTime = 0,
+		endTime = 0,
+		showHonnerPoint = 1,
+	}
+
+	local filename = storage.rolePath(MagicMountainData.PLAYER_INFO_FILE)
+	local loadData = storage.load( filename ) 
+	if loadData then
+		for key, value in pairs(loadData) do
+			self._localPlayerData[key] = value
+		end
+	else
+		self._localPlayerData = beGodPlayerInfo
+	end
+	--self._localPlayerData = storage.load( filename ) or beGodPlayerInfo
+
+	if self._localPlayerData.showHonnerPoint == nil then
+		self._localPlayerData.showHonnerPoint = 1
+	end
+
+	--赛季红点重置
+	if self:isNewBeGodStart() == true then
+		self._localPlayerData.showHonnerPoint = 1
+	end
+end
+
+--存储玩家信息
+function MagicMountainData:savePlayerInfo()
+	--非赛季时间内，清空
+	if self:isInTheGame() == false then
+		local beGodPlayerInfo = {
+			stageLevel = 1,
+			startTime = 0,
+			endTime = 0,
+			showHonnerPoint = self._localPlayerData.showHonnerPoint
+		}
+		local filename = storage.rolePath(MagicMountainData.PLAYER_INFO_FILE)
+    	storage.save( filename, beGodPlayerInfo ) 
+		return
+	end
+
+
+	local stageLevel = self._serverData.stageLevel--段位信息
+	local startTime = self._serverData.startTime--起始时间
+	local endTime = self._serverData.endTime--结束时间
+	local beGodPlayerInfo = {
+		stageLevel = stageLevel,
+		startTime = startTime,
+		endTime = endTime
+	}
+	self._localPlayerData.stageLevel = stageLevel
+	self._localPlayerData.startTime = startTime
+	self._localPlayerData.endTime = endTime
+
+	local filename = storage.rolePath(MagicMountainData.PLAYER_INFO_FILE)
+
+    storage.save( filename, self._localPlayerData ) 
+end
+
+function MagicMountainData:takeTaskReward(taskId)
+	self._serverData.awardMap[taskId] = true
+	self._scoreRewardDirty = true
+end
+--从服务器刷新数据,个人PVP信息内容
+function MagicMountainData:updateFromServerPVP(data)
+	
+	if data==nil or type(data)~="table" then 
+        return 
+    end
+
+	--重置服务器时间
+	MagicMountainData.super.reset(self)
+	
+
+
+	local lingShanPaly = rawget(data, "ling_shan_paly") or {}
+
+	self._serverData.startTime =  rawget(data,"start_time") or 0 
+	self._serverData.endTime = rawget(data,"end_time") or 0 
+	self._serverData.count = rawget(lingShanPaly,"count") or 0 --每日挑战次数
+
+	self._serverData.awardMap = {}
+
+	self._awardStage = {}     --箱子奖励领取记录
+    local award = rawget(lingShanPaly,"award") or {}  --数组类型key-map
+    for i=1,#award do
+        self._awardStage[award[i]] = true
+    end
+
+	local shopInfoList = rawget(data,"shop_info") or {}
+	local goodList = rawget(lingShanPaly, "goods") or {}
+
+	self:_updateShopInfo(shopInfoList, goodList)
+
+    self._serverData.maxLevel = rawget(lingShanPaly,"max_level") or 0 --最大段位
+
+
+	self._serverData.seasonAward = rawget(lingShanPaly,"season_award") or 0 --季赛奖励
+	self._serverData.seasonCount = rawget(lingShanPaly,"season_count") or 0 --季赛次数
+
+	
+	self:setBattleType( rawget(data,"game_type"))
+
+	self._serverData.seasonWinCount = rawget(lingShanPaly,"season_win_count") or 0 --季赛胜利次数
+
+	self._logNewLogCount = rawget(lingShanPaly, "new_log_count") or 0
+
+	self._scoreRewardDirty = true 	-- 是否需要重新计算标志位
+	self._serverDataUpdate = true
+
+	-- --4.4.0
+	-- --更新场次布阵数据
+	-- local BeGodConst = require("app.const.BeGodConst")
+	-- for i = 1,BeGodConst.SESSION_NUM do
+	-- 	self._formationData[i] = {}
+	-- end
+	-- local formations = rawget(lingShanPaly,"formations") or {}
+	-- self:updateForamtions(formations)
+
+	-- --更新阵容数据
+	-- local knights = rawget(lingShanPaly,"knights_info") or {}
+	-- self:updateKnights(knights)
+
+	self:_loadPlayerInfo()
+end
+
+
+--[[
+//匹配
+message S2C_lingShanPalyMatch {
+	required uint32 ret = 1;
+	optional BattleReport report = 2;
+	optional lingShanPalyUser match_user = 3;//匹配玩家
+	optional uint32 score = 4;//获取分数
+	optional uint32 isadd = 5;//是否增加 1增加 2减少
+	optional uint32 change_level = 6;//段位变化 没变为0
+	optional uint32 up_level = 7;//段位变化  1上升 2下降
+	optional uint32 all_server_rank = 8; //全服排行
+	optional uint32 group_rank = 9;//战区排行
+	optional uint32 server_rank = 10;//单服排行
+}
+]]
+
+function MagicMountainData:updateFromServerMatch(data)
+	if data==nil or type(data)~="table" then 
+        return 
+    end
+	local addScore =  rawget(data,"score") or 0 
+	if data.isadd == 1 then
+		self._serverData.score = self._serverData.score + addScore
+	elseif data.isadd == 2 then
+		self._serverData.score = self._serverData.score - addScore
+	end
+
+	if data.change_level > 0 then
+		if data.up_level == 1 then
+			self._serverData.stageLevel = self._serverData.stageLevel + data.change_level
+		elseif data.up_level == 2 then
+			self._serverData.stageLevel = self._serverData.stageLevel - data.change_level
+		end
+	end
+
+	self._serverData.allServereRank = rawget(data,"all_server_rank") or 0 
+	self._serverData.groupRank = rawget(data,"group_rank") or 0 
+	self._serverData.serverRank = rawget(data,"server_rank") or 0 
+end
+
+--[[
+   message S2C_lingShanPalyBeMatch {
+	optional uint32 all_server_rank = 1; //全服排行
+	optional uint32 group_rank = 2;//战区排行
+	optional uint32 server_rank = 3;//单服排行
+	optional uint32 level = 4;//段位
+	optional uint32 score = 5;//分数
+} 
+]]
+function MagicMountainData:updateFromServerMatchInfo(data)
+	if data==nil or type(data)~="table" then 
+        return 
+    end
+	self._serverData.allServereRank =  rawget(data,"all_server_rank") or 0 
+	self._serverData.groupRank =  rawget(data,"group_rank") or 0 
+	self._serverData.serverRank =  rawget(data,"server_rank") or 0 
+	self._serverData.stageLevel =  rawget(data,"level") or 0 
+	self._serverData.score =  rawget(data,"score") or 0 
+end
+
+
+function MagicMountainData:updateFromServerLog(data)
+	if data==nil or type(data)~="table" then 
+        return 
+    end
+	local logsTable =  rawget(data,"logs") or {}
+	
+	self._logCount =  rawget(data,"count") or 0
+
+	local isadd = rawget(data,"isadd") or 1
+	self._logAddScore =  rawget(data,"score") or 0
+
+	if isadd == 2 then
+		self._logAddScore = -self._logAddScore
+	end
+	self._logLevel = rawget(data,"now_level") or 1
+	self._logScore = rawget(data,"now_score") or 0
+end
+--[[
+//赛季物品
+message lingShanPalyGoods {
+	optional uint32 id = 1;
+	optional uint32 count = 2;
+}
+
+]]
+
+
+--创建数据单元
+function MagicMountainData:_createShopUnit(goodsId)
+	local t = {
+		fixedCfg = nil, -- shop_fixed_info 表数据
+		goodsId = goodsId, --商品ID
+		buyCount = 0, -- 已购买次数
+		canBuy = false, -- 剩余次数
+	}
+	return t
+end
+
+
+function MagicMountainData:_updateShopInfo(shopInfoList,goodList)
+	local shopFixedInfo = require("app.cfg.mountainmagic_shop_info")
+	
+	self._shopDataHash = {}
+
+	local shopGoodHash = {}
+	for i, shopId in ipairs(shopInfoList) do
+		local shopItem  = self:_createShopUnit(shopId)
+		local shopConfig = shopFixedInfo.get(shopId)
+		shopItem.fixedCfg = shopConfig
+		self._shopDataHash["good_"..shopItem.goodsId] = shopItem 
+		
+	end
+
+	for i, good in ipairs(goodList) do 
+		self:_updateShopData(good.id, good.count)
+	end
+end
+
+function MagicMountainData:updateFromServerShopData(data)
+	if data==nil or type(data)~="table" then 
+        return 
+    end
+
+	self._serverData.seasonWinCount = rawget(data,"season_win_count") or 0 --季赛胜利次数
+	local maxLevel = rawget(data, "max_level") or 0
+	self._serverData.maxLevel = maxLevel
+	
+	
+	local shopFixedInfo = require("app.cfg.mountainmagic_shop_info")
+	local shopInfoList = rawget(data, "shop_info") or {}
+	local goodList =  rawget(data, "goods") or {}
+	self:_updateShopInfo(shopInfoList, goodList)
+end
+
+function MagicMountainData:_updateShopData(shopId, buyCount)
+	local shopItem  = self._shopDataHash["good_"..shopId]
+	if shopItem then
+		shopItem.buyCount = buyCount
+		local leftCount = shopItem.fixedCfg.times - buyCount
+
+		shopItem.leftCount = leftCount
+		-- print("_updateShopDataxxxxxxxxxxxx ",shopItem.fixedCfg.times , buyCount)
+		-- print("_updateShopData",shopId , leftCount)
+		-- dump(shopItem)
+		self._shopDataHash["good_"..shopId] = shopItem
+	end
+
+end
+
+function MagicMountainData:buyShopData(data)
+	if data==nil or type(data)~="table" then 
+        return 
+    end
+	local shopId = data.id
+	local shopCount = data.count
+	local shopItem = self._shopDataHash["good_"..shopId]
+	local updateCount = shopItem.buyCount + shopCount
+	self:_updateShopData(shopId, updateCount)
+end
+
+--更新服务器技能信息
+
+--[[
+//进入技能主界面
+message lingShanPalySkillInfo {
+	optional uint32 level = 1;
+	optional uint32 exp = 2;
+}
+
+message lingShanPalySkill {
+	optional uint32 id = 1;
+	optional lingShanPalySkillInfo info = 2;
+}
+message S2C_GetlingShanPalySkill {
+	required uint32 ret = 1;
+	repeated lingShanPalySkill skill = 2;
+}
+
+]]
+
+--学习技能
+function MagicMountainData:learnSkill(data)
+
+
+	local skillPoint = rawget(data, "points") or 0 
+	local skillId = rawget(data, "id") or 0 
+	local skillLevel = rawget(data.info,"level") or 0
+	local skillExp  = rawget(data.info,"exp")  or 0
+
+	local skillInfo = {} --self._serverData.skillList[MagicMountainData.ID_PREV..skillId]
+	skillInfo.exp = skillExp
+	skillInfo.level = skillLevel
+	skillInfo.id = skillId
+
+	self._serverData.skillList[MagicMountainData.ID_PREV..skillId] = skillInfo
+end
+
+--更新服务器技能信息
+function MagicMountainData:updateFromServerSkill(data)
+	self:_initSkillList()
+	local skillList = rawget(data, "skill") or {}
+	dump(skillList)
+	for i, skillInfo in ipairs(skillList) do
+		local skillTemp = {
+			id = skillInfo.id,
+			level = skillInfo.info.level,
+			exp = skillInfo.info.exp,
+		}
+		self._serverData.skillList[MagicMountainData.ID_PREV..skillInfo.id] = skillTemp
+	end
+end
+
+function MagicMountainData:_initSkillList()
+	local MAX_SKILL_TYPE = MagicMountainData.MAX_SKILL_TYPE_COUNT
+	self._serverData.skillList = {}
+	for i =1 , MAX_SKILL_TYPE do 
+		local skillTemp = {
+			id = i,
+			level = 0,
+			exp = 0,
+		}
+		self._serverData.skillList[MagicMountainData.ID_PREV..i] = skillTemp
+	end
+
+end
+
+-------------------------------------------------------------------------------
+
+
+--获取当前技能点数量
+function MagicMountainData:getSkillPoint()
+	local ResTypeConst = require("app.const.ResTypeConst")
+    local skillPoint = G_Me.userData:getUserRes(ResTypeConst.BEGOD_SKILL_POINT) or 0
+	return skillPoint
+end
+
+--封神令
+function MagicMountainData:getResCount()
+	local ResTypeConst = require("app.const.ResTypeConst")
+    local resCount = G_Me.userData:getUserRes(ResTypeConst.MAGIC_MOUNTAIN_COIN) or 0
+	return resCount
+end
+
+
+function MagicMountainData:getTotalLogInfo()
+	local addLog = self._logCount
+	local addScore = self._logAddScore
+	local score = self._logScore
+	local stageId = self._logLevel
+
+	return addLog,addScore,score, stageId
+end
+
+function MagicMountainData:clearNewLogCount()
+	self._logNewLogCount = 0
+end
+
+--凌晨数据重置
+function MagicMountainData:setReset()
+	MagicMountainData.super.reset(self)
+	self:initData()
+end
+
+
+
+--是否需要请求物品数据
+function MagicMountainData:needRequestData()
+	--数据过期了
+	if self:isExpired() then
+		return true
+	end
+	
+	return false
+end
+
+
+
+--活动是否开启
+function MagicMountainData:isShow()
+	
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_BE_GOD) then
+		return false
+	end
+
+end
+
+-- 是否开启
+function MagicMountainData:isOpen( ... )
+	return true
+end
+
+
+-- 获取积分奖励红点
+function MagicMountainData:isRewardRed( ... )
+	if self:isInTheGame() == false then
+		return false
+	end
+	
+	local rewardList = self:getScoreRewardList()
+	for i,reward in ipairs(rewardList) do
+		if reward.isReach and not reward.getAward then
+			return true
+		end
+	end
+	return false
+end
+
+--设置进入荣誉界面
+function MagicMountainData:setEnterHonner()
+	self._enterHonner = true
+
+	--非赛季时，进入荣誉界面
+	if self:isInTheGame() == false then
+		self._localPlayerData.showHonnerPoint = 2
+	end
+	
+	self:savePlayerInfo()
+end
+
+--设置进入巅峰对决界面
+function MagicMountainData:setEnterPeek()
+	self._enterPeek = true
+end
+
+--设置进入限时商店
+function MagicMountainData:setEnterLimitShop()
+	self._enterLimitShop = true
+	--将当前可购买列表id缓存，下次不参与计算
+	self:_updateLimitShopCanBuyList()
+end
+
+
+-- 功能红点
+function MagicMountainData:isHonnerRed( ... )
+	if self:isInTheGame() == false then
+		if self._localPlayerData.showHonnerPoint == 1 then
+			return true
+		end
+	end
+	return false
+end
+
+function MagicMountainData:isPeekRed( ... )
+	--赛季时间
+	if self:isInTheGame() == true then
+		--从没进入巅峰对决界面
+		if self._enterPeek == false then
+			return true
+		end
+	end
+	return false
+end
+
+--封神之战匹配红点
+function MagicMountainData:isPvPRed()
+	if self:isInTheGame() == true then
+		return self:isRewardRed()
+	end
+	return false
+end
+
+--奖励商店小红点
+function MagicMountainData:isRewardShopRed()
+	local itemBuyList2 = self:getShopItemList(2) --奖励商店
+	for i, itemData in ipairs(itemBuyList2) do
+		if self:_isShopItemCanBuy(itemData) == true then
+			return true
+		end
+	end
+	return false
+end
+
+--获取物品购买次数
+function MagicMountainData:_getShopItemLeftCount(shopData)
+	local buyCount = shopData.buyCount
+	local cfgFixed = shopData.fixedCfg
+	local leaveCount = cfgFixed.times - buyCount
+
+	return leaveCount
+end
+--检测该物品是否能购买
+function MagicMountainData:_isShopItemCanBuy(shopData)
+	local maxStageLv = self:getMaxStage()
+	local winCount = self:getWinCount()
+
+	local retList = {}
+
+	local cfgFixed = shopData.fixedCfg
+	local buyCount = shopData.buyCount
+	if cfgFixed.condition == 1  then
+		local stageLv = maxStageLv or 0
+		local isReached = false
+		if stageLv >= cfgFixed.condition_num then
+			isReached = true
+		end
+		if isReached == false then
+			return false
+		end
+	end
+
+	--条件2，胜利次数
+	if cfgFixed.condition == 2 then
+		local currCount = winCount or 0
+		local isReached = false 
+		if winCount >= cfgFixed.condition_num then
+			isReached = true
+		end
+		if isReached == false then
+			return false
+		end	
+	end
+	
+	--购买限制
+	local leaveCount = cfgFixed.times - buyCount
+	if leaveCount <= 0 then
+		return false
+	end
+	local userLevel = G_Me.userData.level
+	
+	return cfgFixed.level_min <= userLevel and cfgFixed.level_max >= userLevel
+end
+
+--限时商店是否限时小红点逻辑
+--旭锅出了个变态小红点逻辑，写法比较复杂
+function MagicMountainData:_isLimitShopRedPoint()
+
+	local function inTheOldList(id)
+		if self._oldLimitCanBuyMap["good"..id] == nil then
+			return false
+		end
+		return true
+
+	end
+
+	local canBuyList = {}
+	local itemBuyList3 = self:getShopItemList(3) --限时商店
+
+
+	--首先，把可以满足购买条件的物品id全取出来
+	for i, itemData in ipairs(itemBuyList3) do
+		if self:_isShopItemCanBuy(itemData) == true then
+			table.insert(canBuyList, itemData.goodsId)
+		end
+	end
+
+	--再判定是否在老的限制商店物品ID列表里
+	local showRedPoint = false 
+	for key, value in ipairs(canBuyList) do
+		if inTheOldList(value) == false then
+			showRedPoint = true
+			break
+		end
+	end
+
+	return showRedPoint
+end
+
+--将当前可购买的商品ID放入map中，为以后做检测判定用
+function MagicMountainData:_updateLimitShopCanBuyList()
+	local function updateOldList(id)
+		self._oldLimitCanBuyMap["good"..id] = id
+	end
+
+	local canBuyList = {}
+	local itemBuyList3 = self:getShopItemList(3) --限时商店
+
+	for i, itemData in ipairs(itemBuyList3) do
+		if self:_isShopItemCanBuy(itemData) == true then
+			table.insert(canBuyList, itemData.goodsId)
+		end
+	end
+
+	for key, value in ipairs(canBuyList) do
+		updateOldList(value)
+	end
+end
+
+--限时商店是否能购买逻辑
+function MagicMountainData:_isLimitShopItemCanBuy()
+	local itemBuyList3 = self:getShopItemList(3) --限时商店
+
+	for i, itemData in ipairs(itemBuyList3) do
+		if self:_isShopItemCanBuy(itemData) == true then
+			return true
+		end
+	end
+
+	return false
+end
+--限时商店小红点
+function MagicMountainData:isLimitShopRed()
+	if self:_isLimitShopRedPoint() then
+		return true
+	end
+
+	return false
+end
+
+function MagicMountainData:isShopRed()
+	return self:isLimitShopRed() or self:isRewardShopRed()
+end
+
+
+-- 功能红点
+function MagicMountainData:isFunctionRed( ... )
+
+	if self:hasServerRedpoint() then return true end
+
+	return self:isSkillPointRed() or self:isPvPRed() or self:isShopRed()
+end
+
+
+--是否有日志红点
+function MagicMountainData:isSkillPointRed()
+	if self:isInTheGame() == true then
+		return self:getSkillPoint() > 0
+	end
+
+	return false
+end
+
+--是否有日志红点
+function MagicMountainData:isLogRed()
+	return self._logNewLogCount > 0
+end
+
+
+-----------------
+--get 方法
+
+
+function MagicMountainData:_initTestData( ... )
+
+	---------------------
+	--[[
+	//巅峰对决
+	message lingShanPalyReport {
+		optional uint64 id = 6;
+		optional lingShanPalyUser attack = 1;
+		optional lingShanPalyUser defense = 2;
+		optional uint32 result = 3;
+		optional uint32 score = 5;//积分变化
+		optional uint32 time = 7;
+	}
+
+message SimpleUser {
+	required uint64 uid = 1;
+	required string name = 2;
+	optional uint64 power = 3;
+	optional uint32 level = 4;
+	optional uint64 sid = 5;//sid
+	optional string server_name = 6;//服务器名称
+	optional uint32 base_id = 7;//主角武将系统id
+	optional string guild_name = 8; //公会名称
+	optional uint32 rank_lv = 9; //突破等级
+	optional uint32 avatar = 10; //变身icon
+	optional uint32 avatar_deadline = 11;//avatar结束时间
+	optional uint32 offline = 12;//离线时间
+	optional uint32 vip = 13;//vip等级
+	optional uint32 title = 14;//title
+	optional uint32 cool_name_id = 15;//称号Id
+	optional uint32 cool_name_end_time = 16;//称号过期时间
+	optional uint32 show_vip = 17;//选择的vip头像框
+	optional uint32 dress_id = 18;//时装id
+}
+	]]
+
+end
+
+function MagicMountainData:getWinCount()
+	return self._serverData.seasonWinCount
+end
+--获取技能列表
+function MagicMountainData:getSkillList(needSort)
+	local retSkillList = {}
+	local function getSkillData(skillType, skillLevel)
+		local cfgData = ConfigHelper.match("lingShanPaly_skill_info", function(info)
+			return skillLevel == info.level and skillType == info.type
+		end)
+		return cfgData
+	end
+	local skillList = self._serverData.skillList or {}
+	for i, serverData in pairs(skillList) do
+		local skillData = {}
+		skillData.level = serverData.level
+		skillData.exp = serverData.exp
+		skillData.cfgData = getSkillData(serverData.id, serverData.level)
+		skillData.nextCfgData = getSkillData(serverData.id, serverData.level+1)
+		skillData.id = serverData.id
+		table.insert(retSkillList, skillData)
+	end
+	if needSort then
+		table.sort(retSkillList, function ( lItem, rItem )
+			-- 有小到大
+			return lItem.id < rItem.id
+		end)
+	end
+	return retSkillList
+end
+
+function MagicMountainData:getRank()
+	return 0
+end
+
+--是否在活动时间内
+function MagicMountainData:isAtOpenTime()
+	local nowTime = G_ServerTime:getTime()
+
+	if self._serverData.endTime > 0 and self._serverData.startTime > 0 then
+		 if nowTime >= self._serverData.startTime and nowTime <= self._serverData.endTime then
+		 	return true
+		 end
+	end
+
+	if self._serverData.endTime == 0 then
+		return true
+	end
+	return false
+end
+
+
+function MagicMountainData:getEndTimeDesc()
+
+	local nowTime = G_ServerTime:getTime()
+
+	if  self._serverData.startTime and self._serverData.startTime > 0 then
+		if nowTime < self._serverData.startTime  then
+			return G_lang.get("lang_be_god_battle_noopen")
+		end
+	end
+	
+	if  self._serverData.endTime and self._serverData.endTime > 0 then
+		if nowTime > self._serverData.endTime  then
+			return G_lang.get("lang_be_god_battle_over")
+		end
+	end
+
+	local startTime,endTime = self:getTimeInfo()
+
+	local leftTime = endTime - G_ServerTime:getTime()
+
+	local day = math.floor(leftTime / (24 * 3600))
+	if day > 0 then
+		local timeFormat = G_ServerTime:getLeftDHMFormat(endTime)
+		return timeFormat
+	else
+		return G_ServerTime:getLeftSecondsString(endTime)
+	end
+end
+
+function MagicMountainData:getScore()
+	return self._serverData.score or 0
+end
+
+function MagicMountainData:getNextScore()
+	return self._serverData.nextScore or 0
+end
+
+function MagicMountainData:getRankReward( rankType, rank)
+	 local cfgData = ConfigHelper.match("mountainmagic_reward_info",function(info)
+			if rankType == info.type then
+				if rank <= info.low and rank >= info.high then
+					return true
+				end
+			end 
+			return false
+	 end)
+
+	 return cfgData
+end
+
+
+
+
+--获取段位信息列表
+function MagicMountainData:getLevelListInfo(needSort)
+	if needSort == nil then
+		needSort = true
+	end
+
+	if self._levelListInfo == nil then
+		local retList = {}
+		local listInfo =  ConfigHelper.pack("mountainmagic_stage_info")
+		for i, dataInfo in pairs(listInfo) do
+			table.insert(retList, dataInfo)
+		end
+		if needSort then
+			table.sort(retList, function ( lItem, rItem )
+				-- ID越大越前面
+				return lItem.id > rItem.id
+			end)
+		end
+
+		self._levelListInfo = retList
+	end
+	return self._levelListInfo
+end
+
+
+function MagicMountainData:getPlayerLevelInfoByStage(stage)
+	stage = stage or self:getPlayerStage()
+
+	local levelList = self:getLevelListInfo(false)
+
+	for i, levelInfo in ipairs(levelList) do
+		if stage == levelInfo.id then
+			return levelInfo,levelInfo.id
+		end
+	end
+	return nil
+end
+
+
+
+
+--根据玩家积分获得段位
+function MagicMountainData:getPlayerLevelInfo(score)
+	score = score or self:getScore()
+	local levelList = self:getLevelListInfo(true)
+
+	for i, levelInfo in ipairs(levelList) do
+		if score >= levelInfo.score then
+			return levelInfo,levelInfo.id
+		end
+	end
+	return nil
+end
+
+
+--返回时间信息
+function MagicMountainData:getTimeInfo( )
+	-- body
+	return self._serverData.startTime, self._serverData.endTime
+end
+
+function MagicMountainData:getPlayerStage()
+	return self._serverData.stageLevel or 1
+end
+
+function MagicMountainData:getMaxStage()
+	return self._serverData.maxLevel or 1
+end
+
+
+function MagicMountainData:getServerRank()
+	return self._serverData.serverRank or 0
+end
+
+function MagicMountainData:getAreaRank()
+	return self._serverData.groupRank or 0
+end
+
+function MagicMountainData:getAllRank()
+	return self._serverData.allServereRank or 0
+end
+
+
+--初始化积分奖励数据
+function MagicMountainData:_initScoreRewardInfo( ... )
+	if self._scoreRewardCfg ~= nil then
+		return
+	end
+
+	self._scoreRewardCfg = {}
+	local reward_cfg_list = ConfigHelper.pack("mountainmagic_daily_info")
+	
+	for i, cfgData in pairs(reward_cfg_list) do
+		table.insert(self._scoreRewardCfg,cfgData)
+	end
+end
+
+function MagicMountainData:getDailyCount()
+	return self._serverData.count or 0
+end
+
+
+
+function MagicMountainData:getScoreRewardList()
+-- 初始化配置信息
+	self:_initScoreRewardInfo()
+
+	-- 不需要重新计算，返回缓存
+	if self._scoreRewardDirty == false then
+		return self._scoreRewardCache
+	end
+
+	-- 初始化返回列表
+	local retList = {}
+	-- 遍历配置信息
+	for i,cfg in ipairs(self._scoreRewardCfg) do
+		local retItem = {}
+		-- 配置信息
+		retItem.cfgData = cfg
+		-- 是否已经达到可领取
+		retItem.isReach = false
+		-- 是否已经领取过
+		retItem.getAward = false
+
+		-- 积分判断可领取状态
+		if self._serverData.count >= cfg.times then
+			retItem.isReach = true
+		end
+
+		-- 服务器返回领取ID判断是否领取过
+		if self._serverData.awardMap[cfg.id] == true then
+			retItem.getAward = true
+		end
+
+		table.insert(retList, retItem)
+	end
+
+	-- 排序
+	table.sort(retList, function ( lItem, rItem )
+		-- 领取过的往后
+		if lItem.getAward ~= rItem.getAward then
+			return not lItem.getAward
+		end
+		
+		-- 可以领的往前
+		if lItem.isReach ~= rItem.isReach then
+			return lItem.isReach
+		end
+
+		-- id小的往前
+		return lItem.cfgData.id < rItem.cfgData.id
+	end)
+
+	-- 设置缓存，标志位
+	self._scoreRewardCache = retList
+	self._scoreRewardDirty = false
+
+	return self._scoreRewardCache
+end
+
+-- 获取已经获取过的奖励个数
+function MagicMountainData:getRewardGetCount( ... )
+	local rewardList = self:getScoreRewardList()
+
+	local count = 0
+	for i,reward in ipairs(rewardList) do
+		if reward.getAward == true then
+			count = count + 1
+		end
+	end
+
+	return count
+end
+
+--获取可领奖id列表
+function MagicMountainData:getAllRewardIds( ... )
+	local rewardList = self:getScoreRewardList()
+	local ids = {}
+	for i,reward in ipairs(rewardList) do
+		if reward.isReach and not reward.getAward then
+			table.insert(ids, reward.cfgData.id)
+		end
+	end
+	return ids
+end
+
+-- 获取积分奖励总个数
+function MagicMountainData:getRewardTotalCount( ... )
+	self:_initScoreRewardInfo()
+	
+	return #self._scoreRewardCfg
+end
+
+
+--获取自身玩家信息
+function MagicMountainData:getPlayerInfo(inPvP)
+	local userData = {}
+	
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+	if knightData then
+		userData.userId = G_Me.userData.id
+		userData.baseId = knightData.serverData.knightId
+		userData.rankLv = knightData.serverData.knightRank
+		userData.power = G_Me.userData.power
+		userData.avatar = G_Me.userData.avatar
+		userData.dressId = G_Me.userData.dressId
+		userData.name = G_Me.userData.name
+		userData.wingId = G_Me.userData.wingId
+		if inPvP == true then
+			userData.coolName = 0
+			userData.title = 0
+		else
+			userData.coolName = G_Me.userData:getCoolNameID()
+			userData.title = G_Me.userData.titleLevel
+		end
+		local playerLevel = self:getPlayerStage()
+		userData.stage = playerLevel
+	end
+	return userData
+end
+
+
+
+function MagicMountainData:converKingUserData(kingUser)
+	local userData = {}
+	local simpleUserData = rawget(kingUser, "user")
+	userData.userId = 1
+	userData.name = simpleUserData.name
+	userData.baseId = simpleUserData.base_id
+	userData.dressId = simpleUserData.dress_id
+	userData.power = simpleUserData.power
+	userData.coolName = simpleUserData.cool_name_id
+	userData.title = simpleUserData.title
+	userData.rankLv = simpleUserData.rank_lv
+	userData.avatar = simpleUserData.avatar
+	userData.wingId = simpleUserData.wing_id
+
+	userData.stage = kingUser.level--玩家段位
+
+	return userData
+end
+--获取机器人列表
+function MagicMountainData:getRobotRandomList()
+	--构建显示数据基础格式
+	local function makeKnightData(data)
+		local userData = {}
+		userData.userId = 1
+		userData.name = data.name
+		userData.baseId = data.res_id
+		userData.dressId = data.dress_id
+		userData.power = data.power
+		userData.coolName = 0
+		userData.title = 0
+		userData.rankLv = 1
+		userData.stage = data.stage--玩家段位
+		return userData
+	end
+
+	local score = self:getScore()
+	local levelInfo, levelStage = self:getPlayerLevelInfo(score)
+	if levelStage == nil then
+		return {}
+	end
+	--根据stage相同取出tableList
+	 local cfgDataList = ConfigHelper.match("mountainmagic_search_info",function(info)
+		if levelStage == info.stage then
+			return true
+		end
+		return false
+	 end, true)
+	 --返回4-6个机器人数据
+	 
+	 --生成随机列表
+	 local retList = {}
+	
+	 local function makeRandomList()
+	 	local maxSize = 6
+		if maxSize > #cfgDataList then
+			maxSize = #cfgDataList
+		end
+	 	local usedList = {}
+		local addSize = 0
+		local loopTimes = 0
+		repeat
+			local index = math.random(1, #cfgDataList)
+			if usedList[index] == nil then
+				usedList[index] = true
+				addSize = addSize + 1
+			end
+			loopTimes  = loopTimes + 1
+			if loopTimes > 20 then
+				break
+			end
+	 	until(addSize >= maxSize)
+		return usedList
+	 end
+	 
+	 local usedList = makeRandomList()
+
+	 for key, value in pairs(usedList) do
+	 	local data = cfgDataList[key]
+		local knightData = makeKnightData(data)
+		table.insert(retList, knightData)	
+	 end
+	 
+	 return retList
+end
+
+
+function MagicMountainData:getGoodsData(goodId)
+	if goodId and goodId > 0 then
+		local retItem = self._shopDataHash["good_"..goodId]
+		return retItem
+	end
+	return {}
+end
+
+function MagicMountainData:isPlayerStageChanged()
+	if self:isInTheGame() == true then
+		if self._localPlayerData.stageLevel ~= self._serverData.stageLevel then
+			return true,self._localPlayerData.stageLevel,  self._serverData.stageLevel
+		end
+	end
+	return false
+end
+
+--新赛季开始
+function MagicMountainData:isNewBeGodStart()
+
+	local nowTime = G_ServerTime:getTime()
+
+	local function isBeGodStart()
+		if  self._serverData.startTime > self._localPlayerData.startTime then
+			return true
+		end 
+		return false
+	end
+	if self:isInTheGame() == true then
+		return isBeGodStart()
+	end
+
+	return false
+end
+
+function MagicMountainData:getShopItemList(tabIndex, needSort)
+	if needSort == nil then
+		needSort = true
+	end
+
+	local retList = {}
+	local userLevel = G_Me.userData.level
+	for keyId, shopItem in pairs(self._shopDataHash) do
+		if shopItem.fixedCfg and shopItem.fixedCfg.page_id == tabIndex then
+			shopItem.order = shopItem.fixedCfg.order
+			local cfgData =  shopItem.fixedCfg
+			local isCanSee = (cfgData.level_see == 0 and cfgData.level_min <= userLevel and cfgData.level_max >= userLevel) or 
+						     (cfgData.level_see ~= 0 and cfgData.level_see <= userLevel and cfgData.level_max >= userLevel)
+			if isCanSee then
+				table.insert(retList,shopItem)
+			end
+		end
+	end
+
+	if needSort then
+		local offsetOrder = 50
+		for i, itemData in ipairs(retList) do
+			local itemCanBuy = self:_isShopItemCanBuy(itemData)
+			if itemCanBuy == true then
+				itemData.order = itemData.order - offsetOrder --能购买，排名提前
+			else
+				local leftCount = self:_getShopItemLeftCount(itemData)
+				if leftCount == 0 then
+					itemData.order = itemData.order + offsetOrder*2 --购买次数为0，到最下面
+				else
+					itemData.order = itemData.order + offsetOrder --不能购买
+				end
+			end
+		end
+		
+		table.sort(retList, function ( lItem, rItem )
+			--有小到大
+			return lItem.order < rItem.order
+		end)
+	end
+	return retList
+end
+
+
+--根据商品的type value 获取到要跳转到的指定页签
+function MagicMountainData:getGoodTabIndexByGoodsID( type,value )
+	
+	local tabIndex = 1 
+	local goodsId = nil
+	local retList = {}
+
+	for keyId, shopItem in pairs(self._shopDataHash) do
+		table.insert(retList,shopItem)
+	end
+	if #retList > 0 then
+		-- print(type,value,"getGoodTabIndexByGoodsID")
+
+		for keyId, shopItem in ipairs(retList) do
+			if shopItem.fixedCfg.good_type == type and shopItem.fixedCfg.good_value == value then
+				-- print(shopItem.fixedCfg.page_id, shopItem.fixedCfg.id,"findIndex")
+				return shopItem.fixedCfg.page_id, shopItem.fixedCfg.id
+			end
+		end
+
+	end
+
+
+	return tabIndex,goodsId
+end
+
+
+function MagicMountainData:getServerShowByID( serverID )
+	return GlobalFunc.getServerShowIDByServerId(nil,serverID)
+end
+
+--4.4.0
+--获取阵容位置的神将knightId
+function MagicMountainData:getKnightId(knightIndex)
+	if knightIndex == nil or knightIndex == 0 then return nil end
+	return self._knights[knightIndex]
+end
+
+--获取阵容数据
+function MagicMountainData:getKnights()
+	return self._knights
+end
+
+--获取布阵数据
+function MagicMountainData:getFormationData()
+	return clone(self._formationData)
+end
+
+function MagicMountainData:getBattleType()
+	return self._battleType
+end
+
+return MagicMountainData

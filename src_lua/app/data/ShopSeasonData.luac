@@ -1,0 +1,159 @@
+
+local ShopSeasonData = class("ShopSeasonData",require("app.data.BaseData"))
+
+function ShopSeasonData:ctor( ... )
+	ShopSeasonData.super.ctor(self)
+	-- body
+	-- 固定商店数据结构
+	self._seasonShopGoods = {
+		--[[
+			[shopId] = {
+				[goodId] = buyCount
+			}
+		]]
+	}
+
+	self._seasonGoodCfgIds = nil
+	--[[
+		[shopId] = {
+			[pageTab] = {id1,...}
+		}
+	]]
+	
+	--5.8.5 血月妖界调整 season_shop_id加了赛季字段
+	self._versions = {}
+
+	self._isReset = false
+end
+
+function ShopSeasonData:updateData(data)
+	if type(data) ~= "table" then return end
+
+	local shopId = data.shop_id
+	local goods = {}
+	self._seasonShopGoods[shopId] = goods
+
+	local sGoods = rawget(data,"goods") or {}
+	for i = 1,#sGoods do
+		local good = sGoods[i]
+		goods[good.Key] = good.Value
+	end
+
+	local version = rawget(data, "version")
+	if version then
+		self._versions[shopId] = version
+	end
+
+	if not self._isReset then
+		self:reset()
+		self._isReset = true
+	end
+end
+
+function ShopSeasonData:updateDataInBuyGood(data)
+	if type(data) ~= "table" then return end
+	local shopId = rawget(data,"shop_id") or 0
+	local goodId = rawget(data,"goods_id") or 0
+	local buyCount = rawget(data,"buy_count") or 0
+	if shopId > 0 and goodId > 0 and buyCount > 0 then
+		local goods = self._seasonShopGoods[shopId]
+		if goods == nil then
+			goods = {}
+			self._seasonShopGoods[shopId] = goods
+		end
+		local oldBuyCount = goods[goodId] or 0
+		goods[goodId] = oldBuyCount + buyCount
+	end
+end
+
+function ShopSeasonData:isNeedRequestData(shopId)
+	if self:isExpired() then
+		self._isReset = false
+		self._seasonShopGoods = {}
+	end
+
+	return self._seasonShopGoods[shopId] == nil
+end
+
+function ShopSeasonData:getShopGoodList(shopId,pageTab)
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local goodList = {}
+	local goodIds = self:_getShopGoodIds(shopId,pageTab)
+	local seasonShopGoods = self._seasonShopGoods[shopId] or {}
+	local userLevel = G_Me.userData.level
+	for i = 1,#goodIds do
+		local goodId = goodIds[i]
+		local cfgData = ConfigHelper.get("season_shop_info",goodId)
+		local isCanSee = (cfgData.level_see == 0 and cfgData.level_min <= userLevel and cfgData.level_max >= userLevel) or
+						(cfgData.level_see ~= 0 and cfgData.level_see <= userLevel and cfgData.level_max >= userLevel)
+		if cfgData.is_use == 1 and isCanSee then
+			local requireCfg = nil
+			if(cfgData.requirement_id > 0)then
+				requireCfg = require("app.cfg.requirement_info").get(cfgData.requirement_id)
+			end
+			goodList[#goodList + 1] = {
+				cfgData = cfgData,
+				requireCfg = requireCfg,
+				buyCount = seasonShopGoods[goodId] or 0
+			}
+		end
+	end
+
+	return goodList
+end
+
+function ShopSeasonData:_getShopGoodIds(shopId, pageTab)
+	if self._seasonGoodCfgIds == nil then
+		local seasonGoodCfgIds = {}
+		self._seasonGoodCfgIds = seasonGoodCfgIds
+
+		local SeasonShopInfo = require("app.cfg.season_shop_info")
+		local len = SeasonShopInfo.getLength()
+		for i = 1,len do
+			local cfg = SeasonShopInfo.indexOf(i)
+			local shopGoodCfgIds = seasonGoodCfgIds[cfg.shop_id]
+			if shopGoodCfgIds == nil then
+				shopGoodCfgIds = {}
+				seasonGoodCfgIds[cfg.shop_id] = shopGoodCfgIds
+			end
+			local tabGoodCfgIds = shopGoodCfgIds[cfg.page_id]
+			if tabGoodCfgIds == nil then
+				tabGoodCfgIds = {}
+				shopGoodCfgIds[cfg.page_id] = tabGoodCfgIds
+			end
+			local seasonGoodIds = tabGoodCfgIds[cfg.version]
+			if seasonGoodIds == nil then
+				seasonGoodIds = {}
+				tabGoodCfgIds[cfg.version] = seasonGoodIds
+			end
+			seasonGoodIds[#seasonGoodIds + 1] = cfg.id
+		end
+	end
+	local shopIds = self._seasonGoodCfgIds[shopId] or {}
+	local tabIds = shopIds[pageTab] or {}
+	local version = self._versions[shopId] or 0
+	return tabIds[version] or {}
+end
+
+--赛季商店红点计算
+--shopId 对应ShopConst中的商店id
+function ShopSeasonData:isRedPointShow(shopId)
+	if self._seasonGoodCfgIds == nil or self._seasonGoodCfgIds[shopId] == nil then
+		self:_getShopGoodIds(shopId, 1)
+	end
+	for k, v in pairs(self._seasonGoodCfgIds[shopId]) do
+		local shopList = self:getShopGoodList(shopId,k)
+		for i = 1, #shopList do
+			local item = shopList[i]
+			local isReach = G_Me.achievementData:isShopRequiredReach(item.cfgData.requirement_id)
+			local timesEnough = item.cfgData.times - item.buyCount > 0
+			local ownNum = G_Responder.getNumByTypeAndValue(item.cfgData.price_type, item.cfgData.price_value)
+			if isReach and timesEnough and ownNum > item.cfgData.price_size then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+return ShopSeasonData

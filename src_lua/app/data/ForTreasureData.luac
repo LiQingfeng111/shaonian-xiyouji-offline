@@ -1,0 +1,385 @@
+
+--[[
+	一元夺宝数据类
+	au:li_j
+    date:2018/11/12
+    ver:3.3.6
+]]
+local ForTreasureData = class("ForTreasureData",require("app.data.BaseData"))
+
+function ForTreasureData:ctor()
+	ForTreasureData.super.ctor(self)
+
+	-- 奖池信息
+	self._treasureData = {}
+    --夺宝奖池列表
+	self._itemList = nil
+
+	self._noPeriodCheck = false--期数过期提示，购买下期弹窗本次登录显示开关
+
+	--5.0.0 自动一元夺宝
+	self._autoData = {}
+	self._timer = nil
+	self._isRefresh = false
+	self._autoOpen = false
+	self._idQueue = {}
+
+	self._autoEnd = false
+
+end
+
+--获取读表键
+function ForTreasureData:_getForTreasureKey(id)
+	return "treasure_"..id
+end
+
+--初始化数据
+function ForTreasureData:initData(data)
+	if type(data) ~= "table" then return end
+	--活动时间
+	local activityTime = rawget(data,"activity_time") or {}
+	self._startTime = rawget(activityTime, "start_time") or 0
+	self._endTime = rawget(activityTime, "end_time") or 0
+	self._viewEndTime = rawget(activityTime, "award_time") or 0
+
+	self:_getLocalAutoData()
+	self:reset()
+end
+
+--开奖刷新商品初始数据
+function ForTreasureData:updateTreasureData(data)
+	if type(data) ~= "table" then return end
+	--dump(data)
+	--奖池宝物信息
+	local treasureData = rawget(data,"item_data") or {}
+	for i=1, #treasureData do
+		local treasureItem = treasureData[i]
+		self:updateSingleTreasure(treasureItem)
+	end
+end
+
+--开奖重置奖品基础数据
+function ForTreasureData:initTreasureData(data)
+	if type(data) ~= "table" then return end
+	--奖池宝物信息
+	local itemDatas = rawget(data,"item_data") or {}
+	for i=1, #itemDatas do
+		local treasureItem = itemDatas[i]
+		--自己中奖？中奖次数+1
+		local isMySelf = treasureItem.uid == G_Me.userData.id
+		local key = self:_getForTreasureKey(treasureItem.item_id)
+		local treasureData = self._treasureData[key]
+		if not treasureData then
+			local getTimes = 0
+			treasureData = {
+				period = treasureItem.nex_period_num,
+				totalTicket = 0,
+				useTicket = 0,
+				getTimes = isMySelf and getTimes + 1 or getTimes
+			}
+			self._treasureData[key] = treasureData
+		else
+			local getTimes = treasureData.getTimes
+			treasureData.period = treasureItem.nex_period_num
+			treasureData.totalTicket = 0
+			treasureData.useTicket = 0
+			treasureData.getTimes = isMySelf and getTimes + 1 or getTimes
+		end
+	end
+end
+
+--更新单条宝物数据
+function ForTreasureData:updateSingleTreasure(itemData)
+	--奖池宝物信息
+	if itemData and type(itemData) == "table" then
+		local key = self:_getForTreasureKey(itemData.item_id)
+		local treasureData = self._treasureData[key]
+		if not treasureData then
+			treasureData = {
+				period = itemData.period_num,
+				totalTicket = itemData.total_ticket,
+				useTicket = rawget(itemData,"use_ticket") or 0,
+				getTimes = rawget(itemData,"get_times") or 0
+			}
+			self._treasureData[key] = treasureData
+		else
+			treasureData.period = itemData.period_num
+			treasureData.totalTicket = itemData.total_ticket
+			--个人使用券数据不广播，在使用券协议进行更新
+			treasureData.useTicket = rawget(itemData,"use_ticket") or treasureData.useTicket
+			treasureData.getTimes = rawget(itemData,"get_times") or treasureData.getTimes
+		end
+	end
+end
+
+function ForTreasureData:_isAtTime(startTime,endTime)
+	if type(startTime) ~= "number" or type(endTime) ~= "number" then
+		return false
+	end
+
+	local nowTime = G_ServerTime:getTime()
+	if startTime > 0 and endTime > 0 then
+		if nowTime >= startTime and nowTime < endTime then
+			return true
+		end
+	end
+
+	return false
+end
+
+--是否在开放时间里
+function ForTreasureData:isAtOpen()
+	return self:_isAtTime(self._startTime,self._endTime)
+end
+
+--是否在可见的时间里
+function ForTreasureData:isAtViewTime()
+	return self:_isAtTime(self._startTime,self._viewEndTime)
+end
+
+function ForTreasureData:getStartTime()
+	return self._startTime
+end
+
+function ForTreasureData:getEndTime()
+	return self._endTime
+end
+
+function ForTreasureData:getViewEndTime()
+	return self._viewEndTime
+end
+
+--获取奖品实时服务器数据
+function ForTreasureData:getTreasureDataById(id)
+	local key = self:_getForTreasureKey(id)
+
+	return self._treasureData[key]
+end
+
+--获取奖品列表
+function ForTreasureData:getTreasureItemList( ... )
+	if self._itemList == nil then
+		self._itemList = {}
+
+		local ForTreasureMainInfo = require("app.cfg.fortreasure_main_info")
+		local length = ForTreasureMainInfo.getLength()
+		for i=1, length do
+			local treasureInfo = ForTreasureMainInfo.indexOf(i)
+			self._itemList[#self._itemList + 1] = {
+				id = treasureInfo.id,
+				order = treasureInfo.arrange
+			}
+		end
+
+		table.sort( self._itemList, function (a, b)
+			return a.order < b.order
+		end )
+	end
+	
+	return self._itemList
+end
+
+--活跃任务红点
+function ForTreasureData:hasRedPointerInTask( ... )
+	if self:isAtOpen() then
+		local CommonTaskSystemConst = require("app.const.CommonTaskSystemConst")
+		local taskDatas = G_Me.commonSystemTaskData:getTaskDataBySystem(CommonTaskSystemConst.FORTREASURE_TASK)
+		local taskCfg = require("app.cfg.fortreasure_task_info")
+		local len = taskCfg.getLength()
+		for i=1,len do
+			local taskInfo = taskCfg.indexOf(i)
+			local taskData = taskDatas[taskInfo.require_type]
+			if taskData then
+				local rewardIds = taskData.rewardIds
+				local getAward = false
+				for j=1,#rewardIds do
+					if taskInfo.id == rewardIds[j] then
+						getAward = true
+						break
+					end
+				end
+				local canGet = not getAward and taskData.value >= taskInfo.require_value
+				if canGet then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+function ForTreasureData:setNoPeriodCheck(value)
+	self._noPeriodCheck = value
+end
+
+function ForTreasureData:getNoPeriodCheck()
+	return self._noPeriodCheck
+end
+
+function ForTreasureData:hasRedPointInShop()
+	if not self:isAtViewTime() then return false end
+
+	local TypeConverter = require("app.common.TypeConverter")
+	local ResTypeConst = require("app.const.ResTypeConst")
+
+	local shopId = require("app.const.ShopConst").FORTREASURE_SHOP
+	local shopList = G_Me.shopSeasonData:getShopGoodList(shopId, 1)
+
+	local coinNum = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_NEW_RES,ResTypeConst.FORTREASURE_STORE_COIN)
+	for i=1, #shopList do
+		local shopData = shopList[i]
+		local leftTime = shopData.cfgData.times - shopData.buyCount
+		if leftTime > 0 then
+			if coinNum >= shopData.cfgData.price_size then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+function ForTreasureData:hasRedPointer()
+	if self:isAtViewTime() then
+		return self:hasRedPointerInTask() or self:hasRedPointInShop()
+	end
+
+	return false
+end
+
+
+
+--5.0.0 自动一元夺宝
+function ForTreasureData:setAutoDataById( id, params )
+	assert(type(params) == "table", "params must be table")
+
+	local originData = clone(self._autoData[id]) or {}
+
+	self._autoData[id] = {
+		open = params.open or false,		--是否开启
+		limit = params.limit or (originData.limit or false),		--是否限制次数
+		times = params.times or (originData.times or 1),			--限制次数
+		num = params.num or (originData.num or 1),				--单次夺宝券使用数量
+	}
+
+	self:_saveLocalAutoData()
+
+	--自动一元夺宝是否开启
+	if params.open then
+		self._autoOpen = true
+	else
+		self._autoOpen = false
+		for k, autoData in pairs(self._autoData) do
+			if autoData.open then
+				self._autoOpen = true
+				break
+			end
+		end
+	end
+
+end
+
+function ForTreasureData:getAutoDataById( id )
+	return self._autoData[id] or {}
+end
+
+function ForTreasureData:setAutoDataClose()
+	for id, autoData in pairs(self._autoData) do
+		autoData.open = false
+	end
+end
+
+function ForTreasureData:getAutoData()
+	return self._autoData or {}
+end
+
+function ForTreasureData:addTimer( timer )
+	self:resetTimer()
+	self._timer = timer
+end
+
+function ForTreasureData:resetTimer()
+	if self._timer ~= nil then
+		GlobalFunc.removeTimer(self._timer)
+		self._timer = nil
+	end
+end
+
+function ForTreasureData:getTimer()
+	return self._timer or nil
+end
+
+function ForTreasureData:getAutoId()
+	local needContinue = false
+	local autoId = 0
+
+	for id, autoData in pairs(self._autoData) do
+		local key = self:_getForTreasureKey(id)
+		local hasTimes = not autoData.limit or autoData.times > 0
+		if autoData.open and hasTimes then
+			needContinue = true
+			if self._treasureData[key].useTicket < autoData.num then
+				autoId = id
+				if not self._idQueue[id] then
+					break
+				end
+			end
+		end
+	end
+
+	if self._idQueue[autoId] == nil then
+		self._idQueue[autoId] = true
+	else
+		--一轮结束，开始下一轮
+		self._idQueue = {}
+		self._idQueue[autoId] = true
+	end
+
+	if needContinue and autoId == 0 then
+		--暂无可买，需要等道具开奖
+		self:setIsRefresh(false)
+	end
+
+	return autoId
+end
+
+function ForTreasureData:getAutoOpen()
+	return self._autoOpen
+end
+
+function ForTreasureData:setIsRefresh(isRefresh)
+	self._isRefresh = isRefresh
+end
+
+function ForTreasureData:getIsRefresh()
+	return self._isRefresh
+end
+
+function ForTreasureData:setAutoEnd(autoEnd)
+	self._autoEnd = autoEnd
+end
+
+function ForTreasureData:isAutoEnd()
+	return self._autoEnd
+end
+
+function ForTreasureData:_saveLocalAutoData()
+	local data = {
+		data = self._autoData,
+		time = self._startTime,
+	}
+	G_Me.userBehaviorData:setForTreasureAutoSetting(data)
+end
+
+function ForTreasureData:_getLocalAutoData()
+	local data = G_Me.userBehaviorData:getForTreasureAutoSetting()
+	if data.time and data.time == self._startTime then
+		self._autoData = data.data
+
+		for k, autoData in pairs(self._autoData) do
+			autoData.open = false
+		end
+	end
+end
+
+return ForTreasureData

@@ -1,0 +1,525 @@
+--========================
+--地府试练数据
+--========================
+local BaseData = require "app.data.BaseData"
+local NetherWorldData = class("NetherWorldData", BaseData)
+
+NetherWorldData.VIP_FUNC_INFO_KEY = 13001
+
+function NetherWorldData:ctor()
+	NetherWorldData.super.ctor(self)
+	self._serverData = nil
+	self._chapterList = nil
+    self._chapterStageList = nil
+    --[[
+		mapInfoList = {
+			"map_type" = {
+				"x_y" = map_id
+			}
+		}
+    ]]
+    self._newStageClear = false
+
+    self._mapInfoList = nil
+
+    self._serverStageData = nil
+    -- self._battleStageData = nil
+    -- self._oldStarCache = {}
+    self._lastEnterStage = nil --记录玩家上次进入的章节位置
+    self._stageClearSuccess = false
+    -- self._isNewChapterJustOpen = false
+    self._challengedNum = 0 --今日剩余挑战次数
+	self._buyNum = 0
+
+    self._cellStateInfos = nil --保存地图格子的状态，退出关卡清理
+    self._characterPos = nil --保存玩家位置，退出关卡清理
+    self._totalSteps = 0 --保存关卡中走过的步数，退出关卡清理
+
+	self._rewardStage = nil --已经领取的章节
+	
+	self._maxClearStageId = nil --最高通过关卡，仙域副本条件判断用
+end
+
+--地府试练重置为可以挑战五次。
+function NetherWorldData:setReset()
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local netherWorldCostCfg = ConfigHelper.get("function_cost_info",G_VipConst.FUNC_TYPE_NETHERWORLD_FIGHT)
+	self._challengedNum = netherWorldCostCfg.init_count
+	self:reset()
+end
+---------------------------------------------------------------------------------------
+--缓存地图数据START
+function NetherWorldData:setCellStateInfo(state,info,x,y)
+	if self._cellStateInfos == nil then self._cellStateInfos = {} end
+	local key = x.."_"..y
+	self._cellStateInfos[key] = {
+		state = state,
+		cellInfo = info
+	}
+end
+
+function NetherWorldData:setCellState(state,x,y)
+	if self._cellStateInfos == nil then return end
+	local key = x.."_"..y
+	if self._cellStateInfos[key] then
+		self._cellStateInfos[key].state = state
+	end
+end
+
+function NetherWorldData:setCellInfo(info,x,y)
+	if self._cellStateInfos == nil then return end
+	local key = x.."_"..y
+	if self._cellStateInfos[key] then
+		self._cellStateInfos[key].cellInfo = info
+	end
+end
+
+function NetherWorldData:getCellStateInfos( ... )
+	return self._cellStateInfos
+end
+
+function NetherWorldData:resetCellInfos( ... )
+	self._cellStateInfos = nil
+end
+
+function NetherWorldData:setCharacterPos(x,y)
+	if self._characterPos == nil then self._characterPos = {} end
+
+	self._characterPos.x = x
+	self._characterPos.y = y
+
+end
+
+function NetherWorldData:getCharacterPos()
+	return self._characterPos
+end
+
+function NetherWorldData:resetCharacterPos()
+	self._characterPos = nil
+end
+
+function NetherWorldData:updateTotalSteps()
+	self._totalSteps = self._totalSteps + 1
+end
+
+function NetherWorldData:resetTotalSteps()
+	self._totalSteps = 0
+end
+
+function NetherWorldData:getTotalSteps()
+	return self._totalSteps
+end
+---------------------------------------------------------------------------------------
+--缓存地图数据END
+
+
+--[[
+    required    uint32  ret     = 1;
+    repeated    NetherWorldChapter  chapters = 2;
+    repeated    uint32  reward  = 3; // 已经领取的章节奖励
+    optional    uint32  num     = 4; // 剩余可挑战次数
+    optional    uint32  buy_num = 5; // 今日已购买次数
+]]
+function NetherWorldData:setServerData(data)
+	self:reset()
+	self._challengedNum = rawget(data,"num") or 0
+	self._buyNum = rawget(data,"buy_num") or 0
+
+	self._rewardStage = rawget(data,"reward") or nil
+	self._serverStageData = rawget(data,"chapters") or nil
+
+	if self._serverStageData then
+		for i,data in ipairs(self._serverStageData) do
+			self:updateStageInfo(data)
+		end
+	end	
+	self:setChapterState(self._rewardStage)
+end
+
+function NetherWorldData:updateStageTopInfo(data)
+	local topDatas = rawget(data,"tops") or {}
+	--dump(topDatas)
+	for i,top in ipairs(topDatas) do
+		local stageId = top.id
+		local stageData = G_Me.netherWorldData:getStageDataByStageId(stageId)
+		local topInfo = stageData.topInfo
+		topInfo.name = top.name
+		topInfo.move = top.move
+	end
+end
+
+function NetherWorldData:getChallengeNum( ... )
+	return self._challengedNum
+end
+
+function NetherWorldData:setChallengeNum( num )
+	if type(num) ~= "number" then return end
+	self._challengedNum = num
+end
+
+function NetherWorldData:updateBuyNumInfo(data)
+	self._challengedNum = rawget(data,"num") or 0
+	self._buyNum = rawget(data,"buy_num") or 0
+end
+
+function NetherWorldData:setBuyCount(buyNum)
+	self._buyNum = buyNum or 0
+end
+
+function NetherWorldData:updateChallengeNum()
+	self._challengedNum = self._challengedNum - 1
+end
+
+--获取已购买挑战次数
+function NetherWorldData:getBuyCount()
+    return self._buyNum
+end
+
+function NetherWorldData:getBuyCountTotalCost(count)
+    local buyCount = self:getBuyCount()
+    local startIdx = buyCount+ 1
+    local endIdx = startIdx + count - 1
+
+    local CommonBuyCount = require("app.common.CommonBuyCount")
+
+    --价格累加
+    local totalPrice = 0
+    for i=startIdx, endIdx do
+        local cost = CommonBuyCount.getFuncCostPrice(G_VipConst.FUNC_TYPE_NETHERWORLD_FIGHT,i)
+        totalPrice = totalPrice + cost
+    end
+
+    return totalPrice
+end
+
+function NetherWorldData:getStageAllStars()
+	local NetherWorldHelper = require("app.scenes.netherWorld.NetherWorldHelper") 
+	local stars = 0
+	local chapterStageList = self:_getChapterStageInfoList()
+	for chapter,stage in pairs(chapterStageList) do
+		for i, stageData in ipairs(stage) do
+			local starNum = NetherWorldHelper.convertStarToNumAndIndex(stageData.stars)
+			stars = stars + starNum
+		end
+	end 
+
+	return stars
+end
+
+---测试接口
+-- function NetherWorldData:getServerStageData( ... )
+-- 	return self._serverStageData,self._rewardStage
+-- end
+
+function NetherWorldData:isShowRed()
+
+	if self:hasServerRedpoint() then return true end
+
+	if self:getChallengeNum() > 0 or self:hasAwardChapterNotGet() then
+		return true
+	end
+	return false
+end
+
+function NetherWorldData:hasAwardChapterNotGet()
+	local chapterList = self:getChapterList()
+	for i, chapterInfo in ipairs(chapterList) do
+		if self:isChapterClear(chapterInfo.id) and chapterInfo.isGetAward == 0 then
+			return true
+		end
+	end
+end
+-----------------章节数据处理相关START-------------------------
+--更新关卡的服务器数据
+function NetherWorldData:setLastEnterStage(stageId)
+	self._lastEnterStage = stageId	
+end
+
+function NetherWorldData:getLastEnterStage(stageId)
+	return self._lastEnterStage 
+end
+
+function NetherWorldData:setStageClear(isSuccess)
+	self._stageClearSuccess = isSuccess
+end
+
+function NetherWorldData:getStageClear( ... )
+	return self._stageClearSuccess
+end
+
+
+function NetherWorldData:getNextInfoStage(stageId)
+	local netherWorldStageInfo = require("app.cfg.netherworld_stage")
+	local stageInfo = nil
+	for i=1,netherWorldStageInfo.getLength() do
+		stageInfo = netherWorldStageInfo.indexOf(i)
+		if stageInfo.pre_id == stageId then
+			return stageInfo
+		end
+	end
+	return stageInfo
+end
+
+function NetherWorldData:updateStageInfo(data)
+	local stageData = self:getStageDataByStageId(data.id)
+	stageData.stars = data.stars
+	stageData.isClear = stageData.stars > 0
+
+	local stageInfo= require("app.cfg.netherworld_stage").get(data.id)
+	--更新章节通关状态
+	if self:isChapterClear(stageInfo.chapter) then
+		local chapterList = self:getChapterList()
+		for i, chapterInfo in ipairs(chapterList) do
+			if chapterInfo.id == stageInfo.chapter then
+				chapterInfo.isClear = self:isChapterClear(stageInfo.chapter)
+			end
+		end
+	end
+end
+
+function NetherWorldData:setNewStageClear(data)
+	local stageId = rawget(data,"id") or nil
+	if stageId then
+		local curMaxChapter = self:getCurrentChapter()
+		local currentMaxStageId = self:getCurrentStageId(curMaxChapter)
+		if stageId == currentMaxStageId then
+			self._newStageClear = true
+		end
+	end
+end
+
+function NetherWorldData:resetNewStageClear()
+	self._newStageClear = false
+end
+
+function NetherWorldData:getNewStageClear( ... )
+	return self._newStageClear
+end
+
+--更新关卡的服务器数据
+function NetherWorldData:updateStageStarsInfo(data)
+	local stars = rawget(data,"star_sum") or 0
+	local stageData = self:getStageDataByStageId(data.id)
+	stageData.stars = stars
+	stageData.isClear = stageData.stars > 0
+
+	local stageInfo= require("app.cfg.netherworld_stage").get(data.id)
+	--更新章节通关状态
+	if self:isChapterClear(stageInfo.chapter) then
+		local chapterList = self:getChapterList()
+		for i, chapterInfo in ipairs(chapterList) do
+			if chapterInfo.id == stageInfo.chapter then
+				chapterInfo.isClear = self:isChapterClear(stageInfo.chapter)
+			end
+		end
+	end
+end
+
+--获取章节列表
+function NetherWorldData:getChapterList( ... )
+	if self._chapterList == nil then
+
+		self._chapterList = {}
+		local chapterStageList = self:_getChapterStageInfoList()
+
+		for chapter, stage in pairs(chapterStageList) do
+			local chapterInfo = {
+				id = chapter,
+				isGetAward = 0,
+				isClear = self:isChapterClear(chapter)
+			}
+			table.insert(self._chapterList,chapterInfo)
+		end
+		
+		table.sort(self._chapterList,function (a,b)
+			return a.id < b.id
+		end)
+	end
+
+	return self._chapterList
+end
+
+--获取章节关卡配置表
+function NetherWorldData:_getChapterStageInfoList( ... )
+	if self._chapterStageList == nil then
+		self._chapterStageList = {}
+		local netherWorldStageInfo = require("app.cfg.netherworld_stage")
+		for i=1,netherWorldStageInfo.getLength() do
+			local stageInfo = netherWorldStageInfo.indexOf(i)
+			local chapter = stageInfo.chapter
+
+			if self._chapterStageList[chapter] == nil then
+				self._chapterStageList[chapter] = {}
+			end
+
+			table.insert(self._chapterStageList[chapter],{
+				id = stageInfo.id, 
+				preId = stageInfo.pre_id,
+				isClear = false,--是否通关
+				stars = 0,
+				topInfo = {}
+			})
+		end
+
+		--TODO:sort
+		for chapter,stage in pairs(self._chapterStageList) do
+			table.sort(stage,function (a, b)
+				if a.preId == 0 then
+					return true
+				elseif b.preId == 0 then
+					return false
+				else
+					return a.preId < b.preId
+				end
+			end)
+		end
+	end
+
+	return self._chapterStageList
+end
+
+function NetherWorldData:setChapterState(data)
+	if data then
+		local chapterList = self:getChapterList()
+		for i, chapterId in ipairs(data) do
+			for idx, chapterInfo in ipairs(chapterList) do
+				if chapterInfo.id == chapterId then
+					chapterInfo.isGetAward = 1
+					break
+				end
+			end
+		end
+	end
+end
+--设置章节领奖信息
+function NetherWorldData:setChapterAwardGet(data)
+	if data then
+		local chapterList = self:getChapterList()
+		local chapterId = rawget(data,"id") or 0
+		for idx, chapterInfo in ipairs(chapterList) do
+			if chapterInfo.id == chapterId then
+				chapterInfo.isGetAward = 1
+			end
+		end
+	end
+end
+
+--当前章节是否通关
+function NetherWorldData:isChapterClear(chapter)
+	--判断章节的最后一关是否通过即可
+	local chapterStageList = self:_getChapterStageInfoList()
+	local stageData = chapterStageList[chapter]
+
+	return stageData[#stageData].isClear
+end
+
+--获取当前可攻打的最高章节
+function NetherWorldData:getCurrentChapter()
+	local chapterList = self:getChapterList()
+
+	for i,chapter in ipairs(chapterList) do
+		if not self:isChapterClear(chapter.id) then
+			return chapter.id
+		end
+	end
+	--全通返回最后一章
+	return chapterList[#chapterList].id
+end
+
+--获取当前章节id可攻打的最高关卡
+function NetherWorldData:getCurrentStageId(chapterId)
+	local stageData = self:getStageInfoListByChapterId(chapterId)
+
+	for i,stage in ipairs(stageData) do
+		if not stage.isClear then
+			return stage.id
+		end
+	end
+	--全通返回最后一章
+	return stageData[#stageData].id
+end
+
+--返回当前通关的最大关卡
+function NetherWorldData:getClearCurrentStageId()
+	--未进玩法初始化信息时，以playInfoBaseData的为准，否则以实际玩法进度为准
+	if self._maxClearStageId and not self:hasCachedData() then
+		return self._maxClearStageId
+	end
+	--可攻打的最高关卡
+	local stageId = self:getCurrentStageId(self:getCurrentChapter())
+	local stageDataInfo = self:getStageDataByStageId(stageId)
+	if true == stageDataInfo.isClear then
+		return stageId
+	else 
+		return stageId - 1
+	end
+end
+
+--设置playInfoBaseData最高通关关卡
+function NetherWorldData:setMaxClearStageId(stageId)
+	if type(stageId) ~= "number" then return end
+	self._maxClearStageId = stageId
+end
+
+--根据章节id获取关卡的数据
+function NetherWorldData:getStageInfoListByChapterId(chapterId)
+	local chapterStageList = self:_getChapterStageInfoList()
+	
+	local stageData = clone(chapterStageList[chapterId])
+
+	return stageData
+end
+
+--根据id获取关卡的数据
+function NetherWorldData:getStageDataByStageId(stageId)
+	local chapterStageList = self:_getChapterStageInfoList()
+	local netherWorldStageInfo = require("app.cfg.netherworld_stage")
+
+	local stageInfo = netherWorldStageInfo.get(stageId)
+	local stageData = chapterStageList[stageInfo.chapter]
+
+	local stageDataInfo = nil
+	for i,stage in ipairs(stageData) do
+		if stage.id == stageId then
+			stageDataInfo = stage
+		end
+	end
+	assert(stageDataInfo, "NetherWorldData:getStageDataByStageId stageData error id="..stageId)
+	return stageDataInfo
+end
+-----------------章节数据处理相关END-------------------------
+
+------------------地图数据处理相关START-----------------------
+--根据地图类型获取配置表
+--@mapType：地图类型
+function NetherWorldData:getMapInfoByType(mapType)
+	local mapInfoList = self:_getMapInfoList()
+	return mapInfoList[mapType]
+end
+
+--获取地图配置表
+function NetherWorldData:_getMapInfoList( ... )
+	if self._mapInfoList == nil then
+		self._mapInfoList = {}
+		local netherWorldMapInfo = require("app.cfg.netherworld_map")
+		for i=1,netherWorldMapInfo.getLength() do
+			local mapInfo = netherWorldMapInfo.indexOf(i)
+			local mapType = mapInfo.map_type
+
+			if self._mapInfoList[mapType] == nil then
+				self._mapInfoList[mapType] = {}
+			end
+
+			local unitKey = mapInfo.x.."_"..mapInfo.y
+
+			self._mapInfoList[mapType][unitKey] = mapInfo.map_id
+		end
+	end
+	
+	return self._mapInfoList
+end
+
+------------------地图数据处理相关END-----------------------
+
+return NetherWorldData
+

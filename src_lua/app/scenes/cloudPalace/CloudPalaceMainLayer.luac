@@ -1,0 +1,983 @@
+--[[
+	Author:			shuihuo
+	Data:			2018.12.26
+	Description:	遣云宫主界面
+	Version:		3.5.0
+]]
+local CloudPalaceMainLayer = class("CloudPalaceMainLayer", function ()
+	return display.newLayer()
+end)
+
+local UpdateNodeHelper 	  = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper  = require("app.common.UpdateButtonHelper")
+local CloudPalaceHelper   = require("app.scenes.cloudPalace.CloudPalaceHelper")
+local CloudPalaceConst    = require("app.const.CloudPalaceConst")
+local TypeConverter       = require("app.common.TypeConverter")
+local CommonBuyCount      = require("app.common.CommonBuyCount")
+
+function CloudPalaceMainLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._cloudPalaceBg = nil
+	self._handler = nil
+	self._enemyListView = nil
+	self._changeRoomBtn = nil
+
+	self._winCount = 0        --胜利场次
+	self._myRoomPos = 0       --自己房间排名
+	self._myCurServer = 0     --单服排名
+	self._myAllServer = 0     --战区排名
+	self._roomTrueNum = 0     --房间实际人数
+	self._changeRoomNum = 0   --换房间次数
+	self._changeRoomState = 0 --房间按钮状态
+	self._changeRomeTime = 0  --换房间time
+	self._upTime = 0          --直升time
+	self._oneKeyTime = 0      --一键挑战time
+	self._enemyDatas = {}     --房间人数据{结构：simpleuser，上下箭头number}
+	self._enemyNum = 0  	  --listview的敌人数量
+	self._lastEnemyNum = 0    --listview上次数量
+	self._enemyTimes = {}     --记录敌人挑战时间
+	self._listViewoffset = nil--listview偏移量
+	self._isChallenge = false --是否正在挑战，避免进入战斗过程中收到更新消息造成卡顿
+end
+
+function CloudPalaceMainLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_GET_INFO,self._onGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_GET_ENEMY,self._onGetEnemy,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_CHALLENGE_ENEMY,self._onGetChallenge,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_CHALLENGE_ERROR,self._onGetChallengeError,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_CHANGE_ROOM,self._onChangeRoom,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_UPDATE_DATA,self._onUpdateInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_GET_LOG,	self._onGetLog,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_GET_SEG_AWARD, self._onGetAward,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_UP, self._onUpChallenge,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_ONE_KEY, self._onOneKey,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_ONE_KEY_END, self._onFreshGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_FLUSH_DATA, self._onFreshGetInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO, self._updateRoleInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CLOUD_PALACE_GET_REPORT,self._onGetRepot,self)
+
+	self:_initUI()
+	-- 协议发送
+	G_HandlersManager.cloudPalaceHandler:sendCloudPalaceGetInfo()
+    self:_startHandler()
+end
+
+function CloudPalaceMainLayer:onExit()
+	--退出模块不再推送
+	G_HandlersManager.cloudPalaceHandler:sendCloudPalaceQuitModule()
+	self:_stoptHandler()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+	if self._cloudPalaceBg ~= nil then
+		self._cloudPalaceBg:removeFromParent()
+		self._cloudPalaceBg = nil
+	end
+	self._enemyListView = nil
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function CloudPalaceMainLayer:_initUI()
+
+	self._cloudPalaceBg = require("app.scenes.cloudPalace.CloudPalaceMainBg").new()
+    self:addChild(self._cloudPalaceBg)
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("CloudPalaceMainLayer","cloudPalace"))
+	self:addChild(self._csbNode)
+	-- 自适应
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_cloud_palace01",false)--5.8.0优化，使用代码创建-遣云宫
+	local topNode = self._csbNode:getSubNodeByName("Node_top")
+	topNode:getSubNodeByName("Image_title_bg"):setVisible(false)
+	topNode:getSubNodeByName("Image_title_text"):setVisible(false)
+
+	self:_initButton()
+	self:_updateListView()  --提前初始化
+	self._csbNode:getSubNodeByName("Node_buttom"):setVisible(false)
+	self._csbNode:updateLabel("Text_rank_cur_tag", G_lang.get("lang_cloud_index_ran3"))
+	self._csbNode:updateLabel("Text_rank_all_tag", G_lang.get("lang_cloud_index_ran4"))
+	self._csbNode:updateLabel("Text_room_award_no", G_lang.get("common_text_none"))
+	self._csbNode:updateLabel("Text_room_max", G_lang.get("lang_cloud_palace_change_room_max"))
+
+	--读取时间，并且去掉秒数显示
+	local param = G_ConfigHelper.getParameterValue(1522)
+	local ratios = string.split(param,"|")
+	local hms = string.split(ratios[2],":")
+	local strTime = hms[1]..":"..hms[2]
+	self._csbNode:updateLabel("Text_room_award", G_lang.get("lang_cloud_day_award",{time=strTime}))
+
+	self._csbNode:getSubNodeByName("Image_qi_pao"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_buttom"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_rank_info"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:updatePanel("Panel_stage",{callback = handler(self, self._onStageClick)})
+
+	local mode = G_Me.cloudPalaceData:getMode()
+	local typeImgUrl = CloudPalaceHelper.getModeTypeImg(mode)
+	self._csbNode:updateImageView("Image_type",G_Url:getUI_common(typeImgUrl))
+	self._csbNode:updateLabel("Text_type_name",{
+		text = G_lang.get("lang_cloud_battle_title"..mode),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = true
+	})
+
+	--快捷跳过战斗按钮
+	local checkBox = self._csbNode:getSubNodeByName("CheckBox_tip")
+    checkBox:setSelected(G_Me.userBehaviorData:getLocalCommonCheck("cloud_palace_skip_setting"))
+	checkBox:addEventListener(function()
+		G_Me.userBehaviorData:setLocalCommonCheck("cloud_palace_skip_setting",checkBox:isSelected())
+	end)
+end
+
+
+function CloudPalaceMainLayer:_initButton()
+	-- 返回按钮
+	local backNode = self._csbNode:getSubNodeByName("ProjectNode_back")
+	backNode:updateButton("Button_back", handler(self, self._onBackClick))
+	-- 帮助按钮
+	local helpNode = self._csbNode:getSubNodeByName("ProjectNode_help")
+	helpNode:updateButton("Button_help", handler(self, self._onHelpClick))
+
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onRankClick),
+		text = G_lang.get("common_title_rank"),
+	})
+
+	local nodeUp = self._csbNode:getSubNodeByName("ProjectNode_up")
+	UpdateNodeHelper.updateUIBigButton(nodeUp,{
+		texture = G_Url:getUI_icon("icon_lv1_zhisheng"),
+		callback = handler(self, self._onUpClick),
+		text = G_lang.get("lang_cloud_palace_btn_up"),
+	})
+	nodeUp:setVisible(false)
+
+	local nodeOneKey = self._csbNode:getSubNodeByName("ProjectNode_oneKey")
+	UpdateNodeHelper.updateUIBigButton(nodeOneKey,{
+		texture = G_Url:getUI_icon("main_lv2_fierce"),
+		callback = handler(self, self._onOneKeyClick),
+		text = G_lang.get("common_title_one_key_battle"),
+	})
+	nodeOneKey:setVisible(false)
+
+	local buttonLog = self._csbNode:getSubNodeByName("ProjectNode_log")
+	UpdateNodeHelper.updateUIBigButton(buttonLog,{
+		texture = G_Url:getUI_icon("icon_lv1_begodjournal"),
+		text = G_lang.get("common_text_report"),
+		callback = handler(self, self._onLogClick)
+	})
+
+	self._changeRoomBtn = self._csbNode:getSubNodeByName("Button_change_room")
+	UpdateButtonHelper.updateNormalButton(self._changeRoomBtn,{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_cloud_palace_change_room"),
+		callback = handler(self, self._onChangeRoomClick)
+	})
+
+	local buZhenNode = self._csbNode:getSubNodeByName("ProjectNode_buzhen")
+	UpdateNodeHelper.updateUIBigButton(buZhenNode,{
+		texture = G_Url:getUI_icon("icon_lv1_buzhen"),
+		text = G_lang.get("common_icon_formation"),
+		callback = handler(self, self._onBuZhenClick),
+		visible = CloudPalaceHelper.isNeedBuZhen(G_Me.cloudPalaceData:getMode())
+	})
+end
+
+function CloudPalaceMainLayer:_setLocalListView()
+	if self._enemyListView then
+		if self._listViewoffset == nil then
+			local localPos = self._myRoomPos - 5
+			if localPos >= 0 then
+				self._enemyListView:setLocation(localPos, false)
+			end
+		else
+			self._enemyListView:setContentOffset(self._listViewoffset, false)
+		end
+	end
+end
+
+--刷新table表
+function CloudPalaceMainLayer:_updateListView()
+	local len = #self._enemyDatas
+	local listView = self._enemyListView
+	self._enemyNum = type(self._enemyDatas[len]) == "number" and len-1 or len
+	self._enemyNum = math.max(0,self._enemyNum)
+
+	if listView == nil then
+		local wHeight = 145
+		local chapterPanel = self._csbNode:getSubNodeByName("Panel_scroll")
+		local chapterPanelSize = chapterPanel:getContentSize()
+		listView = require("app.ui.WListView").new(display.width,chapterPanelSize.height,display.width,wHeight)
+		listView:setCreateCell(function(view,idx)
+			return require("app.scenes.cloudPalace.CloudPalaceKnightNode").new(handler(self,self._onBattleClick))
+		end)
+		listView:setUpdateCell(function(view,cell,idx)
+			cell:updateCell(self._enemyDatas[idx+1], idx+1, self._enemyNum)
+		end)
+		listView:setScrollCallback(handler(self,self._onListViewScrolling))
+		--可变高度
+        listView._cellSizeForTable = function(listview,view,idx)
+            local h = wHeight
+            local data = self._enemyDatas[idx+1]
+            if idx == 0 then
+            	h = type(data) ~= "number" and 465 or 350
+	        end
+            return h, display.width
+        end
+        --重新注册该函数重写高度生效
+        listView:registerCellSizeForTable()
+        chapterPanel:addChild(listView)
+		listView:setFirstCellPaddigTop(50)
+		self._enemyListView = listView
+	else
+		if self._lastEnemyNum ~= len then
+			self._listViewoffset = nil
+		end
+		self._lastEnemyNum = len
+	end
+	listView:setCellNums(len,false)
+	self:_setLocalListView()
+end
+
+function CloudPalaceMainLayer:_updateUI()
+	--显示每日段位奖励
+	local stageId = G_Me.cloudPalaceData:getCurStageId()
+	local awards = CloudPalaceHelper.getEveryDayAwards(stageId,self._myRoomPos)
+	local isOpen = G_Me.cloudPalaceData:isOpen()
+	for i=1,CloudPalaceConst.CLOUD_ROOM_AWARD do
+		--奖励物品
+		local award = awards[i]
+		local awardNode = self._csbNode:getSubNodeByName("ProjectNode_room_res"..i)
+		if award and isOpen then
+			UpdateNodeHelper.updateCommonResNode(awardNode,{
+				type = award.type,
+				value = award.value,
+				size = award.size,
+				amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			})
+		end
+		awardNode:setVisible(award~=nil and isOpen)
+	end
+	self._csbNode:getSubNodeByName("Text_room_award_no"):setVisible(#awards<1 or not isOpen)
+
+	self:_updateChangeRoomCost()
+end
+
+function CloudPalaceMainLayer:_updateChangeRoomCost()
+	--更换房间消耗元宝
+	local cost,isReachMax = CommonBuyCount.getFuncCostPrice(G_VipConst.FUNC_TYPE_CLOUD_PALACE_ROOM,self._changeRoomNum+1)
+	local costNode = self._csbNode:getSubNodeByName("ProjectNode_cost")
+	costNode:setVisible(not isReachMax)
+	if not isReachMax then
+		local color = G_Me.userData.gold < cost and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_SCENE_DESC_NORMAL
+		UpdateNodeHelper.updateCommonResNode(costNode,{
+			type = TypeConverter.TYPE_GOLD,
+			value = 0,
+			size = cost,
+			amountColor = color,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		})
+	end
+	self._csbNode:getSubNodeByName("Text_room_max"):setVisible(isReachMax)
+end
+
+function CloudPalaceMainLayer:_checkTimeIsOk(showTip)
+	--不在开启时间段
+	if not G_Me.cloudPalaceData:isOpen() then
+		if showTip then
+			G_Popup.tip(G_lang.get("lang_cloud_time_over"))
+		end
+		return false
+	end
+	--正在结算期
+	if G_Me.cloudPalaceData:isInBalanceTime() then
+		if showTip then
+			G_Popup.tip(G_lang.get("lang_cloud_time_result"))
+		end
+		return false
+	end
+	return true
+end
+
+function CloudPalaceMainLayer:_getPreRoomData()
+	return {
+		winc = self._winCount,
+		roomc = self._myRoomPos,
+	}
+end
+
+--切换房间cd
+function CloudPalaceMainLayer:_getChangeRoomTime()
+	local roomTime = tonumber(G_ConfigHelper.getParameterValue(1525))
+	local allStamp = self._changeRomeTime + roomTime
+	local leftTime = allStamp - G_ServerTime:getTime()
+	return allStamp, leftTime
+end
+
+--结束倒计时
+function CloudPalaceMainLayer:_getLeftActivetyTime()
+	local actLeftTime = -1
+	local curTime = G_ServerTime:getTime()
+	if curTime > G_Me.cloudPalaceData:getStartPreTime() then
+		actLeftTime = G_Me.cloudPalaceData:getEndTime() - curTime
+	end
+	return actLeftTime
+end
+
+--赛季开始剩余时间
+function CloudPalaceMainLayer:_getLeftStartTime()
+	local leftStartTime = -1
+	local preTime = G_Me.cloudPalaceData:getStartPreTime()
+	local curTime = G_ServerTime:getTime()
+	if curTime >= preTime and preTime > 0 then
+		leftStartTime = G_Me.cloudPalaceData:getStartTime() - curTime
+	end
+	return leftStartTime
+end
+
+function CloudPalaceMainLayer:_startHandler( ... )
+	local actLeftTime = self:_getLeftActivetyTime()
+	local leftStartTime = self:_getLeftStartTime()
+
+	--结束倒计时和开始到计时
+    if self._handler == nil and (actLeftTime > 0 or leftStartTime > 0) then
+    	self._handler = GlobalFunc.addTimer(1, handler(self,self._updateSchedule))
+    end
+    self:_updateSchedule()
+end
+
+function CloudPalaceMainLayer:_stoptHandler( ... )
+    if self._handler ~= nil then
+    	GlobalFunc.removeTimer(self._handler)
+        self._handler = nil
+    end
+end
+
+function CloudPalaceMainLayer:_updateSchedule()
+    --结束时间
+    local actLeftTime = self:_getLeftActivetyTime()
+    local leftStartTime = self:_getLeftStartTime()
+    local preTime = G_Me.cloudPalaceData:getStartPreTime()
+
+    if preTime == 0 or G_ServerTime:getTime() < preTime then
+    	self._csbNode:updateLabel("Text_time_tag", G_lang.get("lang_cloud_activity_end_time"))
+    	self._csbNode:updateLabel("Text_act_time", G_lang.get("common_text_not_start"))
+    elseif leftStartTime > 0 or actLeftTime > 0 then
+    	if leftStartTime > 0 then
+    		local eTime = G_ServerTime:getLeftTianHMSFormat(G_ServerTime:getTime()+leftStartTime)
+    		self._csbNode:updateLabel("Text_act_time", eTime)
+    		self._csbNode:updateLabel("Text_time_tag", G_lang.get("lang_cloud_activity_start_time"))
+    	else
+    		local eTime = G_ServerTime:getLeftTianHMSFormat(G_ServerTime:getTime()+actLeftTime)
+    		self._csbNode:updateLabel("Text_act_time", eTime)
+    		self._csbNode:updateLabel("Text_time_tag", G_lang.get("lang_cloud_activity_end_time"))
+    	end
+    	--检查换房间cd
+    	local allStamp,leftTime = self:_getChangeRoomTime()
+    	local state = UpdateButtonHelper.STATE_NORMAL
+		local strRoom = ""
+		if leftTime >= 0 then
+			state = UpdateButtonHelper.STATE_GRAY
+			strRoom = G_ServerTime:getLeftMSFormat(allStamp, true)
+		end
+		self:_updateChangeRoomBtn(strRoom, state)
+    elseif actLeftTime <= 0 then --活动结束
+    	self:_stoptHandler()
+    	--倒计时
+    	self._csbNode:updateLabel("Text_time_tag", G_lang.get("lang_cloud_activity_end_time"))
+    	self._csbNode:updateLabel("Text_act_time", G_lang.get("activity_text_is_over"))
+    	UpdateButtonHelper.updateNormalButton(self._changeRoomBtn,G_lang.get("lang_cloud_palace_change_room"))
+    elseif leftStartTime == 0 then --提前进入界面正好界面开始
+    	G_HandlersManager.cloudPalaceHandler:sendCloudPalaceGetInfo() --发送拉取消息
+    end
+end
+
+--直升、一键按钮
+function CloudPalaceMainLayer:_updateUpOrOneKeyVis()
+	local stageId = G_Me.cloudPalaceData:getCurStageId()
+	local upVis,oneKeyVis = CloudPalaceHelper.getStageUpOrOneKeyVis(stageId)
+	self._csbNode:getSubNodeByName("ProjectNode_up"):setVisible(upVis)
+	self._csbNode:getSubNodeByName("ProjectNode_oneKey"):setVisible(oneKeyVis)
+end
+
+--房间按钮
+function CloudPalaceMainLayer:_updateChangeRoomBtn(str, state)
+	str = str or ""
+	if state == UpdateButtonHelper.STATE_NORMAL then
+		str = G_lang.get("lang_cloud_palace_change_room")
+	end
+	UpdateButtonHelper.updateNormalButton(self._changeRoomBtn,{
+		state = state,
+		desc = str,
+	})
+	self._changeRoomState = state
+end
+
+--日志红点
+function CloudPalaceMainLayer:_updateLogRed()
+	-- body
+	local buttonLog=self._csbNode:getSubNodeByName("ProjectNode_log")
+	local hasRed = G_Me.cloudPalaceData:getLogRedPoint()
+	UpdateNodeHelper.updateUIBigButton(buttonLog,{redPoint=hasRed})
+end
+
+--段位领奖红点
+function CloudPalaceMainLayer:_updateStageRed()
+	-- body
+	local stageRed=self._csbNode:getSubNodeByName("Image_stage_red")
+	local hasRed = G_Me.cloudPalaceData:hasRedPointAward()
+	stageRed:setVisible(hasRed)
+end
+
+--排名信息
+function CloudPalaceMainLayer:_updateRankLabel()
+	local stageId = G_Me.cloudPalaceData:getCurStageId()
+	local state = CloudPalaceHelper.getRoomStageState(stageId, self._myRoomPos)
+	local roomStr = self._myRoomPos.. " (".. G_lang.get("lang_cloud_stage_state"..state) ..")"
+	roomStr = self._myRoomPos > 0 and roomStr or G_lang.get("common_text_no")
+	local curRank = self._myCurServer > 0 and tostring(self._myCurServer) or G_lang.get("common_text_no_rank")
+	local allRank = self._myAllServer > 0 and tostring(self._myAllServer) or G_lang.get("common_text_no_rank")
+	self._csbNode:updateLabel("Text_room_rank", roomStr)
+	self._csbNode:updateLabel("Text_rank_cur", curRank)
+	self._csbNode:updateLabel("Text_rank_all", allRank)
+end
+
+--冒泡提升段位信息(首次进入提示)
+function CloudPalaceMainLayer:_updateShowTalk()
+	local talkImg = self._csbNode:getSubNodeByName("Image_qi_pao")
+	local canTalk = G_Me.cloudPalaceData:getTalkStageShow()
+	if canTalk then
+		talkImg:setVisible(true)
+		talkImg:updateLabel("Text_talk_info",G_lang.get("lang_cloud_palace_talk"))
+		talkImg:scale(0)
+		talkImg:runAction(cc.Sequence:create(
+            cc.EaseBackOut:create(cc.ScaleTo:create(0.3,1)),
+			cc.DelayTime:create(4),
+            cc.CallFunc:create(function()
+                G_Me.cloudPalaceData:setTalkStageShow(false)
+            end),
+			cc.FadeOut:create(0.5)
+        ))
+	else
+		talkImg:setVisible(false)
+	end
+end
+
+--更新赛季未开始时巅峰战区榜
+function CloudPalaceMainLayer:_updatePeakGroupRank(data)
+	local isOpen = G_Me.cloudPalaceData:isOpen()
+	if not isOpen then
+		local peakData = rawget(data,"peak_user") or {}
+		local groupData = rawget(data,"group_user") or {}
+		self:_updatePeakGroupList(peakData, CloudPalaceConst.CLOUD_PEAK_RANK)
+		self:_updatePeakGroupList(groupData, CloudPalaceConst.CLOUD_GROUP_RANK)
+	end
+	self._csbNode:getSubNodeByName("Node_content"):setVisible(not isOpen)
+end
+
+function CloudPalaceMainLayer:_updatePeakGroupList(rankData, index)
+	local dataList = {}
+	for i=1,#rankData do
+		local simpleUser = GlobalFunc.parseSimpleUser(rankData[i] or {})
+		local power = simpleUser.power
+		local userInfo = {
+			rank 		= i,
+			simpleUser  = simpleUser,
+			score 		= require("app.common.TextHelper").getAmountText(power),
+			scoreDesc 	= G_lang.get("common_text_power"),
+			isAllServer = index == CloudPalaceConst.CLOUD_PEAK_RANK,
+		}
+		dataList[#dataList+1] = userInfo
+	end
+
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank"..index)
+	local rankTilte = ""
+	if index == CloudPalaceConst.CLOUD_PEAK_RANK then
+		rankTilte = G_lang.get("lang_cloud_rank_peak")
+	elseif index == CloudPalaceConst.CLOUD_GROUP_RANK then
+		rankTilte = G_lang.get("lang_cloud_rank_group")
+	end
+	nodeRank:updateLabel("Text_rank_title",{
+		text = rankTilte,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    	color = G_Colors.COLOR_POPUP_SPECIAL_NOTE
+	})
+
+	local panel = nodeRank:getSubNodeByName("Panel_rank")
+	panel:removeAllChildren()
+	local panelSize = panel:getContentSize()
+	local list = require("app.ui.WListView").new(panelSize.width, panelSize.height, 588, 65)
+	panel:addChild(list)
+	list:setCreateCell(function (view, idx)
+		return require("app.scenes.common.CommonRankSmallCell").new()
+	end)
+	list:setUpdateCell(function (view, cell, idx)
+		cell:updataData(dataList[idx+1], idx)
+	end)
+	list:setCellNums(CloudPalaceConst.CLOUD_PEAK_RANK_NUM, false)
+	--list:setListTouchEnabled(#dataList > CloudPalaceConst.CLOUD_PEAK_RANK_NUM)
+end
+
+--获取最新信息刷新界面
+function CloudPalaceMainLayer:_onFreshGetInfo()
+    -- body
+    G_HandlersManager.cloudPalaceHandler:sendCloudPalaceGetInfo()  --发送拉取消息
+end
+
+--角色信息更新，如元宝等
+function CloudPalaceMainLayer:_updateRoleInfo(  )
+	self:_updateChangeRoomCost()
+end
+
+function CloudPalaceMainLayer:_onListViewScrolling()
+	if (#self._enemyDatas < 5) then return end
+	if self._enemyListView then
+		local innerSize = self._enemyListView:getInnerSize()
+		local innerHeght = innerSize and innerSize.height or 0
+		local posY = self._enemyListView:getContentOffset().y
+	    local offsetY = display.height - innerHeght
+	    local per = 1 - posY/offsetY
+	    per = math.max(per,0)
+	    per = math.min(per,1)
+	    self._cloudPalaceBg:updatePercent(per)
+	end
+end
+----------------callback--------------------
+-- 返回
+function CloudPalaceMainLayer:_onBackClick()
+	G_ModuleDirector:popModule()
+end
+
+-- 帮助
+function CloudPalaceMainLayer:_onHelpClick()
+	CloudPalaceHelper.updateHelpInfo()
+end
+
+function CloudPalaceMainLayer:_onBattleClick(data)
+	if not self:_checkTimeIsOk(true) then
+		return
+	end
+	--是否挑战
+	if type(data) == "table" then
+		local knightData = rawget(data,"user") or {}
+		local uid = knightData.uid or 0
+		if uid == G_Me.userData.id then
+			G_Popup.tip(G_lang.get("lang_arena_pk_myself"))
+			return
+		end
+		local singleTime = tonumber(G_ConfigHelper.getParameterValue(1526))
+		local curStamp = G_ServerTime:getTime()
+		local lastTime = self._enemyTimes[uid] or 0
+		local nextTime = lastTime + singleTime
+		if curStamp < nextTime then
+			G_Popup.tip(G_lang.get("lang_cloud_single_limit",{time=G_ServerTime:getLeftSecondFormat(nextTime)}))
+			return
+		end
+		if not G_Me.cloudPalaceData:isNeedPetOnPos() then
+			local bType = CloudPalaceConst.CLOUD_BATTLE_NORMAL
+			self._isChallenge = true
+			self._listViewoffset = self._enemyListView:getContentOffset()
+			if rawget(data,"is_defeated") == true then
+				require("app.common.ConfirmAlert").createConfirmText(nil,G_lang.get("lang_cloud_battle_fail_tip"),function ()
+			        G_HandlersManager.cloudPalaceHandler:sendCloudPalaceChallengeEnemy(uid,bType)
+			    end)
+			else
+				G_HandlersManager.cloudPalaceHandler:sendCloudPalaceChallengeEnemy(uid,bType)
+			end
+		else
+			G_Popup.newPopup(function()
+		        return require("app.scenes.cloudPalace.CloudPalaceLineUpPop").new()
+		    end)
+		end
+	--是否点击更多
+	elseif type(data) == "number" then
+		local moreNum = CloudPalaceConst.CLOUD_MORE_NUM
+		if data == CloudPalaceConst.KNIGHT_MORE_BUTTOM then
+			local index = #self._enemyDatas-1
+			local minPos = self:_getPos(index)
+			if minPos >= self._roomTrueNum then
+				return
+			end
+			local maxPos = math.min(self._roomTrueNum,minPos+moreNum)
+			G_HandlersManager.cloudPalaceHandler:sendCloudPalaceGetEnemyData(minPos+1,maxPos)
+		elseif data == CloudPalaceConst.KNIGHT_MORE_TOP then
+			local minPos = self:_getPos(2)
+			if minPos <= 1 then
+				return
+			end
+			local maxPos = minPos - 1
+			minPos = math.max(1,minPos-moreNum)
+			G_HandlersManager.cloudPalaceHandler:sendCloudPalaceGetEnemyData(minPos,maxPos)
+		end
+	end
+end
+
+function CloudPalaceMainLayer:_getPos(index)
+	if index >= 0 then
+		local enemyData = self._enemyDatas[index]
+		if type(enemyData) == "table" then
+			return enemyData.pos
+		end
+	end
+	return 0
+end
+
+--切换房间
+function CloudPalaceMainLayer:_onChangeRoomClick( ... )
+	if not self:_checkTimeIsOk(true) then
+		return
+	end
+	--时间判断
+	local _,leftTime = self:_getChangeRoomTime()
+	if leftTime > 0 then
+		G_Popup.tip(G_lang.get("lang_cloud_room_time_limit"))
+		return
+	end
+	local cost,isReachMax = CommonBuyCount.getFuncCostPrice(G_VipConst.FUNC_TYPE_CLOUD_PALACE_ROOM,self._changeRoomNum+1)
+	--免费次数直接发送
+	if cost == 0 then
+		G_HandlersManager.cloudPalaceHandler:sendCloudPalaceChangeRoom()
+		return
+	end
+	if isReachMax then
+		G_Popup.tip(G_lang.get("lang_cloud_palace_limit_room_max"))
+		return
+	end
+
+	--如果只有一个房间不能切换
+	local stageId = G_Me.cloudPalaceData:getCurStageId()
+	local _,stageInfo = CloudPalaceHelper.getStageInfo(stageId)
+	local limitNum =  stageInfo.stage_limit or 0
+	if limitNum == 1 then
+		G_Popup.tip(G_lang.get("lang_cloud_palace_limit_room_no"))
+		return
+	end
+
+	--需要花费元宝
+	local strGold = G_lang.get("lang_cloud_palace_change_cost",{num = cost})
+	require("app.common.ConfirmAlert").createConfirmText(nil,strGold,function ()
+        --判断元宝是否足够
+        G_Responder.enoughGold(cost, function ()
+        	if self:_checkTimeIsOk(true) then
+	        	G_HandlersManager.cloudPalaceHandler:sendCloudPalaceChangeRoom()
+	        end
+        end)
+    end)
+end
+
+function CloudPalaceMainLayer:_onBuZhenClick()
+	if not self:_checkTimeIsOk(true) then
+		return
+	end
+	G_Popup.newPopup(function()
+        return require("app.scenes.cloudPalace.CloudPalaceLineUpPop").new()
+    end)
+end
+
+--段位弹窗
+function CloudPalaceMainLayer:_onStageClick()
+	G_Popup.newPopup(function()
+        return require("app.scenes.cloudPalace.CloudPalaceStageRewardPop").new()
+    end)
+end
+
+--日志弹窗
+function CloudPalaceMainLayer:_onLogClick()
+	if not self:_checkTimeIsOk(true) then
+		return
+	end
+	G_Popup.newPopup(function()
+        return require("app.scenes.cloudPalace.CloudPalaceLogPop").new()
+    end)
+end
+
+--排行弹窗
+function CloudPalaceMainLayer:_onRankClick()
+	G_Popup.newPopup(function()
+        return require("app.scenes.cloudPalace.CloudPalaceRankPop").new()
+    end)
+end
+
+--直升弹窗
+function CloudPalaceMainLayer:_onUpClick()
+
+	--test
+	-- if 2 > 1 then
+	-- 	G_ModuleDirector:pushModule(nil, function()
+	-- 		return require("app.scenes.cloudPalace.CloudPalaceUpScene").new(self._enemyDatas, {})
+	-- 	end)
+	-- 	return
+	-- end
+
+	if not self:_checkTimeIsOk(true) then
+		return
+	end
+	--是否可直升，人数限制
+	local stageId = G_Me.cloudPalaceData:getCurStageId()
+	local _,stageInfo = CloudPalaceHelper.getStageInfo(stageId)
+	local limitNum =  stageInfo.helicopter_num_limit or 1
+	if #self._enemyDatas < limitNum then
+		G_Popup.tip(G_lang.get("lang_cloud_palace_no_up",{num=limitNum}))
+		return
+	end
+	--直升cd判断
+	local upTime = tonumber(G_ConfigHelper.getParameterValue(1523))
+	local totoal = self._upTime + upTime
+	if totoal > G_ServerTime:getTime() then
+		G_Popup.tip(G_lang.get("lang_cloud_palace_up_cd",{time=G_ServerTime:getLeftHMSFormat(totoal)}))
+		return
+	end
+	if not G_Me.cloudPalaceData:isNeedPetOnPos() then
+	--发送消息
+		local title = G_lang.get("lang_cloud_palace_btn_up")
+		local desc = G_lang.get("lang_cloud_palace_up_confirm")
+		require("app.common.ConfirmAlert").createConfirmText(title,desc,function()
+			G_HandlersManager.cloudPalaceHandler:sendCloudPalaceUp()
+		end)
+	else
+		G_Popup.newPopup(function()
+	        return require("app.scenes.cloudPalace.CloudPalaceLineUpPop").new()
+	    end)
+	end
+end
+
+--一键挑战
+function CloudPalaceMainLayer:_onOneKeyClick()
+	if not self:_checkTimeIsOk(true) then
+		return
+	end
+
+	--一键挑战cd判断
+	local oneKeyTime = tonumber(G_ConfigHelper.getParameterValue(1531))
+	local totoal = self._oneKeyTime + oneKeyTime
+	if totoal > G_ServerTime:getTime() then
+		G_Popup.tip(G_lang.get("lang_cloud_palace_one_key_cd",{time=G_ServerTime:getLeftHMSFormat(totoal)}))
+		return
+	end
+	--一键挑战选择
+	local chooseLayer = require("app.scenes.cloudPalace.CloudPalaceChooseLayer").new(self._winCount)
+	display.getRunningScene():addToPopupLayer(chooseLayer)
+end
+--------------------协议返回----------------------
+--数据拉取完毕
+function CloudPalaceMainLayer:_onGetInfo(data)
+
+	self._isChallenge = false
+
+	self._csbNode:getSubNodeByName("Node_buttom"):setVisible(true)
+
+	self._myCurServer = rawget(data,"local_rank") or 0
+	self._myAllServer = rawget(data,"all_rank") or 0
+	self._roomTrueNum = rawget(data,"max_user_num") or 0
+	self._upTime = rawget(data,"last_up_time") or 0
+	self._oneKeyTime = rawget(data,"last_one_key_time") or 0
+	self._changeRomeTime = rawget(data,"last_change_room") or 0
+	local countData = rawget(data,"change_room_times") or {}
+	self._changeRoomNum = rawget(countData,"buy_count") or 0
+	local curStage = rawget(data,"seg_id") or 1
+	local lastStage = rawget(data,"last_seg") or 1
+	local upType = rawget(data,"up_type") or 1  --段位升级类型（1：结算升级 2：直升升级）
+	local enemyDatas = rawget(data,"user_data") or {}
+
+	self:_updateEnemyDatas(enemyDatas)
+	self:_updateUpOrOneKeyVis()
+	self:_updateShowTalk()
+	self:_updateLogRed()
+	self:_updateRankLabel()
+	self:_updateStageRed()
+
+	--未开启则显示出上赛季的排名
+	self:_updatePeakGroupRank(data)
+
+	--更新段位icon
+	local proNodeIcon = self._csbNode:getSubNodeByName("ProjectNode_stage")
+	CloudPalaceHelper.updateLevelIcon(proNodeIcon, curStage)
+
+	--段位提升或下降
+	upType = upType ~= 1 and 2 or upType
+	local desc = G_lang.get("lang_cloud_stage_up"..upType)
+	if curStage ~= lastStage and lastStage > 0 then
+	    G_Popup.newPopup(function ()
+			return require("app.scenes.cloudPalace.CloudPalaceStageResult").new(lastStage, curStage, desc)
+		end)
+	end
+
+	self:_updateUI()
+	self:_updateListView()
+end
+
+--挑战出错
+function CloudPalaceMainLayer:_onGetChallengeError()
+
+	self._isChallenge = false
+
+end
+
+--单个挑战
+function CloudPalaceMainLayer:_onGetChallenge(data)
+	if rawget(data,"challenge_type") ~=  CloudPalaceConst.CLOUD_BATTLE_UP then
+		local mode = G_Me.cloudPalaceData:getMode()
+		data.preData = self:_getPreRoomData()
+		if mode == CloudPalaceConst.CLOUD_MODE_NORMAL then
+			local battleReport = rawget(data, "battle_report") or nil
+		    --有战报进入战斗
+			if battleReport then
+				local isSkipBattle = G_Me.userBehaviorData:getLocalCommonCheck("cloud_palace_skip_setting")
+
+				local uid = rawget(data, "enemy_uid") or 0
+				self._enemyTimes[uid] = G_ServerTime:getTime() --记录挑战时间
+				if isSkipBattle then
+					G_Popup.newPopup(function()
+			        	return CloudPalaceHelper.getNormalSummaryLayer(data),function(event)
+			        		if G_Popup.EVENT_POPUP_CLOSE == event then
+			        			G_HandlersManager.cloudPalaceHandler:sendCloudPalaceGetInfo()
+			        		end
+			        	end
+			   		end,nil,0)
+				else
+					G_ModuleDirector:pushModuleWithAni(nil, function()
+			            return require("app.scenes.cloudPalace.CloudPalaceBattleScene").new(data)
+			        end)
+				end
+		    end
+		else
+			G_Popup.newPopup(function()
+	        	return CloudPalaceHelper.getPetSummaryLayer(data),function(event)
+	        		if G_Popup.EVENT_POPUP_CLOSE == event then
+	        			G_HandlersManager.cloudPalaceHandler:sendCloudPalaceGetInfo()
+	        		end
+	        	end
+	   		end,nil,0)
+		end
+	end
+end
+
+--直升返回
+function CloudPalaceMainLayer:_onUpChallenge(data)
+	data = data or {}
+	data.preData = self:_getPreRoomData()
+	self._myCurServer = rawget(data,"local_rank") or self._myCurServer
+	self._myAllServer = rawget(data,"group_rank") or self._myAllServer
+	self._upTime = rawget(data,"last_up_time") or 0
+	G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.cloudPalace.CloudPalaceUpScene").new(self._enemyDatas, data)
+	end)
+end
+
+--拉取范围内对手信息
+function CloudPalaceMainLayer:_onGetEnemy( data )
+	local enemyDatas = rawget(data,"user_data") or {}
+	self:_updateEnemyDatas(enemyDatas)
+	self:_updateListView()
+end
+
+--切换房间
+function CloudPalaceMainLayer:_onChangeRoom( data )
+	G_Popup.tip(G_lang.get("lang_cloud_palace_change_room_ok"))
+	self._changeRomeTime = rawget(data,"last_change_room") or 0
+	local countData = rawget(data,"change_room_times") or {}
+	self._changeRoomNum = rawget(countData,"buy_count") or 0
+	local enemyDatas = rawget(data,"user_data") or {}
+	self._listViewoffset = nil
+	self:_updateEnemyDatas(enemyDatas)
+	self:_updateLogRed()
+	self:_updateRankLabel()
+	self:_updateUI()
+	self:_updateListView()
+end
+
+--实时更新
+function CloudPalaceMainLayer:_onUpdateInfo( data )
+	if type(data) ~= "table" then return end
+
+	--进入战斗过程中不更新
+	if self._isChallenge then return end
+
+	self._myCurServer = rawget(data,"local_rank") or self._myCurServer
+	self._myAllServer = rawget(data,"group_rank") or self._myAllServer
+	self._roomTrueNum = rawget(data,"max_user_num") or self._roomTrueNum
+	local enemyDatas = rawget(data,"user_data") or {}
+	self._listViewoffset = self._enemyListView:getContentOffset()
+
+	self:_updateEnemyDatas(enemyDatas, false)
+	self:_updateLogRed()
+	self:_updateRankLabel()
+	self:_updateUI()
+	self:_updateListView()
+end
+
+--日志红点
+function CloudPalaceMainLayer:_onGetLog()
+	self:_updateLogRed()
+end
+
+function CloudPalaceMainLayer:_onOneKey(data)
+	if data == nil then return end
+	self._oneKeyTime = rawget(data,"last_one_key_time") or 0
+end
+
+--段位奖励红点
+function CloudPalaceMainLayer:_onGetAward()
+	self:_updateStageRed()
+end
+
+--协议返还更新数据函数
+function CloudPalaceMainLayer:_updateEnemyDatas(data, anniTag)
+	local enemyDatas = data or {}
+	self._enemyDatas = {}
+	local minPos = 2   --最前排名位置
+	local maxPos = CloudPalaceConst.CLOUD_MORE_NUM   --最后排名位置(默认最大限定值)
+
+	--收集玩家数据
+	for i=1,#enemyDatas do
+		self._enemyDatas[#self._enemyDatas+1] = enemyDatas[i]
+		--记录自己胜场
+		local enemyPos = enemyDatas[i].pos
+		local userInfo = rawget(enemyDatas[i],"user") or {}
+		if userInfo.uid == G_Me.userData.id then
+			self._myRoomPos = enemyPos
+			self._winCount = enemyDatas[i].win_times
+		end
+		minPos = math.min(minPos,enemyPos)
+		maxPos = math.max(maxPos,enemyPos)
+	end
+	--排序好
+	table.sort(self._enemyDatas, function(a, b)
+		return a.pos < b.pos
+	end)
+
+	--最高房间有多人情况，要分段拉去
+	--实际人数大于限制人数用更多按钮分段处理
+	if self._roomTrueNum > CloudPalaceConst.CLOUD_MORE_NUM then
+		--未拉去最顶部信息
+		if minPos > 1 then
+			table.insert(self._enemyDatas,CloudPalaceConst.KNIGHT_MORE_TOP,1)
+		end
+		--未拉去最低部信息
+		if maxPos < self._roomTrueNum then
+			self._enemyDatas[#self._enemyDatas+1] = CloudPalaceConst.KNIGHT_MORE_BUTTOM
+		end
+	end
+
+	self._cloudPalaceBg:setEnemyNum(#self._enemyDatas)
+	--闪电特效重置条件：重新getinfo，换房间，拉去其它段对手(目前除去服务端update推送)
+	if anniTag ~= false then
+		G_Me.cloudPalaceData:setAnnimaTag(true)
+	end
+end
+
+function CloudPalaceMainLayer:_onGetRepot(data)
+	local battleReport = rawget(data,"battle_report")
+	if battleReport then
+		G_ModuleDirector:pushModuleWithAni(nil, function()
+	        return require("app.scenes.cloudPalace.CloudPalaceBattleReportScene").new(battleReport)
+	    end)
+	end
+end
+
+return CloudPalaceMainLayer

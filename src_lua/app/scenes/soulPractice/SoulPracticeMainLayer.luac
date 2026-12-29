@@ -1,0 +1,922 @@
+--[[
+    [5.9.0]-幻金仙灵-灵修养成主界面
+    by:蓝翼柯
+	date:2021-9-26
+
+	ps:如果以后有需要加自动灵修的需求，本功能已经实现了，注释部分就行
+]]
+
+local SoulPracticeMainLayer = class("SoulPracticeMainLayer", function()
+	return cc.Layer:create()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local SoulHelper = require("app.scenes.soul.SoulHelper")
+local SoulPracticeHelper = require("app.scenes.soulPractice.SoulPracticeHelper")
+local SoulConst = require("app.const.SoulConst")
+local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+local AttributeConst = require("app.const.AttributeConst")
+local EffectNode = require("app.effect.EffectNode")
+
+function SoulPracticeMainLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._soulBaseId = nil
+	self._soulLevelId = 1--等级Id，配表的Key值
+	self._soulLevel = 0--当前突破等级
+	self._soulUnit = nil
+	self._lastPower = 0
+	self._allLevelNodeCount = 0--界面上光点最大个数
+	self._oldSoulUnit = nil--，当前灵修满了后仙灵默认当前无正在灵修的仙灵，所以要存下仙灵基础信息
+	self._rankCfg = nil
+	self._isPlayEff = false
+	self._sceneEffect = nil
+end
+
+function SoulPracticeMainLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_PRACTICE_UP,self._onPracticeSuccess,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_ONE_PRACTICE_UP,self._onOnePracticeSuccess,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_RESULT_RETURN_MSG_POP, self._playAttrsEffect, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_PRACTICE_RESET,self._recvResetSuccess,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RED_POINT_UPDATE, self._redPoint , self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_PRACTICE_ACHIEVEMENT, self._updateView,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_PRACTICE_PRACTICE,self._recvPracticeSuccess,self) --卸下
+
+	self:_initUI()
+end
+
+function SoulPracticeMainLayer:updateData()
+	self._soulUnit = G_Me.soulData:getCurPracticeData()
+	if self._soulUnit then
+		self._soulBaseId = self._soulUnit:getBaseId()
+		self._soulLevelId = self._soulUnit:getPracticelevelId()
+
+		local cfgData = G_ConfigHelper.get("soul_practice",self._soulBaseId,self._soulLevelId)
+		self._soulLevel = cfgData.stage
+
+		local rankData = G_ConfigHelper.get("soul_practice_type",cfgData.realm)
+		self._rankCfg = rankData
+
+		if G_Me.soulData:isExpiredSoupPractice() then
+			--后端每1小时加进度，前端设置半小时拉取一次进度
+			G_HandlersManager.soulHandler:sendSoulPracticeUp(self._soulUnit:getId(),5)
+		end
+	else
+		self._soulBaseId = 0
+		self._soulLevelId = 1
+		self._soulLevel = 0
+		self._rankCfg = nil
+	end
+end
+
+function SoulPracticeMainLayer:_openHelpPopup()
+	G_Popup.newHelpPopupWithSubTitle(
+		nil,
+		{G_lang.get("lang_soul_practice_title")},
+		{G_lang.get("lang_soul_practice_help_desc")}
+	)
+end
+
+function SoulPracticeMainLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SoulPracticeMainLayer", "soulPractice"))
+	self:addChild(self._csbNode)
+	self._csbNode :setContentSize(cc.size(display.width, display.height))
+	ccui.Helper:doLayout(self._csbNode )
+	--标题
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_soul_practice01",true,-10,10)
+    -- 帮助返回
+	UpdateNodeHelper.addHelpAndBackNode(self._csbNode,handler(self,self._openHelpPopup))
+	--添加背景
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {
+		imgUrl="bg_soul_practice01",
+		alignType=display.CENTER,
+		tagName = "Image_bg_all",
+	})
+
+	self._csbNode:updateLabel("Text_soul_refine_material",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+	self._csbNode:updateLabel("Text_title_real_progress",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+
+	local chooseBt = self._csbNode:updateButton("Button_choose", function()
+		self:_onButtonChoose()
+	end)
+	self:_addSparkNode(chooseBt)
+
+	--灵修天赋
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_talent"),{
+		texture = G_Url:getUI_icon("icon_lv1_souldeity"),
+		text = G_lang.get("lang_soul_practice_talent_title"),
+		callback = handler(self, self._onAttrPreivew)
+	})
+
+	--灵修增幅（改为卸下）
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_practice_achieve"),{
+		-- texture = G_Url:getUI_icon("icon_lv1_soul_practice"),
+		texture = G_Url:getUI_icon("main_lv2_wing_off"),
+		-- text = G_lang.get("lang_soul_practice_achieve_up"),
+		text = G_lang.get("common_btn_put_off"),
+		-- callback = handler(self, self._onPracticeUpPop),
+		callback = handler(self, self._onPutOffClick),
+		-- visible = false
+	})
+
+	--仙灵吞噬
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_practice_devour"),{
+		texture = G_Url:getUI_icon("icon_lv1_soul_practice_eat"),
+		text = G_lang.get("lang_soul_devour_button_title"),
+		callback = handler(self, self._onPracticeDevour)
+	})
+
+	--灵修按钮
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_practiceBtn"),{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_gold_soul_main_btn_name"),
+		callback = handler(self,self._onPracticeClick),
+	})
+	--自动灵修
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_auto"),{
+		desc = G_lang.get("lang_soul_practice_auto"),
+		state = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_PRACTICE_AUTO_UP) and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_GRAY,
+		callback = handler(self, self._onClickAutoBtn),
+		visible = not self._isAuto,
+	})
+	--停止
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_stop"),{
+		desc = G_lang.get("common_btn_stop"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = function ()
+			self:_resetAuto(false)
+		end,
+		visible = self._isAuto,
+	})
+	--自动按钮开启等级
+	self._csbNode:updateLabel("Text_title_auto_level",{
+		text = G_lang.get("common_text_unlock_level", {level = G_Responder.getFunctionLevel(G_FunctionConst.FUNC_SOUL_PRACTICE_AUTO_UP)}),
+		visible = not G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_PRACTICE_AUTO_UP),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	local attrNode = self._csbNode:getSubNodeByName("Panel_attr")
+	attrNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2,true)
+	self._panelAttrLeft = attrNode:getSubNodeByName("Panel_attr_lf")
+	self._panelAttrRight = attrNode:getSubNodeByName("Panel_attr_rt")
+
+	attrNode:getSubNodeByName("Text_criut_info"):setPositionX(340)
+
+	self._csbNode:getSubNodeByName("Node_no_soul"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2,true)
+
+	local resetBtn = self._csbNode:getSubNodeByName("Button_reset")
+	resetBtn:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2, true)
+	resetBtn:addClickEventListenerEx(function(sender)
+		self:_onResetClick()
+	end)
+
+	local parentNode = self._csbNode:getSubNodeByName("Node_soul_level")
+	parentNode:getSubNodeByName("Node_level_parent"):setPositionY(display.cy-parentNode:getPositionY()+ 130)
+	self._csbNode:getSubNodeByName("Image_level_bg"):setPositionY(display.cy-parentNode:getPositionY()+ 130)
+	self._csbNode:getSubNodeByName("Node_choose"):setPositionY(display.cy + 130)
+
+	if GlobalFunc.isIpadPx() then
+		parentNode:setScale(0.7)
+		self._csbNode:getSubNodeByName("Node_soul"):setScale(0.7)
+		self._csbNode:getSubNodeByName("Node_choose"):setScale(0.7)
+		self._csbNode:getSubNodeByName("Panel_bot"):setPositionY(80)
+		self._csbNode:getSubNodeByName("ProjectNode_practice_devour"):setPositionY(390)
+	end
+
+	self:addStaticEffects()
+	self:_updateView()
+end
+
+--飘字
+function SoulPracticeMainLayer:_playAttrsEffect()
+	if not self._oldSoulUnit then
+		self:_updateView()
+		return
+	end
+	local summaryList = {}
+	local attrCount = 1
+	local curAttrs,nextAttrs = SoulPracticeHelper.getPracticeAttrInfo(self._oldSoulUnit:getBaseId(),self._oldSoulUnit:getPracticelevelId())
+	local hasCall = true
+	for k,v in pairs(nextAttrs) do
+		local addValue = v - (curAttrs[k] or 0)
+		local desc,valueStr = GlobalFunc.getAttrDesc(k, addValue)
+		local summary = G_lang.get("equip_text_property_add",{
+			type = desc,
+			value = valueStr,
+		})
+		if addValue > 0 then
+			local attrLabel = self._panelAttrLeft:getSubNodeByName("Text_num_1")
+			if attrCount <= 3 then
+				attrLabel = self._panelAttrLeft:getSubNodeByName("Text_num_" .. attrCount)
+			end
+			local dst = attrLabel:convertToWorldSpace(cc.p(0.5,0.5))
+			table.insert(summaryList, {group= 1, content = summary,
+				dstPosition = cc.p(dst.x+20,dst.y),
+				finishCallback = hasCall and handler(self, self._playAttrNumberChangeAni) or nil
+			})
+			hasCall = false
+		end
+		attrCount = attrCount + 1
+	end
+
+	local difPower = G_Me.userData.power - self._lastPower
+	G_Popup.newPowerAddEffect(difPower,display.height*0.6, 0.5)
+
+	--飘字效果
+	G_Popup.textSummary(summaryList)
+end
+
+function SoulPracticeMainLayer:_playAttrNumberChangeAni()
+	self._oldSoulUnit = nil
+	self:_updateView(true)
+
+	if self._isAuto then
+		self:_onPracticeClick()
+	end
+end
+
+function SoulPracticeMainLayer:_updateView(showAni)
+	self:updateData()
+	self._isPlayEff = false
+	self:_updateBottom(showAni)
+	self:_switchPracticeView()
+	self:_updateLevelNode()
+	self:_updateUiBtn()
+	self:_redPoint()
+	self:_updateEffect()
+end
+
+--重置成功返回
+function SoulPracticeMainLayer:_recvResetSuccess(buffer)
+	self:_updateView()
+	G_Me.soulData:setUpdatePracticeAchievement(false)
+	if type(buffer) ~= "table" then
+		return
+	end
+	local awards = rawget(buffer, "left_awards") or {}
+	if #awards > 0 then
+		G_Popup.awardTips(awards)
+	end
+end
+
+--卸下成功返回
+function SoulPracticeMainLayer:_recvPracticeSuccess(buffer)
+	self:_updateView()
+	G_Me.soulData:setUpdatePracticeAchievement(false)
+	-- if type(buffer) ~= "table" then
+	-- 	return
+	-- end
+	-- local awards = rawget(buffer, "left_awards") or {}
+	-- if #awards > 0 then
+	-- 	G_Popup.awardTips(awards)
+	-- end
+end
+
+--更新场景特效
+function SoulPracticeMainLayer:_updateEffect()
+	if self._soulUnit == nil then
+		self._csbNode:getSubNodeByName("Image_level_bg"):setVisible(true)
+		if self._sceneEffect then
+			self._sceneEffect:removeFromParent(true)
+			self._sceneEffect = nil
+		end
+		return
+	end
+	self._csbNode:getSubNodeByName("Image_level_bg"):setVisible(false)
+	if self._sceneEffect == nil then
+		local parentNode = self._csbNode:getSubNodeByName("Node_soul_level")
+		local effectParentNode = parentNode:getSubNodeByName("Node_scene_effect")
+		effectParentNode:setPosition(-parentNode:getPositionX(),-parentNode:getPositionY())--放到坐标原点
+		local effect = EffectNode.new("effect_ui_changjing_lxjm")
+		effect:play()
+		effect:setAutoRelease(true)
+		effect:setPosition(display.cx,display.cy)
+		-- parentNode:getSubNodeByName("Node_level_parent"):setPositionY(display.cy-parentNode:getPositionY()+ 130)
+		-- self._csbNode:getSubNodeByName("Image_level_bg"):setPositionY(display.cy-parentNode:getPositionY()+ 130)
+		effectParentNode:addChild(effect)
+		self._sceneEffect = effect
+	end
+end
+
+--更新底部
+function SoulPracticeMainLayer:_updateBottom(showAni)
+	self._csbNode:getSubNodeByName("Node_buttom_info"):setVisible(checkbool(self._soulUnit))
+	if not checkbool(self._soulUnit) then
+		return
+	end
+	self:_updateAttrsLabel(showAni)
+	self:_refreshCostItems()
+	self:_updateProgress()
+end
+
+--属性文本
+function SoulPracticeMainLayer:_updateAttrsLabel(showAni )
+	local maxRankLevel,maxLevelId = SoulPracticeHelper.getPracticeLevelCount(self._soulBaseId,self._soulLevelId)
+	local reachMaxLevel = self._soulLevelId >= maxLevelId
+	local curAttrs,nextAttrs = SoulPracticeHelper.getPracticeAttrInfo(self._soulBaseId,self._soulLevelId)
+
+	if not curAttrs then
+		return
+	end
+	local attrsList = {}
+	local attrConst = {AttributeConst.HP,AttributeConst.ATTACK,AttributeConst.DEFENSE}
+	for i = 1,#attrConst do
+		local attrType = attrConst[i]
+		if nextAttrs[attrType] ~= nil then
+			local curValue = curAttrs[attrType] or 0
+			local desc,value = GlobalFunc.getAttrDesc(attrType, nextAttrs[attrType])
+			attrsList[#attrsList + 1] = {
+				type = attrType,
+				curValue = curValue,
+				nextValue = nextAttrs[attrType],
+				addValue = nextAttrs[attrType] - curValue,
+				name = desc .. "：",
+			}
+		end
+	end
+	for i=1, 3 do
+		local attr = attrsList[i] or {}
+		if showAni then
+			self._panelAttrLeft:getSubNodeByName("Text_num_"..i):updateTxtValue(attr.curValue or "")
+		else
+			self._panelAttrLeft:updateLabel("Text_num_"..i,attr.curValue or "")
+		end
+		self._panelAttrLeft:updateLabel("Text_title_"..i,attr.name or "")
+
+		--达到最高级不用更新
+		if not reachMaxLevel then
+			if showAni then
+				self._panelAttrRight:getSubNodeByName("Text_num_"..i):updateTxtValue(attr.nextValue or "")
+			else
+				self._panelAttrRight:updateLabel("Text_num_"..i,attr.nextValue or "")
+			end
+
+			self._panelAttrRight:updateLabel("Text_title_"..i,attr.name or "")
+			self._panelAttrRight:updateLabel("Text_num_add_"..i,{
+				text = attr.addValue or "",
+				visible = (attr.addValue or 0) > 0,
+			})
+			self._panelAttrRight:updateImageView("Image_arrow"..i, {
+				visible = (attr.addValue or 0) > 0,
+			})
+		end
+	end
+
+	--等级节点名
+	self._panelAttrLeft:updateLabel("Text_title_attr",G_lang.get("lang_soul_practice_attr_title",{
+		name = self._rankCfg.name,
+		num = self._soulLevel
+	}))
+
+	local titleStr = G_lang.get("lang_soul_practice_attr_title",{
+		name = self._rankCfg.name,
+		num = self._soulLevel + 1,
+	})
+	if maxRankLevel <= (self._soulLevel + 1) then
+		local cfgData = G_ConfigHelper.get("soul_practice",self._soulBaseId,self._soulLevelId)
+		--飞升圆满
+		if cfgData.realm == SoulPracticeHelper.getSoulMaxType(self._soulBaseId) then
+			titleStr =  G_lang.get("lang_soul_practice_rank_up_max")
+		else
+			local nextRankData = G_ConfigHelper.get("soul_practice_type",cfgData.realm + 1)
+			titleStr = G_lang.get("lang_soul_practice_attr_title",{
+				name = nextRankData.name,
+				num = 0,
+			})
+		end
+	end
+	self._panelAttrRight:updateLabel("Text_title_attr",titleStr)
+
+	if not reachMaxLevel then
+		self._panelAttrRight:setVisible(true)
+		self._csbNode:getSubNodeByName("Text_reach_max_level"):setVisible(false)
+	else
+		self._panelAttrRight:setVisible(false)
+		self._csbNode:getSubNodeByName("Text_reach_max_level"):setVisible(true)
+	end
+end
+
+--更新材料消耗和灵修按钮
+function SoulPracticeMainLayer:_refreshCostItems()
+	if not self._soulUnit then return end
+	local isProgressEnough = self._rankCfg.max <= self._soulUnit:getPracticeProgress()
+	local isRankMaxLevel = G_Me.soulData:isPracticeCurRankMaxLevel()--是否到飞升节点了
+	--道具消耗
+	local progressCost,levelCost = SoulPracticeHelper.getPracticeCost(self._soulBaseId,self._soulLevelId)
+
+	local costNode = self._csbNode:getSubNodeByName("Node_cost")
+	if progressCost and levelCost then
+		local itemCost = isProgressEnough and levelCost or progressCost
+		if isRankMaxLevel then
+			itemCost = levelCost
+		end
+		for i = 1,2 do
+			local item = itemCost[i]
+			local itemNode = costNode:getSubNodeByName("ProjectNode_cost"..i)
+			if item then
+				item.sizeVisible = false
+				TeamUIHelper.updateIconTupoCost(itemNode,item,handler(self,self._onJumpClick))
+			end
+			itemNode:setVisible(item ~= nil)
+		end
+	else
+		costNode:setVisible(false)
+	end
+
+	--按钮状态
+	local btnStr = "lang_soul_practice_progress_up"--进度未满，灵 修
+	local costText = "lang_soul_practice_cost_text1"
+	if isRankMaxLevel then
+		btnStr = "lang_soul_practice_rank_up"--飞 升
+		costText = "lang_soul_practice_cost_text3"
+	elseif isProgressEnough then
+		btnStr = "lang_soul_practice_level_up"--突 破
+		costText = "lang_soul_practice_cost_text2"
+	end
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_practiceBtn"),{
+		desc = G_lang.get(btnStr),
+		state = isRankMaxLevel and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_NORMAL,
+	})
+	self._csbNode:getSubNodeByName("Text_soul_refine_material"):setString(G_lang.get(costText))
+end
+
+
+--仙灵node更新
+function SoulPracticeMainLayer:_switchPracticeView()
+	self._csbNode:getSubNodeByName("Node_no_soul"):setVisible(not checkbool(self._soulUnit))
+
+	local midNode = self._csbNode:getSubNodeByName("Node_soul")
+	midNode:setVisible(checkbool(self._soulUnit))
+
+	local soulNode = midNode:getChildByName("soulImage")
+	if soulNode ~= nil then
+		soulNode:removeFromParent(true)
+	end
+	if not checkbool(self._soulUnit)  then
+		self._csbNode:updateButton("Button_choose",{visible = true})
+	else
+		self._csbNode:updateButton("Button_choose",{visible = false})
+		local baseId = self._soulBaseId
+		if checkbool(baseId) then
+			local soulImage = self:_createToImg(baseId)
+			midNode:addChild(soulImage)
+			soulImage:setName("soulImage")
+			midNode:updateLabel("Text_soul_name",{
+				text = self._soulUnit:getName() or "",
+				color = G_Colors.getColor(self._soulUnit:getColor() or G_Colors.COLD_GOLD_ID),
+				visible = checkbool(self._soulUnit:getName()),
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2
+			})
+			--local cfgData = G_ConfigHelper.get("soul_practice",self._soulBaseId,self._soulLevelId)
+			local practiceImg = self._rankCfg.img_name
+			midNode:updateImageView("Image_rank",{
+				-- texture = G_Url:getText_system("txt_sys_title_soul_practice0" .. (self._rankCfg.id + 1)),
+				texture = G_Url:getText_system(practiceImg),
+				scale = 0.8,
+			})
+			midNode:getSubNodeByName("Image_bg_name"):setVisible(false)
+		end
+	end
+end
+
+--更新等级节点
+function SoulPracticeMainLayer:_updateLevelNode()
+	local parentNode = self._csbNode:getSubNodeByName("Node_level_parent")
+
+	local nodeCount = SoulPracticeHelper.getPracticeLevelCount(self._soulBaseId,self._soulLevelId)
+	if nodeCount <= 0 then
+		nodeCount = SoulConst.SOUL_PRACTICE_DEFAULT_NODE_COUNT
+	else
+		nodeCount = nodeCount - 1--最后一级不算入
+	end
+	self._allLevelNodeCount = math.max(nodeCount, self._allLevelNodeCount)
+	local nodeAngle = 360 / nodeCount
+	for i = 1, self._allLevelNodeCount do
+		local levelNode = parentNode:getChildByName("levelnode_" .. i)
+		if levelNode == nil then
+			levelNode = cc.CSLoader:createNode(G_Url:getCSB("SoulPracticeLevelNode", "soulPractice"))
+			parentNode:addChild(levelNode)
+			levelNode:setName("levelnode_" .. i)
+		end
+		levelNode:setRotation(180 + nodeAngle * (i - 1))
+		levelNode:getSubNodeByName("Image_level_light"):setVisible(i <= self._soulLevel)
+
+		levelNode:setVisible(nodeCount >= i)
+	end
+
+	local actionTag = parentNode:getActionByTag(101)
+	if self._soulUnit ~= nil then
+		if actionTag == nil then
+			local action1 = cc.RotateBy:create(21,180)
+			local action2 = cc.RotateBy:create(21,180)
+			local seq = cc.Sequence:create(action1,action2)
+			local rep = cc.RepeatForever:create(seq)
+			rep:setTag(101)
+			parentNode:runAction(rep)
+		end
+	else
+		if actionTag ~= nil then
+			parentNode:stopAction(actionTag)
+		end
+	end
+end
+
+--更新天赋重置吞噬等等
+function SoulPracticeMainLayer:_updateUiBtn()
+	local visible = checkbool(self._soulUnit)
+	self._csbNode:getSubNodeByName("ProjectNode_talent"):setVisible(visible)
+	self._csbNode:getSubNodeByName("ProjectNode_practice_achieve"):setVisible(visible)
+	-- self._csbNode:getSubNodeByName("ProjectNode_practice_achieve"):setVisible(false)
+	self._csbNode:getSubNodeByName("Button_reset"):setVisible(visible)
+end
+
+function SoulPracticeMainLayer:_redPoint()
+	if self._soulUnit then
+		--灵修增幅
+		-- UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_practice_achieve"),{
+		-- 	redPoint = G_Me.soulData:practiceAchieveRedPoint(),
+		-- 	visible = false
+		-- })
+		--灵修吞噬
+		UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_practice_devour"),{
+			redPoint = G_Me.soulData:isAllSoulDevourRedPoint(),
+		})
+	end
+end
+
+function SoulPracticeMainLayer:_updateProgress(isAddValue)
+	if not self._soulUnit then return end
+	local curProgress = self._soulUnit:getPracticeProgress()
+	local str = curProgress .. "/" .. self._rankCfg.max
+	--local isEnough = curProgress >= self._rankCfg.max
+	self._csbNode:updateLabel("Text_title_real_progress",{
+		text = str,
+		--color = isEnough and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.getColor(G_Colors.RED_ID),
+	})
+	local percent,strPercent = GlobalFunc.getNumberPercent(self._soulUnit:getPracticeProgress()/self._rankCfg.max,1,false)
+	percent = math.min(100, percent)
+	self._csbNode:getSubNodeByName("LoadingBar_progress"):setPercent(percent)
+	self._csbNode:updateLabel("Text_cur_progress",strPercent)
+
+	if isAddValue then
+		local addValue = self._soulUnit:getPracticeProgress() - self._oldSoulUnit:getPracticeProgress()
+		self:_createFlyText(self._csbNode:getSubNodeByName("Text_title_real_progress"), addValue)
+	end
+
+	self._csbNode:updateLabel("Text_criut_info",{
+		text = G_lang.get("lang_soul_practice_time_add_value",{
+			num = tonumber(G_ConfigHelper.getParameterValue("soul_practice_duration")) / 3600,
+			value = self._rankCfg.add,
+		}),
+		visible = false
+	})
+end
+
+--创建属性提升的绿色数字
+function SoulPracticeMainLayer:_createFlyText(parentNode,addValue)
+    local txt = cc.Label:createWithTTF("+ "..tostring(addValue),G_Path.getNormalFont(),18)
+    txt:setColor(G_Colors.COLOR_SCENE_ADD_PROPERTY)
+    txt:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+    parentNode:addChild(txt)
+    txt:setPosition(cc.p(20,10))
+    local action1 = cc.MoveTo:create(0.35,cc.p(20,50))
+    local action2 = cc.FadeOut:create(0.35)
+    local action3 = cc.RemoveSelf:create()
+    local seq = cc.Sequence:create(action1,action2,action3)
+    txt:runAction(seq)
+end
+
+--点击灵修按钮
+function SoulPracticeMainLayer:_onPracticeClick()
+	-- self._oldSoulUnit = self._soulUnit
+	-- self:_playerLevelEffect(self._soulUnit)
+	-- if true then return end
+	if self._isPlayEff then
+		return
+	end
+
+	if not self._soulUnit then
+		if self._isAuto then
+			self:_resetAuto(false)
+			return
+		end
+		G_Popup.tip(G_lang.get("lang_soul_practice_null_soul"))
+		return
+	end
+
+	--灵修已满
+	local _,maxLevelId = SoulPracticeHelper.getPracticeLevelCount(self._soulBaseId,self._soulLevelId)
+	local reachMaxLevel = (self._soulLevelId) >= maxLevelId
+	if reachMaxLevel then
+		self:_resetAuto(false)
+		G_Popup.tip(G_lang.get("common_text_next_not_open"))
+		return
+	end
+
+	local isProgressEnough = self._rankCfg.max <= self._soulUnit:getPracticeProgress()
+	local isRankUp = G_Me.soulData:isPracticeCurRankMaxLevel()
+	local progressCost,upCost = SoulPracticeHelper.getPracticeCost(self._soulBaseId,self._soulLevelId)
+
+	local sendFunc = function(costList,upType,isPlayEff)
+		local isEnough = G_Responder.enoughGoods(costList,function ()
+			self._lastPower = G_Me.userData.power
+			self._oldSoulUnit = clone(self._soulUnit)
+			self._isPlayEff = isPlayEff
+			G_HandlersManager.soulHandler:sendSoulPracticeUp(self._soulUnit:getId(),upType)
+		end)
+		if not isEnough then
+			self:_resetAuto(false)
+		end
+	end
+
+	--飞升不考虑进度
+	if isRankUp then
+		sendFunc(upCost, 3,true)
+		return
+	end
+	if not isProgressEnough then
+		sendFunc(progressCost, 1,false)
+	else
+		sendFunc(upCost,2,true)
+	end
+end
+
+--灵修技能弹窗
+function SoulPracticeMainLayer:_onAttrPreivew()
+	self:_resetAuto(false)
+	local params = {
+		title = G_lang.get("lang_soul_practice_talent_title"),
+		dataList = SoulPracticeHelper.getPracticeSkillInfo(self._soulBaseId,self._soulLevelId)
+	}
+	G_Popup.newPopup(function()
+		return require("app.common.CommonTianFuPreviewPop").new(params)
+	end)
+end
+
+--灵修增幅弹窗
+function SoulPracticeMainLayer:_onPracticeUpPop()
+	self:_resetAuto(false)
+	G_Popup.newPopup(function()
+		return require("app.scenes.soulPractice.SoulPracticeAchievementPop").new()
+	end)
+end
+
+--仙灵吞噬入口
+function SoulPracticeMainLayer:_onPracticeDevour()
+	local soulId = self._soulUnit and self._soulUnit:getId() or 0
+	G_ModuleDirector:pushModule(nil,function()
+		return require("app.scenes.soulDevour.SoulDevourScene").new(soulId)
+	end)
+end
+
+--选择仙灵列表
+function SoulPracticeMainLayer:_onButtonChoose()
+	local params = {
+		tip = G_lang.get("lang_soul_practice_choose_tip"),
+		tipBoard = G_lang.get("lang_soul_practice_choose_board_tip"),
+		chooseTitle = G_lang.get("lang_soul_cold_gold_str"),
+		soulId = 0,
+		dataList = G_Me.soulData:getSoulColdGoldList(),
+		choseType = 1
+	}
+	local layer = require("app.scenes.soul.SoulQualityChoseLayer").new(handler(self,self._onChooseChangeClick),params)
+	display.getRunningScene():addToPopupLayer(layer)
+end
+
+--选择返回
+function SoulPracticeMainLayer:_onChooseChangeClick(cellValue)
+	if type(cellValue) == nil then
+		return
+	end
+	G_HandlersManager.soulHandler:sendSoulPracticeUp(cellValue:getId(),4)
+	G_HandlersManager.soulHandler:sendSoulPracticeActiveAchievement(0)
+end
+
+--灵修重置
+function SoulPracticeMainLayer:_onResetClick( )
+	self:_resetAuto(false)
+	-- --返还
+	local practiceMaterials = G_Me.soulData:getSoulPracticeRecycleMaterials()
+	require("app.scenes.soulHatch.SoulHatchResetLayer").popup(practiceMaterials, 0, function ()
+		if self._soulUnit then
+			G_HandlersManager.soulHandler:sendSoulPracticeReset(self._soulUnit:getId())
+		end
+	end, G_lang.get("lang_soul_practice_reset_text"))
+end
+
+--灵修卸下
+function SoulPracticeMainLayer:_onPutOffClick( )
+	self:_resetAuto(false)
+	-- --返还
+	-- local practiceMaterials = G_Me.soulData:getSoulPracticeRecycleMaterials()
+	-- require("app.scenes.soulHatch.SoulHatchResetLayer").popup(practiceMaterials, 0, function ()
+	-- 	if self._soulUnit then
+	-- 		G_HandlersManager.soulHandler:sendSoulPracticeReset(self._soulUnit:getId())
+	-- 	end
+	-- end, G_lang.get("lang_soul_practice_reset_text"))
+	G_HandlersManager.soulHandler:sendSoulPracticePractice(self._soulUnit:getId())
+end
+
+--给按钮加闪烁特效
+function SoulPracticeMainLayer:_addSparkNode(node)
+	local fadeout = cc.FadeTo:create(2, 80)
+	local fadein = cc.FadeTo:create(2, 255)
+	local seq = cc.Sequence:create(fadeout, fadein)
+	local repeatAction = cc.RepeatForever:create(seq)
+	node:runAction(repeatAction)
+end
+
+function SoulPracticeMainLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	display.getRunningScene():clearTextSummary()
+	if self._sceneEffect then
+		self._sceneEffect:removeFromParent(true)
+		self._sceneEffect = nil
+	end
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+	self._soulBaseId = nil
+	self._soulUnit = nil
+	self._isAuto = false
+	self._oldSoulUnit = nil
+	self._rankCfg = nil
+	self._allLevelNodeCount = 0
+end
+
+
+function SoulPracticeMainLayer:addStaticEffects()
+	for i=1, 3 do
+		local arrowImage = self._panelAttrRight:getSubNodeByName("Image_arrow"..i)
+		TeamUtils.playBlinkEffect(arrowImage)
+	end
+end
+
+
+function SoulPracticeMainLayer:_onJumpClick( sender,params)
+	G_Popup.newPopup(function ()
+		local pType = params.type
+		local pValue = params.value
+		local pSize = params.size
+		return require("app.scenes.common.guiderPop.ItemGuiderPop").new(pType,pValue,false,pSize,true)
+	end)
+end
+
+--创建仙灵image
+function SoulPracticeMainLayer:_createToImg(baseId)
+	local soulInfo = require("app.cfg.soul_info").get(baseId)
+	assert(soulInfo, "can't finde soul_info of id == " .. tostring(baseId))
+
+	local soulImage = require("app.common.SoulImage").new(soulInfo.res_id,true)
+	soulImage:setAnchorPoint(cc.p(0.5,0.5))
+	soulImage:setPositionY(-90)
+	soulImage:setScale(0.8)
+	SoulHelper.playGoldSoulEffect(soulImage, baseId,1.3,2.5,37)
+	local movingEffect = require("app.effect.EffectSingleMoving").new(soulImage,"smoving_idle")
+	movingEffect:play()
+	return soulImage
+end
+
+--灵修成功返回
+function SoulPracticeMainLayer:_onPracticeSuccess(decobuf)
+	if type(decobuf) ~= "table" then
+		return
+	end
+
+	local upType = rawget(decobuf, "soul_opType") or 1
+	if upType == 4 or upType == 5 then--添加或者更新仙灵
+		self:_updateView()
+	elseif upType == 1 then--灵修加进度
+		if not self._soulUnit then return end
+		self:updateData()
+		self:_updateProgress(true)
+		self:_refreshCostItems()
+		if self._isAuto then
+			self:performWithDelay(function()
+				self:_onPracticeClick()
+				G_widgets:getWaiting():showWaiting(false)
+			end, 0.4)
+		end
+	else
+		local nowSoulUtil = G_Me.soulData:getSoulUnitById(decobuf.soul_id)
+		if not nowSoulUtil then
+			return
+		end
+
+		if upType == 2 then--突破
+			self:_playerLevelEffect(nowSoulUtil)
+		elseif upType == 3 then--飞升
+			G_Popup.newPopup(function()
+				local resultNode = require("app.scenes.soulPractice.SoulPracticeResultNode")
+				local node = resultNode.new(self._oldSoulUnit, nowSoulUtil,true,self._isAuto,true)
+				self:_resetAuto(false)
+				return node
+			end)
+		end
+	end
+end
+
+--一键灵修成功返回
+function SoulPracticeMainLayer:_onOnePracticeSuccess(decobuf)
+	if type(decobuf) ~= "table" then
+		return
+	end
+	local lv = rawget(decobuf, "break_through_level")
+	if lv == nil then
+		return
+	end
+	local oldLv = self._oldSoulUnit:getPracticelevelId()
+	local _,maxLv = SoulPracticeHelper.getPracticeLevelCount(self._soulUnit:getBaseId(),lv)
+	if lv == maxLv then --已完成飞升
+		local nowSoulUtil = G_Me.soulData:getSoulUnitById(decobuf.soul_id)
+		G_Popup.newPopup(function()
+			local resultNode = require("app.scenes.soulPractice.SoulPracticeResultNode")
+			local node = resultNode.new(self._oldSoulUnit, nowSoulUtil,true,self._isAuto,true)
+			self:_resetAuto(false)
+			return node
+		end)
+	elseif oldLv < lv then
+		local nowSoulUtil = G_Me.soulData:getSoulUnitById(decobuf.soul_id)
+		self:_playerLevelEffect(nowSoulUtil)
+	else
+		self:_updateView()
+		-- self:updateData()
+		self:_updateProgress(true)
+		-- self:_refreshCostItems()
+	end
+end
+
+function SoulPracticeMainLayer:_playerLevelEffect(soulUnit)
+	local cfgData = G_ConfigHelper.get("soul_practice",soulUnit:getBaseId(),soulUnit:getPracticelevelId())
+	local cueLevel = cfgData.stage
+	local parentNode = self._csbNode:getSubNodeByName("Node_level_parent")
+	local levelNode = parentNode:getChildByName("levelnode_" .. cueLevel)
+	if not levelNode then
+		self:_updateView()
+		return
+	end
+	local effect = EffectNode.new("effect_ui_changjing_lxjm_1",function ( event )
+		if event == "finish" then
+			levelNode:getSubNodeByName("Image_level_light"):setVisible(true)
+			G_Popup.newPopup(function()
+				local resultNode = require("app.scenes.soulPractice.SoulPracticeResultNode")
+				local node = resultNode.new(self._oldSoulUnit, soulUnit,true,self._isAuto,true)
+				-- self:_resetAuto(false)
+				return node
+			end)
+		end
+	end)
+	levelNode:addChild(effect)
+	effect:setPositionY(268)
+	effect:play()
+	effect:setAutoRelease(true)
+end
+
+function SoulPracticeMainLayer:_onClickAutoBtn()
+	if not self._soulUnit then
+		self:_onButtonChoose()
+		return
+	end
+
+	self._isAuto = true
+	self._oldSoulUnit = clone(self._soulUnit)
+	G_HandlersManager.soulHandler:sendOneColdGoldSoulPractice(self._soulUnit:getId())
+	-- self:_onPracticeClick()
+	-- self:_updateAutoButton()
+end
+
+--更新自动按键状态与文本
+function SoulPracticeMainLayer:_updateAutoButton()
+	--非自动
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_practiceBtn"),{
+		visible = not self._isAuto,
+	})
+
+	--自动
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_auto"),{
+		state = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_PRACTICE_AUTO_UP) and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_GRAY,
+		visible = not self._isAuto,
+	})
+
+	--停止
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_stop"),{
+		visible = self._isAuto,
+	})
+end
+
+function SoulPracticeMainLayer:_resetAuto(bool)
+	self._isAuto = bool == true
+	self:_updateAutoButton()
+end
+
+return SoulPracticeMainLayer

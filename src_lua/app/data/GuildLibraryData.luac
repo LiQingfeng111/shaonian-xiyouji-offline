@@ -1,0 +1,303 @@
+--[[
+	百晓阁数据类
+	au:沐舟
+	ver:5.7.0
+]]
+
+local GuildLibraryData = class("GuildLibraryData", require("app.data.BaseData"))
+local GuildConst = require("app.const.GuildConst")
+
+function GuildLibraryData:ctor()
+	self._libraryBooks = {}
+end
+
+function GuildLibraryData:setServerData( decodeBuffer )
+	GuildLibraryData.super.reset(self)
+	local librayModule = rawget(decodeBuffer,"modules")
+	for k,v in pairs(librayModule) do
+		local libraryBook = {}
+		libraryBook.id = v.id
+		libraryBook.realId = v.real_id
+		libraryBook.isActive = v.is_activated
+		self._libraryBooks[v.id] = libraryBook
+	end
+end
+
+--激活后更新数据
+function GuildLibraryData:setDataAfterActivate( decodeBuffer )
+	local bookId = rawget(decodeBuffer,"id") or 0
+	self._libraryBooks[bookId].isActive = true
+end
+
+--升级升品后更新数据
+function GuildLibraryData:setDataAfterPromote( decodeBuffer )
+	local bookId = rawget(decodeBuffer,"id") or 0
+	local realId = rawget(decodeBuffer,"real_id") or 0
+	self._libraryBooks[bookId].realId = realId
+end
+
+--是否开启
+function GuildLibraryData:isShow()
+	--根据等级判断
+	local GuildUtils = require("app.scenes.guild.GuildUtils")
+    local guildData = G_Me.guildData:getGuildData()
+    local guildLevel = guildData and GuildUtils.getGuildLevel(guildData.exp) or 0
+	local limitLevel = tonumber(G_ConfigHelper.getParameterValue("guild_library_open"))
+	return guildLevel >=limitLevel
+end
+
+---------------读取数据--------------------
+function GuildLibraryData:getLibraryBookById( bookId )
+	return self._libraryBooks[bookId]
+end
+
+--获取养成配置信息
+function GuildLibraryData:getLibraryBookCfgById( bookId, offsetId )
+	local libraryBook = self._libraryBooks[bookId]
+	if libraryBook == nil then return nil end
+	local realId = libraryBook.realId
+	if type(offsetId) == "number" then realId = realId + offsetId end
+	local bookcfg = G_ConfigHelper.tryGet("guild_library",bookId,realId)
+	return bookcfg
+end
+
+--突破属性展示
+function GuildLibraryData:getBeforeAttrs(bookId,realId)
+	local curBookCfg =  G_ConfigHelper.tryGet("guild_library",bookId,realId)
+	local lastBookCfg =  G_ConfigHelper.tryGet("guild_library",bookId,realId-1)
+	local curAttrList = {}
+	local lastAttrList = {}
+	--有下阶段属性
+	if curBookCfg ~= nil and realId > 1 then
+
+		for i =1,GuildConst.LIBRARY_BOOK_ALL_ATTR_NUM do
+			local curAttrType = curBookCfg["attr_type"..i]
+			local lastAttrType = lastBookCfg["attr_type"..i]
+			local curAttrValue = curBookCfg["attr_value"..i]
+			local lastAttrValue = lastBookCfg["attr_value"..i]
+			local addValue = curAttrValue - lastAttrValue
+			--上个阶段有属性
+
+			if curAttrType == lastAttrType and curAttrType > 0 then
+				if addValue > 0 then
+					curAttrList[#curAttrList + 1] = {
+						attrType = curAttrType,
+						attrValue = curAttrValue,
+					}
+					lastAttrList[#lastAttrList + 1] = {
+						attrType = lastAttrType,
+						attrValue = lastAttrValue,
+					}
+				end
+			--上个阶段没属性,
+			elseif lastAttrType == 0 and curAttrType>0 then
+				curAttrList[#curAttrList + 1] = {
+					attrType = curAttrType,
+					attrValue = curAttrValue,
+				}
+				lastAttrList[#lastAttrList + 1] = {
+					attrType = curAttrType,
+					attrValue = 0,
+				}
+			end
+		end
+	--没有的话，就输出空
+	elseif realId > 1 then
+		for i = 1,GuildConst.LIBRARY_BOOK_ATTR_NUM do
+			lastAttrList[#lastAttrList + 1] = {
+				attrType = lastBookCfg["attr_type"..i],
+				attrValue = lastBookCfg["attr_value"..i],
+			}
+		end
+		curAttrList = {}
+	end
+	return curAttrList,lastAttrList
+end
+
+function GuildLibraryData:canActiviteBook( bookId )
+	if not self:isShow() then return false end
+	local curBookData = G_Me.guildLibraryData:getLibraryBookById(bookId)
+	local isActive = curBookData.isActive
+
+    local bookTypeCfg = G_ConfigHelper.get("guild_library_type",bookId)
+    local itemType = bookTypeCfg["item_type"]
+  	local param = {}
+    if itemType > 0 then
+        param = {
+            type = itemType,
+            value = bookTypeCfg["item_value"],
+            size = bookTypeCfg["item_count"],
+            sizeVisible = true
+        }
+    end
+    return G_Responder.enoughGood(param, nil, true) and not isActive
+end
+
+--一本书上的已激活可养成红点
+function GuildLibraryData:hasBookRedPoint(bookId)
+	local curBookData = G_Me.guildLibraryData:getLibraryBookById(bookId)
+	local isActive = curBookData.isActive
+	local curBookCfg = self:getLibraryBookCfgById(bookId)
+	if isActive == false or curBookCfg == nil  then return false end
+	local GuildLibraryHelper = require("app.scenes.guild.guildLibrary.GuildLibraryHelper")
+	--判断是否有成就
+	local hasAchieve = true
+	if curBookCfg.achievements_id > 0 or curBookCfg.guild_grade > 0 then
+		local canLvUp = GuildLibraryHelper.getAchievementInfo(curBookCfg)
+		hasAchieve = canLvUp
+	end
+	--判断是否满足资源消耗
+	local nextBookCfg = self:getLibraryBookCfgById(bookId,1)
+	if nextBookCfg then
+		local costItem = {
+			type = curBookCfg["cost_type1"],
+			value = curBookCfg["cost_value1"],
+			size = curBookCfg["cost_size1"],
+		}
+		return G_Responder.enoughGood(costItem, nil, true) and hasAchieve
+	end
+	return false
+end
+
+--功能红点
+function GuildLibraryData:hasRedPoint()
+	--判断是否开启
+	if self:isShow() == false then
+		return false
+	end
+	--先判断可激活的
+	for k,v in pairs(self._libraryBooks) do
+		local isActive = v.isActive
+		if not isActive and self:canActiviteBook(k) then
+			return true
+		end
+
+		--再判断可养成的
+		if self:hasBookRedPoint(k) then
+			return true
+		end
+	end
+	return false
+end
+
+--得到所有的升品配置
+function GuildLibraryData:getAllUnlockCfgById(bookId)
+	local bookCfg = require("app.cfg.guild_library")
+	local length = bookCfg.getLength()
+	local allUnlockCfg = {}
+	for i = 1, length do
+		local curCfg = bookCfg.indexOf(i)
+		if curCfg.if_levelup == 1 and curCfg.id == bookId then
+			allUnlockCfg[#allUnlockCfg + 1] = curCfg
+		end
+	end
+	return allUnlockCfg
+end
+
+--总属性预览
+function GuildLibraryData:getAllAttrsMap()
+	local attrsMap = {}
+	for k,v in pairs(self._libraryBooks) do
+		if v.isActive then
+			local bookId = k
+			local realId = v.realId
+			local curNormalBookCfg = G_ConfigHelper.get("guild_library",bookId,realId)
+			--不是升品书
+			for i = 1,GuildConst.LIBRARY_BOOK_ALL_ATTR_NUM do
+				local attrType = curNormalBookCfg["attr_type"..i]
+				if attrType > 0  then
+					GlobalFunc.addAttr(attrsMap, attrType, curNormalBookCfg["attr_value" .. i])
+				end
+			end
+		end
+	end
+
+	local finallAttrs = {}
+	for k,v in pairs(attrsMap) do
+		finallAttrs[#finallAttrs + 1] = {
+			attrType = k,
+			attrValue = v,
+		}
+	end
+
+    table.sort(finallAttrs,function(data1,data2)
+        return data1.attrType < data2.attrType
+    end)
+	return finallAttrs,attrsMap
+end
+
+--单本书属性
+function GuildLibraryData:getBookAttrsMap(bookId)
+	-- body
+	local bookData = self._libraryBooks[bookId]
+	local realId = bookData.realId
+	local curBookCfg = G_ConfigHelper.get("guild_library",bookId,realId)
+	local attrsMap = {}
+	for i = 1,GuildConst.LIBRARY_BOOK_ALL_ATTR_NUM do
+		local attrType = curBookCfg["attr_type"..i]
+		if attrType > 0  then
+			GlobalFunc.addAttr(attrsMap, attrType, curBookCfg["attr_value" .. i])
+		end
+	end
+
+	local finallAttrs = {}
+	for k,v in pairs(attrsMap) do
+		finallAttrs[#finallAttrs + 1] = {
+			attrType = k,
+			attrValue = v,
+		}
+	end
+
+    table.sort(finallAttrs,function(data1,data2)
+        return data1.attrType < data2.attrType
+    end)
+	return finallAttrs,attrsMap
+end
+
+--得到已解锁的所有的vip
+function GuildLibraryData:getAllVipCfgMap()
+	local vipCfgMap = {}
+	for k,v in pairs(self._libraryBooks) do
+		local realId = v.realId
+		for i = 1,realId do
+			local bookCfg = G_ConfigHelper.get("guild_library",k,i)
+			if bookCfg.pre_id and bookCfg.pre_id > 0 then
+				local vipCfg = G_ConfigHelper.get("guild_library_privilege",bookCfg.pre_id)
+				local vipType = vipCfg.module
+				vipCfgMap[vipType] = vipCfg
+			end
+		end
+	end
+	return vipCfgMap
+end
+
+--得到解锁的Vip列表，预览用
+function GuildLibraryData:getAllVipInfo( ... )
+	local vipCfgMap = self:getAllVipCfgMap()
+
+	local vpiCfgList = {}
+	for k,v in pairs(vipCfgMap) do
+		vpiCfgList[#vpiCfgList + 1] =v
+	end
+	return vpiCfgList
+end
+
+function GuildLibraryData:addVipToModuleByType(moduleType)
+	local priSize,priType,priValue,priChapter = 0,0,0,0
+	local vipCfgMap = self:getAllVipCfgMap()
+	local vipCfg = vipCfgMap[moduleType]
+	if vipCfg then
+		priSize,priType,priValue,priChapter = vipCfg.pre_size,vipCfg.pre_type,vipCfg.pre_value,vipCfg.chapterid
+		--表示加成item百分比奖励
+		if vipCfg.type == GuildConst.LIBRARY_VIP_SIZE_TYPE_PRE then
+			priSize = priSize/1000
+		end
+	end
+	return priSize,priType,priValue,priChapter
+	-- body
+end
+
+
+
+
+return GuildLibraryData

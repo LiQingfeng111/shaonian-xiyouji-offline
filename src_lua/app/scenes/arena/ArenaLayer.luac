@@ -1,0 +1,803 @@
+--
+-- Author: lyChen
+-- Date: 2015-11-08 14:36:32
+--
+--[[
+    竞技场
+]]
+
+local ArenaLayer=class("ArenaLayer",function()
+    return cc.Layer:create()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+function ArenaLayer:ctor()
+    self:setNodeEventEnabled(true)
+    self._parallaxScroll = nil
+    self._csbNode = nil
+    self._schedulerTalk = nil
+    self._arenaScroll = nil
+    self._beforeTalk = {}
+    self._afterTalk = {}
+    self._cancelRecvChallenge = false
+    self._panelRtMid = nil
+
+    self._myIdx = 0
+    self._fiveShowLevel = 25
+    self._fiveLimitLevel = 0
+    self._needRequest = true
+    self._firstPlayed = false
+    self._right = true
+    self._ladderList = {}
+    self._isFirstEnter = true
+end
+
+--初始化UI
+function ArenaLayer:_initUI( )
+    self._parallaxScroll = require("app.scenes.arena.ArenaParallaxBg").new()
+    self:addChild(self._parallaxScroll)
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ArenaLayer","arena"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    self._fiveLimitLevel = G_ConfigHelper.get("function_level_info",G_FunctionConst.FUNC_ARENA_FIVE).level
+    self._panelRtMid = self._csbNode:getSubNodeByName("Panel_rt_mid")
+    self._panelRtMid:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+    self._panelRtMid:setVisible(false)
+
+    self._csbNode:getSubNodeByName("Button_talk"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+    self._csbNode:getSubNodeByName("Button_team"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+    --滚动
+    local panelScroll = self._csbNode:getSubNodeByName("Panel_scroll")
+    self._arenaScroll = require("app.scenes.arena.ArenaScroll").new(display.width,display.height - 70,display.width,180)
+    panelScroll:addChild(self._arenaScroll)
+    self._arenaScroll:setPositionY(70)
+    -- 列表设置一个名字，新手引导要使用
+    self._arenaScroll:setName("ListView_arena_scroll")
+    ------
+    self:_initButton()
+    self:_initTalkString()
+    self:_onUserDataUpdate(nil,true)
+end
+
+function ArenaLayer:_initButton()
+    --返回按钮
+    local backNode = self._csbNode:getSubNodeByName("ProjectNode_back")
+    backNode:updateButton("Button_back", function ()
+        G_ModuleDirector:popModule()
+    end)
+    --排行榜按钮
+    local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+    UpdateNodeHelper.updateUIBigButton(nodeRank,{
+        texture = G_Url:getUI_icon("icon_lv1_rank"),
+        callback = handler(self, self._btnRankCallBack),
+        text = G_lang.get("common_title_rank"),
+    })
+    --商店按钮
+    local nodeShop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+    UpdateNodeHelper.updateUIBigButton(nodeShop,{
+        texture = G_Url:getUI_icon("icon_lv1_shop"),
+        callback = handler(self, self._btnShopCallBack),
+        text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").ARENA_FIXED_SHOP),
+    })
+    --抢夺晶矿
+    local isCrystalShow = G_Responder.funcIsVisible(G_FunctionConst.FUNC_CRYSTAL)
+    local nodeCrystal = self._csbNode:getSubNodeByName("ProjectNode_crystal")
+    UpdateNodeHelper.updateUIBigButton(nodeCrystal,{
+        texture = G_Url:getUI_icon("icon_lv1_guild_crystal00"),
+        callback = handler(self, self._btnCrystalCallBack),
+        text = G_lang.get("lang_crystal_title"),
+        visible = isCrystalShow
+    })
+    local isAtAttackTime = isCrystalShow and G_Me.crystalData:isAtAttackTime()
+    self._csbNode:getSubNodeByName("Image_crystal_at_attack"):setVisible(isAtAttackTime)
+    if isAtAttackTime then
+        local crystalBtnEffect = require("app.effect.EffectNode").new("effect_godstrive_icon_light")
+        self._csbNode:getSubNodeByName("Node_crystal_effect"):addChild(crystalBtnEffect)
+        crystalBtnEffect:play()
+    end
+    --战报
+    local buttonReport = self._csbNode:getSubNodeByName("ProjectNode_report")
+    UpdateNodeHelper.updateUIBigButton(buttonReport,{
+        texture = G_Url:getUI_icon("main_lv2_zhanbao"),
+        text = G_lang.get("common_text_report"),
+        callback = handler(self, self._btnReportCallBack)
+    })
+    self._csbNode:updateButton("Button_team", handler(self, self._btnTeamCallBack))
+    self._csbNode:updateButton("Button_talk", function ()
+        G_Popup.newPopupAtTop(function()
+            return require("app.subtitle.SubtitleMainLayer").create(5, 0)
+        end)
+    end)
+    self:_setTalkVisible(G_SubtitleService:isShow())
+end
+
+--更新界面
+function ArenaLayer:_updateView()
+    self._panelRtMid:setVisible(true)
+    self._arenaScroll:removeScrollEvent()
+    self._arenaScroll:addScrollEvent(handler(self,self._onLadderScrolling))
+
+    local myRank = G_Me.arenaData:getArenaRank()
+    local myAwardInfo = G_Me.arenaData:getRankAward(myRank)
+    local myUid = G_Me.userData.id
+    self._myRank = myRank
+
+    self._panelRtMid:updateLabel("Text_my_rank", {text=tostring(myRank)})
+    self._panelRtMid:getSubNodeByName("Node_award"):setVisible(myAwardInfo ~= nil)
+    self._panelRtMid:getSubNodeByName("Panel_No_Award"):setVisible(myAwardInfo == nil)
+    if myAwardInfo ~= nil then
+        for i=1,3 do
+            self._panelRtMid:updateLabel("txt_award"..i, {text=tostring(myAwardInfo["day_size"..i])})
+        end
+    end
+
+    local challengeList = G_Me.arenaData:getArenaChallengeList() or {}
+    table.sort(challengeList,function(a,b)
+        return b.rank > a.rank
+    end)
+
+    -- 如果是新手引导（竞技场）中将5000机器人放在倒数第二个位置
+    if G_GuideManager:isInArean() then
+        local temp
+        for k,v in pairs(challengeList) do
+            -- 默认把这个UID = 5000的人放在倒数第二个位置
+            -- 不过其实不管你打谁后端都会去打ROBOT
+            if rawget(v,"uid") == 5000 then
+                temp = k
+            end
+        end
+        if temp then
+            local _temp = clone(challengeList[temp])
+            challengeList[temp] = clone(challengeList[#challengeList - 1])
+            challengeList[#challengeList - 1] = _temp
+        end
+    end
+
+    local len = #challengeList
+    local myIndex = 0
+    for i=1,len do
+        if(tonumber(challengeList[i].uid) == myUid)then
+            myIndex = i
+            break
+        end
+    end
+    self._myIdx = myIndex
+
+    self._arenaScroll:setCreateCell(function()
+        local ladder = require("app.scenes.arena.LadderItem").new(handler(self,self._onLadderClick),handler(self,self._onFiveClick),self._fiveShowLevel)
+        table.insert(self._ladderList,ladder)
+        return ladder
+    end)
+    self._arenaScroll:setUpdateCell(function(_,cell,idx)
+        local isRight = self._right
+        if (idx % 2) ~= ((myIndex - 1) % 2) then
+            isRight = not self._right
+        end
+        local cellData = challengeList[idx+1]
+        if cellData == nil then
+            return
+        end
+        cell:bindData(challengeList[idx+1],idx,myUid,myRank,challengeList,isRight)
+    end)
+
+    self._arenaScroll:setCellNums(#challengeList, false, 0)
+
+    self._arenaScroll:setLocation(myIndex,false)
+    self:startRandomTalk()
+end
+
+--滑动天梯背景进行视差滚动
+function ArenaLayer:_onLadderScrolling()
+    -- body
+    local posY = self._arenaScroll:getContentOffset().y
+    local offsetY = display.height - self._arenaScroll:getInnerSize().height
+    local per = 1 - posY/offsetY
+    per = math.max(per,0)
+    per = math.min(per,1)
+    self._parallaxScroll:updatePercent(per)
+
+    local rank = G_Me.arenaData:getArenaRank()
+    if (per <= 0.05 and per ~= 0) or rank < 5 then
+        if self._firstPlayed == false then
+            local firstCell = self._arenaScroll:cellAtIndex(0)
+            if firstCell then
+                firstCell:playSound()
+                firstCell:showTalkTips(false)
+                self._firstPlayed = true
+            end
+        end
+    end
+end
+
+--开始随机对话
+function ArenaLayer:startRandomTalk(isShowNow)
+
+    if(self._arenaScroll == nil)then return end
+    local cellList = self._arenaScroll:getCreatedCells() or {}
+    local tempShowList = {}
+    for i=1,#cellList do
+        local item = cellList[i]
+        -- item:showTalkTips(false)
+        if(item:isVisible() and item:getParent() ~= nil)then
+            table.insert(tempShowList,item)
+        end
+    end
+
+    if(#tempShowList < 1)then return end
+    local tempIndex = 0
+
+    self:_removeTalkScehduler()
+    local function schedulerCallFunc()
+
+        if(tempIndex > 0)then
+            tempShowList[tempIndex]:showTalkTips(false)
+        end
+        local index = math.random(#tempShowList)
+        local ladder = tempShowList[index]
+        local ladderRank = ladder:getDataRank()
+        if(index == tempIndex or ladderRank == self._myRank)then return end
+        local strTips = ""
+
+        local rnd = 1
+        if(self._myRank>ladderRank)then
+            rnd = math.random(#self._beforeTalk)
+            strTips = self._beforeTalk[rnd]
+        elseif(self._myRank < ladderRank)then
+            rnd = math.random(#self._afterTalk)
+            strTips = self._afterTalk[rnd]
+        end
+        ladder:showTalkTips(true,strTips)
+        tempIndex = index
+    end
+
+    if(isShowNow == true)then
+        schedulerCallFunc()
+    end
+    self._schedulerTalk = cc.Director:getInstance():getScheduler():scheduleScriptFunc(schedulerCallFunc,3,false)
+end
+
+--初始化随机表
+function ArenaLayer:_initTalkString()
+    local CommonBubble = require("app.common.CommonBubble")
+    self._beforeTalk = CommonBubble.getWordListByType(25)
+    self._afterTalk = CommonBubble.getWordListByType(29)
+end
+
+function ArenaLayer:_setTalkVisible(isVisible)
+    local btnTalk = self._csbNode:getSubNodeByName("Button_talk")
+    btnTalk:setVisible(isVisible)
+end
+
+-- 播放资源特效
+function ArenaLayer:_playSceneEffect(StartNode,OldValue)
+    local UpValue = G_Me.userData.prestige - OldValue
+    if UpValue <= 0 then
+        return
+    end
+
+    if self._effcetNode ~= nil then
+        self._effcetNode:removeFromParent()
+        self._effcetNode = nil
+    end
+
+    if StartNode == nil then
+        local startPos = cc.p(display.cx,display.cy)
+        local endPos = self._csbNode:getSubNodeByName("Text_res"):convertToWorldSpace(cc.p(0,0))
+        self._effcetNode = require("app.common.SceneEffectHelper").getNewResEffectByPos(startPos,endPos,UpValue,function ()
+            self:_onUserDataUpdate()
+        end)
+    else
+        self._effcetNode = require("app.common.SceneEffectHelper").getNewResEffectByNode(StartNode,self._csbNode:getSubNodeByName("Text_res"), UpValue,function ()
+            self:_onUserDataUpdate()
+        end)
+    end
+
+    self._effcetNode:addTo(self)
+end
+
+-- 获取上次挑战的位置
+function ArenaLayer:_getLastChallenge()
+    local LstPk = G_Me.arenaData:getPkObject()
+    if LstPk == nil then
+        local last = self._arenaScroll:cellAtIndex(self._myIdx - 1)
+        if last ~= nil then
+            return last._knightSpine
+        end
+        return nil
+    end
+
+    local cellList = self._arenaScroll:getCreatedCells()
+    if cellList == nil then
+        return nil
+    end
+    for _,cell in ipairs(cellList) do
+        if cell._cellDataValue.rank == LstPk.rank then
+            return cell._knightSpine
+        end
+    end
+
+    return nil
+end
+
+function ArenaLayer:_onRush( count, auto )
+    local itemCount = G_Me.propsData:getPropItemNum(require("app.const.ItemConst").JING_LI_DAN_ID)
+    local OldValue = G_Me.userData.prestige
+    local function onPopEvent( event )
+        if event == G_Popup.EVENT_POPUP_CLOSE then
+            self._cancelRecvChallenge = false
+
+            self:_showViews(true)
+            self:_playSceneEffect(self._rushSpine, OldValue)
+        end
+    end
+
+    local okCallback = function ()
+        self._cancelRecvChallenge = true
+        G_Popup.newPopup(function ()
+            --60级或vip10以上一键挑战走新的统计流程
+            if auto == false then
+                local temp = math.floor(G_Me.userData.spirit/2)
+                count = math.min(temp,count)   --取最小值
+            end
+            return require("app.scenes.arena.ArenaRushRewardPopupLayout").new(self._rushRank,count), onPopEvent
+        end, true)
+    end
+
+    local ret = true
+    if auto then
+        if itemCount > 0 then
+            okCallback()
+        else
+            local enough = G_Responder.enoughSpirit(2,function ()
+                okCallback()
+            end)
+            ret = enough
+        end
+    else
+        local enough = G_Responder.enoughSpirit(2,function ()
+            okCallback()
+        end)
+        ret = enough
+    end
+    return ret
+end
+
+--点击挑战五次
+function ArenaLayer:_onFiveClick(value,sender)
+    if(value == nil)then return end
+
+    if G_Responder.funcIsOpened(G_FunctionConst.FUNC_ANENA_RUSH) or G_Responder.vipFuncIsOpened(G_VipConst.FUNC_TYPE_ARENA_RUSH) then
+        G_Popup.newPopup(function ()
+            return require("app.scenes.arena.ArenaRushBuyNode").new(handler(self,self._onRush))
+        end)
+        self._rushRank = value.rank
+        self._rushSpine = sender._knightSpine
+        return
+    end
+
+    local OldValue = G_Me.userData.prestige
+    local function onPopEvent(event)
+        if(event == G_Popup.EVENT_POPUP_CLOSE)then
+            self._cancelRecvChallenge = false
+
+            self:_showViews(true)
+            self:_playSceneEffect(sender._knightSpine, OldValue)
+        end
+    end
+
+    local vipOpen = G_Responder.vipFuncIsOpened(G_VipConst.FUNC_TYPE_ARENA_FIVE)
+    if(vipOpen)then
+        self:_checkSpiritEnough(1,function()
+            self._cancelRecvChallenge = true
+            self:_showViews(false)
+            G_Popup.newPopup(function ()
+                return require("app.scenes.arena.five.FightFiveLayer").new(value["rank"]),onPopEvent
+            end,true)
+        end)
+    else
+        local isFunctionOpen,strDesc = G_Responder.funcIsOpened(G_FunctionConst.FUNC_ARENA_FIVE)
+        if(isFunctionOpen)then
+            self:_checkSpiritEnough(1,function()
+                self._cancelRecvChallenge = true
+                self:_showViews(false)
+                G_Popup.newPopup(function ()
+                    return require("app.scenes.arena.five.FightFiveLayer").new(value["rank"]),onPopEvent
+                end,true)
+            end)
+        else
+            G_Popup.tip(strDesc)
+        end
+    end
+end
+
+--点击挑战对象
+function ArenaLayer:_onLadderClick(value)
+    if(G_Me.userData.id ~= value.uid)then
+        self._cancelRecvChallenge = false
+        local myRank = G_Me.arenaData:getArenaRank()
+        if value.rank < 11 then
+            if myRank > 20 then
+                G_Popup.tip(G_lang.get("lang_arena_pk_top10",{num = 20}))
+                return
+            elseif myRank > value.rank + 9 then
+                G_Popup.tip(G_lang.get("lang_arena_pk_top10",{num = value.rank + 9}))
+                return
+            end
+        end
+
+        G_Me.arenaData:recordPrevRank(myRank)
+        G_Me.arenaData:recordPkObj(value)
+
+        self:_checkSpiritEnough(1,function()
+            G_widgets:getTopBar():pauseWidget(true)
+            G_HandlersManager.arenaHandler:sendChallenge(value.rank,1)
+            self:_setLadderEnabled(false)
+        end)
+    else
+        G_Popup.tip(G_lang.get("lang_arena_pk_myself"))
+    end
+end
+
+function ArenaLayer:_showViews( ifShow )
+    self._parallaxScroll:setVisible(ifShow)
+    self._csbNode:setVisible(ifShow)
+end
+
+--检查精力是否足够
+function ArenaLayer:_checkSpiritEnough( num,callback )
+    -- body
+    require("app.responder.Responder").enoughSpirit(2*num,function()
+        if(callback ~= nil)then
+            callback()
+        end
+    end)
+end
+
+--排行榜按钮
+function ArenaLayer:_btnRankCallBack()
+    G_Popup.newPopup(function()
+        return require("app.scenes.arena.rank.RankPop").new()
+    end,false)
+end
+
+--商城按钮
+function ArenaLayer:_btnShopCallBack( )
+    G_ModuleDirector:pushModule(nil, function()
+       return require("app.scenes.shopCommon.ShopCommonScene").new(require("app.const.ShopConst").ARENA_FIXED_SHOP)
+    end)
+end
+
+--战报按钮
+function ArenaLayer:_btnReportCallBack( )
+    G_Popup.newPopup(function ()
+        return require("app.scenes.arena.pklog.PkLogPop").new()
+    end)
+end
+
+--抢夺晶矿
+function ArenaLayer:_btnCrystalCallBack( )
+    G_ModuleEntranceHelper.enterEntranceByFuncId(G_FunctionConst.FUNC_CRYSTAL)
+end
+
+--奖励
+function ArenaLayer:_onBtnAwardClick( )
+
+end
+
+function ArenaLayer:_btnTeamCallBack( )
+    G_Popup.newPopup(function()
+        return require("app.scenes.team.lineup.LineUpPop").new()
+    end)
+end
+
+--播放竞技场踢人动画
+function ArenaLayer:_playRankUpEffect(pkObj)
+    -- body
+    local scrollToIndex = pkObj.index or self._myIdx - 1
+    local oldIndex = self._myIdx
+    self._right = pkObj.right == nil and true or pkObj.right
+
+    self:_updateFakeList(self._myIdx - scrollToIndex - 1,oldIndex)
+
+    local startIdx = (self._myIdx) * 2 - scrollToIndex - 1
+    if oldIndex <= 10 then
+        startIdx = oldIndex
+    end
+    --print("startIdx",startIdx,"self._myIdx",self._myIdx,"scrollToIndex",scrollToIndex,"oldIndex",oldIndex)
+    self._arenaScroll:setLocation(startIdx)
+    local cell = self._arenaScroll:cellAtIndex(startIdx - 1)
+    if self._myIdx == startIdx then
+        cell = self._arenaScroll:cellAtIndex(startIdx)
+    end
+    local cellCount = #G_Me.arenaData:getArenaChallengeList()
+    if cell ~= nil then
+        self:_setLadderEnabled(false)
+        self._arenaScroll:setTouchEnabled(false)
+        cell:playRankUpEffect(function()
+            local scrollTime = math.min((startIdx - self._myIdx) * 0.2, 1)
+            if cellCount == 20 then
+                self._arenaScroll:scrollToIndex(self._myIdx - 3, 0.2)
+            elseif cellCount == 21 then
+                self._arenaScroll:scrollToIndex(self._myIdx - 2, 0.2)
+            else
+                self._arenaScroll:scrollToIndex(self._myIdx - 1, scrollTime)
+            end
+            self:performWithDelay(function ()
+                local cell1 = self._arenaScroll:cellAtIndex(self._myIdx - 1)
+                if cell1 ~= nil then
+                    cell1:playDownEffect(function ()
+                        self:_showResumeView(false)
+                        self._arenaScroll:setTouchEnabled(true)
+                        self:_playSceneEffect(cell1._knightSpine, G_Me.arenaData:getRecordPrestige())
+                        if oldIndex <= 10 then
+                            self._arenaScroll:scrollToIndex(self._myIdx - 1,0.01)
+                        end
+                    end)
+                    local cell2 = self._arenaScroll:cellAtIndex(startIdx - 1)
+                    if self._myIdx == startIdx then
+                        cell2 = self._arenaScroll:cellAtIndex(startIdx)
+                    end
+                    if cell2 then
+                        cell2:showSelf()
+                    end
+                    self:performWithDelay(function ()
+                        self._parallaxScroll:updatePercent(1)
+                    end, 0.2)
+                else
+                    self:_showResumeView(false)
+                    self._arenaScroll:setTouchEnabled(true)
+                end
+            end, scrollTime + 0.3)
+        end)
+    else
+        self:_showResumeView(false)
+    end
+end
+
+function ArenaLayer:_updateFakeList(addNum,rank)
+    local myRank = G_Me.arenaData:getArenaRank()
+    local myUid = G_Me.userData.id
+    self._myRank = myRank
+
+    local challengeList = clone(G_Me.arenaData:getArenaChallengeList()) or {}
+    table.sort(challengeList,function(a,b)
+        return b.rank > a.rank
+    end)
+    local lastIndex = #challengeList
+    local addData = challengeList[lastIndex]
+    repeat
+        assert(addData ~= nil, "challengeList is nil at index " .. lastIndex)
+        if addData.uid ~= myUid then
+            break
+        end
+        lastIndex = lastIndex - 1
+        addData = challengeList[lastIndex]
+    until true
+    if rank > 10 then
+        for i=1,addNum do
+            table.insert(challengeList,addData)
+        end
+    end
+
+    local len = #challengeList
+    local myIndex = 0
+    for i=1,len do
+        if(tonumber(challengeList[i].uid) == myUid)then
+            myIndex = i
+            break
+        end
+    end
+    self._myIdx = myIndex
+
+    self._arenaScroll:setCreateCell(function(view,idx)
+        local ladder = require("app.scenes.arena.LadderItem").new(handler(self,self._onLadderClick),handler(self,self._onFiveClick),self._fiveShowLevel)
+        table.insert(self._ladderList,ladder)
+        return ladder
+    end)
+    self._arenaScroll:setUpdateCell(function(view,cell,idx)
+        local isRight = self._right
+        if (idx % 2) ~= ((myIndex - 1) % 2) then
+            isRight = not self._right
+        end
+        cell:bindData(challengeList[idx+1],idx,myUid,myRank,challengeList,isRight)
+        if idx == myIndex - 1 then
+            cell:hideSelf()
+        end
+    end)
+
+    self._arenaScroll:setCellNums(#challengeList, false, 0)
+
+    self._arenaScroll:setLocation(myIndex,false)
+end
+
+--竞技场数据拉取完毕
+function ArenaLayer:_onArenaInfoReady()
+    self:_handleBattleAward()
+    -- 新手引导切换至竞技场，要等待数据返回
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+end
+
+function ArenaLayer:_setLadderEnabled( enable )
+    for i,ladder in ipairs(self._ladderList) do
+        ladder:setLadderEnabled(enable)
+    end
+end
+
+--收到战报
+function ArenaLayer:_onChallengeDataReady(buffData)
+    if(buffData == nil)then return end
+    if (buffData.ret ~= 1) then
+        G_Popup.tip(G_lang.get("arena_challenge_change"))
+        G_HandlersManager.arenaHandler:sendGetArenaInfo()
+        return
+    end
+    if(self._cancelRecvChallenge == true)then
+        return
+    end
+    local arenaFights = buffData.arena_fight or {}
+    local battle_report = arenaFights[1].battle_report
+    local pkObj = G_Me.arenaData:getPkObject()
+    if pkObj == nil then
+        return
+    end
+    local lowRank = pkObj.rank < G_Me.arenaData:getArenaRank()
+    self._needRequest = battle_report.is_win and lowRank
+    G_ModuleDirector:pushModuleWithAni(nil, function()
+        return require("app.scenes.arena.ArenaBattleScene").new(arenaFights[1],false)
+    end)
+
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+
+end
+
+--用户数据刷新
+function ArenaLayer:_onUserDataUpdate( Prestige, withOutAni )
+    local prestige = Prestige or G_Me.userData.prestige
+    if G_Me.userData.prestige < prestige then
+        prestige = G_Me.userData.prestige
+    end
+
+    local TypeConverter = require("app.common.TypeConverter")
+    local nodeRes = self._csbNode:getSubNodeByName("ProjectNode_res")
+    UpdateNodeHelper.updateCommonSysResNode(nodeRes,TypeConverter.TYPE_ARENA_CURRENCY,0,prestige,withOutAni)
+    G_Me.arenaData:setRecordPrestige(prestige)
+end
+
+---移除对话
+function ArenaLayer:_removeTalkScehduler( ... )
+    if(self._schedulerTalk~=nil)then
+        cc.Director:getInstance():getScheduler():unscheduleScriptEntry(self._schedulerTalk)
+        self._schedulerTalk=nil
+    end
+end
+
+function ArenaLayer:_showResumeView(isResumeWidget)
+    if isResumeWidget ~= false then
+        G_widgets:getTopBar():resumeWidget()
+    end
+    self:_updateView()
+    self:_setLadderEnabled(true)
+end
+
+---排名突破奖励
+function ArenaLayer:_handleBattleAward()
+    local awardsData = G_Me.arenaData:getAwardData()
+    local pkObj = G_Me.arenaData:getPkObject()
+    if awardsData == nil then
+        self:_showResumeView()
+        return
+    end
+    if awardsData.break_record ~= nil and pkObj ~= nil then --有排名先排名 排名上升的弹窗
+        local cell = self._arenaScroll:cellAtIndex(self._myIdx - 1)
+        if cell ~= nil then
+            cell:hideSelf()
+        end
+        G_Popup.newPopupWithTouchEnd(function ()
+            return require("app.scenes.arena.pop.RankFreshPop").new(awardsData),function(event)
+                if event == G_Popup.EVENT_POPUP_TOUCH_ENDED then
+                    G_widgets:getTopBar():resumeWidget()
+                    self:_playRankUpEffect(pkObj)
+                end
+            end
+        end,true)
+    else
+        self:_showResumeView()
+        if G_Me.arenaData:getRecordPrestige() < G_Me.userData.prestige then
+            self:_playSceneEffect(self:_getLastChallenge(), G_Me.arenaData:getRecordPrestige())
+        end
+    end
+    G_Me.arenaData:setAwardData(nil)
+end
+
+--商店相关红点 更新
+function ArenaLayer:_onShopRedPointUpdate( ... )
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_shop"),{
+        redPoint = G_Me.redPointData:isArenaShopShowRed()
+    })
+    self:_onBattleReportPointUpdate()
+end
+
+--更新战报红点
+function ArenaLayer:_onBattleReportPointUpdate( ... )
+    local param = {...}
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_report"),{
+        redPoint = G_Me.redPointData:isBattleReportShowRed() or G_Me.redPointData:isRankChangeShowRed()
+    })
+    if param[1] == nil and G_Me.redPointData:isRankChangeShowRed() then
+        G_HandlersManager.arenaHandler:sendGetArenaInfo()
+    end
+end
+
+function ArenaLayer:_onRankPopEvent( isPop )
+    -- body
+    if self._arenaScroll == nil then return end
+    local bool = not checkbool(isPop)
+    self._arenaScroll:setVisible(bool)
+end
+
+function ArenaLayer:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ARENA_GET_ARENA_INFO,self._onArenaInfoReady,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ARENA_CHALLENGE_RESULT,self._onChallengeDataReady,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOP_RED_POINT_UPDATE,self._onShopRedPointUpdate,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ARENA_RANK_POP,self._onRankPopEvent,self)
+
+    --初始化UI界面
+    self:_initUI()
+    --刷新数据
+    local recordPrestige = G_Me.arenaData:getRecordPrestige()
+    self:_onUserDataUpdate(recordPrestige,true)
+    -- 记录第一次的威望
+    if recordPrestige == nil then
+        G_Me.arenaData:setRecordPrestige(G_Me.userData.prestige)
+    end
+    self:_onShopRedPointUpdate(true)
+    if G_Responder.funcIsOpened(G_FunctionConst.FUNC_SUBTITLE) then
+        G_SubtitleService:start(5, 0)
+    end
+    --不是首次进入则先更新视图(主要还原挑战前选手信息。如播放名次提升，踢人动画)
+    if not self._isFirstEnter then
+        self:_updateView()
+    end
+    --请求数据(第一次进入或排名发生变化时候)
+    if self._needRequest then
+        G_HandlersManager.arenaHandler:sendGetArenaInfo()
+        self._needRequest = false
+        self._isFirstEnter = false
+    else
+        --根据进入上一次和当前判断是否有排名变化
+        local last = self:_getLastChallenge()
+        if last ~= nil then
+            self:_playSceneEffect(last, G_Me.arenaData:getRecordPrestige())
+        end
+        self:_setLadderEnabled(true)
+    end
+end
+
+--移除事件监听器
+function ArenaLayer:onExit()
+    self:_removeTalkScehduler()
+    uf_eventManager:removeListenerWithTarget(self)
+    G_SubtitleService:stop(5, 0)
+    --清理csd
+    if self._effcetNode ~= nil then
+        self._effcetNode:removeFromParent()
+        self._effcetNode = nil
+    end
+    if self._parallaxScroll ~= nil then
+        self._parallaxScroll:removeFromParent()
+        self._parallaxScroll = nil
+    end
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent()
+        self._csbNode = nil
+    end
+    self._ladderList = {}
+    self._beforeTalk = {}
+    self._afterTalk = {}
+    self._arenaScroll = nil
+end
+
+return ArenaLayer

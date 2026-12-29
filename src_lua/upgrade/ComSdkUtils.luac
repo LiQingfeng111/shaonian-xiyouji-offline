@@ -1,0 +1,319 @@
+local ComSdkUtils = {}
+ComSdkUtils.configFresh = false
+
+local sharedDirector = cc.Director:getInstance()
+local NativeCallUtils = require("upgrade.NativeCallUtils")
+local zlib = require("zlib")
+local crypto = require("framework.crypto")
+local configContent = nil
+
+local gameId = ""
+local gameOpId = ""
+local opId = ""
+
+
+ComSdkUtils.CONFIG_URL_TEMPLATE = "/?action=get_config_encrypt&game=#game#&op_game=#op_game#&op=#op#&v=#v#&iv=#iv#&d=#d#&platform=#platform#&t=#t#&model=#model#&m=#mem#&c=#cpu#&cm=#checkmodel#"
+
+--重新定义前端配置地址，方便内更新修改
+--config.lua中的废弃，老的http地址不安全
+--2021.7.21
+ComSdkUtils.CONFIG_URL = {
+    "http://patch.sxbt4.youzu.com",    --新的
+    "http://patch.sxbt4.youzu.com",    --旧的
+}
+local configIndex = 1      --当前使用的config索引
+
+-- 0：supersdk接口
+-- 1；新增全服角色sdk接口
+-- 2：新增sharesdk接口
+local comsdkVersion = 0
+--
+local function url_encode_for_gsub(str)
+    if (str) then
+        str = string.gsub (str, "\n", "\r\n")
+        str = string.gsub (str, "([^%w %-%_%.%~])",
+            function (c) return string.format ("%%%02X", string.byte(c)) end)
+        str = string.gsub (str, " ", "+")
+    end
+
+    --escape for gsub
+    str = string.gsub(str, '%%', '%%%%')
+    return str
+end
+
+--
+function ComSdkUtils.call(func, param, returnType)
+    if G_NativeProxy.platform == "ios" then
+        --ios
+        local SDK_CLASS_NAME = "NativeComSdkProxy"
+        return NativeCallUtils.call(G_NativeProxy.platform, SDK_CLASS_NAME, func, param, returnType)
+    elseif G_NativeProxy.platform == "android" then
+        --android
+        local SDK_CLASS_NAME = "org.cocos2dx.lua.platform.NativeComSdkProxy"
+        return NativeCallUtils.call(G_NativeProxy.platform, SDK_CLASS_NAME, func, param, returnType)
+    end
+end
+
+--监听底层传来的消息
+function ComSdkUtils.registerNativeCallback(func)
+    --table.insert(NativeProxy.callbacks, func)
+    G_ComSdkUtils_callback = func
+end
+
+--
+function ComSdkUtils._native_callback(rawdata)
+    --data is json string
+    local json = require("framework.json")
+
+    local data = json.decode(rawdata)
+    print("###from ComSdkUtils callback : ")
+    if data then
+        if data.event == "ComSdkVersion" then
+            comsdkVersion = data.ret or 0
+        end
+    end
+    --dump(data)
+    if G_ComSdkUtils_callback ~= nil then
+        G_ComSdkUtils_callback(data)
+    end
+end
+
+--
+function ComSdkUtils.getComSdkVersion()
+    return comsdkVersion
+end
+--
+function ComSdkUtils.updateOpId()
+    if APP_RUN_MODE ~= nil then
+        opId = SPECIFIC_OP_ID or 1
+        gameId = SPECIFIC_GAME_ID or 1
+        gameOpId = SPECIFIC_GAME_OP_ID or 1
+    else
+        --todo , 这是时候需要读SDK里的op id 跟op game id
+        local ext = ComSdkUtils.call("getConfigParam", {{keyName="extend"}, {defaultValue=""}}, "string")
+        print("ext=" .. tostring(ext))
+
+        if ext ~= nil and ext ~= "" then
+            local params = string.split(ext, "|")
+            if params and type(params) == "table" and #params >= 3 then
+                opId = params[1]
+                gameId = params[2]
+                gameOpId = params[3]
+            end
+        end
+    end
+end
+
+--version file
+--{"1":{"1":{"version":"0.0.0","version_url_type":"download_package","upgrade_url":"http:\/\/192.168.1.187\/cdn\/upgrade\/sanguohero.upgrade","upgrade_version":"1.0.7","version_url":"xxxxx","popupUrl":"xxxxxxxxxxxx"}}}
+
+--从version文件内容里取出本包对应的配置, 因为所有的op跟opgame都放在同一个JSON文件里 --
+function ComSdkUtils.setConfigContent(jsonFile)
+    configContent = jsonFile
+    return configContent
+end
+
+--
+function ComSdkUtils.getCacheConfigContent()
+    return configContent
+end
+
+--
+function ComSdkUtils.getAppId()
+    return ComSdkUtils.getGameOpId() .. "_" .. ComSdkUtils.getOpId()
+end
+
+--获取OP_ID -联运商id（游族，PP，百度91，360）
+function ComSdkUtils.getOpId()
+    if opId ~= "" then
+        return opId
+    end
+
+    return SPECIFIC_OP_ID or 1
+end
+
+--获取Game_OP -混服组id
+function ComSdkUtils.getGameOpId()
+    if gameOpId ~= "" then
+        return gameOpId
+    end
+
+    return SPECIFIC_GAME_OP_ID or 1
+end
+
+--获取GameID -游戏id
+function ComSdkUtils.getGameId()
+    if gameId ~= "" then
+        return gameId
+    end
+
+    return SPECIFIC_GAME_ID or 1
+end
+
+--获取ChanelId
+function ComSdkUtils.getChannelId()
+    return ComSdkUtils.call("getConfigParam",{{keyName="extend2"},{defaultValue=""}}, "string")
+end
+
+--整包更新文件的URL
+function ComSdkUtils.getVersionUrl(tmpl)
+    --
+    ComSdkUtils.updateOpId()
+    --
+    local versionTmpl = tmpl -- .. "?game=#game#&op=#op#&op_game=#op_game#&t=#t#"
+
+    --suport vars:
+    --op_game, op, game, platform
+    local op_game = ComSdkUtils.getGameOpId()
+    local op = ComSdkUtils.getOpId()
+    local game = ComSdkUtils.getGameId()
+    local packageName = G_NativeProxy.getPackageName()
+    local platform = G_NativeProxy.platform
+    local model = G_NativeProxy.model
+    local mem = ""
+    local cpu = ""
+    local checkmodel = ""
+
+    if G_GameSetting:isFirstOpenDevice() then
+        G_GameSetting:setFirstOpenDevice()
+        checkmodel = "1"
+    end
+
+    -- check device screen size
+    local glview = sharedDirector:getOpenGLView()
+    local size = glview:getFrameSize()
+    local window = tostring(size.width) .. "x" .. tostring(size.height)
+
+    if op ~= nil then
+        versionTmpl = string.gsub(versionTmpl, "#op#", op)
+    end
+    if op_game ~= nil then
+        versionTmpl = string.gsub(versionTmpl, "#op_game#", op_game)
+    end
+    if game ~= nil then
+        versionTmpl = string.gsub(versionTmpl, "#game#", game)
+    end
+
+    local device_id = "test"
+
+    --取消获取设备号，隐私违规修改
+    -- if PROXY_CLASS == "app.platform.comsdk.ComSdkProxy" then
+    --     device_id = ComSdkUtils.call("getDeviceId", nil, "string")
+    --     if device_id == nil then
+    --         device_id = ""
+    --     end
+    -- end
+
+    versionTmpl = string.gsub(versionTmpl, "#d#", device_id)
+
+    versionTmpl = string.gsub(versionTmpl, "#v#", G_NativeProxy.getAppVersion)
+    versionTmpl = string.gsub(versionTmpl, "#iv#", tostring(VERSION_RES))
+
+    versionTmpl = string.gsub(versionTmpl, "#platform#", platform)
+    versionTmpl = string.gsub(versionTmpl, "#t#", tostring(os.time()))
+
+    versionTmpl = string.gsub(versionTmpl, "#p#", tostring(packageName))
+    versionTmpl = string.gsub(versionTmpl, "#model#", url_encode_for_gsub(model))
+
+    if platform == "android" then
+        mem = tostring(G_NativeProxy.memory)
+        cpu = tostring(G_NativeProxy.cpu)
+        --如果是安卓，并且是第一次打开设备
+
+    end
+    versionTmpl = string.gsub(versionTmpl, "#mem#", url_encode_for_gsub(mem))
+    versionTmpl = string.gsub(versionTmpl, "#cpu#", url_encode_for_gsub(cpu))
+    versionTmpl = string.gsub(versionTmpl, "#checkmodel#", checkmodel)
+    versionTmpl = string.gsub(versionTmpl, "#win#", window)
+
+    if SP_ID then
+        local spId = SP_ID[G_NativeProxy.getPackageName()]
+        if spId then
+            versionTmpl = versionTmpl .. string.format("&sp=%s.%s", G_NativeProxy.getAppVersion(), spId)
+        else
+            versionTmpl = versionTmpl .. "&sp=0"
+        end
+    end
+
+    -- print(versionTmpl)
+    return versionTmpl
+end
+
+function ComSdkUtils.getConfigFresh(callback)
+    local domain = ComSdkUtils.CONFIG_URL[configIndex]
+    local url = domain..ComSdkUtils.CONFIG_URL_TEMPLATE
+    url = ComSdkUtils.getVersionUrl(url)
+    G_PlatformProxy:showDebugInfo("get GM config from:"..url)
+    local xhr = cc.XMLHttpRequest:new()
+    xhr.responseType = cc.XMLHTTPREQUEST_RESPONSE_STRING
+    xhr:open("POST", url)
+
+    local t = ufhelper:getTickCount()
+
+    local function onReadyStateChange()
+        G_Report:addHttpLog(url, ufhelper:getTickCount()-t, xhr.readyState, xhr.status)
+        if xhr.readyState == 4 and (xhr.status >= 200 and xhr.status < 207) then
+            if xhr.response ~= nil and xhr.response ~= "" then
+                -- dump(xhr.response)
+                local ret = json.decode(xhr.response)
+                if ret ~= nil and ret.ret ~= nil and ret.ret == 1 then
+                    local decryptStr = crypto.decryptXXTEA(ret.config, "wgame_gm_config_encrypt_201677")
+                    local uncompress = zlib.inflate()
+                    local inflated = uncompress(decryptStr, "finish")
+                    local data = json.decode(inflated)
+
+                    if data ~= nil and data ~= "" then
+                        -- dump(data)
+                        ComSdkUtils.setConfigContent(data)
+
+                        -- cdn backup domains
+                        if data["backup_domains"] ~= nil and data["backup_domains"] ~= "" then
+                            local backupDomains = string.split(data["backup_domains"], ",")
+                            G_NativeProxy.setBackupDomains(backupDomains)
+                        end
+                        -- patcher
+                        if data['patchCode'] ~= nil and data['patchCode'] ~= "" then
+                            --check patch md5, 
+                            local patch_md5 = cc.Crypto:MD5(data['patchCode'] .. 'wgamepatchcodetest', false)
+                            print("compare md5 " .. patch_md5 .. "->" .. tostring(data['patchCodeSig']))
+
+                            if patch_md5 == data['patchCodeSig'] then
+                               setPatchCode(data['patchCode']) 
+                            else
+                               print("patch code sig not matched:")
+                            end
+                        end 
+
+                        --成功
+                        G_Setting.reset()
+                        ComSdkUtils.configFresh = true
+                        callback(0)
+                        return
+                    end
+                end
+            end
+        end
+
+        --失败
+        callback(1)
+
+        configIndex = configIndex + 1
+
+        --循环尝试
+        configIndex = configIndex > #ComSdkUtils.CONFIG_URL and 1 or configIndex
+    end
+
+    xhr:registerScriptHandler(onReadyStateChange)
+    xhr:send()
+
+end
+
+--用于测试不同渠道的opid和gameid
+function ComSdkUtils.setTestOpidAndGameid(opid,gameid)
+    opId = opid
+    gameOpId = gameid
+end
+
+ComSdkUtils.call("registerScriptHandler", {{listener = ComSdkUtils._native_callback}}  )
+
+return ComSdkUtils

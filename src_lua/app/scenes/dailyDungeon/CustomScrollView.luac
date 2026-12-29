@@ -1,0 +1,648 @@
+
+-- CustomScrollView
+
+--[=======================[
+
+	自定义滑动视图
+
+]=======================]
+
+local SchedulerHelper = require "app.common.SchedulerHelper"
+
+local ScrollTrackScript = require "app.scenes.dailyDungeon.ScrollTrackScript"
+
+local CustomScrollView = class("CustomScrollView", function()
+	return display.newNode()
+end)
+
+-- 定义一组滚动维度，包含位置，缩放，透明度等
+
+-- 位置滚动
+CustomScrollView.SCROLL_POSITION = "scroll_position"
+-- 透明度滚动
+CustomScrollView.SCROLL_OPACITY = "scroll_opacity"
+-- 缩放滚动
+CustomScrollView.SCROLL_SCALE = "scroll_scale"
+-- 是否显示
+CustomScrollView.SCROLL_VISIBLE = "scroll_visible"
+
+-- 定义一组事件
+
+-- 滚动开始
+CustomScrollView.EVENT_SCROLL_BEGIN = "event_scroll_begin"
+-- 滚动结束
+CustomScrollView.EVENT_SCROLL_END = "event_scroll_end"
+-- 点击某一个轨道显示的内容
+CustomScrollView.EVENT_SCROLL_TOUCH = "event_scroll_touch"
+-- 滚动进行中
+CustomScrollView.EVENT_SCROLL_ING = "event_scroll_ing"
+
+
+function CustomScrollView:ctor(viewSize, trackFile, stepPercent)
+
+	self:setNodeEventEnabled(true)
+	self:ignoreAnchorPointForPosition(true)
+
+	-- 尺寸默认全屏
+	viewSize = viewSize or cc.size(display.width, display.height)
+
+	self:setContentSize(viewSize)
+
+	-- 滚动维度递进函数集合
+	self._scrollStepFuncs = {}
+
+	-- 解析轨迹文件
+	if trackFile then
+		
+		self._track = ScrollTrackScript.new(trackFile, ScrollTrackScript.DIRECTION_DOWN)
+
+		-- 将所有滚动注册的维度绑定到自身，然后使用指定的track文件来解析
+		self:setScrollType(CustomScrollView.SCROLL_POSITION, handler(self, self._onTrackScrollStep))
+		self:setScrollType(CustomScrollView.SCROLL_OPACITY, handler(self, self._onTrackScrollStep))
+		self:setScrollType(CustomScrollView.SCROLL_SCALE, handler(self, self._onTrackScrollStep))
+		self:setScrollType(CustomScrollView.SCROLL_VISIBLE, handler(self, self._onTrackScrollStep))
+
+	end
+
+	-- 当前滚动值，各个轨道之间的滚动值是一样的，因为是两个维度，所以用一个point保存
+	self._curStep = cc.p(0, 0)
+	-- 上一个站点
+	self._lastStep = nil
+
+	-- 滚动步长控制，一个上限一个下限
+	self._scrollStepLowerLimit = nil
+	self._scrollStepHigherLimit = nil
+
+	-- 各轨道所用显示组件集合
+	self._trackNodes = {}
+
+	-- 滚动事件监听集合
+	self._scrollEventListeners = {}
+
+	-- 控制层，负责滑动事件
+	self._ctrlLayer = cc.Layer:create()
+	self._ctrlLayer:setContentSize(viewSize)
+	self:addChild(self._ctrlLayer)
+
+	self._ctrlLayer:setTouchEnabled(true)
+	self._ctrlLayer:registerScriptTouchHandler(self:_createTouchEventHandler())
+
+	-- 装载显示组件的容器
+	self._container = display.newNode()
+	self:addChild(self._container)
+	self._container:setPosition(0, viewSize.height/2)
+
+	-- -- 屏蔽层，层级要比显示节点高，颜色只是用来调试用
+	-- self._shieldLayer = cc.LayerColor:create(cc.c4b(0, 0, 0, 0), viewSize.width, viewSize.height)
+	-- self:addChild(self._shieldLayer)
+
+	-- self._shieldLayer:setTouchEnabled(true)
+	-- self._shieldLayer:registerScriptTouchHandler(function(event, x, y)
+	-- 	if event == "began" then
+	-- 		return not self._shieldLayer:hitTest(cc.p(x, y))
+	-- 	end
+	-- end)
+
+	-- 设置初始滚动值
+	if stepPercent then
+		self:setScrollStepPercent(stepPercent)
+	end
+
+end
+
+function CustomScrollView:onCleanup()
+
+	self:_stopScroll()
+
+end
+
+--[=======================[
+
+	添加显示视图
+	
+	@param node 显示组件，是一个CCNode
+	@param trackId 显示在哪个轨道id
+
+]=======================]
+
+function CustomScrollView:addView(node, trackId)
+
+	-- 记录一下当前轨道与显示的映射
+	self._trackNodes[trackId] = node
+
+	-- 添加进容器中进行显示
+	self._container:addChild(node, trackId * -1)
+
+	-- 设置滚动值并初始化显示
+	self:_setScrollStep(self._curStep)
+
+end
+
+--[=======================[
+
+	获得所有添加的显示视图
+	
+	@return 显示视图的集合
+
+]=======================]
+
+function CustomScrollView:getViews()
+
+	return self._trackNodes
+	
+end
+
+--[=======================[
+
+	根据tracnkId获得显示视图
+	
+	@param trackId 轨道id
+
+	@return 显示视图
+
+]=======================]
+
+function CustomScrollView:getViewByTrackId(trackId)
+
+	return self._trackNodes[trackId]
+	
+end
+
+--[=======================[
+
+	获得当前聚焦（即使用track1）的视图
+	
+	@return 显示视图
+
+]=======================]
+
+function CustomScrollView:getCurView()
+
+	local curViewTrackId = self:getCurViewTrackId()
+
+	return self._trackNodes[curViewTrackId]
+	
+end
+
+--[=======================[
+
+	获得当前聚焦的视图的trackId
+	找出现在谁在使用轨道1，轨道1为基准位置，即使用轨道1的就是聚焦的
+	
+	@return trackId
+
+]=======================]
+
+function CustomScrollView:getCurViewTrackId()
+
+	for trackId, node in pairs(self._trackNodes) do
+
+		local percent = self:_stepToPercent(self._curStep)
+			
+		local realTrackId = self._track:getRealTrack(percent, trackId)
+
+		if realTrackId == 1 then
+			return trackId
+		end
+	end
+	
+	return 1
+end
+
+--[=======================[
+
+	添加滚动事件监听
+	
+	@param event 滚动事件，必须是上面定义的一种
+	@param listener 监听回调
+
+]=======================]
+
+function CustomScrollView:addScrollEventListener(event, listener)
+
+	assert(event == CustomScrollView.EVENT_SCROLL_BEGIN or
+		event == CustomScrollView.EVENT_SCROLL_END or
+		event == CustomScrollView.EVENT_SCROLL_TOUCH or
+		event == CustomScrollView.EVENT_SCROLL_ING,
+		"Invalid scroll event: "..tostring(event))
+
+	self._scrollEventListeners[event] = listener
+
+end
+
+--[=======================[
+
+	设置滚动类型，可以多次设置
+	
+	@param scrollType 滚动类型，必须是上面定义好的
+	@param scrollStepFunc 滚动值递进函数，根据滚动参数返回结果值
+
+]=======================]
+
+function CustomScrollView:setScrollType(scrollType, scrollStepFunc)
+
+	assert(scrollType == CustomScrollView.SCROLL_POSITION or
+		scrollType == CustomScrollView.SCROLL_OPACITY or
+		scrollType == CustomScrollView.SCROLL_SCALE or
+		scrollType == CustomScrollView.SCROLL_VISIBLE,
+		"Invalid scrollType: "..tostring(scrollType))
+
+	self._scrollStepFuncs[scrollType] = scrollStepFunc
+
+end
+
+--[=======================[
+
+	设置滚动值
+
+	@param step 滚动值
+
+]=======================]
+
+function CustomScrollView:_setScrollStep(step)
+
+	self:_handleScrollStep(step)
+
+end
+
+--[=======================[
+
+	获得当前滚动值，按百分比
+
+	@param stepPercent 滚动值，百分比
+
+]=======================]
+
+function CustomScrollView:setScrollStepPercent(stepPercent)
+
+	self:_handleScrollStep(self:_percentToStep(stepPercent))
+
+end
+
+--[=======================[
+
+	获得当前滚动值，按百分比
+
+	@param stepPercent 滚动值，百分比
+
+]=======================]
+
+function CustomScrollView:getScrollStepPercent()
+
+	return self:_stepToPercent(self._curStep)
+
+end
+
+--[=======================[
+
+	设置滚动步长限制，主要是为了手动控制滚动范围
+	
+	@param higherLimit 滚动周期，其实和percent是一样的，这里是上限
+	@param lowerLimit 滚动周期，其实和percent是一样的，这里是下限，可选，默认是0，即原点位置
+
+	@note 上限必须比下限至少大1，higher从1开始计算（假设移动最高不到第二个关卡），lower从0开始计算（假设第一个关卡是下限，即移动到再下一个关卡会拖不动）
+
+]=======================]
+
+function CustomScrollView:setScrollLimit(higherLimit, lowerLimit)
+
+	assert(type(higherLimit) == "number" and higherLimit >= 0, "Invalid higherLimit: "..tostring(higherLimit))
+	assert(not lowerLimit or (type(lowerLimit) == "number" and lowerLimit >= 0 and higherLimit > lowerLimit), "Invalid lowerLimit: "..tostring(lowerLimit))
+
+	self._scrollStepHigherLimit = higherLimit ~= 0 and higherLimit or nil	-- 0是为了做兼容，实际上0无效
+	self._scrollStepLowerLimit = lowerLimit or 0
+
+end
+
+--[=======================[
+
+	滚动至某一个关卡
+	
+	@param 关卡轨道id
+
+]=======================]
+
+function CustomScrollView:scrollToLevel(trackId, duration)
+
+	assert(type(trackId) == "number", "Invalid trackId: "..tostring(trackId))
+
+	-- 可以认为滚动到某个关卡trackId就是其周期数
+	local percent = (trackId - 1) * -1
+	local dstStep = self:_percentToStep(percent)
+
+	self:_stopScroll()
+	self:_onScrollTo(dstStep, duration)
+
+end
+
+--[=======================[
+
+	滚动至某一个关卡
+	
+	@param 关卡轨道id
+
+]=======================]
+
+function CustomScrollView:showEnterEffect(trackId)
+
+	assert(type(trackId) == "number", "Invalid trackId: "..tostring(trackId))
+
+	-- 可以认为滚动到某个关卡trackId就是其周期数
+	local percent = (trackId - 1) * -1
+	local dstStep = self:_percentToStep(percent)
+	local firstStep = {x = dstStep.x, y = dstStep.y + 225}
+
+	self:_stopScroll()
+	self:_updateScrollStep(firstStep)
+	self:performWithDelay(function ( ... )
+		self:_onScrollTo(dstStep, 0.62)
+	end, 0)
+end
+
+--[=======================[
+
+	设置是否可以触摸滚动
+	
+	@param enable 是否可以触摸
+
+]=======================]
+
+function CustomScrollView:setScrollEnable( enable )
+	self._ctrlLayer:setTouchEnabled(enable)
+end
+
+-- 处理节点的滚动
+
+function CustomScrollView:_handleScrollStep(step)
+
+	for trackId, node in pairs(self._trackNodes) do
+
+		-- 依次处理各种滚动维度
+
+		-- 位移
+		local stepFunc = self._scrollStepFuncs[CustomScrollView.SCROLL_POSITION]
+		if stepFunc then
+			local position = stepFunc(step, trackId, CustomScrollView.SCROLL_POSITION)
+			-- print(string.format("==> position: {%s, %s}, step: {%s, %s}, trackId: %s", position.x, position.y, step.x, step.y, trackId))
+			if position ~= nil then
+				node:setPosition(position)
+			end
+		end
+
+		-- 透明度
+		local stepFunc = self._scrollStepFuncs[CustomScrollView.SCROLL_OPACITY]
+		if stepFunc then
+			local opacity = stepFunc(step, trackId, CustomScrollView.SCROLL_OPACITY)
+			-- print(string.format("==> opacity: %s, step: {%s, %s}, trackId: %s", opacity, step.x, step.y, node:getTag()))
+			if opacity ~= nil then
+				node:setOpacity(opacity)
+			end
+		end
+
+		-- 拉伸
+		local stepFunc = self._scrollStepFuncs[CustomScrollView.SCROLL_SCALE]
+		if stepFunc then
+			local scaleX, scaleY = stepFunc(step, trackId, CustomScrollView.SCROLL_SCALE)
+			-- print(string.format("==> scale: %s, step: {%s, %s}, trackId: %s", scale, step.x, step.y, node:getTag()))
+			if scaleX ~= nil then
+				if scaleY then
+					node:setScale(scaleX, scaleY)
+				else
+					node:setScale(scaleX)
+				end
+			end
+		end
+
+		-- 是否显示
+		local stepFunc = self._scrollStepFuncs[CustomScrollView.SCROLL_VISIBLE]
+		if stepFunc then
+			local visible = stepFunc(step, trackId, CustomScrollView.SCROLL_VISIBLE)
+			-- print(string.format("==> visible: %s, step: {%s, %s}, trackId: %s", scale, step.x, step.y, node:getTag()))
+			if visible ~= nil then
+				node:setVisible(visible)
+			end
+		end
+	end
+
+	self:_updateScrollStep(step)
+
+end
+
+-- 更新节点的滚动值
+
+function CustomScrollView:_updateScrollStep(step)
+
+	self._curStep = step
+
+end
+
+-- 步长转换为百分比，这里百分比的分母是contentSize.height
+
+function CustomScrollView:_stepToPercent(step)
+
+	return step.y * 2 / self:getContentSize().height
+
+end
+
+-- 百分比转换为步长，这里百分比的分母是contentSize.height
+
+function CustomScrollView:_percentToStep(percent)
+
+	return cc.p(0, percent * self:getContentSize().height / 2)
+
+end
+
+-- 找到当前步长附近的站点，这里的站点指的是当前步长所最接近的步长节点，即一个周期节点
+-- 返回步长
+
+function CustomScrollView:_getNearStation()
+
+	-- 求出移动的差值
+	local offset = self._lastStep and cc.pSub(self._lastStep, self._curStep) or self._curStep
+	-- 可以得出手滑动的方向，先只考虑y轴，这里不是手指移动的方向，而是滚动的方向，isUp等于true表示向下一关滚动
+	local isUp = offset.y > 0
+
+	-- print("-------------------------------------------")
+	-- print(string.format("lastY: %s, curY: %s, offsetY: %s", self._lastStep and self._lastStep.y or nil, self._curStep.y, offset.y))
+
+	-- 当前步长的百分比
+	local curStepPercent = self:_stepToPercent(self._curStep)
+	-- 步长的方向
+	local direction = curStepPercent ~= 0 and curStepPercent / math.abs(curStepPercent) or 1
+	-- 求出两个方向滚动的偏差值（百分比）
+	local offsetPercent = math.abs(curStepPercent)
+	offsetPercent = isUp and (offsetPercent % 1) or (1 - (offsetPercent % 1))
+	
+	-- 找出偏差值大于标准值的，0.1是判断标准，单位是百分比，表示的是10%的距离，如果移动超过这个值，就算可以移动到下一个轨道
+	local nearStepPercent = offsetPercent > 0.1 and 
+		(math.floor(math.abs(curStepPercent)) + (isUp and 1 or 0)) or 
+		math.floor(math.abs(curStepPercent))
+
+	nearStepPercent = nearStepPercent * direction
+
+	-- print(string.format("curStepPercent: %s, offsetPercent: %s, nearStepPercent: %s", curStepPercent, offsetPercent, nearStepPercent))
+
+	-- 上/下限
+	local lowerLimit = (self._scrollStepLowerLimit or 0) * -1
+	local higherLimit = (self._scrollStepHigherLimit or table.nums(self._trackNodes)) * -1 + 1	-- 这里*-1表示是方向
+
+	local dstStepPercent = math.min(lowerLimit, math.max(higherLimit, nearStepPercent))
+
+	self._lastStep = self:_percentToStep(dstStepPercent)
+
+	return self._lastStep
+
+end
+
+-- 触摸事件
+
+function CustomScrollView:_createTouchEventHandler(event, x, y)
+
+	local startMoving = false
+	local beginX, beginY = nil, nil
+	local lastX, lastY = nil, nil
+
+	local inOneTouch = false
+
+	return function(event, x, y)
+
+		if event == "began" then
+
+			if inOneTouch then return false end
+			inOneTouch = true
+
+			if self._ctrlLayer:hitTest(cc.p(x, y)) then
+				startMoving = false
+				lastX, lastY = x, y
+				beginX, beginY = x, y
+				self:_stopScroll()
+				return true
+			end
+
+			return false
+
+		elseif event == "moved" then
+
+			-- 当点击开始后并滚动，才算是开始，而不是点击就开始
+			if not startMoving then
+				startMoving = true
+				self:_dispatchEvent(CustomScrollView.EVENT_SCROLL_BEGIN)
+			end
+
+			local curStep = cc.pAdd(self._curStep, cc.p(x - lastX, y - lastY))
+
+			-- 设置滚动返回范围上下限，这里先不考虑是水平还是垂直
+			local higherLimit = self._scrollStepHigherLimit or table.nums(self._trackNodes)
+			local lowerLimit = self._scrollStepLowerLimit or 0
+
+			-- 简单设置一个滚动的最大上下限
+			curStep.y = math.min(160 + -self:_percentToStep(lowerLimit).y, math.max(curStep.y, -(self:_percentToStep(higherLimit).y - 80)))
+
+			self:_handleScrollStep(curStep)
+			lastX, lastY = x, y
+
+			self:_dispatchEvent(CustomScrollView.EVENT_SCROLL_ING, self:_stepToPercent(self._curStep))
+			
+		elseif event == "ended" or event == "cancelled" then
+
+			inOneTouch = false
+			startMoving = false
+
+			-- 找出最近的位置停靠
+			local dstStep = self:_getNearStation()
+			self:_onScrollTo(dstStep)
+			lastX, lastY = nil, nil
+		end
+
+	end
+
+end
+
+-- 轨迹滚动递进函数
+
+function CustomScrollView:_onTrackScrollStep(step, trackId, scrollType)
+
+	-- 这里我们只考虑上下滑动
+	local contentSize = self:getContentSize()
+	local percent = self:_stepToPercent(step)
+
+	local state = self._track:getStateByStep(percent, trackId)
+
+	if scrollType == CustomScrollView.SCROLL_POSITION then
+		return cc.p(state.position.x + contentSize.width/2, state.position.y)
+	elseif scrollType == CustomScrollView.SCROLL_SCALE then
+		return state.scaleX, state.scaleY
+	elseif scrollType == CustomScrollView.SCROLL_OPACITY then
+		return state.opacity
+	elseif scrollType == CustomScrollView.SCROLL_VISIBLE then
+		return state.visible
+	end
+
+end
+
+-- 事件派发
+
+function CustomScrollView:_dispatchEvent(event, ...)
+
+	local listener = self._scrollEventListeners[event]
+
+	if listener then
+		listener(event, ...)
+	end
+
+end
+
+-- 缓动曲线公式
+
+function CustomScrollView:_cubicEaseOut(time)
+	time = time - 1
+	return math.pow(time, 3) + 1
+end
+
+-- 自动滑向某个目标滚动值，注意是滚动值
+
+function CustomScrollView:_onScrollTo(dstStep, duration)
+
+	self:_stopScroll()
+
+	duration = duration or 0.5
+
+	local time = 0
+	local lastStep = self._curStep
+
+	self._scrollScheduleHandler = SchedulerHelper.newSchedule(function(_, dt)
+
+		-- 累计时间
+		time = time + dt
+		-- 计算当前时间
+		local percent = time / duration
+	    percent = self:_cubicEaseOut(percent)
+	    -- 得出步长
+	    local step = cc.pAdd(lastStep, cc.pMul(cc.pSub(dstStep, lastStep), percent))
+
+	    self:_handleScrollStep(step)
+
+	    self:_dispatchEvent(CustomScrollView.EVENT_SCROLL_ING, self:_stepToPercent(self._curStep))
+
+	    if time >= duration then
+	    	self:_stopScroll()
+	    	self:_updateScrollStep(dstStep)
+	    	self:_dispatchEvent(CustomScrollView.EVENT_SCROLL_END)
+
+	    	self._lastStep = self._curStep
+	    end
+
+	end, 0)
+
+end
+
+function CustomScrollView:_stopScroll()
+
+	if self._scrollScheduleHandler then
+		SchedulerHelper.cancelSchedule(self._scrollScheduleHandler)
+		self._scrollScheduleHandler = nil
+	end
+
+end
+
+return CustomScrollView

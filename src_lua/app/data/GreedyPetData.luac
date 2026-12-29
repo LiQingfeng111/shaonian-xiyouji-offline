@@ -1,0 +1,372 @@
+--[[
+    奇缘驭兽数据类
+    au:567
+    date:2020/04/01
+    ver:4.7.0
+]]
+
+local GreedyPetData = class("GreedyPetData", require("app.data.ActivityBaseData"))
+local GreedyPetConst = require("app.const.GreedyPetConst")
+local TypeConverter = require("app.common.TypeConverter")
+local ResTypeConst = require("app.const.ResTypeConst")
+
+function GreedyPetData:ctor( )
+	self._chapterId = 0			--当前挑战章节ID
+	self._stageId = 0			--关卡ID
+	self._buffs = {}			--当前buff
+	self._npcs = {}				--当前npc
+	self._maxDamage = 0			--最高伤害
+	self._gottenAwards = {}		--已领成就奖励
+	self._chapterInfos = {}		--章节信息
+	self._formation = {}		--布阵信息
+	self._npcPos = 1			--最后选择的npc位置
+	self._count = {}			--剩余挑战次数
+
+	GreedyPetData.super.ctor(self)
+end
+
+function GreedyPetData:initData( )
+	GreedyPetData.super.initData(self)
+	self._chapterId = 0			--当前挑战章节ID
+	self._stageId = 0			--关卡ID
+	self._buffs = {}			--当前buff
+	self._npcs = {}				--当前npc
+	self._maxDamage = 0			--最高伤害
+	self._gottenAwards = {}		--已领成就奖励
+	self._chapterInfos = {}		--章节信息
+	self._formation = {}		--布阵信息
+	self._npcPos = 1			--最后选择的npc位置
+	self._count = {}			--剩余挑战次数
+end
+
+--通过主信息协议更新时
+function GreedyPetData:setBaseInfo( decodeBuffer )
+	self:reset()
+	GreedyPetData.super.setBaseInfo(self, decodeBuffer)
+	local chapterInfos = rawget(decodeBuffer, "chapter_infos") or {}
+	for i = 1, #chapterInfos do
+		local chapterInfo = chapterInfos[i]
+		local chapterId = chapterInfo.chapter_id
+		self._chapterInfos[chapterId] = chapterInfo
+	end
+	local gottenAwards = rawget(decodeBuffer, "damage_awards") or {}
+	for i = 1, #gottenAwards do
+		self._gottenAwards[gottenAwards[i]] = true
+	end
+	self._chapterId = rawget(decodeBuffer, "chapter_id") or 0
+	local count = rawget(decodeBuffer, "challenge_count") or {}
+	self:_formatCount(count)
+end
+
+function GreedyPetData:_formatCount( count )
+	for i = 1, #count do
+		self._count[count[i].func_id] = {}
+		self._count[count[i].func_id] = count[i]
+	end
+end
+
+--更新章节信息
+function GreedyPetData:updateChapterInfo( decodeBuffer )
+	self._stageId = rawget(decodeBuffer, "stage_id") or 0
+	self._buffs = rawget(decodeBuffer, "buffs") or {}
+	self._maxDamage = rawget(decodeBuffer, "max_damage") or 0
+
+	local stageCfg = G_ConfigHelper.get("greedy_pet_stage", self._stageId)
+	if self._chapterInfos[stageCfg.chapter_id] then
+		self._chapterInfos[stageCfg.chapter_id].max_damage = self._maxDamage
+	end
+	self._npcs = rawget(decodeBuffer, "npcs") or {}
+	self:updateFormation(decodeBuffer)
+end
+
+--更新战斗信息
+function GreedyPetData:updateBattleInfo( decodeBuffer )
+	self._maxDamage = rawget(decodeBuffer, "max_damage") or self._maxDamage
+
+	self._npcs = rawget(decodeBuffer, "npcs") or {}
+	self._formation = rawget(decodeBuffer,"pet_formation") or self._formation
+	local newBuff = rawget(decodeBuffer, "buff") or 0
+	if newBuff ~= 0 then
+		self._buffs[#self._buffs + 1] = newBuff
+	end
+
+	local stageCfg
+	if DEBUG_FPS then
+		stageCfg = G_ConfigHelper.get("greedy_pet_stage", rawget(decodeBuffer,"stage_id"))
+	else
+		stageCfg = G_ConfigHelper.get("greedy_pet_stage", self._stageId)
+	end
+	local chapterId = stageCfg.chapter_id
+
+	if self._chapterInfos[chapterId] then
+		self._chapterInfos[chapterId].max_damage = self._maxDamage
+	end
+
+	local count = rawget(decodeBuffer, "challenge_count") or nil
+	if count then
+		if chapterId == 1 then
+			self._count[G_VipConst.FUNC_TYPE_GREEDY_PET_CHALLENGE1] = count
+		elseif chapterId == 2 then
+			self._count[G_VipConst.FUNC_TYPE_GREEDY_PET_CHALLENGE2] = count
+		elseif chapterId == 3 then
+			self._count[G_VipConst.FUNC_TYPE_GREEDY_PET_CHALLENGE3] = count
+		end
+	end
+
+	if self._stageId == GreedyPetConst.CHAPTER_STAGE_NUM then
+		self._stageId = 0
+		self._chapterId = 0
+	else
+		self._stageId = self._stageId + 1
+		self._chapterId = chapterId
+	end
+
+end
+
+--更新布阵数据
+function GreedyPetData:updateFormation(decodeBuffer)
+    if decodeBuffer then
+        self._formation = rawget(decodeBuffer, "pet_formation") or {}
+    end
+end
+
+--更新已领奖励
+function GreedyPetData:updateAward( decodeBuffer )
+	local gottenAwards = rawget(decodeBuffer, "damage_awards") or {}
+	for i = 1, #gottenAwards do
+		self._gottenAwards[gottenAwards[i]] = true
+	end	
+end
+
+
+--获取当前npc
+function GreedyPetData:getNpcs( )
+	return self._npcs
+end
+
+--获取活动结束时间
+function GreedyPetData:getEndTime( )
+	return self._endTime
+end
+
+--获取提前结束时间(为排行榜等提前几分钟结束特殊处理)
+function GreedyPetData:isEarlyEndTimeOver( )
+	local result = false
+	if self._endTime > 0 then
+		local curTime = G_ServerTime:getTime()
+		if curTime >= (self._endTime - 60 * GreedyPetConst.EVENT_EARLY_ClOSE_TIME) then
+			result = true
+		end
+	end
+	return result
+end
+
+--获取最高伤害
+function GreedyPetData:getMaxDamage( )
+	return self._maxDamage
+end
+
+--获取是否是Boss关卡
+function GreedyPetData:getIsBoss( )
+	local cfg = G_ConfigHelper.get("greedy_pet_stage",self._stageId)
+
+	return cfg.next_id == GreedyPetConst.CHAPTER_STAGE_NULL_ID
+end
+
+--获取布阵数据
+function GreedyPetData:getFormation()
+	return self._formation
+end
+
+--获取当前章节信息
+function GreedyPetData:getChapterInfo( )
+	local chapterInfo = {
+		stageId = self._stageId,
+		maxDamage = self._maxDamage,
+		buffs = self._buffs,
+		npcs = self._npcs,
+	}
+
+	return chapterInfo
+end
+
+function GreedyPetData:getAllChapterInfo( )
+	local chapterInfos = {}
+	for i = 1, #self._chapterInfos do
+		local data = self._chapterInfos[i]
+		chapterInfos[i] = {}
+		chapterInfos[i].chapterId = data.chapter_id
+		chapterInfos[i].startTime = rawget(data, "start_time") or 0
+		chapterInfos[i].endTime = rawget(data, "end_time") or 0
+		chapterInfos[i].maxDamage = rawget(data, "max_damage") or 0
+	end	
+	return chapterInfos
+end
+
+function GreedyPetData:getChapterInfoById( chapterId )
+	local chapterInfo = {}
+	local data = self._chapterInfos[chapterId]
+	if data == nil then
+		chapterInfo = {
+			chapterId = 0,
+			startTime = 0,
+			endTime = 0,
+			maxDamage = 0,
+		}
+		return chapterInfo
+	end
+	chapterInfo = {}
+	chapterInfo.chapterId = data.chapter_id
+	chapterInfo.startTime = rawget(data, "start_time") or 0
+	chapterInfo.endTime = rawget(data, "end_time") or 0
+	chapterInfo.maxDamage = rawget(data, "max_damage") or 0
+	return chapterInfo
+end
+
+--当前挑战章节ID
+function GreedyPetData:getOpenChapterId( )
+	return self._chapterId
+end
+
+
+function GreedyPetData:getGottenBuffs( )
+	return self._buffs
+end
+
+function GreedyPetData:getGottenAwards( )
+	return self._gottenAwards
+end
+
+function GreedyPetData:getChallengeNumber( chapterId )
+	if self:isOpen() then
+		local functionCostId = 0
+		if chapterId == 1 then
+			functionCostId = G_VipConst.FUNC_TYPE_GREEDY_PET_CHALLENGE1
+		elseif chapterId == 2 then
+			functionCostId = G_VipConst.FUNC_TYPE_GREEDY_PET_CHALLENGE2
+		elseif chapterId == 3 then
+			functionCostId = G_VipConst.FUNC_TYPE_GREEDY_PET_CHALLENGE3
+		else
+			return 0
+		end
+		local count = self._count[functionCostId] or {}
+		local challengeCount = rawget(count, "left_count") or 0
+		return challengeCount
+	else
+		return 0
+	end
+end
+
+function GreedyPetData:getBuyCount( functionCostId )
+	if self:isOpen() then
+		local count = self._count[functionCostId] or {}
+		local challengeCount = rawget(count, "buy_count") or 0
+		return challengeCount
+	else
+		return 0
+	end
+end
+
+--判断红点
+function GreedyPetData:hasRedPoint( )
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_GREEDY_PET) then
+        return false
+    end
+
+	local ShopConst = require("app.const.ShopConst")   
+	if self:hasInit() == false then
+		return self:hasServerRedpoint()
+	elseif self:hasAwardCanGet() then
+		return true
+	elseif G_Me.shopSeasonData:isRedPointShow(ShopConst.GREEDY_PET_SHOP) then
+		return true
+	elseif self:isOpen() == false then
+		return false
+	elseif self:hasChallengeCount() then
+		return true
+	end
+	return false
+end
+
+function GreedyPetData:hasChallengeCount( ... )
+	for i = 1, GreedyPetConst.CHAPTER_NUM do
+		local functionCostId = 0
+		if i == 1 then
+			functionCostId = G_VipConst.FUNC_TYPE_GREEDY_PET_CHALLENGE1
+		elseif i == 2 then
+			functionCostId = G_VipConst.FUNC_TYPE_GREEDY_PET_CHALLENGE2
+		elseif i == 3 then
+			functionCostId = G_VipConst.FUNC_TYPE_GREEDY_PET_CHALLENGE3
+		end
+		local count = self._count[functionCostId] or {}
+		local challengeCount = rawget(count, "left_count") or 0
+		if challengeCount > 0 then
+			return true
+		end
+	end
+	return false
+end
+
+function GreedyPetData:hasAwardCanGet( )
+	if not self:isShow() then return false end
+	local awardCfg = require("app.cfg.greedy_pet_damage_award")
+	for i = 1, awardCfg.getLength() do
+		local cfg = awardCfg.indexOf(i)
+		local chapterInfo = self._chapterInfos[cfg.chapter_id] or{}
+		local maxDamage = rawget(chapterInfo, "max_damage") or 0
+		local canGet = maxDamage > cfg.damage
+		if canGet then
+			if self._gottenAwards[cfg.id] == nil then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function GreedyPetData:getCoinNum( )
+	return G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_NEW_RES, ResTypeConst.GREEDY_PET_COIN_ID)
+end
+
+--记录最后选的npc位置（用于飘入法宝）
+function GreedyPetData:setLastSelectNpcPos( npcPos )
+	self._npcPos = npcPos
+end
+
+--获取最后选的npc位置
+function GreedyPetData:getLastSelectNpcPos( )
+	return self._npcPos
+end
+
+function GreedyPetData:getLastOpenChapterId()
+	local startTime = 0
+	local chapterId = 0
+	local time = G_ServerTime:getTime()
+	for i = 1, #self._chapterInfos do
+		local data = self._chapterInfos[i]
+		local chatperStartTime = rawget(data, "start_time") or 0
+		local chatperEndTime = rawget(data, "end_time") or 0
+		if time > chatperStartTime and time < chatperEndTime then
+			if chatperStartTime > startTime then
+				startTime = chatperStartTime
+				chapterId = data.chapter_id
+			end
+		end
+	end	
+	return chapterId
+end
+
+function GreedyPetData:getChapterIsOpen( chapterId )
+	local data = self:getChapterInfoById(chapterId)
+	local time = G_ServerTime:getTime()
+	local chatperStartTime = data.startTime
+	local chatperEndTime = data.endTime
+
+	if time > chatperStartTime and time < chatperEndTime then
+		return true
+	else
+		return false
+	end
+end
+
+return GreedyPetData

@@ -1,0 +1,827 @@
+--[====================[
+    诸神争霸战场界面
+	kaka
+]====================]
+
+local GodStrivePreMatchLayer = class("GodStrivePreMatchLayer",function()
+	return cc.Layer:create()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local GodStriveConst = require("app.scenes.godStrive.GodStriveConst")
+local GodStriveUIHelper = require("app.scenes.godStrive.GodStriveUIHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local UpdateUIHelper = require("app.common.UpdateUIHelper")
+
+function GodStrivePreMatchLayer:ctor( ... )
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._middlePanel = nil
+	self._bottomPanel = nil
+	self._leftTopPanel = nil
+	self._bgScrollView = nil
+	self._knightNodes = {}          --六个旗子节点
+	self._positionUsers = {}        --六个旗子上对应的玩家 可能未空
+
+	self._attackTimer = nil   		--挑战倒计时
+	self._endTimer = nil  			--结束倒计时
+	self._attackCD = 0     			--攻击间隔  配置的
+	self._robTimer = nil            --抢夺计时器
+	self._robCD = 0
+	self._robCDLabel = nil          --剩余抢夺时间
+
+	self._lastKnightData = nil      --我占领的位置上一个玩家数据，用于从战斗场景回来播放特效
+	self._lastAttackPos = 0     	--上次占领的位置
+
+	self._myPositon = 0             --自己占领的旗子位置
+	self._curState = 0              --进入界面时比赛状态
+	self._attackUser = nil          --被攻打玩家
+	self._needShowSummary = false   --需要主动请求排行榜，显示晋级结算
+	self._robEffect = nil           --抢夺按钮特效
+	self._topLeftInfoBg = nil       --左上角信息背景
+	self._challengeTimeBg = nil     --挑战CD背景
+	self._beginLeftTimeBg = nil     --开始剩余时间背景
+end
+
+function GodStrivePreMatchLayer:onEnter( ... )
+	-- body
+	--可能停在主界面直到比赛结束点击快捷入口，也可能是战斗回来
+	if not G_Me.godStriveData:isMainPreEntryVisible() then
+		G_Popup.tip(G_lang.get("lang_godstrive_pre_battle_over_tip"))
+		G_ModuleDirector:popModule()
+		return
+	end
+
+	self:_initData()
+	self:_initUI()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_GET_PRE_BATTLE_INFO,self._onGetBattleInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_UPDATE_PRE_BATTLE_INFO,self._onUpdateBattleInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_GET_PRE_BATTLE_END,self._onGetEndInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_FIGHT_USER,self._onFightSuccess,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_GET_PRE_BATTLE_RANK,	self._onGetRank, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_GET_NEW_ROB_LOG,	self._onGetNewRobLog, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_BIG_CHANGE_NOTIFY,self._onGetBigChange,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_UPDATE_STAGE_INFO,self._onUpdateStageInfo,self)
+
+	G_HandlersManager.godStriveHandler:sendGetPreBattle()
+
+end
+
+function GodStrivePreMatchLayer:onExit( ... )
+	-- body
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self:_removeAttackTimer()
+	self:_removeEndTimer()
+	self:_removeRobTimer()
+	self._knightNodes = {}
+	self._positionUsers = {}
+	self._robEffect = nil
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+function GodStrivePreMatchLayer:_initData( ... )
+
+	local attackInfo = ConfigHelper.get("parameter_info", 1263)
+	self._attackCD = tonumber(attackInfo.content)
+
+	local robInfo = ConfigHelper.get("parameter_info", 1265)
+	self._robCD = tonumber(robInfo.content)
+
+	self._needShowSummary = false
+end
+
+--UI界面初始化
+function GodStrivePreMatchLayer:_initUI( ... )
+	-- body
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GodStrivePreMatchLayer","godStrive"))
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	self:addChild(self._csbNode)
+
+	--顶部标题、帮助返回按钮
+	local topInfoNode = self._csbNode:getSubNodeByName("Node_bg_top")
+	local topNode = require("app.scenes.godStrive.GodStriveTopInfoNode").new()
+	local stage = G_Me.godStriveData:getStage()
+	local titleUrls = {"txt_sys_title_godstrive03","txt_sys_title_godstrive08","txt_sys_title_godstrive09","txt_sys_title_godstrive10"}
+	topNode:updateNode(titleUrls[stage-1])
+	topInfoNode:addChild(topNode)
+
+	self._bgScrollView = self._csbNode:getSubNodeByName("ScrollView_con")
+	-- self._bgScrollView:jumpToPercentVertical(100)
+	-- 抢夺日志
+	local nodeLog = self._csbNode:getSubNodeByName("ProjectNode_rob_log")
+	UpdateNodeHelper.updateUIBigButton(nodeLog,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_begodjournal"),
+		callback = handler(self, self._onRobLogClick),
+		text = G_lang.get("lang_godstrive_btn_rob_log"),
+		redPoint = false
+	})
+
+	-- 排行榜
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onRankClick),
+		text = G_lang.get("common_title_rank"),
+		redPoint = false
+	})
+
+	-- 抢夺
+	local nodeRob = self._csbNode:getSubNodeByName("ProjectNode_rob")
+	UpdateNodeHelper.updateUIBigButton(nodeRob,
+	{
+		texture = G_Url:getUI_icon("icon_lv2_godstrive_01"),
+		callback = handler(self, self._onRobClick),
+		text = G_lang.get("lang_godstrive_btn_rob"),
+		redPoint = false
+	})
+	self._robCDLabel = self._csbNode:updateLabel("Text_rob_left_time",{
+		visible=false,outlineColor=G_Colors.COLOR_SCENE_OUTLINE})
+
+	--左上角信息
+	self._leftTopPanel = self._csbNode:getSubNodeByName("Panel_left_top")
+	self._leftTopPanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	self._topLeftInfoBg = self._leftTopPanel:getSubNodeByName("Image_info_bg")
+	--中间旗子父节点
+	self._middlePanel = self._csbNode:getSubNodeByName("Panel_middle")
+	--底部top 6
+	self._bottomPanel = self._csbNode:getSubNodeByName("Panel_bot_bg")
+	self._bottomPanel:setVisible(false)
+	self._bottomPanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+
+	self._challengeTimeBg = self._csbNode:getSubNodeByName("Image_challenge_bg")
+	self._beginLeftTimeBg = self._csbNode:getSubNodeByName("Image_begin_left_bg")
+
+	-----------------------------------------------
+
+	self:_initKnightNodes()
+
+	self:_addSceneEffect()
+
+end
+
+--更新抢夺日志按钮红点
+function GodStrivePreMatchLayer:_updateLogRedpoint( )
+
+	local logNode = self._csbNode:getSubNodeByName("ProjectNode_rob_log")
+	UpdateNodeHelper.updateUIBigButton(logNode,{
+		redPoint = G_Me.godStriveData:hasNewRobLog()
+	})
+
+end
+
+--更新抢夺按钮特效
+function GodStrivePreMatchLayer:_updateRobEffect( isRobEnable )
+
+	isRobEnable = isRobEnable or false
+
+	if not self._robEffect and isRobEnable then
+		local robNode = self._csbNode:getSubNodeByName("ProjectNode_rob")
+		self._robEffect = require("app.effect.EffectNode").new("effect_round_light1")
+		self._robEffect:play()
+		self._robEffect:setPositionY(7)
+		self._robEffect:setScale(0.77)
+		robNode:addChild(self._robEffect)
+	end
+
+	if self._robEffect then
+		self._robEffect:setVisible(isRobEnable)
+	end
+end
+
+-- 场景特效
+function GodStrivePreMatchLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local effectBg = self._csbNode:getSubNodeByName("Image_bg")
+		local bgSize = effectBg:getContentSize()
+		local bgEffect = require("app.effect.EffectNode").new("effect_changjing01_jiemian_baixiaoge")
+		bgEffect:play()
+		bgEffect:setPosition(display.cx, bgSize.height/2 - 62)
+		effectBg:addChild(bgEffect)
+	end
+
+	--iphone6以下的分辨率
+	if display.height / display.width <= 1.8 then
+		self._bgScrollView:setPositionY(-45)
+	end
+end
+
+--获取下一个可攻击时间
+function GodStrivePreMatchLayer:_getNextAttackTime()
+	return G_Me.godStriveData:getLastAttackTime() + self._attackCD
+end
+
+function GodStrivePreMatchLayer:_addAttackTimer()
+	self:_removeAttackTimer()
+	local endTime = self:_getNextAttackTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+	if leftSeconds > 0 then
+		self._attackTimer = GlobalFunc.addTimer(1, handler(self, self._updateAttackTimeLeft))
+	end
+	self:_updateAttackTimeLeft()
+end
+
+--更新挑战倒计时
+function GodStrivePreMatchLayer:_updateAttackTimeLeft()
+
+	local endTime = self:_getNextAttackTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+    if leftSeconds <= 0 then
+    	-- self:_removeAttackTimer() --不能移除
+		self._csbNode:updateLabel("Text_challenge_cd","0")
+    else
+    	local timeString = G_lang.get("common_time_S",{second=leftSeconds})
+		self._csbNode:updateLabel("Text_challenge_cd",timeString)
+    end
+end
+
+function GodStrivePreMatchLayer:_removeAttackTimer()
+	if self._attackTimer then
+        GlobalFunc.removeTimer(self._attackTimer)
+        self._attackTimer = nil
+    end
+end
+
+--结束倒计时
+function GodStrivePreMatchLayer:_addEndTimer()
+	self:_removeEndTimer()
+	local startTime,endTime,batStartTime,batEndTime = G_Me.godStriveData:getStageTime()
+	local nowTime = G_ServerTime:getTime()
+	--可能是提前进来的
+	if nowTime < batEndTime then
+		self._endTimer = GlobalFunc.addTimer(1, handler(self, self._updateEndTimeLeft))
+	end
+	self:_updateEndTimeLeft()
+
+end
+
+--更新结束倒计时
+function GodStrivePreMatchLayer:_updateEndTimeLeft()
+
+	local startTime,endTime,batStartTime,batEndTime = G_Me.godStriveData:getStageTime()
+	local nowTime = G_ServerTime:getTime()
+    if nowTime < batStartTime then
+		local leftSeconds = G_ServerTime:getLeftSeconds(batStartTime)
+		local timeString = G_lang.get("common_time_S",{second=leftSeconds})
+		self._csbNode:updateLabel("Text_begin_left_cd",timeString)
+		self._challengeTimeBg:setVisible(false)
+		self._beginLeftTimeBg:setVisible(true)
+    elseif nowTime < batEndTime then
+    	local timeString = G_ServerTime:getLeftSecondsString(batEndTime)
+		self._leftTopPanel:updateLabel("Text_info5_num",timeString)
+		self._challengeTimeBg:setVisible(true)
+		self._beginLeftTimeBg:setVisible(false)
+		self._topLeftInfoBg:setContentSize(200,160)
+		self._leftTopPanel:updateLabel("Text_info5_num",{visible=true})
+		self._leftTopPanel:updateLabel("Text_info5",{visible=true})
+	else
+		self:_removeEndTimer()
+		self._leftTopPanel:updateLabel("Text_info5_num",G_lang.get("lang_godstrive_end_tip"))
+    end
+end
+
+function GodStrivePreMatchLayer:_removeEndTimer()
+	if self._endTimer then
+        GlobalFunc.removeTimer(self._endTimer)
+        self._endTimer = nil
+    end
+end
+
+--获取下一个可抢夺时间
+function GodStrivePreMatchLayer:_getNextRobTime()
+	return G_Me.godStriveData:getLastRobTime() + self._robCD
+end
+
+
+--抢夺倒计时
+function GodStrivePreMatchLayer:_addRobTimer()
+	self:_removeRobTimer()
+	local endTime = self:_getNextRobTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+	if leftSeconds > 0 then
+		self._robTimer = GlobalFunc.addTimer(1, handler(self, self._updateRobTimeLeft))
+		self:_updateRobEffect(false)
+	end
+	self:_updateRobTimeLeft()
+end
+
+function GodStrivePreMatchLayer:_updateRobTimeLeft()
+
+	local endTime = self:_getNextRobTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+    if leftSeconds <= 0 then
+		self:_removeRobTimer()
+		local hasStart = G_Me.godStriveData:isInBattleState()
+		self:_updateRobEffect(hasStart)
+		self._robCDLabel:setVisible(false)
+	else
+    	local timeString = G_ServerTime:getLeftMSFormat(endTime,true)
+		self._robCDLabel:setString(timeString)
+		self._robCDLabel:setVisible(true)
+    end
+end
+
+function GodStrivePreMatchLayer:_removeRobTimer()
+	if self._robTimer then
+        GlobalFunc.removeTimer(self._robTimer)
+        self._robTimer = nil
+    end
+end
+
+
+
+--更新排名和积分
+function GodStrivePreMatchLayer:_updateRankScore( withAni )
+	-- body
+	local preBattleInfo = G_Me.godStriveData:getPreBattleInfo()
+	if not preBattleInfo then return end
+
+	local rank = preBattleInfo.myRank or 0
+	rank = rank==0 and G_lang.get("common_text_no_rank") or tostring(rank)
+	self._csbNode:updateLabel("Text_info3_num",rank)
+
+	local score = preBattleInfo.myScore or 0
+	local scoreLabel = self._csbNode:getSubNodeByName("Text_info2_num")
+	if withAni then
+		scoreLabel:updateTxtValue(score)
+	else
+		scoreLabel:setString(score)
+	end
+
+end
+
+--更新战场基本信息
+function GodStrivePreMatchLayer:_updateBattleInfo( )
+	-- body
+	-- local preBattleInfo = G_Me.godStriveData:getPreBattleInfo()
+	-- if not preBattleInfo then return end
+
+	--参与战场
+	local matchInfo = G_Me.godStriveData:getCurMatchInfo()
+	local battleId = matchInfo.battleField
+	local fieldDesc = GodStriveUIHelper.getBattleFieldDesc(battleId)
+	self._leftTopPanel:updateLabel("Text_info1_num",fieldDesc)
+
+	--房间晋级名额
+	self._leftTopPanel:updateLabel("Text_info4_num",GodStriveConst.PRE_BATTLE_PROMOTION_NUM)
+
+end
+
+function GodStrivePreMatchLayer:_initKnightNodes( ... )
+	-- body
+	for i=1, GodStriveConst.BATTLE_FIELD_FLAG_MAX do
+		local knightNode = self._middlePanel:getSubNodeByName("Node_knight"..i)
+		local knight = require("app.scenes.godStrive.GodStriveFightKnightNode").new(i, handler(self, self._onKnightClick))
+		self._knightNodes[i] = knight
+		knightNode:addChild(knight)
+	end
+end
+
+function GodStrivePreMatchLayer:_updateKnightNodes( data, isUpdate )
+	-- body
+	if type(data) ~= "table" then return end
+
+	local battleInfo = rawget(data,"info") or nil
+	if battleInfo then
+		local posUsers = rawget(battleInfo, "pos_users") or {}
+		local users = {}
+
+		self._myPositon = 0  --重置我的位置
+
+		--按位置顺序设置数据，避免每次更新knightimage重新创建，有卡顿的效果
+		for i=1, GodStriveConst.BATTLE_FIELD_FLAG_MAX do
+			local userData = i<= #posUsers and posUsers[i] or nil --GodStrivePreBattleUser
+			local pos = userData and userData.pos or 0
+			if pos > 0 and pos <= GodStriveConst.BATTLE_FIELD_FLAG_MAX then
+				if userData.user.uid == G_Me.userData.id then
+					self._myPositon = pos  --设置我的位置
+				end
+				users[pos] = userData
+			end
+		end
+
+		--先设置旧数据，用于播放踢走动画
+		if self._lastAttackPos > 0 and self._lastKnightData then
+			self._knightNodes[self._lastAttackPos]:updateNode(self._lastKnightData)
+		end
+
+		for i=1, GodStriveConst.BATTLE_FIELD_FLAG_MAX do
+			self._knightNodes[i]:updateNode(users[i], isUpdate or self._lastAttackPos == i)
+		end
+
+		self._lastKnightData = nil		--重置数据
+		self._lastAttackPos = 0
+
+	end
+end
+
+
+--更新底部排名列表
+-- message GodStrivePreBattleInfo {
+-- 	optional uint32 my_score = 1;
+-- 	optional uint32 my_rank = 2;
+-- 	repeated GodStrivePreBattleUser rank_users = 3; //前6名
+-- 	repeated GodStrivePreBattleUser pos_users = 4;//在位置上的6个玩家
+-- }
+function GodStrivePreMatchLayer:_updateBottomInfo( data )
+	-- body
+	if type(data) ~= "table" then return end
+
+	--可以执行个动作 --TODO
+	if not self._bottomPanel:isVisible() then
+		self._bottomPanel:setVisible(true)
+		--播放出现效果
+		self._bottomPanel:setPositionY(-80)
+		self._bottomPanel:stopAllActions()
+		local action = cc.MoveTo:create(0.3,cc.p(0,0))
+		action = cc.EaseExponentialOut:create(action)
+		self._bottomPanel:runAction(action)
+	end
+
+	local battleInfo = rawget(data,"info") or nil
+
+	if battleInfo then
+		--前6名，服务器已排序
+		local rankUsers = rawget(battleInfo, "rank_users") or {}
+		for i=1, GodStriveConst.BATTLE_FIELD_TOP_NUM do
+			local rankUser = rankUsers[i]  --GodStrivePreBattleUser
+			local rankLabel = self._bottomPanel:updateLabel("Text_top_rank"..i,{visible=false})
+			local nameLabel = self._bottomPanel:updateLabel("Text_top_name"..i,{visible=false})
+			local scoreLabel = self._bottomPanel:updateLabel("Text_top_score"..i,{visible=false})
+			if rankUser then
+				rankLabel:setVisible(true)
+				nameLabel:setVisible(true)
+				UpdateUIHelper.updateLabelByKnightBaseId(nameLabel, rankUser.user.name, rankUser.user.base_id)
+				scoreLabel:setVisible(true)
+				local score = rawget(rankUser,"score") or 0
+				scoreLabel:setString(G_lang.get("common_text_x_point",{score=score}))
+				-- scoreLabel:setPositionX(nameLabel:getPositionX()+nameLabel:getContentSize().width+10)
+			end
+		end
+	end
+end
+
+--弹出晋级信息，与上轮战报类一致
+function GodStrivePreMatchLayer:_showBattleReport( data )
+	if type(data) ~= "table" then return end
+
+	--停掉计时器
+	self:_removeAttackTimer()
+	self:_removeEndTimer()
+	self:_removeRobTimer()
+	self:_updateRobEffect(false)
+
+	local reportNode = require("app.scenes.godStrive.GodStriveBattleReportNode").new(data,function()
+			G_ModuleDirector:popModule()
+		end)
+	display.getRunningScene():addToNavigationLayer(reportNode)
+
+end
+
+--是否需要显示晋级名单
+function GodStrivePreMatchLayer:_checkShowBattleReport( ... )
+	-- body
+	local preBattleInfo = G_Me.godStriveData:getPreBattleInfo()
+	if not preBattleInfo then return end
+
+	local totalUser = preBattleInfo.totalUser or 0
+	--实际人数小于晋级要求人数
+	if totalUser < GodStriveConst.PRE_BATTLE_PROMOTION_NUM then
+		self._needShowSummary = true
+		--主动请求排行榜
+		G_HandlersManager.godStriveHandler:sendGetPreBattleRank()
+	end
+
+end
+
+--是否在比赛中
+function GodStrivePreMatchLayer:_checkInBattle( callback )
+
+	local nowTime = G_ServerTime:getTime()
+	local startTime,endTime,batStartTime,batEndTime = G_Me.godStriveData:getStageTime()
+
+	--以服务器给的状态未准
+	local state = G_Me.godStriveData:getState()
+	--比赛尚未开始
+	if state < GodStriveConst.STATE_BATTLE then
+		local leftSeconds = batStartTime - nowTime
+		leftSeconds = math.max(leftSeconds,0)
+		G_Popup.tip(G_lang.get("lang_godstrive_pre_battle_begin",{seconds=leftSeconds}))
+	--比赛结束
+	elseif state > GodStriveConst.STATE_BATTLE then
+		G_Popup.tip(G_lang.get("lang_godstrive_pre_battle_end"))
+	else
+		callback()
+	end
+
+end
+
+--刷新界面
+function GodStrivePreMatchLayer:_updateView( data )
+	-- body
+	self:_updateBattleInfo()
+	self:_updateRankScore()
+	self:_updateKnightNodes(data)
+	self:_updateBottomInfo(data)
+	self:_updateLogRedpoint()
+
+	self:_addAttackTimer()
+	self:_addEndTimer()
+	self:_addRobTimer()
+
+	--战斗开始了，检查是否需显示直接晋级信息，小于16人
+	--战斗尚未开始 --不请求排行榜
+	if G_Me.godStriveData:isInBattleState() then
+		self:_checkShowBattleReport()
+	end
+end
+
+-----------------------网络回调-----------------------------
+
+-- 接收信息刷新界面
+function GodStrivePreMatchLayer:_onGetBattleInfo( data )
+
+	self._curState = G_Me.godStriveData:getState()
+
+	self:_updateView(data)
+
+end
+
+-- 更新自己信息和前6名以及前6个位置的 每次有积分变化都给在线玩家推一次这个数据
+-- message S2C_GodStriveUpdatePreBattleInfo {
+-- 	required uint32 ret = 1;
+-- 	optional GodStrivePreBattleInfo info = 5;
+-- }
+function GodStrivePreMatchLayer:_onUpdateBattleInfo( data )
+
+	if self._lastKnightData then return end
+
+	self:_updateRankScore(true)
+	self:_updateBottomInfo(data)
+	self:_updateKnightNodes(data, true)
+end
+
+--收到比赛状态变更
+function GodStrivePreMatchLayer:_onUpdateStageInfo( data )
+
+	--战斗未开始进入界面的
+	if self._curState < GodStriveConst.STATE_BATTLE then
+		--服务器推送战斗开始了
+		if G_Me.godStriveData:isInBattleState() then
+			self._curState = G_Me.godStriveData:getState()
+			self:_checkShowBattleReport()
+		end
+		self:_addRobTimer()
+	end
+
+end
+
+
+--战斗结束信息 (跨服推过来的,跨服需要推一个)
+-- message S2C_GodStrivePreBattleEnd {
+-- 	required uint32 ret = 1;
+-- 	repeated GodStriveUser win_users = 2; //竞技列表
+-- 	optional uint32 my_score = 3;//我的积分
+-- 	optional uint32 my_rank = 4;//我的排名
+-- }
+-- message GodStriveUser {
+-- 	required SimpleUser user = 1; //
+-- 	optional uint32 rank = 2; //排名
+-- 	optional uint32 score = 3; //积分
+-- }
+function GodStrivePreMatchLayer:_onGetEndInfo( data )
+	if type(data) ~= "table" then return end
+
+	local dataList = rawget(data, "win_users") or {}
+	local myScore = rawget(data, "my_score") or 0
+	local myRank = rawget(data, "my_rank") or 0
+
+	--已经弹过了，不再弹了
+	if not self._needShowSummary then
+		local param = {dataList = dataList, myScore = myScore, myRank=myRank}
+		self:_showBattleReport(param)
+	end
+end
+
+--收到排行榜数据
+-- message S2C_GodStriveGetPreBattleRank {
+-- 	required uint32 ret = 1;
+-- 	repeated GodStrivePreBattleUser users = 2; //显示前30名或者前20名
+-- }
+function GodStrivePreMatchLayer:_onGetRank( data )
+	if type(data) ~= "table" then return end
+
+	--显示晋级结算界面，用于区分打开排行榜收到消息
+	if self._needShowSummary then
+
+		G_Me.godStriveData:setCurBattleEnd()  --设置比赛结束，以后不让进了，除非重进游戏
+
+		local dataList = {}
+		--已经排好序的
+		local userList = rawget(data,"users") or {}
+		local myRank = 0
+		local myScore = 0
+		local myUid = G_Me.userData.id
+
+		--已经排好序的
+		for i=1, #userList do
+			local item = userList[i]
+			if item.user.uid == myUid then
+				myRank = i
+				myScore = item.score
+			end
+			--与GodStriveUser结构保持一致
+			table.insert(dataList,{user=item.user, score=item.score, rank=i})
+		end
+
+		local param = {dataList = dataList, myScore = myScore, myRank=myRank}
+		self:_showBattleReport(param)
+
+	end
+end
+
+--攻打返回
+function GodStrivePreMatchLayer:_onFightSuccess( data )
+	if type(data) ~= "table" then return end
+
+	local uid = data.uid
+	local pos = data.pos
+
+	self:_addAttackTimer()
+
+	self._lastAttackPos = pos  --记录上次挑战位置
+
+	--直接占领空位置，此时没有战报
+	if uid == 0 then
+		--服务器会推送S2C_GodStriveUpdatePreBattleInfo
+	--有战报
+	elseif rawget(data, "report") then
+		--记录上次挑战位置玩家数据
+		if self._knightNodes[self._lastAttackPos] then
+			self._lastKnightData = self._knightNodes[self._lastAttackPos]:getKnightData()
+		end
+
+		G_ModuleDirector:pushModuleWithAni(nil, function()
+			local attackUser = self._attackUser
+	        return require("app.scenes.godStrive.GodStrivePreBattleScene").new(data, attackUser)
+	    end)
+	end
+end
+
+
+--添加一条被抢夺弹幕
+function GodStrivePreMatchLayer:_addRobSubtitle( data )
+	local log = rawget(data,"log") or nil
+	if type(log) ~= "table" then return end
+
+	local isRob = rawget(log,"my_rob") or false
+	local robWin = rawget(log,"win") or false
+	if not robWin then return end  --没有被抢成功则不提示
+
+	local richJson = G_lang.get('lang_godstrive_rob_subtitle',{
+		user_name = log.rob_name,
+		score = log.score,
+	})
+
+	local richText = ccui.RichText:createWithContent(richJson)
+    richText:formatText()
+
+    local size = richText:getVirtualRendererSize()
+	local posX = display.width+size.width / 2
+	local posY = display.height * 0.7
+	local duration = (size.width+display.width) / 100
+	richText:setPosition(posX, posY)
+	richText:runAction(cc.Sequence:create(
+		cc.MoveBy:create(duration, cc.p(-size.width-display.width,0)),
+		cc.RemoveSelf:create()
+	))
+
+	-- display.getRunningScene():addToNavigationLayer(richText)
+	self._csbNode:addChild(richText)
+
+end
+
+
+--被抢夺通知
+-- message S2C_GodStriveRobedNotice {
+-- 	optional GodStriveRobLog log = 1;
+-- }
+function GodStrivePreMatchLayer:_onGetNewRobLog( data )
+	if type(data) ~= "table" then return end
+
+	self:_updateLogRedpoint()
+	self:_addRobSubtitle(data)
+end
+
+-- 收到比赛信息重大调整
+function GodStrivePreMatchLayer:_onGetBigChange( data )
+	if type(data) ~= "table" then return end
+
+	G_Popup.tip(G_lang.get("lang_godstrive_big_change_tips"))
+
+	--重新拉取比赛信息
+	G_HandlersManager.godStriveHandler:sendGetInfo()
+
+	G_ModuleDirector:popModule()  --退出该模块
+
+end
+
+
+-----------------------按钮事件-----------------------------
+
+--抢夺
+function GodStrivePreMatchLayer:_onRobClick()
+	-- body
+
+	local endTime = self:_getNextRobTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+	if leftSeconds > 0 then
+		G_Popup.tip(G_lang.get("lang_godstrive_rob_score_in_cd"))
+		return
+	end
+
+	self:_checkInBattle(function()
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.godStrive.GodStriveRobScorePop").new()
+		end)
+	end)
+end
+
+--排行榜
+function GodStrivePreMatchLayer:_onRankClick()
+	-- body
+	self:_checkInBattle(function()
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.godStrive.GodStriveRankPop").new()
+		end)
+	end)
+end
+
+--日志
+function GodStrivePreMatchLayer:_onRobLogClick()
+	-- body
+	G_Me.godStriveData:setNewRobLog(false)
+	self:_updateLogRedpoint()
+
+	self:_checkInBattle(function()
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.godStrive.GodStriveRobLogPop").new()
+		end)
+	end)
+end
+
+--占旗
+--index 旗子序号，
+--knightData  GodStrivePreBattleUser数据结构
+--protectEndTime 保护cd结束时间
+function GodStrivePreMatchLayer:_onKnightClick(index, knightData, protectEndTime)
+
+	--当前位置被自己占着，不能挑战自己
+	if index == self._myPositon or ( knightData and knightData.user.uid == G_Me.userData.id ) then
+		G_Popup.tip(G_lang.get("lang_godstrive_occupy_same_tip"))
+		return
+	end
+
+	--占着别的位置也不能攻打
+	if self._myPositon > 0 then
+		G_Popup.tip(G_lang.get("lang_godstrive_occupy_limit_tip"))
+		return
+	end
+
+	local nowTime = G_ServerTime:getTime()
+	local nextAttackTime = self:_getNextAttackTime()
+
+	self:_checkInBattle(function()
+		--自己攻击CD
+		if nowTime < nextAttackTime then
+			--已被占领
+			if knightData then
+				G_Popup.tip(G_lang.get("lang_godstrive_in_attack_cd",{second=nextAttackTime-nowTime}))
+			--空位
+			else
+				G_Popup.tip(G_lang.get("lang_godstrive_in_occupy_cd",{second=nextAttackTime-nowTime}))
+			end
+		--判断是否处于保护CD
+		elseif knightData and nowTime <= protectEndTime then
+			G_Popup.tip(G_lang.get("lang_godstrive_in_protect_cd",{second=protectEndTime-nowTime}))
+		else
+			--旗子没有被占领或不处在保护时间
+			local uid = knightData and knightData.user.uid or 0
+			self._attackUser = knightData and knightData.user or nil
+			G_HandlersManager.godStriveHandler:sendFightUser(index,uid)
+		end
+	end)
+
+end
+
+
+return GodStrivePreMatchLayer

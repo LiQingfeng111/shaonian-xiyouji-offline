@@ -1,0 +1,657 @@
+--
+-- Author: QYQ
+-- Date: 2016-09-08 11:30:11
+--
+-- 龙宫探宝主界面
+local DragonMainLayer = class("DragonMainLayer", function ( ... )
+	return cc.Layer:create()
+end)
+
+local activity_random_info = require("app.cfg.activity_random_info")
+local SceneEffectHelper = require("app.common.SceneEffectHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local SchedulerHelper = require("app.common.SchedulerHelper")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+local ConfirmAlert = require("app.common.ConfirmAlert")
+local KnightImg = require("app.common.KnightImg")
+local ItemConst = require("app.const.ItemConst")
+
+local DragonItemNode = require("app.scenes.dragon.DragonItemNode")
+local ShopUtils = require("app.scenes.shopCommon.ShopUtils")
+
+-- 物品最大个数
+DragonMainLayer.ITEM_MAX_COUNT = 6
+
+function DragonMainLayer:ctor( ... )
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+
+	self._btnReward = nil 	-- 积分奖励按钮
+	self._btnTask = nil 	-- 任务按钮
+	self._btnHelp = nil 	-- 帮助按钮
+	self._btnRefresh = nil 	-- 刷新按钮
+	self._nodeRefresh = nil	--刷新节点
+	self._btnbuyAll = nil 	-- 一键购买按钮
+	self._btnWishList = nil	--心愿单
+
+	self._roundEffect = nil -- 流光效果
+	self._sceneEffect = nil -- 飘字特效
+
+	self._laterRefresh = false 	-- 是否延迟刷新，仅展示用
+
+	self._handler = nil -- 定时器
+	self._firstEnterLayer = true -- 第一次进入标志，
+	self._lastScore = G_Me.dragonData:getScore()
+
+	self._itemList = {} -- 宝箱列表
+end
+
+function DragonMainLayer:onEnter( ... )
+	
+	self._laterRefresh = false
+
+	-- 判断过期
+	if G_Me.dragonData:isExpired() then
+		-- 重置数据
+		G_Me.dragonData:resetData()
+
+		-- 重置标志位，请求数据
+		self._firstEnterLayer = true
+	end
+
+	if self._firstEnterLayer then
+		-- 第一进入，或者已经过期，请求数据
+		G_HandlersManager.dragonHandler:sendGetDragonInfo()
+
+		self._firstEnterLayer = false
+	end
+
+	-- 初始化布局
+	self:_initUI()
+	-- 开启定时器
+	self:_startHandler()
+
+	-- 监听
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRAGON_GETINFO,		self._onGetInfo,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRAGON_BUYGODDS,	self._onBuyGood,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRAGON_FRESH,		self._onRefresh,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRAGON_GET_REWARD,	self._onGetReward,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_RESULT,	self._onExchange,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO, self._updateBtnStatus, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRAGON_SET_WISHLIST, self._onWishlistUpdate, self)
+	--活跃任务完成事件
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_GET_TASK_AWARD, self._onTaskUpdate, self)
+end
+
+function DragonMainLayer:onExit( ... )
+	-- 移除监听
+	uf_eventManager:removeListenerWithTarget(self)
+
+	-- 停止定时器
+	self:_stopHandler()
+	-- 移除布局
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	if self._sceneEffect ~= nil then
+		self._sceneEffect:removeFromParent()
+		self._sceneEffect = nil
+	end
+
+	-- 各种按钮指针置空
+	self._btnReward = nil
+	self._btnTask = nil
+	self._btnHelp = nil
+	self._btnRefresh = nil
+	self._nodeRefresh = nil
+	self._btnbuyAll = nil
+
+	-- 流光效果置空
+	self._roundEffect = nil
+
+	-- 物品列表置空
+	self._itemList = {}
+end
+
+--初始化布局
+function DragonMainLayer:_initUI( ... )
+	-- 载入
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("DragonMainLayer","dragon"))
+	self:addChild(self._csbNode)
+
+	-- 自适应
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addBgAndEffect(self._csbNode, {
+		imgUrl="bg_activity03",
+		alignType=display.CENTER,
+		effect = "effect_lgtb_bg",
+	})
+
+	-- 描边
+	self._csbNode:getSubNodeByName("Panel_time"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Image_score_bg"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_refresh"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:updateLabel("Text_top_info", 		{outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_buy_cost", 		{outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	-- 按钮监听，获取
+	self._btnReward = self._csbNode:updateButton("Button_award", handler(self, self._onRewardBtn))
+	self._btnTask = self._csbNode:updateButton("Button_task", handler(self, self._onTaskBtn))
+	self._btnHelp = self._csbNode:updateButton("Button_help", handler(self, self._onHelpBtn))
+	self._btnWishList = self._csbNode:updateButton("Button_wishlist", handler(self, self._onWishListBtn))
+	self._btnExchange = self._csbNode:updateButton("Button_exchange", handler(self, self._onExchangeBtn))
+	self._btnRefresh = self._csbNode:getSubNodeByName("ProjectNode_refresh")
+	self._nodeRefresh = self._csbNode:getSubNodeByName("Node_refresh")
+	self._btnBuyAll = self._csbNode:getSubNodeByName("ProjectNode_buyAll")
+
+	-- 按钮文字描边
+	self._btnReward:updateLabel("Text_button_title", {text = G_lang.get("lang_dragon_score_reward"), color = G_Colors.COLOR_POPUP_SPECIAL_NOTE, outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._btnTask:updateLabel("Text_button_title", {text = G_lang.get("lang_dragon_day_task"), color = G_Colors.COLOR_POPUP_SPECIAL_NOTE, outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._btnWishList:updateLabel("Text_button_title", {text = G_lang.get("lang_dragon_wishlist"), color = G_Colors.COLOR_POPUP_SPECIAL_NOTE, outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._btnHelp:updateLabel("Text_help", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	local param = TypeConverter.convert({type = TypeConverter.TYPE_ITEM, value = ItemConst.ITEM_ID_DRAGON})
+	self._btnBuyAll:updateImageView("Image_gold", {texture = param.icon_mini})
+	self._csbNode:updateImageView("Image_item", {texture = param.icon_mini})
+	self._csbNode:updateLabel("Text_item_title", G_lang.get("common_txt_colon_item",{name=param.cfg.name}))
+
+	
+	-- 红点
+	self:_updateBtnRedPoint(self._btnReward, false)
+	self:_updateBtnRedPoint(self._btnTask, false)
+	self:_updateBtnRedPoint(self._btnWishList, G_Me.dragonData:isWishlistEmpty())
+
+	-- 更新界面
+	if G_Me.dragonData:isOpen() then
+		self:_updateScore()
+		self:_updateTopItem()
+		self:_updateItemList()
+		self:_updateBtnStatus()
+		self:_updateRewardRedPoint()
+		self:_onTaskUpdate()
+		self:_updateItemCount()
+	else
+		self:_updateKnightNode()
+	end
+end
+
+function DragonMainLayer:_checkWishlistTips()
+	if G_Me.userBehaviorData:getDayTipSetting("dragon_wishlist") and G_Me.dragonData:isWishlistEmpty() then
+		G_Me.userBehaviorData:setDayTipSetting("dragon_wishlist")
+		require("app.common.ConfirmAlert").createSingleConfirmText(nil,G_lang.get("lang_dragon_wishlist_empty_tip"),self._onWishListBtn,nil,nil,G_lang.get("common_btn_go_to"))
+		return true
+	end
+	return false
+end
+
+function DragonMainLayer:_updateKnightNode( ... )
+	self._csbNode:updateNodeByName("Panel_top", {visible = false})
+	self._csbNode:updateNodeByName("Image_score_bg", {visible = false})
+	self._csbNode:updateNodeByName("Panel_time", {visible = false})
+	self._csbNode:updateNodeByName("Panel_content", {visible = false})
+	self._csbNode:updateNodeByName("Button_help", {visible = false})
+	self._csbNode:updateNodeByName("Button_award", {visible = false})
+	self._csbNode:updateNodeByName("Button_exchange", {visible = false})
+	self._csbNode:updateNodeByName("Button_wishlist", {visible = false})
+	self._csbNode:getSubNodeByName("Button_task"):updateLabel("Text_button_title", G_lang.get("lang_dragon_day_task"))
+
+	local node = self._csbNode:updateNodeByName("Node_knight", {visible = true})
+	local knightImg = KnightImg.new(1362)
+	knightImg:showFabao(true)
+	knightImg:setScale(1.2)
+	node:addChild(knightImg,-1)
+end
+
+-- 刷新极品商品
+function DragonMainLayer:_updateTopItem( ... )
+	-- 获取极品ID
+	local id = G_Me.dragonData:getTopGoodID()
+	if id > 0 then
+		-- 配置表信息
+		local goodCfg = activity_random_info.get(id)
+		assert(goodCfg,"Can not find activity_random_info with ID:" .. id)
+
+		-- 获取ICON
+		local itemIcon = self._csbNode:getSubNodeByName("ProjectNode_top_item")
+		-- 更新ICON
+		UpdateNodeHelper.updateCommonIconItemNode(itemIcon, {
+			type = goodCfg.type,
+			value = goodCfg.value,
+			size = goodCfg.size,
+			sizeVisible = true,
+			scale = 0.8
+		})
+		-- 流光效果添加
+		if self._roundEffect == nil then
+			self._roundEffect = RoundEffectHelper.addCommonIconRoundEffect(itemIcon)
+		end
+	end
+end
+
+-- 更新宝箱列表
+function DragonMainLayer:_updateItemList( ... )
+	-- 获取宝箱列表的信息
+	local posList = G_Me.dragonData:getGoodPos()
+	local panel = self._csbNode:getSubNodeByName("Panel_content")
+	-- 最大6次
+	for i=1,DragonMainLayer.ITEM_MAX_COUNT do
+		-- 获取箱子实力
+		local item = self._itemList[i]
+		-- 没有
+		if item == nil then
+			-- 新建一个
+			item = DragonItemNode.new(handler(self, self._buyItem))
+			panel:addChild(item)
+			local px = ((i - 1) % 3) * 200 + 120
+			local py = (math.floor((i - 1) / 3) + 1) * (display.height - 300) * 0.3 + 100
+			item:setPosition(px, py)
+
+			self._itemList[i] = item
+		end
+
+		-- 设置信息
+		item:setInfo(posList[i], i)
+	end
+end
+
+-- 更新按钮的状态
+function DragonMainLayer:_updateBtnStatus( ... )
+	-- 刷新按钮
+	UpdateButtonHelper.updateNormalButton(self._btnRefresh, {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_dragon_refresh"),
+		callback = handler(self, self._onRefreshBtn)
+	})
+
+	-- 如果有免费次数
+	if G_Me.dragonData:getRefreshLeftCount() > 0 then
+		self._nodeRefresh:updateLabel("Text_left", {text = G_Me.dragonData:getRefreshLeftCount(), visible = true})
+		self._nodeRefresh:updateLabel("Text_left_title", {visible = true})
+		self._nodeRefresh:updateImageView("Image_gold", {visible = false})
+		self._nodeRefresh:updateLabel("Text_fresh_cost", {visible = false})
+
+	-- 没有免费次数
+	else
+		self._nodeRefresh:updateLabel("Text_left", {visible = false})
+		self._nodeRefresh:updateLabel("Text_left_title", {visible = false})
+		self._nodeRefresh:updateImageView("Image_gold", {visible = true})
+		local refreshCostNum = G_Me.dragonData:getRefreshCost()
+		self._nodeRefresh:updateLabel("Text_fresh_cost", {
+			text = refreshCostNum, 
+			visible = true,
+			color = G_Me.userData.gold >= refreshCostNum and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE
+		})
+	end
+
+	-- 一键开启按钮
+	UpdateButtonHelper.updateNormalButton(self._btnBuyAll, {
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("lang_dragon_buyall"),
+		callback = handler(self, self._onBuyAllBtn),
+		delay = 1
+	})
+
+	-- 更新一键开启的价格
+	local itemNum = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM,ItemConst.ITEM_ID_DRAGON)
+	local costNum = G_Me.dragonData:getBuyAllPrice()
+	local amountColor = itemNum >= costNum and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE
+	self._btnBuyAll:updateLabel("Text_buy_cost", {
+		text = costNum,
+		color = amountColor
+	})
+end
+
+-- 更新积分
+function DragonMainLayer:_updateScore( withAni )
+	if withAni then
+		self._csbNode:getSubNodeByName("Text_score"):updateTxtValue(G_Me.dragonData:getScore())
+	else
+		self._csbNode:updateLabel("Text_score", G_Me.dragonData:getScore())
+	end
+
+	self._lastScore = G_Me.dragonData:getScore()
+end
+
+-- 红点更新
+function DragonMainLayer:_updateBtnRedPoint( btn, redShow )
+	btn:updateImageView("Image_red_dot", {visible = redShow})
+end
+
+-- 奖励按钮红点更新
+function DragonMainLayer:_updateRewardRedPoint( ... )
+	self:_updateBtnRedPoint(self._btnReward, G_Me.dragonData:isRewardRed())
+end
+
+function DragonMainLayer:_updateItemCount( ... )
+	local itemNum = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM,ItemConst.ITEM_ID_DRAGON)
+	self._csbNode:updateLabel("Text_item", tostring(itemNum))
+end
+
+-- 刷新倒计时
+function DragonMainLayer:_updateSchedule(interval, dt)
+	if G_Me.dragonData:isExpired() then
+		-- 重置数据
+		G_Me.dragonData:resetData()
+		G_HandlersManager.dragonHandler:sendGetDragonInfo()
+	end
+	if not G_Me.dragonData:isOpen() then
+		self._csbNode:updateLabel("Text_over", G_lang.get("activity_text_is_expired"))
+		self:_stopHandler()
+		return
+	end
+
+	-- 活动结束时间
+	local actEndTime = G_Me.dragonData:getActivityEndTime()
+	if actEndTime - G_ServerTime:getTime() > 24 * 3600 then
+		local actStr = G_ServerTime:getLeftDHFormat(actEndTime)
+		self._csbNode:updateLabel("Text_over", actStr)
+	elseif actEndTime - G_ServerTime:getTime() > 3600 then
+		local actStr = G_ServerTime:getLeftHMFormat(actEndTime)
+		self._csbNode:updateLabel("Text_over", actStr)
+	else
+		local actStr = G_ServerTime:getLeftMSFormat(actEndTime)
+		self._csbNode:updateLabel("Text_over", actStr)
+	end
+end
+
+-- 开启倒计时
+function DragonMainLayer:_startHandler( ... )
+	if self._handler == nil then
+		self._handler = SchedulerHelper.newSchedule(handler(self,self._updateSchedule),1)
+		self:_updateSchedule()
+	end
+end
+
+-- 关闭倒计时
+function DragonMainLayer:_stopHandler( ... )
+	if self._handler ~= nil then
+		SchedulerHelper.cancelSchedule(self._handler)
+		self._handler = nil
+	end
+end
+
+
+-- 刷新
+function DragonMainLayer:_refreshAll( ... )
+	self:_updateTopItem()
+	self:_updateItemList()
+	self._laterRefresh = false
+end
+
+-- 展示获取道具
+function DragonMainLayer:_showAwardGet( goodList )
+	-- 列表初始化
+	local awards = {}
+	-- 根据商品ID，从表里取type,value,size
+	for i,id in ipairs(goodList) do
+		local goodCfg = activity_random_info.get(id)
+		assert(goodCfg, "activity_random_info is nil with ID:" .. tostring(id))
+		local award = {
+			type = goodCfg.type,
+			value = goodCfg.value,
+			size = goodCfg.size,
+		}
+		table.insert(awards, award)
+	end
+
+	if self._sceneEffect ~= nil then
+		self._sceneEffect:removeFromParent()
+		self._sceneEffect = nil
+	end
+
+	-- 展示
+	G_Popup.awardSummary(awards,nil,nil,function ( ... )
+		if G_Me.dragonData:getScore() - self._lastScore <= 0 then
+			return
+		end
+
+		local scoreBg = self._csbNode:getSubNodeByName("Image_score_bg")
+		local endPos = scoreBg:convertToWorldSpace(cc.p(130,50))
+		local effect = SceneEffectHelper.getNewResEffectByPos(cc.p(display.cx,display.cy),endPos,G_Me.dragonData:getScore() - self._lastScore,function ( ... )
+			self:_updateScore(true)
+			self._btnBuyAll:updateButton("Button_normal", {enabled = true})
+
+			if self._laterRefresh then
+				self:_refreshAll()
+			end
+		
+		end)
+		self:addChild(effect)
+
+		self._sceneEffect = effect
+
+		for k,item in pairs(self._itemList) do
+		-- 延迟0.6
+			item:delayClick(0.6)
+		end
+
+		self._btnBuyAll:updateButton("Button_normal", {enabled = false})
+
+	end,nil,#awards > 5)
+end
+
+-- 奖励按钮
+function DragonMainLayer:_onRewardBtn( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.dragon.DragonRewardPopup").new()
+	end)
+end
+
+-- 每日任务按钮
+function DragonMainLayer:_onTaskBtn()
+	if not G_Me.dragonData:isOpen() then
+		G_Popup.tip(G_lang.get("activity_text_is_expired"))
+		return
+	end
+	G_Popup.newPopup(function()
+		return require("app.scenes.dragon.DragonActivityTaskPop").new()
+	end)
+end
+
+-- 帮助按钮
+function DragonMainLayer:_onHelpBtn( ... )
+	-- G_Popup.newHelpPopup(G_lang.get("lang_dragon_help_title"), G_lang.get("lang_dragon_help_content"))
+	local title = G_lang.get("lang_dragon_help_title")
+	local subtitles = {G_lang.get("lang_dragon_help_subtitle_1"),G_lang.get("lang_dragon_help_subtitle_2")}
+	local contents = {G_lang.get("lang_dragon_help_content_1"),G_lang.get("lang_dragon_help_content_2")}
+	G_Popup.newHelpPopupWithSubTitle(title, subtitles, contents)
+end
+
+function DragonMainLayer:_onExchangeBtn( ... )
+	G_Popup.newExchangePop(G_FunctionConst.FUNC_DRAGON)
+end
+
+function DragonMainLayer:_onWishListBtn()
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.dragon.DragonMultiSelectPop").new()
+	end)
+end
+
+-- 刷新按钮
+function DragonMainLayer:_onRefreshBtn( ... )
+	-- 未开启不可点
+	if G_Me.dragonData:isOpen() == false then
+		G_Popup.tip(G_lang.get("lang_dragon_closed"))
+		return
+	end
+
+	local function callRefresh( ... )
+		local leftCount = G_Me.dragonData:getRefreshLeftCount()
+		-- 有剩余次数直接刷新
+		if leftCount > 0 then
+			G_HandlersManager.dragonHandler:sendRefreshDragon()
+
+		-- 没有判断元宝数
+		else
+			local refreshCost = G_Me.dragonData:getRefreshCost()
+			G_Responder.enoughGold(refreshCost,function ( ... )
+				G_HandlersManager.dragonHandler:sendRefreshDragon()
+			end)
+		end
+	end
+
+	if G_Me.dragonData:getTopOpened() == false then
+		local topID = G_Me.dragonData:getTopGoodID()
+		local goodInfo = activity_random_info.get(topID)
+		if goodInfo and goodInfo.tips == 1 then
+			ConfirmAlert.createConfirmText(nil, G_lang.get("lang_dragon_top_prompt"), function ( ... )
+				callRefresh()
+			end)
+		else
+			callRefresh()
+		end
+	else
+		callRefresh()
+	end
+end
+
+-- 一键购买
+function DragonMainLayer:_onBuyAllBtn( ... )
+	if self:_checkWishlistTips() then
+		return
+	end
+	-- 未开启不可点
+	if G_Me.dragonData:isOpen() == false then
+		G_Popup.tip(G_lang.get("lang_dragon_closed"))
+		return
+	end
+
+	-- 在延迟显示中，不可以再点击
+	if self._laterRefresh == true then
+		return
+	end
+	
+	-- 判断元宝是否足够
+	-- G_Responder.enoughGold(G_Me.dragonData:getBuyAllPrice(), function ( ... )
+	-- 	G_HandlersManager.dragonHandler:sendDragonBuyGoods(0)
+	-- end)
+
+	ShopUtils.checkCostEnough(TypeConverter.TYPE_ITEM, ItemConst.ITEM_ID_DRAGON,G_Me.dragonData:getBuyAllPrice(), function ( ... )
+		G_HandlersManager.dragonHandler:sendDragonBuyGoods(0)
+	end)
+end
+
+function DragonMainLayer:_buyItem(pos)
+	if self:_checkWishlistTips() then
+		return
+	end
+	ShopUtils.checkCostEnough(TypeConverter.TYPE_ITEM, ItemConst.ITEM_ID_DRAGON,G_Me.dragonData:getCurrentBuyPrice(), function ( ... )
+		G_HandlersManager.dragonHandler:sendDragonBuyGoods(pos)
+	end)
+end
+
+-- 获取到信息，更新界面
+function DragonMainLayer:_onGetInfo( ... )
+	self:_updateScore()
+	self:_updateTopItem()
+	self:_updateItemList()
+	self:_updateBtnStatus()
+	self:_updateRewardRedPoint()
+end
+
+-- 购买回应
+function DragonMainLayer:_onBuyGood( decodeBuffer )
+	-- 购买的道具列表
+	local getAwards = {}
+	-- 一键开启
+	if decodeBuffer.index == 0 then
+		-- 获取剩余的商品
+		local leftItemList = G_Me.dragonData:getLeftGoodList()
+		getAwards = leftItemList
+		local itemCount = 1
+		-- 循环开箱子
+		for k,item in pairs(self._itemList) do
+			-- 箱子还没开
+			if item:getGoodID() == nil then
+				item:openBox(leftItemList[itemCount])
+				itemCount = itemCount + 1
+			end
+		end
+
+		-- 因为会自动刷新，所以要延迟一下
+		self._laterRefresh = true
+
+	-- 单个开启
+	else
+		-- 获取对应位置的箱子
+		local item = self._itemList[decodeBuffer.index]
+		if item ~= nil then
+			-- 开箱子
+			item:openBox(decodeBuffer.good_id)
+		end
+		table.insert(getAwards, decodeBuffer.good_id)
+
+		-- 刷新显示价格
+		for k,item in pairs(self._itemList) do
+			-- 更新价格
+			item:updateBuyCost()
+		end
+	end
+
+	-- 如果开完了，也要延迟
+	if G_Me.dragonData:getBuyCount() >= DragonMainLayer.ITEM_MAX_COUNT then
+		self._laterRefresh = true
+	end
+
+	-- 这里是等箱子动画，然后展示
+	self:performWithDelay(function ( ... )
+		self:_showAwardGet(getAwards)
+	end, 0.3)
+
+	-- 循环屏蔽
+	for k,item in pairs(self._itemList) do
+		-- 延迟0.4
+		item:delayClick(0.4)
+	end
+	
+	-- 更新界面
+	-- self:_updateScore()
+	self:_updateBtnStatus()
+	self:_updateRewardRedPoint()
+	self:_updateItemCount()
+end
+
+-- 刷新界面回应
+function DragonMainLayer:_onRefresh( ... )
+
+	self:_updateBtnStatus()
+
+	-- 如果是延迟，延迟一会
+	-- 逐个开启完或者一键开启完，后端会推送刷新消息下来
+	if self._laterRefresh then
+
+	-- 不是延迟，马上刷
+	else
+		self:_refreshAll()
+	end
+end
+
+-- 获取积分奖励，刷新红点
+function DragonMainLayer:_onGetReward( ... )
+	self:_updateRewardRedPoint()
+end
+
+--任务红点
+function DragonMainLayer:_onTaskUpdate()
+	self:_updateBtnRedPoint(self._btnTask, G_Me.dragonData:isTaskRed())
+	self:_updateBtnStatus()
+	self:_updateItemCount()
+end
+
+function DragonMainLayer:_onExchange( ... )
+	self:_updateItemCount()
+	self:_updateBtnStatus()
+end
+
+function DragonMainLayer:_onWishlistUpdate()
+	G_Popup.langTip("lang_dragon_wishlist_set_success")
+	self:_updateBtnRedPoint(self._btnWishList, G_Me.dragonData:isWishlistEmpty())
+end
+
+return DragonMainLayer

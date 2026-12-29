@@ -1,0 +1,733 @@
+--NewHolidayActivityData.lua
+
+--[====================[
+
+    节日狂欢活动数据类
+    作者：kaka
+
+]====================]
+--[[
+	-----------------------Modification Instruction-------------------------
+	Author:			Mol
+	Version:		3.5.0 - 3.6.0
+	Data:			2019.01.28
+	Description:	不再从配表中读取数据，而是通过GM后台配置然后读取后端发的数据
+]]
+local ActivityBaseData = require("app.data.ActivityBaseData")
+
+local NewHolidayActivityData = class("NewHolidayActivityData", ActivityBaseData)
+
+NewHolidayActivityData.LOGIN_TYPE 				= 1  	--某年某月某日登录类型
+NewHolidayActivityData.EXCHANGE_TYPE 			= 5   	--折扣兑换类型
+NewHolidayActivityData.RECHARGE_TYPE_SMALL 		= 6   	--单笔充值6元类型  表中定义的
+NewHolidayActivityData.RECHARGE_TYPE_BIG 		= 13   	--单笔充值648元类型
+NewHolidayActivityData.FEAST_EXCHANGE_TYPE 		= 14   	--节日道具兑换类型
+NewHolidayActivityData.MAX_TABS 				= 4   	--节日狂欢的四个页迁
+NewHolidayActivityData.ActIdPrev 				= "id_"    --任务id
+NewHolidayActivityData.TaskTypePrev 			= "task_type_"   --活动任务前缀
+NewHolidayActivityData.TaskIdPrev 				= "task_id_"   --活动任务ID前缀
+NewHolidayActivityData.InfoIdPrev 				= "info_id_"   --活动信息ID前缀
+
+
+
+function NewHolidayActivityData:ctor( )
+
+  	NewHolidayActivityData.super.ctor(self)
+
+end
+
+function NewHolidayActivityData:initData()
+
+	NewHolidayActivityData.super.initData(self)
+
+	self._activitys = {}            --活动列表 可能有多个节日活动同时生效
+	self._festivalInfo = {} 		--活动基础信息
+	self._taskDataList = {      	--缓存任务数据，主页活动入口红点检测需要
+		-- 1 = { }  --第1个活动任务列表
+		-- 2 = { }  --第2个活动任务列表
+	}
+	-- 欢庆绑定可配置活动 领奖是X选1时，做一个缓存
+	self._customAwardUserSelectData = {}
+end
+
+
+--更新活动任务进度数据
+function NewHolidayActivityData:_setOneActivityTaskData(activity, bufferData )
+	if type(bufferData) ~= "table" or type(activity) ~= "table" then
+		return
+	end
+
+	local tasks = rawget(bufferData, "tasks") and bufferData.tasks or {}
+
+	if type(tasks) == "table" then
+		for i = 1, #tasks do
+			local task = {}
+		    task.type = tasks[i].type   --任务类型
+		    task.count = tasks[i].count  			--领奖次数
+		    task.values = rawget(tasks[i], "vls") or {} --累计值
+		    task.reward_ids = rawget(tasks[i], "ids") or {}	  --已领奖id集合
+		    activity.taskData[NewHolidayActivityData.TaskTypePrev..task.type] = task
+		end
+
+	end
+
+	--兑换类型 兑换id和次数
+	local counts = rawget(bufferData, "counts") and bufferData.counts or {}
+
+	if type(counts) == "table" then
+		for i=1, #counts do
+			local item = {}
+		    item.id = counts[i].id     --任务id
+		    item.count = counts[i].count  --已购买次数
+		    activity.buyData[NewHolidayActivityData.TaskIdPrev..item.id] = item
+		end
+	end
+end
+
+
+--初始化全部活动需要的数据
+function NewHolidayActivityData:_setAllActivityData( bufferData ,isClear)
+
+	local actDatas = rawget(bufferData, "activitys") and bufferData.activitys or {}
+
+	--根据活动开始时间排序
+	table.sort(actDatas, function ( a, b )
+		local startA = rawget(a, "start_time") or 0
+		local startB = rawget(b, "start_time") or 0
+
+		if startA ~= startB then
+			return startA < startB
+		else
+			return a.id < b.id
+		end
+
+	end)
+
+	for i=1, #actDatas do
+		local actId = actDatas[i].id
+		local activity = {}
+
+		--设置单个活动数据
+		activity.id 			= actId        					--活动id
+		activity.start_time 	= rawget(actDatas[i], "start_time") or 0      	--活动开始时间
+		activity.end_time 		= rawget(actDatas[i], "end_time") or 0			--活动结束时间
+		activity.reward_time 	= rawget(actDatas[i], "reward_time") or 0		--领奖结束时间
+
+		local oldActivity = self._activitys[NewHolidayActivityData.ActIdPrev..actId]
+
+		--不存在老活动 或者开始时间不一致了，则需要重置进度
+		if not oldActivity or oldActivity.start_time ~= activity.start_time then
+			activity.taskData = {
+				-- {
+				-- 	type = 0,		--任务类型
+				-- 	values = {}, 		--累积值
+				-- 	reward_ids = {}     --已领取过的ID集合
+				-- }
+			}
+
+			activity.buyData = {
+				-- {
+				-- 	id = 0,		--任务id
+				-- 	count = {}, --购买次数
+				-- }
+			}
+			self:_setOneActivityTaskData(activity, actDatas[i])
+			self._activitys[NewHolidayActivityData.ActIdPrev..actId] = activity
+		else
+			oldActivity.start_time 	= activity.start_time
+			oldActivity.end_time 	= activity.end_time
+			oldActivity.reward_time = activity.reward_time
+		end
+		--如果这是一个老活动，清掉数据用新的
+		if oldActivity then
+			self._taskDataList[NewHolidayActivityData.ActIdPrev..actId] = {}
+			for j = 1, 4 do
+				self._taskDataList[NewHolidayActivityData.ActIdPrev..actId][j] = {}
+			end
+		end
+	end
+	if isClear then
+		--重置
+		self._taskDataList = {}
+	end
+	self:_setTaskDataList(isClear)
+	self:_getTaskDatas(actDatas)
+	self:_setFestInfoDatas(actDatas)
+end
+
+-->>Function
+--	Destription:	缓存下节日的基础信息
+function NewHolidayActivityData:_setFestInfoDatas( actDatas )
+	for _,data in pairs(actDatas) do
+		local id = rawget(data,"id")
+		if id then
+			self._festivalInfo[NewHolidayActivityData.InfoIdPrev..id] = rawget(data,"info") or {}
+		end
+	end
+end
+
+-->>Function
+--	Destription:	获取节日活动的基础信息
+function NewHolidayActivityData:getFestInfoDatas( id )
+	if id then
+		return self._festivalInfo[NewHolidayActivityData.InfoIdPrev..id] or {}
+	end
+end
+
+--缓存所有活动数据  --登录flush下来
+function NewHolidayActivityData:setActivityData( bufferData )
+
+	if type(bufferData) ~= "table" then
+		return
+	end
+
+	--会调用initData
+	self:reset()  --重置数据
+
+	self:_setAllActivityData(bufferData,true)
+end
+
+--发布或者修改线上活动
+function NewHolidayActivityData:publishActivityData( bufferData )
+
+	if type(bufferData) ~= "table" then
+		return
+	end
+
+	--发布新活动不能全部重置
+
+	self:_setAllActivityData(bufferData,false)
+
+end
+
+--单个获得UI特殊显示判断(如616欢庆)
+function NewHolidayActivityData:isActivitySpecialUIShow()
+	local nowTime = G_ServerTime:getTime()
+	local startTime = G_ServerTime:getTimeByStr(G_ConfigHelper.getParameterValue(1562))
+	local endTime = G_ServerTime:getTimeByStr(G_ConfigHelper.getParameterValue(1563))
+	if nowTime >= startTime and nowTime < endTime then
+		return true
+	end
+	return false
+end
+
+--单个活动是否可见 开始至领奖阶段
+function NewHolidayActivityData:isActivityShow( actId )
+	if type(actId) ~= "number" then return false end
+
+	local activity = self._activitys[NewHolidayActivityData.ActIdPrev..actId]
+	if activity then
+		local nowTime = G_ServerTime:getTime()
+		if activity.start_time <= nowTime and activity.reward_time > nowTime then
+			return true
+		end
+	end
+
+	return false
+
+end
+
+--任意活动可见，则活动按钮可见
+function NewHolidayActivityData:isShowAll()
+
+	for k, v in pairs(self._activitys) do
+		if self:isActivityShow(v.id) then
+			return true
+		end
+	end
+
+	return false
+
+end
+
+--活动是否处于领奖阶段
+function NewHolidayActivityData:isActivityReward(actId)
+
+	if type(actId) ~= "number" then return false end
+
+	local activity = self._activitys[NewHolidayActivityData.ActIdPrev..actId]
+
+	if activity then
+		local nowTime = G_ServerTime:getTime()
+		if activity.end_time <= nowTime and activity.reward_time > nowTime then
+			return true
+		end
+	end
+
+	return false
+
+end
+
+--活动是否处于开启阶段
+function NewHolidayActivityData:isActivityOpen(actId)
+
+	return self:isActivityShow(actId) and (not self:isActivityReward(actId))
+
+end
+
+--活动更新  每次更新单个活动
+function NewHolidayActivityData:updateActivityData( bufferData )
+
+	if type(bufferData) ~= "table" then
+		return
+	end
+
+	local id = rawget(bufferData, "activity_id") or 0
+
+	if id > 0 then
+		local activity = self._activitys[NewHolidayActivityData.ActIdPrev..id]
+		if activity then
+			self:_setOneActivityTaskData(activity, bufferData)
+		end
+	end
+
+end
+
+
+--缓存所有任务数据
+function NewHolidayActivityData:_setTaskDataList( isClear )
+
+	local clearData = function ( actId )
+		self._taskDataList[NewHolidayActivityData.ActIdPrev..actId] = {}
+		for j = 1, 4 do
+			self._taskDataList[NewHolidayActivityData.ActIdPrev..actId][j] = {}
+		end
+	end
+
+	--初始化各页签活动任务数据
+	for _, v in pairs(self._activitys) do
+		local actId = v.id
+		local data = self._taskDataList[NewHolidayActivityData.ActIdPrev..actId]
+		if type(data) == "table" and isClear then
+			clearData(actId)
+		elseif data == nil then
+			clearData(actId)
+		end
+	end
+end
+
+--获取任务数据列表
+--actId活动id  tag页签序号
+function NewHolidayActivityData:getTaskDataList(actId, tag)
+    if type(actId) ~= "number" or type(tag) ~= "number" then
+    	return {}
+    end
+    return self._taskDataList[NewHolidayActivityData.ActIdPrev..actId] and
+    	self._taskDataList[NewHolidayActivityData.ActIdPrev..actId][tag] or {}
+
+end
+
+--获取有效活动
+function NewHolidayActivityData:getActivityTypes()
+
+	local types = {}
+
+	for _, v in pairs(self._activitys) do
+	 	if self:isActivityShow(v.id) then
+	 		local id = v.id
+	 		local activityType = self._festivalInfo[NewHolidayActivityData.InfoIdPrev..id]
+	 		assert(activityType, "can not find festival id="..id)
+			types[#types+1] = {
+				id = id,   --节日id
+				spineType 	= rawget(activityType,"spine_type") or 0,  --spine类型
+				spineId 	= rawget(activityType,"spine_id") or 0,  --spine形象
+				spineId1 	= rawget(activityType,"res_id1") or 0,  --立绘形象1，为了展示神将立绘用的
+				spineId2 	= rawget(activityType,"res_id2") or 0,  --立绘形象2
+				spineId3 	= rawget(activityType,"res_id3") or 0,  --立绘形象3
+				tabType1 	= rawget(activityType,"type1") or "",   --页签1描述
+				tabType2 	= rawget(activityType,"type2") or "",   --页签2描述
+				tabType3 	= rawget(activityType,"type3") or "",   --页签3描述
+				tabType4 	= rawget(activityType,"type4") or "",   --页签4描述
+				actName 	= rawget(activityType,"describe1") or "",    --活动名
+				itemName 	= rawget(activityType,"describe2") or "",   --掉落道具名
+				moduleDesc 	= rawget(activityType,"describe3") or "", --涉及功能模块描述
+				coinValue1  = rawget(activityType,"active_coin") or 0, --活动兑换货币1
+				coinValue2  = rawget(activityType,"recharge_coin") or 0, --活动兑换货币2
+				nameResId 	= rawget(activityType,"name_id") or "",    --活动标题图片
+				isOpen 		= self:isActivityOpen(v.id),  --活动是否进行中
+			}
+		end
+	end
+	table.sort(types, function(a,b)
+		if a.isOpen ~= b.isOpen then
+			return a.isOpen
+		else
+			return a.id < b.id
+		end
+	end)
+
+	return types
+
+end
+
+--获取活动时间 结束时间和领奖截止时间
+function NewHolidayActivityData:getActivityTimeInfo(actId)
+
+	local activity = self._activitys[NewHolidayActivityData.ActIdPrev..actId]
+
+	if activity then
+		return activity.start_time,activity.end_time, activity.reward_time
+	end
+
+	return 0, 0, 0
+
+end
+
+
+--设置任务是否达成领奖条件 或者可以购买
+function NewHolidayActivityData:_setTaskAwardState(oneTask)
+
+	if type(oneTask) ~= "table" then return end
+
+	local activity = self._activitys[NewHolidayActivityData.ActIdPrev..oneTask.actId]
+
+	if activity then
+		local taskData = activity.taskData[NewHolidayActivityData.TaskTypePrev..oneTask.task_type] or nil
+		local buyData = activity.buyData[NewHolidayActivityData.TaskIdPrev..oneTask.id] or nil
+
+		local isExchangeTask = self:isExchangeTask(oneTask)
+		--普通任务类型
+	    if not isExchangeTask and taskData then
+	    	--已领奖次数
+	    	oneTask.awardCount = taskData.count
+
+	    	--领奖信息
+	        if taskData.reward_ids then
+	            for j = 1,#taskData.reward_ids do
+	                if taskData.reward_ids[j] == oneTask.id then
+	                    oneTask.getAward = true
+	                    break
+	                end
+	            end
+	        end
+
+	    	--特殊处理  服务器给的是数组 每日登录任务 可能是隔开的
+	    	if oneTask.task_type == NewHolidayActivityData.LOGIN_TYPE then
+		    	for i=1, #taskData.values do  --{20160715， 20160720，...}
+		    		if oneTask.task_value == taskData.values[i] then
+		    			oneTask.value = 1 --表示登录了
+		    			oneTask.isReach = true
+		    			break
+		    		end
+		    	end
+
+		    --其他类型只取第一个
+		    else
+	    		oneTask.value = #(taskData.values)> 0 and taskData.values[1] or 0 --实际进度
+
+	    		--任务类型值条件（1大于等于，2等于，3小于，4小于可领取次数大于任务完成次数）
+		    	if oneTask.task_condition == 1 then
+		    		oneTask.isReach = oneTask.value >= oneTask.task_value
+		    	elseif oneTask.task_condition == 2 then
+		    		oneTask.isReach = oneTask.value == oneTask.task_value
+		    	elseif oneTask.task_condition == 3 then
+		    		oneTask.isReach = oneTask.value < oneTask.task_value
+		    	elseif oneTask.task_condition == 4 then
+		    		--针对单笔充值类型 可以领多次
+		    		oneTask.isReach = oneTask.value > 0 and oneTask.awardCount < oneTask.value
+		    		--没有领奖次数了
+		    		oneTask.getAward = oneTask.awardCount >= oneTask.num
+		    	elseif oneTask.task_condition == 5 then
+		    		--针对兑换类型
+		    		oneTask.isReach = oneTask.awardCount < oneTask.num
+		    	end
+
+	    	end
+
+	  	--针对兑换类型，任务进度根据buyData
+	  	elseif isExchangeTask and buyData then
+	  		oneTask.awardCount = buyData.count --已购买次数
+	    end
+
+    end
+
+end
+
+--预先缓存所有任务数据列表，用于主页红点检测
+function NewHolidayActivityData:_getTaskDatas(	actDatas)
+
+	--判断任务是否有效
+	local function isTaskActive( oneTask )
+		--获取活动的开始时间
+		local taskTime = nil
+
+		if oneTask.task_type == NewHolidayActivityData.LOGIN_TYPE then
+			--这里同时修正下描述
+			local beginTime =  self._activitys[NewHolidayActivityData.ActIdPrev..oneTask.actId].start_time
+			local descTime = beginTime + (oneTask.task_value - 1) * 24 * 60 * 60
+			taskTime = descTime + 24 * 60 * 60
+			oneTask.directions = G_ServerTime:getDateMDFormat(descTime)..oneTask.directions
+		end
+
+		--排除过期的或者已经领了奖的登录任务 20160808格式
+		if oneTask.getAward or oneTask.task_type ~= NewHolidayActivityData.LOGIN_TYPE or
+			(oneTask.isReach == true and oneTask.getAward == false) then
+			return true
+		end
+
+        if oneTask.task_type == NewHolidayActivityData.LOGIN_TYPE and G_ServerTime:getTime() <= taskTime then
+        	return true
+        end
+        return false
+	end
+
+    --添加一个任务到列表
+	local function addOneTask( taskList, cfgTask,feastId)
+		-- body
+		local minLevel = rawget(cfgTask,"level_min") or 0
+		local maxLevel = rawget(cfgTask,"level_max") or 999
+		if maxLevel <= 0 then
+			maxLevel = 999
+		end
+		if G_Me.userData.level >= minLevel and G_Me.userData.level <= maxLevel then
+			local oneTask = {}
+			oneTask.actId 			= feastId
+			oneTask.id 				= rawget(cfgTask,"id") or 0
+			oneTask.task_value 		= rawget(cfgTask,"task_value") or 0   --要求值
+			oneTask.task_type 		= rawget(cfgTask,"task_type") or 0     --任务类型 与服务器实现类型对应
+			oneTask.directions 		= rawget(cfgTask,"directions") or ""
+			oneTask.tag 			= rawget(cfgTask,"tag") or 0
+			oneTask.order 			= rawget(cfgTask,"order") or 0
+			oneTask.task_condition 	= rawget(cfgTask,"task_condition") or 0
+			oneTask.num 			= rawget(cfgTask,"task_count") or 0
+			oneTask.sale 			= rawget(cfgTask,"show_discount") or 0
+			oneTask.rewards 		= rawget(cfgTask,"rewards") or {}
+			oneTask.costs 			= rawget(cfgTask,"costs") or {}
+			oneTask.value 			= 0  			--进度值（task_condition=4表示任务完成次数）
+			oneTask.getAward 		= false    --默认没有领取
+			oneTask.isReach 		= false   	--是否达成领奖条件
+			oneTask.awardCount 		= 0		--已领取次数
+
+			self:_setTaskAwardState(oneTask)
+
+			if isTaskActive(oneTask) then
+				taskList[#taskList+1] = oneTask
+			end
+		end
+	end
+
+	--3.6.0 配表转GM后台读取
+
+
+	for _,v in pairs(actDatas) do
+		local actId = rawget(v,"id")
+		if actId then
+		 	local festivalRewardInfo = rawget(v,"task_infos") or {}
+		    for _,cfgTask in pairs(festivalRewardInfo) do
+
+			    local tag = rawget(cfgTask,"tag") or 0
+
+			    --只有4个页签
+			    if tag > 0 and tag <= NewHolidayActivityData.MAX_TABS then
+			    	--任务列表是否有数据
+			    	if self._taskDataList[NewHolidayActivityData.ActIdPrev..actId] then
+			        	addOneTask(self._taskDataList[NewHolidayActivityData.ActIdPrev..actId][tag], cfgTask, actId)
+			        --对应活动是否有效
+			    	elseif self:isActivityShow(actId) then
+			        	self._taskDataList[NewHolidayActivityData.ActIdPrev..actId] = {}
+			        	addOneTask(self._taskDataList[NewHolidayActivityData.ActIdPrev..actId][tag], cfgTask, actId)
+		        	end
+		        end
+
+		    end
+		end
+	end
+end
+
+--活动按钮红点显示判断
+--exceptExchange 是否包含兑换红点
+function NewHolidayActivityData:hasRedPoint( exceptExchange )
+
+	if not self:isShowAll() then return false end
+
+	for k, v in pairs(self._activitys) do
+		if self:hasRedPointByActId(v.id, exceptExchange) then
+			return true
+		end
+	end
+
+	return false
+end
+
+
+--某个活动是否显示红点
+--actId 活动id
+--exceptExchange 是否包含兑换红点
+function NewHolidayActivityData:hasRedPointByActId(actId, exceptExchange)
+
+	if type(actId) ~= "number" then
+		return false
+	end
+
+	if not self:isShowAll() then return false end
+
+	local activity = self._activitys[NewHolidayActivityData.ActIdPrev..actId]
+
+	if activity then
+		----是否可以领奖
+		for tagIndex = 1, 4 do
+			if self:hasRedPointByTag(actId, tagIndex, exceptExchange) then
+				return true
+			end
+		end
+	end
+
+	return false
+
+end
+
+--某页签是否显示红点
+--exceptExchange 是否包含兑换红点
+function NewHolidayActivityData:hasRedPointByTag(actId, tagIndex, exceptExchange )
+	if type(actId) ~= "number" or type(tagIndex) ~= "number" then
+		return false
+	end
+
+	if not self:isShowAll() then return false end
+
+	exceptExchange = exceptExchange or false
+
+	local taskList = self._taskDataList[NewHolidayActivityData.ActIdPrev..actId]
+	local isRedPoint = false
+	if taskList then
+		local tagTaskList = taskList[tagIndex]
+		if tagTaskList then
+			for i=1, #tagTaskList do
+				local taskData = tagTaskList[i]
+
+				self:_setTaskAwardState(taskData)  --修复推进类的任务达成后，主页活动按钮不显示红点bug
+
+				if taskData and not isRedPoint then
+					--红点只计算一次
+					local isExchangeTask, isFeastExchange = self:isExchangeTask(taskData)
+					if isExchangeTask then
+						--可领奖阶段不能兑换了
+						--可兑换并且数量够的情况
+						if (isFeastExchange or (not self:isActivityReward(actId) and not exceptExchange)) and
+							taskData.awardCount < taskData.num and self:checkExchangeCondition(taskData) then
+							isRedPoint = true
+						end
+					elseif not taskData.getAward and taskData.isReach then
+						isRedPoint = true
+					end
+				end
+			end
+		end
+	end
+
+	return isRedPoint
+
+end
+
+
+--是否是单笔充值类型()
+--taskCfgData --任务配置数据
+function NewHolidayActivityData:isSingleRechargeTask(taskCfgData)
+
+	if type(taskCfgData) ~= "table" then return false end
+
+	local taskType = taskCfgData.task_type
+	local chargeType = {6, 7, 8, 9, 10, 11, 12, 13, 19, 20, 21, 22}
+	return table.indexof(chargeType, taskType) ~= false
+end
+
+--是否是道具兑换类型(包含节日兑换类型)
+--taskCfgData --任务配置数据
+--返回是否是兑换类型，是否是节日兑换类型
+function NewHolidayActivityData:isExchangeTask(taskCfgData)
+
+	if type(taskCfgData) ~= "table" then return false end
+
+	local taskType = taskCfgData.task_type
+
+	local isFeastExchange = (taskType == NewHolidayActivityData.FEAST_EXCHANGE_TYPE)
+	return (taskType == NewHolidayActivityData.EXCHANGE_TYPE or isFeastExchange), isFeastExchange
+
+end
+
+--判断兑换道具是否足够
+function NewHolidayActivityData:checkExchangeCondition(taskCfgData, showName)
+	if type(taskCfgData) ~= "table" then return false end
+
+	local TypeConverter = require("app.common.TypeConverter")
+	local costs = taskCfgData.costs
+	--目前表里只配了两项消耗物
+	for _,cost in pairs(costs) do
+        local ownNum = G_Responder.getNumByTypeAndValue(cost.type, cost.value)
+
+        local itemName = nil
+
+        if showName then
+            local good = TypeConverter.convert(cost)
+            itemName = good and good.cfg.name or nil
+        end
+
+        if ownNum < cost.size then
+        	return false, itemName   --具体提示什么不足
+        end
+    end
+
+    return true
+
+end
+
+---------------------------------额外掉落接口
+
+--活跃玩法统一掉落活跃银币
+function NewHolidayActivityData:getAddAwardByFuncId()
+
+	local TypeConverter = require("app.common.TypeConverter")
+	local awards = {}  --掉落物品数组
+
+    for _, v in pairs(self._activitys) do
+		if self:isActivityOpen(v.id) then
+			local activity = self._festivalInfo[NewHolidayActivityData.InfoIdPrev..v.id]
+ 			assert(activity, "getAddAwardByFuncId:can not find festival id = "..v.id)
+ 			local active_coin  = rawget(activity,"active_coin") or 0
+
+ 			if active_coin > 0 then
+				awards[#awards+1] = {
+					type 	= TypeConverter.TYPE_ITEM,
+					value 	= active_coin,
+					size 	= 1,
+				}
+			end
+		end
+	end
+	return #awards>0, awards
+end
+
+--重写基类方法
+function NewHolidayActivityData:isWillExpired()
+	local actNum = 0
+	local expired = false
+	local nowTime = G_ServerTime:getTime()
+
+	for k, v in pairs(self._activitys) do
+		local activity = self._activitys[NewHolidayActivityData.ActIdPrev..v.id]
+		if activity and self:isActivityShow(v.id) then
+			actNum = actNum + 1
+			if nowTime + 86400 > activity.end_time then
+				expired = true
+			end
+		end
+	end
+
+	--超过1个活动，不显示
+	if actNum > 1 then
+		expired = false
+	end
+
+	return expired
+end
+
+-- 欢庆绑定可配置活动 领奖是X选1时，做一个缓存
+function NewHolidayActivityData:setCustomAwardUserSelect( quest,index )
+	self._customAwardUserSelectData[quest.quest_id] = index
+end
+
+function NewHolidayActivityData:getCustomAwardUserSelect( quest )
+	return self._customAwardUserSelectData[quest.quest_id] or 0
+end
+
+return NewHolidayActivityData

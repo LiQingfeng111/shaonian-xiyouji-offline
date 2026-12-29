@@ -1,0 +1,310 @@
+--[[
+	Author:			shuihuo
+	Data:			2019.5.28
+	Description:	三界悬赏数据
+	Version:		3.9.0
+]]
+
+local BaseData = require("app.data.BaseData")
+local RandomTaskData = class("RandomTaskData", BaseData)
+local RandomTaskConst = require("app.const.RandomTaskConst")
+
+function RandomTaskData:ctor()
+	RandomTaskData.super.ctor(self)
+    self._taskFriendChange = {} --好友任务被替换(只初始化一次，累计记录，获取一次就清空)
+    self._entryFlag = true --快捷入口标识(只初始化一次)
+    self:_resetData()
+end
+
+function RandomTaskData:_resetData()
+    self._gotTaskIds = {}  --任务id完成数据(k-为id_uid,v-true)
+    self._achievement = {} --对应任务完成进度(k-为id_uid_self或id_uid_friend,v-任务进度值)
+    self._taskFriend = {} --任务里的好友(k-为id_uid,v-好友simpleuser)
+    self._allTaskIds = {} --当前任务集(包括好友和自己的数组信息)
+    self._myTaskIds = {} --自己的任务(k-为id_uid,v-true)
+    self._inviteRed = false
+end
+
+function RandomTaskData:initData(data)
+    --重置
+    self:reset()
+	if data == nil then return end
+
+    self:_resetData()
+
+    self._inviteRed = rawget(data,"invite_red_point") or false
+    local gotTaskIds = rawget(data,"get_award_task") or {}  --数组类型
+    for i=1,#gotTaskIds do
+        local gotTaskId = gotTaskIds[i]
+        local owner = rawget(gotTaskId,"owner")
+        local ids = rawget(gotTaskId,"task_ids") or {}
+        for j=1,#ids do
+            self:_setGotTaskIds(ids[j], owner)
+        end
+    end
+    --设置任务等信息
+    self:_setTaskInfoData(rawget(data,"task_data"))
+end
+
+--标识已读
+function RandomTaskData:setEntryFlag()
+    self._entryFlag = false
+end
+
+function RandomTaskData:getEntryFlag()
+    return self._entryFlag
+end
+
+--设置成就等数据
+function RandomTaskData:_setTaskInfoData(taskDatas)
+    taskDatas = taskDatas or {}
+    for i=1,#taskDatas do
+        local taskData = taskDatas[i]
+        local id = taskData.task_id
+        local owner = taskData.owner --任务拥有者
+        local friend = rawget(taskData,"friend")
+        local myValue = rawget(taskData,"self_value") or 0
+        local friendValue = rawget(taskData,"friend_value") or 0
+
+        self:_setMyTaskIds(id, owner)
+        self:_setTaskFriend(id, owner, friend)
+        self:_setAchievement(id, owner, myValue, true)
+        self:_setAchievement(id, owner, friendValue)
+        self._allTaskIds[#self._allTaskIds+1] = {
+            id = id,
+            owner = owner
+        }
+    end
+end
+
+function RandomTaskData:hasRedPoint()
+    if not self:isShowRandomTask() then return false end
+    if self:hasServerRedpoint() then return true end
+    --过期数据，代表需要重新刷新任务了，增加红点让玩家点进来
+    if self:isExpired() then
+        return true
+    end
+	return self._inviteRed or self:hasAwardRedPoint()
+end
+
+function RandomTaskData:isShowRandomTask()
+    local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_RANDOM_TASK)
+    if not isOpen then
+        return false
+    end
+    return true
+end
+
+--是否有任务奖励信息
+function RandomTaskData:hasAwardRedPoint()
+    --对达到奖励条件的进行遍历，若有未领取则true
+    for i=1,#self._allTaskIds do
+        local taskId = self._allTaskIds[i]
+        local id = taskId.id
+        local owner = taskId.owner
+        local cfg = G_ConfigHelper.get("random_task_info", id)
+        --未领取任务奖励过
+        if self:hasAchievementById(id, owner, cfg) then
+            return true
+        end
+    end
+    return false    
+end
+
+--通过id检查是否任务进度都完成了
+function RandomTaskData:hasAchievementById(id, owner, cfg)
+    cfg = cfg or G_ConfigHelper.get("random_task_info", id)
+    if not self:hasGotTaskIds(id, owner) then
+        local isJoin = cfg["is_joint_task"] == 1
+        local tValue = cfg["task_request"]
+        local fValue = cfg["task_request_friend"]
+        local isMyTask = self:isMyTaskById(id, owner)
+
+        --当朋友邀请过来的任务，任务值需读取另一个
+        local myValue = isMyTask and tValue or fValue
+        local friendValue = isMyTask and fValue or tValue
+        if self:getAchievement(id,owner,true) < myValue then
+            return false
+        end
+        --判断是否好友一起的任务，在判断好友完成值
+        if isJoin then
+            if self:getAchievement(id,owner) < friendValue then
+                return false
+            end
+        end
+        return true
+    end
+    return false
+end
+
+--第一次未进去过
+function RandomTaskData:isFirstEnter()
+    if not G_Me.userBehaviorData:getCommonTipSetting("random_task_first_enter", true) then
+        return true
+    end
+    return false
+end
+
+function RandomTaskData:updateUserOperateFriend(data)
+    if data == nil then return end
+    local operateData = rawget(data,"friend_data") or {}
+    self:updateTaskFriendData(operateData)
+end
+
+function RandomTaskData:updateTaskFriendNotify(data)
+    if data == nil then return end
+    local operateDatas = rawget(data,"friend_data") or {}
+    for i=1,#operateDatas do
+        self:updateTaskFriendData(operateDatas[i])
+    end
+end
+
+function RandomTaskData:updateTaskFriendData(operateData)
+    operateData = operateData or {}
+    local id = operateData.task_id
+    local owner = operateData.task_owner
+    local operateType = rawget(operateData,"operate_type")
+    if operateType == RandomTaskConst.RANDOM_TASK_FRIEND_OP_OK then
+        local friend = rawget(operateData,"friend_data")
+        if friend then
+            self:_setTaskFriend(id, owner, friend)
+            if not self:isMyTaskById(id, owner) then
+                self._allTaskIds[#self._allTaskIds+1] = {
+                    id = id,
+                    owner = owner
+                }
+            end
+        end
+    elseif operateType == RandomTaskConst.RANDOM_TASK_FRIEND_OP_REPLACE then
+        self._taskFriendChange[id] = self:getTaskFriend(id, owner)
+        self:_setTaskFriend(id, owner, nil)
+        --移除好友邀请过来的任务
+        if not self:isMyTaskById(id, owner) then
+            for j=1,#self._allTaskIds do
+                local task = self._allTaskIds[j]
+                if task and task.id == id and task.owner == owner then
+                    table.remove(self._allTaskIds, j)
+                end
+            end
+        end
+    end
+end
+
+function RandomTaskData:cancelTaskFriend(data)
+    if data == nil then return end
+    local id = data.task_id
+    local operateType = rawget(data,"operate_type")
+    if operateType == RandomTaskConst.RANDOM_TASK_INVITE_CANCEL and id then
+        self:_setTaskFriend(id, G_Me.userData.id, nil)
+    end
+end
+
+--取出替换的好友任务(用于进入主界面任务替换信息弹出)
+function RandomTaskData:getTaskFriendChange()
+    local changeData = clone(self._taskFriendChange)
+    self._taskFriendChange = {}
+    return changeData
+end
+
+--playbaseinfo额外字段过来的1代表有好友邀请
+function RandomTaskData:setInviteRedPoint(invite)
+    self._inviteRed = invite == 1 
+    if invite == 1 then
+        self._entryFlag = true
+    end
+end
+
+function RandomTaskData:getInviteRedPoint()
+    return self._inviteRed
+end
+
+function RandomTaskData:getAllTaskIds()
+    return self._allTaskIds
+end
+
+function RandomTaskData:_setTaskFriend(id, owner, friend)
+    self._taskFriend[id.."_"..owner] = friend
+end
+
+function RandomTaskData:getTaskFriend(id, owner)
+    if id and owner then
+        return self._taskFriend[id.."_"..owner]
+    end
+    return nil
+end
+
+function RandomTaskData:_setMyTaskIds(id, owner)
+    if G_Me.userData.id == owner then
+        self._myTaskIds[id.."_"..owner] = true
+    end
+end
+
+function RandomTaskData:isMyTaskById(id, owner)
+    if G_Me.userData.id == owner then
+        return self._myTaskIds[id.."_"..owner]
+    end
+    return false
+end
+
+function RandomTaskData:_setAchievement(id, uid, value, isSelf)
+    local key = isSelf and "_self" or "_friend"
+    uid = uid or G_Me.userData.id
+    self._achievement[id.."_"..uid..key] = value
+end
+
+function RandomTaskData:getAchievement(id, uid, isSelf)
+    if not id then return 0 end
+
+    local key = isSelf == true and "_self" or "_friend"
+    uid = uid or G_Me.userData.id
+    return self._achievement[id.."_"..uid..key] or 0
+end
+
+function RandomTaskData:hasGotTaskIds(id, owner)
+    return self._gotTaskIds[id.."_"..owner] or false
+end
+
+function RandomTaskData:_setGotTaskIds(id, owner)
+    self._gotTaskIds[id.."_"..owner] = true
+end
+
+function RandomTaskData:getGotTaskIds()
+    return self._gotTaskIds
+end
+
+--更新邀请红点信息
+function RandomTaskData:updateInviteRedPoint(data)
+    data = data or {}
+    self._inviteRed = rawget(data,"invite_red_point")
+    self._entryFlag = self._inviteRed
+end
+
+--更新已领奖信息
+function RandomTaskData:updateGotTaskIds(data)
+    data = data or {}
+    local id = data.task_id
+    local owner = data.owner
+    if id and owner then
+        self:_setGotTaskIds(id, owner)
+    end
+end
+
+--更新任务进度
+function RandomTaskData:updateAchievement(data)
+    data = data or {}
+    local taskData = rawget(data,"task_data") or {}
+    local id = taskData.task_id
+    local owner = taskData.owner
+    if id and owner then
+        local myValue = rawget(taskData,"self_value")
+        local friendValue = rawget(taskData,"friend_value")
+        if myValue then
+            self:_setAchievement(id, owner, myValue, true)
+        end
+        if friendValue then
+            self:_setAchievement(id, owner, friendValue)
+        end
+    end
+end
+
+return RandomTaskData

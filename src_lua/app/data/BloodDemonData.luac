@@ -1,0 +1,273 @@
+--[[
+    Author:         shuihuo
+    Data:           2019年6月27日
+    Description:    血月妖界数据
+    Version:        4.0.0
+]]
+
+local BaseData = require("app.data.BaseData")
+local BloodDemonData = class("BloodDemonData", BaseData)   
+
+function BloodDemonData:ctor()
+	BloodDemonData.super.ctor(self)
+	self._maxStageId = 0       --最高关卡id
+    self._curThemeId = 0       --当前主题id
+	self._attackBossNum = 0    --可挑战boss次数
+    self._totalScore = 0       --总积分
+    self._themeScore = 0       --主题积分
+    self._bossScore = 0        --主题里boss最高积分
+    self._groupRank = 0        --战区积分排名
+    self._themeRank = 0        --主题积分排名
+    self._startTime = 0        --活动开启时间
+    self._endTime = 0          --活动结束时间
+
+    self._peakUser = nil       --结束后全服榜
+    self._groupUser = nil      --结束后战区榜
+    --一键血月妖界
+    self._oneKeyState = false      --一键挑战结束
+    self._isFightBoss = false      --一键挑战的是boss
+    self._isCrossDay = false       --是否是一键挑战时的跨天更新
+end
+
+function BloodDemonData:initData(data)
+    --重置
+    self:reset()
+	self._maxStageId = rawget(data,"max_stage_id") or 0
+    self._curThemeId = rawget(data,"open_chapter_id") or 0
+
+    self._peakUser = rawget(data,"peak_user") or {}
+    self._groupUser = rawget(data,"group_user") or {}
+    local commonBuyCount = rawget(data,"attack_boss_count") or {}
+    self:updateCommonCount(commonBuyCount)
+
+    self:updateScoreInfo(data)
+end
+
+function BloodDemonData:setStartTime(time)
+    self._startTime = time or 0
+end
+
+function BloodDemonData:setEndTime(time)
+    self._endTime = time or 0
+end
+
+function BloodDemonData:isAchieveMaxStage()
+    --是否通关了全部关卡(即后置关卡为0)
+    if self._maxStageId > 0 and self._curThemeId > 0 then
+        local stageInfo = G_ConfigHelper.get("blood_demon_stage",self._maxStageId,self._curThemeId)
+        if stageInfo.next_id == 0 then
+            return true
+        end
+    end
+    return false
+end
+
+--红点逻辑(开发boss后，有攻打次数且通过普通关卡)
+function BloodDemonData:hasRedPoint()
+    if self:hasServerRedpoint() then return true end
+
+    local leftTime,_,isBossOpen = self:getBossLeftTime()
+    if isBossOpen and leftTime > 0 and self._attackBossNum > 0 and self:isAchieveMaxStage() then 
+        return true
+    end
+	return false
+end
+
+function BloodDemonData:updateMaxStageId(data)
+    if data == nil then return end
+
+    local report = rawget(data,"battle_report")
+    if report == nil then return end
+    local isWin = rawget(report,"is_win")
+    if isWin then
+        self._maxStageId = rawget(data,"stage_id") or self._maxStageId
+    end
+end
+
+function BloodDemonData:updateScoreInfo(data)
+    local scoreRank = rawget(data,"score_rank") or {}
+    if scoreRank then
+        self._totalScore = rawget(scoreRank,"total_score") or 0
+        self._themeScore = rawget(scoreRank,"theme_score") or 0
+        self._bossScore = rawget(scoreRank,"max_boss_score") or 0
+        self._groupRank = rawget(scoreRank,"group_rank") or 0
+        self._themeRank = rawget(scoreRank,"theme_rank") or 0
+    end
+end
+
+--更新通用购买次数
+function BloodDemonData:updateCommonCount(commonBuyCount)
+    if commonBuyCount == nil then return end
+    
+    local funCostId = rawget(commonBuyCount,"func_id")
+    if funCostId == G_FunctionConst.FUNC_BLOOD_DEMON then
+        self._attackBossNum = rawget(commonBuyCount,"left_count") or 0
+        self._buyCount = rawget(commonBuyCount,"buy_count") or 0
+    end
+end
+
+function BloodDemonData:updateAttackBossNum()
+    self._attackBossNum = self._attackBossNum - 1
+    self._attackBossNum = math.max(self._attackBossNum, 0)
+end
+
+--更新排名在主界面的显示(立即打完排名会滞后，请求排行榜消息后立即刷新排名信息)
+function BloodDemonData:updateRankData(data)
+    if data == nil then return end
+    local funcId = rawget(data,"func_id") or 0
+    local RankConst = require("app.const.RankConst")
+    if funcId == RankConst.ID_BLOOD_DEMON_THEME or funcId == RankConst.ID_BLOOD_DEMON_THEME_BACK then
+        local myInfo = rawget(data,"self_info") or {}
+        local myRank = rawget(myInfo,"self_rank")
+        if myRank then
+            self._themeRank = myRank
+        end
+    elseif funcId == RankConst.ID_BLOOD_DEMON_CROSS or funcId == RankConst.ID_BLOOD_DEMON_CROSS_BACK then
+        local myInfo = rawget(data,"self_info") or {}
+        local myRank = rawget(myInfo,"self_rank")
+        if myRank then
+            self._groupRank = myRank
+        end
+    end
+end
+
+function BloodDemonData:isOpen()
+    local isOpenLvl = G_Responder.funcIsOpened(G_FunctionConst.FUNC_BLOOD_DEMON)
+    if not isOpenLvl then
+        return false
+    end
+    local curStamp = G_ServerTime:getTime()
+    if self._startTime > 0 and self._endTime > 0 then
+        if curStamp < self._endTime and curStamp >= self._startTime then
+            return true
+        end
+    end
+    return false
+end
+
+--获取boss消失剩余时间秒数(包括总存活秒数,boss是否开放)
+function BloodDemonData:getBossLeftTime()
+    local leftTime = 0
+    local totalTime = 0
+    local isBossOpen = false
+    if self:isOpen() then
+        local weekDay = G_ServerTime:getWeekDay()
+        --周五和周末开放boss
+        if weekDay == 0 or weekDay == 6 or weekDay == 5 then
+            local bossStart,ackEnd = self:getParamStartAndEndTime()
+            totalTime = 2*24*3600 - bossStart + ackEnd --总共存活秒数
+
+            local curStamp = G_ServerTime:getTime()
+            --周日则时间戳往前推一天
+            local firstZero = weekDay == 0 and curStamp - 2*24*3600 or curStamp
+            --获取当前时间戳与周六boss开放时间戳经过的秒数
+            local progress = curStamp - G_ServerTime:timeFromSelectDay(firstZero) - bossStart
+            --boss是否开启了
+            isBossOpen = progress > 0
+            --获取boss剩余存在时间(若未到开启时间取总共存活时间)
+            leftTime = isBossOpen and totalTime - progress or totalTime
+        end
+    end
+    return leftTime,totalTime,isBossOpen
+end
+
+function BloodDemonData:getStartTime()
+    return self._startTime
+end
+
+function BloodDemonData:getEndTime()
+    return self._endTime
+end
+
+--获取提前结算时间戳
+function BloodDemonData:getPreEndTime()
+    local _,ackEnd = self:getParamStartAndEndTime()
+    return self._endTime - 24*3600 + ackEnd
+end
+
+function BloodDemonData:getThemeEndTime()
+    local themeEndTime = 0
+    if self:isOpen() then
+        local weekDay = G_ServerTime:getWeekDay()
+        weekDay = weekDay == 0 and 7 or weekDay  --星期天0转换7
+        --读取截止点的时间(秒，如23:40分对应的秒数，后续要排行榜结算不能攻打了)
+        local _,ackEnd = self:getParamStartAndEndTime()
+        --计算周日结束攻打时间点对应的时间戳
+        themeEndTime = G_ServerTime:timeFromSelectDay(G_ServerTime:getTime()) + (7-weekDay)*24*3600 + ackEnd
+    end
+    return themeEndTime
+end
+
+--获取boss开始时间和提前结算时间点
+function BloodDemonData:getParamStartAndEndTime()
+    local param = G_ConfigHelper.getParameterValue("blood_demon_boss_time")
+    local ratios = string.split(param,"|")
+    local bossStart = tonumber(ratios[1])
+    local ackEnd = tonumber(ratios[2])
+    return bossStart,ackEnd
+end
+
+--获取当前主题id
+function BloodDemonData:getCurThemeId()
+    return self._curThemeId
+end
+
+--获取boss剩余挑战次数
+function BloodDemonData:getAttackBossNum()
+	return self._attackBossNum
+end
+
+--获取当前通过关卡id
+function BloodDemonData:getMaxStageId()
+	return self._maxStageId
+end
+
+function BloodDemonData:getTotalScore()
+    return self._totalScore
+end
+
+function BloodDemonData:getThemeScore()
+    return self._themeScore
+end
+
+function BloodDemonData:getBossScore()
+    return self._bossScore
+end
+
+function BloodDemonData:getGroupRank()
+    return self._groupRank
+end
+
+function BloodDemonData:getThemeRank()
+    return self._themeRank
+end
+
+function BloodDemonData:getAllGroupUser()
+    return self._peakUser,self._groupUser
+end
+
+function BloodDemonData:getOneKey()
+    return self._oneKeyEnd
+end
+--设置一键血月妖界的状态
+function BloodDemonData:setOneKey(state)
+    self._oneKeyEnd = state
+end
+
+function BloodDemonData:getIsFightBoss()
+    return self._isFightBoss
+end
+--设置一键血月妖界是否是挑战boss
+function BloodDemonData:setIsFightBoss(boss)
+    self._isFightBoss = boss
+end
+
+function BloodDemonData:getIsCrossDay()
+    return self._isCrossDay
+end
+--设置一键血月妖界是否是跨天了
+function BloodDemonData:setIsCrossDay(cross)
+    self._isCrossDay = cross
+end
+
+return BloodDemonData

@@ -1,0 +1,611 @@
+--[[
+    镜界对决数据
+    au:沐舟
+    date:2021/9/28
+    ver:5.9.0
+]]
+
+local FairFightData = class("FairFightData",require("app.data.BaseData"))
+
+
+function FairFightData:ctor()
+	FairFightData.super.ctor(self)
+
+	self._hasChallengeCount = 0		--已挑战次数
+	--协议传过来的数据
+	self._startTime = 0				--（一星期）开始时间
+	self._endTime = 0				--结束时间
+	self._awardTime = 0				--结算时间
+	self._score = 0					--积分
+	self._lastLogGrade = 1			--上一次的段位，用来判断段位上升或下降
+	self._grade = 1					--段位
+	self._groupRank =  0			--战区排名
+	self._allRank =  0				--全服排名
+	self._lastDayGrade =  1			--昨天的段位，用来判断每日奖励
+	self._rewardIds = {}			--已领奖励
+	self._skillTreeList = {}		--天赋树信息
+	self._leftCount = 0				--剩余的次数
+	self._refreshCount  = 0 		--剩余刷新次数
+
+	self._arrEnemyList =  {}
+	self._levelCfgList = nil				--段位配表
+	self._rewardCfgList = {}
+	self._rewardDirty = true
+
+	-- 7.3.5 游戏助手一键镜界对决跨天状态处理
+	self._gameHelpCrossDay      = false     --是否是跨天处理
+end
+
+-- 重置数据
+function FairFightData:resetData( ... )
+	-- 每日奖励，击败对手次数，其他不需要重置
+	self._rewardIds = {}
+	self._hasChallengeCount = 0
+	self._rewardDirty = true
+
+	self:reset()
+end
+
+--初始化主界面数据
+function FairFightData:initGetInfoData(data)
+	if type(data) ~= "table" then return end
+	self._startTime = rawget(data, "start_time") or 0
+	self._endTime = rawget(data, "end_time") or 0
+	self._awardTime = rawget(data, "award_time") or 0
+	self._score  = rawget(data, "score") or 0
+	self._lastLogGrade = rawget(data, "last_grade") or 1
+	self._grade = rawget(data, "grade") or 1
+	self._lastDayGrade =  rawget(data, "zero_grade") or 1
+	self._leftCount = rawget(data, "battle_count").left_count or 0
+	self._refreshCount  = rawget(data, "match_count").left_count or 0
+	self._arrEnemyList = rawget(data, "match_user") or {}
+
+	self:updateRankData(data)
+	self:_updateRewardIDs(data)
+	self:updateSkillTreeData(data)
+	self:_updateHasChallengeCount()
+	self:reset()
+end
+
+function FairFightData:_updateChallengeCount( data )
+	self._leftCount = rawget(data, "left_count") or 0
+	self:_updateHasChallengeCount()
+end
+
+function FairFightData:_updateHasChallengeCount()
+ 	local FairFightConst = require("app.const.FairFightConst")
+	local info = G_ConfigHelper.get("function_cost_info", FairFightConst.FUNC_COST_INFO_CHALLENGE_NUM_ID)
+	local dailyChallenge = info.init_count
+	self._hasChallengeCount = dailyChallenge -  self._leftCount
+end
+
+function FairFightData:updateSkillTreeData(data)
+	local skillTrees = rawget(data, "skill_tree") or {}
+	--更新时没有数据，代表重置
+	if #skillTrees < 1 then
+		self._skillTreeList = {}
+	end
+	for i = 1,#skillTrees do
+		local skillTreeData = skillTrees[i]
+		self._skillTreeList[skillTreeData.stage] = skillTreeData
+	end
+end
+
+--更新匹配后的数据
+function FairFightData:updateMatchData( data )
+	self._arrEnemyList = rawget(data, "match_user") or {}
+	self._refreshCount  = rawget(data, "match_count").left_count or 0
+end
+
+function FairFightData:updateRankData(data)
+	self._groupRank = rawget(data, "group_rank") or 0
+	self._allRank = rawget(data, "all_rank") or 0
+end
+
+--更新挑战后的数据
+function FairFightData:updateAfterBattleData( data )
+	self._leftCount = rawget(data, "battle_count").left_count or 0
+	self._groupRank = rawget(data, "group_rank") or 0
+	self._score  = rawget(data, "score") or 0
+	self._grade = rawget(data, "grade") or 1
+	self:_updateHasChallengeCount()
+end
+
+--更新天赋操作后的数据
+function FairFightData:updateAfterTalentOp(data)
+	self:updateSkillTreeData(data)
+end
+
+--是否开始下一轮周期
+function FairFightData:isAtActivityNext()
+	local nowTime = G_ServerTime:getTime()
+	return nowTime > self._awardTime
+
+end
+
+--是否在可操作时间内
+function FairFightData:isAtActivityOP()
+	return self:_isAtTime(self._startTime,self._endTime)
+end
+
+--是否在结算时间
+function FairFightData:isAtActivityAward()
+	return self:_isAtTime(self._endTime,self._awardTime)
+end
+
+--是否getInfo的数据已过期
+function FairFightData:isDataIsExpired()
+	--每日12点需要更新一下
+	if self:isExpired() then
+		return true
+	end
+	--以每天判断是否在领奖时间外，在的话也需要重新拉
+	if self:isAtActivityNext() then
+		return true
+	end
+	return false
+end
+
+
+function FairFightData:_isAtTime(startTime,endTime)
+	if type(startTime) ~= "number" or type(endTime) ~= "number" then
+		return false
+	end
+
+	local nowTime = G_ServerTime:getTime()
+	if startTime > 0 and endTime > 0 then
+		if nowTime >= startTime and nowTime < endTime then
+			return true
+		end
+	end
+
+	return false
+end
+
+-- 获取段位信息表()
+function FairFightData:getLevelCfgList( ... )
+	if self._levelCfgList == nil then
+		self._levelCfgList = {}
+
+		local gradeInfo = require("app.cfg.fairfight_grade_info")
+
+		local loopCount = gradeInfo.getLength()
+
+		for i=1,loopCount do
+			local cfgData = gradeInfo.indexOf(i)
+			self._levelCfgList[#self._levelCfgList + 1] = cfgData
+		end
+	end
+	-- dump(self._levelCfgList,"self._levelCfgList")
+	return clone(self._levelCfgList)
+end
+
+function FairFightData:getRankRewardCfgList()
+	local rankAwardInfo = require("app.cfg.fairfight_rank_reward")
+    local loopCount = rankAwardInfo.getLength()
+
+    local retList = {}
+    for i=1,loopCount do
+        local cfgData = rankAwardInfo.indexOf(i)
+		retList[#retList + 1] = cfgData
+        -- table.insert(retList, cfgData)
+    end
+
+    return retList
+end
+
+-- 获取积分对应的段位信息
+function FairFightData:getLevelCfgByScore( score, rank )
+	if type(score) ~= "number" then
+		return nil
+	end
+
+	rank = rank or 0
+
+	local levelCfgList = self:getLevelCfgList()
+
+	local lastCfg = nil
+	for i,cfg in ipairs(levelCfgList) do
+		if score < cfg.min then
+			return lastCfg
+		end
+		if rank ~= 0 and cfg.rank_require ~= 0 then
+			if rank > cfg.rank_require then
+				return lastCfg
+			end
+		else
+			if cfg.rank_require > 0 then
+				return lastCfg
+			end
+		end
+		lastCfg = cfg
+	end
+
+	return lastCfg
+end
+
+-- 获取我昨天段位信息
+function FairFightData:getMyYesterdayLevelCfg( )
+	local levelCfg = G_ConfigHelper.get("fairfight_grade_info",self._lastDayGrade)
+	return levelCfg
+end
+
+function FairFightData:getMyLevelCfg( ... )
+	local levelCfg = G_ConfigHelper.get("fairfight_grade_info",self._grade)
+	return levelCfg
+end
+
+-- 获取奖励列表
+function FairFightData:getRewardList(setRewardDirty)
+	-- 是否需要重新计算
+	self._rewardDirty = setRewardDirty or true
+	if self._rewardDirty then
+		local yesterdayCfg = self:getMyYesterdayLevelCfg()
+		local level = yesterdayCfg.id
+		local dailyInfo = require("app.cfg.fairfight_daily_info")
+		local loopCount = dailyInfo.getLength()
+
+		self._rewardCfgList = {}
+		self._rewardDirty = false
+
+		for i=1,loopCount do
+			local cfgData = dailyInfo.indexOf(i)
+			--is_true = 0, 不生效
+			if cfgData.is_true == 1 and level >= cfgData.min_id and level <= cfgData.max_id then
+				local isReach = self:getHasChallengeCount() >= cfgData.times
+				local dailyRewardId = cfgData.daily_reward_id
+				local dailyRewardCfg = G_ConfigHelper.get("daily_reward_info",dailyRewardId)
+				local item = {
+					id = dailyRewardId,
+					count = cfgData.times,
+					isReach = isReach,
+					isGet = checkbool(self._rewardIds[dailyRewardId]),
+					award = {
+						type = dailyRewardCfg.reward_type1,
+						value = dailyRewardCfg.reward_value1,
+						size = dailyRewardCfg.reward_size1,
+					}
+				}
+				table.insert(self._rewardCfgList, item)
+			end
+		end
+
+		table.sort(self._rewardCfgList, function ( lItem, rItem )
+			-- 是否已经领取，领取的往后排
+			if lItem.isGet ~= rItem.isGet then
+				return not lItem.isGet
+			end
+
+			-- 是否可以领取，可以的往前
+			if lItem.isReach ~= rItem.isReach then
+				return lItem.isReach
+			end
+
+			-- condition小的在前面
+			if lItem.condition ~= rItem.condition then
+				return lItem.condition < rItem.condition
+			end
+
+			-- 最后按ID小的排
+			return lItem.id < rItem.id
+		end)
+	end
+	return clone(self._rewardCfgList)
+end
+
+--获取天赋页的层数
+function FairFightData:getTalentTreeInfoList()
+	local fairFightTreeCfg = require("app.cfg.fairfight_tree_info")
+	local length = fairFightTreeCfg.getLength()
+	local treeInfoList  = {}
+	for i = 1,length do
+		local cfgData = fairFightTreeCfg.indexOf(i)
+		local treeInfoData = {
+			layer = cfgData.layer,
+			data = cfgData,
+		}
+		treeInfoList[#treeInfoList + 1] = treeInfoData
+	end
+	return treeInfoList
+end
+
+--获取所有的天赋信息
+function FairFightData:getTalentInfoList( ... )
+	if self._talentInfoList == nil or  self._talentInfoByLayerList == nil then
+		self._talentInfoByLayerList = {}
+		self._talentInfoList = {}
+
+		local talentInfo = require("app.cfg.fairfight_talent_info")
+		local loopCount = talentInfo.getLength()
+
+		for i=1,loopCount do
+			local cfgData = talentInfo.indexOf(i)
+			local layer = cfgData.layer
+			self._talentInfoList[cfgData.node_id] = cfgData
+			local tempTalentLayerList = self._talentInfoByLayerList[layer] or {}
+			tempTalentLayerList[#tempTalentLayerList + 1] = cfgData
+			self._talentInfoByLayerList[layer] = tempTalentLayerList
+		end
+	end
+
+	return clone(self._talentInfoList),clone(self._talentInfoByLayerList)
+end
+
+--获取同层的天赋信息
+function FairFightData:getTalentInfoByLayer(layer)
+	if self._talentInfoByLayerList == nil then
+		self:getTalentInfoList()
+	end
+	return self._talentInfoByLayerList[layer] or {}
+end
+
+--获取所有天赋是否有一个有养成
+function FairFightData:hasTalentTreeGrow( ... )
+	for k,v in pairs(self._skillTreeList) do
+		if v.lv > 0 then
+			return true
+		end
+	end
+	return false
+end
+
+--获取天赋等级,talent_info里面的id
+function FairFightData:getTalentLevelById(talentId)
+	local talentLevel = 0
+	for k,v in pairs(self._skillTreeList) do
+		if v.id == talentId then
+			talentLevel = v.lv
+		end
+	end
+	return talentLevel
+end
+
+--获取自己的天赋信息
+function FairFightData:getTalentDataByLayer(layer)
+	return self._skillTreeList[layer]
+end
+
+--判断天赋按钮是否有红点
+function FairFightData:hasTalentRedPoint( ... )
+
+	--首先判断存储的天赋数据
+	-- dump(self._skillTreeList,"self._skillTreeList")
+	for k,v in pairs(self._skillTreeList) do
+		local talentNodeId = v.id
+		local isUnlock,_,_,isResEnough = self:getIsUnlockByTalentId(talentNodeId)
+		if isUnlock  and isResEnough then
+			return true
+		end
+	end
+	--没数据判断第一层就行了
+	local fairFightTreeCfg = require("app.cfg.fairfight_tree_info")
+	local length = fairFightTreeCfg.getLength()
+	for j = 1,length do
+		local layer = fairFightTreeCfg.indexOf(j).layer
+		--排除存储的天赋数据
+		local skillData = self._skillTreeList[layer]
+		if skillData == nil then
+			local talentInfoList = self:getTalentInfoByLayer(layer)
+			for i=1,#talentInfoList do
+				local talentNodeId = talentInfoList[i].node_id
+				local isUnlock,_,_,isResEnough = self:getIsUnlockByTalentId(talentNodeId)
+				if isUnlock  and isResEnough then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+
+--某个天赋是是否可升级状态
+function FairFightData:getIsUnlockByTalentId(talentId)
+	--可升级需满足两个条件
+	local talentInfoCfg = G_ConfigHelper.get("fairfight_talent_info",talentId)
+	local curLayer = talentInfoCfg.layer
+	--条件1：上一层消耗的点数和要大于等于本层fairfight_tree_info的point_limit
+	local talentTreeInfoCfg = G_ConfigHelper.get("fairfight_tree_info",curLayer)
+	local hasPointAchieve = false
+	if curLayer <=1 then
+		hasPointAchieve = true
+	else
+		local lastPoint = self:getLastLayerLimitPoint(curLayer)
+		hasPointAchieve = lastPoint >= talentTreeInfoCfg.point_limit
+	end
+	--条件2：本层不能有养成过的id
+	local curLayerGrowTalentId = self._skillTreeList[curLayer] and self._skillTreeList[curLayer].id or 0
+	local curTalentLv = self._skillTreeList[curLayer] and self._skillTreeList[curLayer].lv or 0
+	local hasOtherId = false
+	--有别的id
+	if curLayerGrowTalentId ~= talentId then
+		--不相等且lv大于0，代表有其它养成
+		hasOtherId = curTalentLv > 0
+	end
+	--条件3 资源是否够
+    local pointNum = self:getLeftTalentPoint()
+    local costPointNum = talentInfoCfg.spend
+    local curLevel = self:getTalentLevelById(talentId)
+	local maxLevel = talentInfoCfg.level_limit
+    local isResEnough = curLevel < maxLevel and pointNum >=costPointNum
+
+	return hasPointAchieve and not hasOtherId,hasPointAchieve,hasOtherId,isResEnough
+	-- body
+end
+
+function FairFightData:getLastLayerLimitPoint(curLayer)
+	local lastPoint = 0
+	if curLayer > 0 then
+		local lastLayer = curLayer - 1
+		local lastLayerTalentId = self._skillTreeList[lastLayer] and self._skillTreeList[lastLayer].id or 0
+		local lastTalentLv = self._skillTreeList[lastLayer] and self._skillTreeList[lastLayer].lv or 0
+		local lastTalentCfg = G_ConfigHelper.tryGet("fairfight_talent_info",lastLayerTalentId)
+		local lastTalendSpeed =  lastTalentCfg and lastTalentCfg.spend or 0
+		lastPoint = lastTalentLv * lastTalendSpeed
+	end
+	return lastPoint
+end
+
+--hasRedPointer
+function FairFightData:hasRedPointer()
+	return self:hasDailyAwardRedPoint()
+	or self:hasShopRedPoint()
+end
+
+--每日奖励红点
+function FairFightData:hasDailyAwardRedPoint( ... )
+	-- body
+	local ids = self:getAllRewardIds()
+	return #ids > 0
+end
+
+--商店红点，只需判断页签2
+function FairFightData:hasShopRedPoint( ... )
+	local ShopConst = require("app.const.ShopConst")
+	return G_Me.shopCommonData:getFixedShopData():isShopTabShowRedPoint(ShopConst.FAIR_FIGHT_SHOP,2)
+end
+
+-----------get set------------------
+function FairFightData:getArrEnemyList()
+	return self._arrEnemyList
+end
+
+function FairFightData:getEnemyInfo( ... )
+	return FairFightData.enemyInfo
+end
+
+--已挑战次数
+function FairFightData:getHasChallengeCount( ... )
+	return self._hasChallengeCount
+end
+
+--剩余升级点数
+function FairFightData:getLeftTalentPoint( ... )
+	local TypeConverter = require("app.common.TypeConverter")
+    local ResTypeConst = require("app.const.ResTypeConst")
+    local num = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_NEW_RES,ResTypeConst.FAIR_FIGHT_TALENT_POINT)
+    return num
+end
+
+function FairFightData:getFairFightCoin( ... )
+	local TypeConverter = require("app.common.TypeConverter")
+    local ResTypeConst = require("app.const.ResTypeConst")
+    local num = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_NEW_RES,ResTypeConst.FAIR_FIGHT_COIN)
+    return num
+end
+
+
+function FairFightData:getGrade( ... )
+	return self._grade
+end
+
+function FairFightData:getScore( ... )
+	return self._score
+end
+
+function FairFightData:getGroupRank()
+	return self._groupRank
+end
+
+function FairFightData:getAllRank()
+	return self._allRank
+end
+
+function FairFightData:getLeftRefreshCount()
+	return self._refreshCount
+end
+
+function FairFightData:getLeftChallengeCount()
+	return self._leftCount
+end
+
+function FairFightData:getLastLogGrade()
+	return self._lastLogGrade
+end
+
+-- 获取已经领取的个数
+function FairFightData:getRewardGetCount( ... )
+	local count = 0
+
+	for i,item in ipairs(self._rewardCfgList) do
+		if item.isGet == true then
+			count = count + 1
+		end
+	end
+
+	return count
+end
+
+-- 获取总领取个数
+function FairFightData:getRewardTotalCount( ... )
+	local rewardList = self:getRewardList()
+	return #rewardList
+end
+
+--获取可领奖的id
+function FairFightData:getAllRewardIds( ... )
+	local rewardList = self:getRewardList()
+	local ids = {}
+	for i,item in ipairs(rewardList) do
+		if item.isGet == false and item.isReach == true then
+			ids[#ids + 1] = item.id
+			-- table.insert(ids, item.id)
+		end
+	end
+	return ids
+end
+
+function FairFightData:_updateRewardIDs(data)
+	local ids = rawget(data, "received_ids")
+	self:setRewardIDs(ids,true)
+end
+
+-- 重置领取的每日任务奖励ID
+function FairFightData:setRewardIDs( ids,isClear )
+	ids = ids or {}
+	if isClear then
+		self._rewardIds = {}
+	end
+	for i,id in ipairs(ids) do
+		self._rewardIds[id] = true
+	end
+
+	self._rewardDirty = true
+end
+
+-- 设置领取ID
+function FairFightData:setNewRewardID( id )
+	if id == nil then
+		return
+	end
+
+	self._rewardIds[id] = true
+	self._rewardDirty = true
+end
+
+--判断段位是否变化，用来判断特效
+function FairFightData:hasGradeChange()
+	local lastGrade = self._lastLogGrade
+	local curGrade = self._grade
+	local isChange = false
+	--不等于，代表有变化
+	if lastGrade ~= curGrade then
+		isChange = true
+		self._lastLogGrade = curGrade
+	end
+	return isChange,lastGrade,curGrade
+end
+
+-->>Function
+--	Destription:	游戏助手一键方寸山跨天处理状态(获取)
+function FairFightData:getGameHelpCrossDayType()
+	return self._gameHelpCrossDay
+end
+
+-->>Function
+--	Destription:	游戏助手一键方寸山跨天处理状态(设置)
+function FairFightData:setGameHelpCrossDayType(type)
+	self._gameHelpCrossDay = type
+end
+
+return FairFightData

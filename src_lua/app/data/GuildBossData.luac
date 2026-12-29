@@ -1,0 +1,346 @@
+--
+-- Author: QYQ
+-- Date: 2017-07-17 17:06:42
+--
+local GuildBossData = class("GuildBossData", require("app.data.BaseData"))
+
+GuildBossData.BUFF_ALL_ID = 12  		--全体buff id， 写死
+GuildBossData.BUFF_TYPE_EVENT = 2 		--buff类事件类型
+
+function GuildBossData:ctor( ... )
+	self._guildRank = 0
+	self._guildScore = 0
+	self._myRank = 0
+	self._myScore = 0
+
+	self._appearTime = 0          --服务器给的开始时间戳
+	self._disappearTime = 0       --结束时间
+	self._state = 0               --活动状态：1活动期 2展示期 3下一轮准备时间
+
+	self._robProtectTime = 0      --抢夺保护cd
+	self._logRed = false          --抢夺日志红点
+
+	self._buffEvents = {}		  --buff事件列表,  {{id, count, time}}，包括全体buff
+	self._guildBuffCount = 0      --帮派全体buff次数，显示特殊处理
+	self._challengeCount = 0      --已挑战次数
+	self._robCount = 0    		  --已抢夺次数
+	self._isEnterView = false
+end
+
+function GuildBossData:setGuildRank( rank )
+	self._guildRank = rank or 0
+end
+
+function GuildBossData:getGuildRank( ... )
+	return self._guildRank
+end
+
+function GuildBossData:setGuildScore( score )
+	self._guildScore = score or 0
+end
+
+function GuildBossData:getGuildScore( ... )
+	return self._guildScore
+end
+
+function GuildBossData:setMyRank( rank )
+	self._myRank = rank or 0
+end
+
+function GuildBossData:getMyRank( ... )
+	return self._myRank
+end
+
+function GuildBossData:setMyScore( score )
+	self._myScore = score or 0
+end
+
+function GuildBossData:addMyScore( score )
+	score = score or 0
+
+	self._myScore = self._myScore + score
+end
+
+function GuildBossData:getMyScore( ... )
+	return self._myScore
+end
+
+
+function GuildBossData:updateTimeInfo( info )
+	self._appearTime = rawget(info, "start_time") or 0
+	self._disappearTime = rawget(info, "end_time") or 0
+	self._state = rawget(info, "state") or 0
+end
+
+function GuildBossData:getBossApperTime( ... )
+	return self._appearTime
+end
+
+function GuildBossData:getBossDisapperTime( ... )
+	--没收到服务器数据，读表
+	if self._disappearTime == 0 then
+		local info = G_ConfigHelper.get("guild_activity_info", 3)
+		return G_ServerTime:getTimestampBySeconds(info.end_time)
+	end
+	return self._disappearTime
+end
+
+function GuildBossData:getBossDuration( ... )
+	return math.max(self._disappearTime - self._appearTime, 0)
+end
+
+--缓存buff events
+function GuildBossData:addEvents( events )
+	events = events or {}
+
+	for i,eventId in ipairs(events) do
+		self:_addEvent(eventId)
+	end
+end
+
+function GuildBossData:_addEvent( eventId, count )
+	eventId = eventId or 0
+	count = count or 0
+
+	self._buffEvents = self._buffEvents or {}
+	if eventId > 0 then
+		local guildboss_drop_info = require("app.cfg.guildboss_drop_info")
+		local cfg = guildboss_drop_info.get(eventId)
+		--类型2以上是buff，写死, 普通buff 同一个id不会出现多次， 全体buff会有多次
+		if cfg ~= nil and cfg.event_type > GuildBossData.BUFF_TYPE_EVENT then
+			self._buffEvents[eventId] = {eventId=eventId, count=count, time=G_ServerTime:getTime()}
+		end
+	end
+end
+
+--清空events
+function GuildBossData:deleteEventByIds( events )
+	events = events or {}
+
+	for i,eventId in ipairs(events) do
+		self._buffEvents[eventId] = nil
+	end
+end
+
+--获取buff事件列表，按照显示需要格式返回
+function GuildBossData:getEventList( noSort )
+	if not self:isOpen() then
+		return {}
+	end
+
+	local eventList = {}
+
+	for eventId, info in pairs(self._buffEvents) do
+		if info ~= nil then
+			table.insert(eventList, info)
+		end
+	end
+
+	if not noSort then
+		table.sort(eventList, function ( a, b )
+			local isAllBuffA = a.eventId == GuildBossData.BUFF_ALL_ID
+			local isAllBuffB = b.eventId == GuildBossData.BUFF_ALL_ID
+			--要求全体buff排在最前面
+			if isAllBuffA then
+				return true
+			elseif isAllBuffB then
+				return false
+			else
+				return a.time < b.time   --后获取的放后面
+			end
+		end)
+	end
+
+	return eventList
+end
+
+function GuildBossData:getRobAttackBuf( ... )
+	for eventId, info in pairs(self._buffEvents) do
+		if info then
+			local guildboss_drop_info = require("app.cfg.guildboss_drop_info")
+			local cfg = guildboss_drop_info.get(eventId)
+			if cfg ~= nil then
+				--抢夺类buff
+				if cfg.rob == 1 then
+					return eventId
+				end
+			end
+		end
+	end
+
+	return 0
+end
+
+function GuildBossData:getRobShowBuff( ... )
+	local eventIds = {}
+	for eventId, info in pairs(self._buffEvents) do
+		if info then
+			local guildboss_drop_info = require("app.cfg.guildboss_drop_info")
+			local cfg = guildboss_drop_info.get(eventId)
+			if cfg ~= nil then
+				if cfg.event_type == 6 or
+					cfg.event_type == 7 then
+					eventIds[#eventIds + 1] = eventId
+				end
+			end
+		end
+	end
+
+	return eventIds
+end
+
+function GuildBossData:setLogRed( isRed )
+	self._logRed = isRed or false
+end
+
+function GuildBossData:isLogRed( ... )
+	return self._logRed
+end
+
+--活动是否开启，前提是请求了服务器时间
+function GuildBossData:isOpen( ... )
+	if self._state ~= 1 then
+		return false
+	end
+
+	local nowTime = G_ServerTime:getTime()
+	return nowTime >= self._appearTime and nowTime < self._disappearTime
+end
+
+function GuildBossData:isBeforeOpen( ... )
+	local nowTime = G_ServerTime:getTime()
+	return nowTime >= self._appearTime - 180 and nowTime < self._appearTime
+end
+
+function GuildBossData:isEnd( ... )
+	local nowTime = G_ServerTime:getTime()
+	return nowTime > self._disappearTime
+end
+
+--快捷入口是否显示，开始前三分钟和结束前半小时
+--因为可能没有请求过服务器时间，需要读配置时间
+--isQuickEntry: 是否用于判断快捷入口显示
+function GuildBossData:isEntryVisible(isQuickEntry)
+    if G_Me.userData.guild_id == 0 then
+        return false
+    end
+    ---帮派BOSS活动 写死id=3为帮派BOSS
+    local info = require("app.common.ConfigHelper").get("guild_activity_info", 3)
+
+    local date = G_ServerTime:getDateObject()
+    local todayOpen = string.byte(info.day,date.wday) == 49
+
+    if todayOpen == false then
+        return false
+    end
+
+	local startTime = G_ServerTime:getTimestampBySeconds(info.start_time)
+	local endTime = G_ServerTime:getTimestampBySeconds(info.end_time)
+	local nowTime = G_ServerTime:getTime()
+
+	--活动还没开始
+	if nowTime <= startTime then
+		return nowTime >= startTime - 180  --提前三分钟预览
+    elseif isQuickEntry then
+    	local showTime = endTime - 1800  --结束前30分钟
+    	return nowTime >= showTime and nowTime < endTime
+    else
+    	return nowTime < endTime
+    end
+
+end
+
+
+--获取抢夺保护CD
+function GuildBossData:getRobProtectTime( ... )
+	if self._robProtectTime == 0 then
+		self._robProtectTime = G_ConfigHelper.getParameterValue(1289)
+	end
+
+	return self._robProtectTime
+end
+
+--设置已挑战次数
+function GuildBossData:setChallengeCount( count )
+	self._challengeCount = count or 0
+end
+
+--设置已抢夺次数
+function GuildBossData:setRobCount( count )
+	self._robCount = count or 0
+end
+
+--设置全体buff次数
+function GuildBossData:setGuildBuffCount( count )
+	self._guildBuffCount = count or 0
+
+	--全体buff也保存，便于显示
+	self:_addEvent(GuildBossData.BUFF_ALL_ID, self._guildBuffCount)
+
+end
+
+function GuildBossData:getGuildBuffCount( ... )
+	return self._guildBuffCount
+end
+
+--获取次数增加1次事件
+function GuildBossData:getNextAddCountTime()
+	if not self:isOpen() then return 0 end
+
+	local nextTime = self._appearTime
+	local nowTime = G_ServerTime:getTime()
+	local addInterval = G_ConfigHelper.getParameterValue(1567)
+
+	while nextTime <= nowTime do
+		nextTime = nextTime + addInterval
+	end
+
+	return nextTime
+end
+
+--获取剩余挑战次数
+function GuildBossData:getLeftChallengCount()
+	if not self:isOpen() then return 0 end
+
+	local count = 0
+	local startTime = self._appearTime
+	local passTime = G_ServerTime:getTime() - startTime
+	if passTime > 0 then
+		local initCount = G_ConfigHelper.getParameterValue(1565)
+		local addInterval = G_ConfigHelper.getParameterValue(1567)
+		local GuildConst = require("app.const.GuildConst")
+		local addValue = G_Me.guildLibraryData:addVipToModuleByType(GuildConst.LIBRARY_BOOK_BOSS_PRI_TYPE)
+		local passCount = math.floor(passTime/addInterval)
+		count = initCount + passCount + addValue - self._challengeCount
+		count = math.max(count, 0)
+	end
+	return count
+end
+
+--获取剩余抢夺次数
+function GuildBossData:getLeftRobCount()
+	if not self:isOpen() then return 0 end
+
+	local count = 0
+	local startTime = self._appearTime
+	local passTime = G_ServerTime:getTime() - startTime
+	if passTime > 0 then
+		local initCount = G_ConfigHelper.getParameterValue(1566)
+		local addInterval = G_ConfigHelper.getParameterValue(1567)
+		local passCount = math.floor(passTime/addInterval)
+		count = initCount + passCount - self._robCount
+		count = math.max(count, 0)
+	end
+
+	return count
+end
+
+function GuildBossData:isEnterView()
+	return self._isEnterView
+end
+
+function GuildBossData:setEnterView()
+	self._isEnterView = false
+end
+
+return GuildBossData

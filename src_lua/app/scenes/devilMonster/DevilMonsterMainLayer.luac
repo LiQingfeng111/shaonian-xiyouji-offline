@@ -1,0 +1,1632 @@
+--***************************
+--灭世妖圣Layer
+--***************************
+
+local DevilMonsterMainLayer=class("DevilMonsterMainLayer",function()
+	return cc.Layer:create()
+end)
+
+local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local EffectNode = require("app.effect.EffectNode")
+local SchedulerHelper = require("app.common.SchedulerHelper")
+local TextHelper = require("app.common.TextHelper")
+local SpineCache = sp.SpineCache:getInstance()
+local DevilMonsterConst = require("app.const.DevilMonsterConst")
+local DevilMonsterBuffNode = require("app.scenes.devilMonster.DevilMonsterBuffNode")
+local DevilMonsterCardNode = require("app.scenes.devilMonster.DevilMonsterCardNode")
+local DevilMonsterSpecialRunText = require ("app.scenes.devilMonster.DevilMonsterSpecialRunText")
+local ShaderUtils = require("app.common.ShaderUtils")
+local ParameterInfo  = require("app.cfg.parameter_info")
+
+
+local raceIcon =
+{
+    [DevilMonsterConst.RACE_HUMAN]      = "txt_sys_com_race04",
+    [DevilMonsterConst.RACE_GOD]        = "txt_sys_com_race01",
+    [DevilMonsterConst.RACE_MONSTER]    = "txt_sys_com_race03",
+}
+
+
+function DevilMonsterMainLayer:ctor()
+
+	-- body
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+
+    self._progressBar = nil
+    self._progressEffect = nil
+
+    self._effect = nil
+    self._nextHurtTime = nil --下次播放伤害特效时间
+
+    self._attackAddEffect = nil  --增伤buff
+
+    self._isPlayBattle = false
+    self._isPlayEffect = false
+
+    -- self._hasAwards = false
+
+    self._checkBox = nil
+    --保存跳过战斗设置，有用
+    self._isSkipBattle = false
+    --buffNode列表
+    self._buffNodeList = {}
+    --cardNode列表
+    self._cardNodeList = {}
+    --下一个node
+    self._nodeInfo = nil
+    --击杀元宝node
+    self._nodeKillGold = nil
+    --选择的card
+    self._selectedCard = 0
+    --3.0.5
+    self._selectIndex = 0
+
+    self._isRage = false
+    self._isDead = false
+
+    self._handler = nil --定时器
+
+    self._spinePath = nil  --spine路径
+
+    self._cannotAttack = false
+
+    self._curBubbleId = 0 --当前气泡，不能重复
+
+    self._copyCardUpdated = nil --表示假的卡片已经update过 防止中途出现boss复活又一次update导致出现显示错误的情况
+    self._copyBuffUpdated = nil --
+    self._lastSelectIndex = nil
+
+    self._lastBossHp = nil --上次boss，记录差值以供显示伤害
+    self._showDamageHp = nil
+
+    self._headLayer = nil
+end
+
+function DevilMonsterMainLayer:onEnter( ... )
+    -- body
+    self:_initUI()
+    self:_initParam()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DEVIL_MONSTER_GET_INFO,self._onGetInfo,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DEVIL_MONSTER_BUFF_TIME_OVER,self._onBuffTimeOver,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DEVIL_MONSTER_BUY_CHALLENGE_COUNT,self._onBuyCount,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DEVIL_MONSTER_BATTLE,self._onBattle,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DEVIL_MONSTER_EXIT,self._onDevilMonsterExit,self)
+    --弹幕
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DEVIL_MONSTER_TIPS,self._onRunText,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DEVIL_MONSTER_CHOOSE_RACE,self._onRace,self)
+    --活动开启
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DEVIL_MONSTER_START,self._onStart,self)
+    --通知快捷入口
+    -- uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_DEVIL_MONSTER_ENTRY, nil, false)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_ALL_AWARD, self._updateAwardRedPoint , self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_AWARD, self._updateAwardRedPoint, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_FLUSH_DATA, self._onReconnect, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DEVIL_MAGCI_RANK_NTY, self._onGetMagicRank, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MAIL_ON_GET_NEW_MAILS, self._onProcessMail, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RED_POINT_UPDATE, self._onProcessMail , self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MALL_ON_PROCESS_MAIL, self._onGetEmailAward, self)
+
+    local isOpen,openTime =  G_Me.devilMonsterData:isOpen()
+
+    if not isOpen then
+        -- 没开放 那么就弹出honorRank
+        self:_showHonorRank(openTime)
+        self:_setUiEnable(false)
+    else
+        self:_setUiEnable(true)
+    end
+    G_HandlersManager.devilMonsterHandler:sendDevilBossGetInfo()  --1 发送拉取消息
+    self:_startHandler()
+
+    --
+    --如果有奖励，弹出窗口 (并且活动还开启，防止一场战斗出来活动结束但是还会弹奖励的尴尬情况)
+    if G_Me.devilMonsterData:getPlayAnim() then
+        self:_updateCard()
+        self:_playCardAnim(self._lastHasWindow,self._lastHasCard,self._lastHasBuff,self._lastSelectIndex,self._lastAddCount)
+        self:_updateResNode(false)
+    else
+        self:_updateResNode(true)
+    end
+    if not G_Me.devilMonsterData:isNoAwardsCache() and isOpen then
+        local awards,luckyAwards,events = G_Me.devilMonsterData:getAwardsCache()
+        self:_showAwards(awards,luckyAwards,events)
+    end
+
+    --初始化气泡定时器
+    self._scheduleHandler = SchedulerHelper.newSchedule(function()
+        self:_bossTalk(self:_getRandomBubbleId(DevilMonsterConst.BUBBLE_MIN,DevilMonsterConst.BUBBLE_MAX))
+    end, 10)
+    --开局一调用
+    self:_bossTalk(self:_getRandomBubbleId(DevilMonsterConst.BUBBLE_MIN,DevilMonsterConst.BUBBLE_MAX))
+    --1秒后允许播放已击败动画
+    self:performWithDelay(function ( ... )
+        -- body
+        self._showDefeatAnim = true
+    end,0.5)
+
+ 
+end
+
+function DevilMonsterMainLayer:_initParam()
+    -- body
+    self._isPlayBattle = false
+    self._isRage = false
+    self._isDead = false
+    self._showDamageHp = true
+    self._copyCardUpdated = false --表示假的卡片已经update过 防止中途出现boss复活又一次update导致出现显示错误的情况
+    self._copyBuffUpdated = false --
+    self._lastBossHp = 0
+    self._showDefeatAnim = false   --开局如果boss就挂了，默认已击败不播放动画
+end
+function DevilMonsterMainLayer:_showHonorRank(openTime)
+    -- body
+    if self._honorRank == nil then
+        self._honorRank = require("app.scenes.devilMonster.DevilMonsterHonorRankNode").new(openTime)
+        self:addChild(  self._honorRank )
+        self._honorRank :setPosition(display.cx,display.cy-150)
+    end
+end
+function DevilMonsterMainLayer:_setUiEnable(value)
+   --就是说 荣耀榜的时候 该隐藏的要隐藏掉
+    self._csbNode:getSubNodeByName("ProjectNode_report"):setVisible(value)
+    self._csbNode:getSubNodeByName("ProjectNode_exit"):setVisible(false)
+    self._csbNode:getSubNodeByName("Node_info_tip"):setVisible(value)
+    self._csbNode:getSubNodeByName("Node_monster"):setVisible(value)
+    self._csbNode:getSubNodeByName("Node_next_info"):setVisible(false) --只有这个一直不可见
+    self._csbNode:getSubNodeByName("Node_buff"):setVisible(value)
+    self._csbNode:getSubNodeByName("Node_card"):setVisible(value)
+    local isShowBoss = self._bossCfg ~= nil and G_Me.devilMonsterData:isShowBoss()
+    self._csbNode:getSubNodeByName("ProjectNode_icon1"):setVisible(true)
+    self._csbNode:getSubNodeByName("ProjectNode_icon2"):setVisible(true)
+    self._csbNode:getSubNodeByName("ProjectNode_icon3"):setVisible(true)
+    local DevilHeadLayerHelper = require("app.scenes.devilMonster.DevilHeadLayerHelper")
+    DevilHeadLayerHelper.setUiEnable(self._headLayer,value)
+end
+
+function DevilMonsterMainLayer:_onStart( )
+    -- body
+    if self._honorRank ~= nil then
+        self._honorRank:removeFromParent()
+        self._honorRank = nil
+    end
+
+    G_HandlersManager.devilMonsterHandler:sendDevilBossGetInfo()  --1 发送拉取消息
+    self:_setUiEnable(true)
+
+end
+function DevilMonsterMainLayer:_onBuyCount()
+    G_Popup.tip(G_lang.get("common_team_buycount"))
+    self:_updateTipInfo()
+end
+
+function DevilMonsterMainLayer:_onGetMagicRank()
+    G_HandlersManager.devilMonsterHandler:sendDevilBossGetInfo()
+end
+
+function DevilMonsterMainLayer:_onBuffTimeOver(id)
+    -- body
+    --相应的处理
+    --G_Me.devilMonsterData:removeBuff(id)
+    -- self:_updateBuff()
+    self:_updateUI()
+end
+function DevilMonsterMainLayer:onExit( ... )
+    if not self._isPlayBattle then
+        G_HandlersManager.devilMonsterHandler:sendDevilBossExit()
+        --顺便清空一下奖励缓存
+        G_Me.devilMonsterData:clearAwardsCache()
+        G_Me.devilMonsterData:setDouble(false)
+        --非战斗退出都会重置一下动画播放
+        G_Me.devilMonsterData:setPlayAnim(false)
+    end
+    uf_eventManager:removeListenerWithTarget(self)
+
+    self:_updateLocalSkipSetting()
+    self:_stopVoice()
+
+    self._isPlayEffect = false
+
+    self._bubble:stopAllActions()
+
+    G_SpineCacheManager:removeSpineLoadHandlerByTarget(self)
+    SpineCache:removeUnusedSpines()
+    if self._spinePath then
+        SpineCache:removeSpine(self._spinePath)
+    end
+    if self._bossAni ~= nil then
+        ShaderUtils.removeFilter(self._bossAni)
+        self._bossAni:removeFromParent()
+        self._bossAni = nil
+    end
+    if self._attackAddEffect then
+        self._attackAddEffect:removeFromParent(true)
+        self._attackAddEffect = nil
+    end
+
+    if self._runText ~= nil then
+        self._runText:removeFromParent()
+        self._runText = nil
+    end
+
+    if self._specialRunText ~= nil then
+        self._specialRunText:removeFromParent()
+        self._specialRunText = nil
+    end
+
+    if self._effect then
+        self._effect:removeFromParent(true)
+        self._effect = nil
+    end
+
+    if  self._honorRank ~= nil then
+        self._honorRank:removeFromParent()
+         self._honorRank  = nil
+    end
+
+    -- body
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+
+    if self._scheduleHandler then
+        SchedulerHelper.cancelCountdown(self._scheduleHandler)
+        self._scheduleHandler= nil
+    end
+
+
+
+    --buff和card清空
+    self._buffNodeList = {}
+    self._cardNodeList = {}
+    self:_stopHandler()
+    --退出场景保存跳过战斗设置
+
+
+end
+
+--UI界面初始化
+function DevilMonsterMainLayer:_initUI( ... )
+
+    -- 创建弹幕
+    self._runText = require("app.common.CommonTanmuNode").new()
+    self:addChild(self._runText,99)
+    --创建特殊弹幕
+    self._specialRunText = DevilMonsterSpecialRunText.new()
+    self:addChild(self._specialRunText,99)
+	-- body
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("DevilMonsterMainLayer","devilMonster"))
+    self:addChild(self._csbNode)
+
+    self._headLayer = self._csbNode:getSubNodeByName("ProjectNode_head")
+
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_netherword_devil01"})
+    UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_spook02",false)--5.8.0优化，使用代码创建-灭世妖圣
+    --self._csbNode:getSubNodeByName("Image_title"):setVisible(false)
+
+    self._headLayer:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._headLayer)
+
+    local DevilHeadLayerHelper = require("app.scenes.devilMonster.DevilHeadLayerHelper")
+    DevilHeadLayerHelper.initHeadLayer(self._headLayer,{
+        onBackClick = handler(self, self._onBackClick),
+        onHelpClick = handler(self, self._onHelpClick),
+        onRankClick = handler(self, self._onRankClick)
+    })
+   
+    --怪物信息描边
+    local nodeMonster = self._csbNode:getSubNodeByName("Node_monster")
+    nodeMonster:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+    --提示信息描边
+    local nodeInfo = self._csbNode:getSubNodeByName("Node_info_tip")
+    nodeInfo:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+    --BOSS由xx击杀等
+    local nodeNext = self._csbNode:getSubNodeByName("Node_next_info")
+    nodeNext:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+    nodeNext:updateLabel("Text_kill1",{text = G_lang.get("lang_devil_monster_kill_boss1")})
+    nodeNext:updateLabel("Text_kill3",{text = G_lang.get("lang_devil_monster_kill_boss3")})
+
+    --击杀元宝
+    local killGold = self._csbNode:getSubNodeByName("Node_kill_gold")
+    killGold:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+    killGold:setVisible(false)
+    self._nodeKillGold = killGold
+
+    self._progressBar = self._csbNode:getSubNodeByName("LoadingBar_blood")
+    self._progressEffect = EffectNode.new("effect_guildboss_shengji")
+    self._progressEffect:play()
+    self._progressEffect:setPositionY(15)
+    self._progressBar:addChild(self._progressEffect)
+
+    local attackPanel = self._csbNode:getSubNodeByName("Panel_attack")
+    attackPanel:addTouchEventListener(function(sender,state)
+        if state == ccui.TouchEventType.began then
+            return true
+        elseif state == ccui.TouchEventType.ended then
+            --如果boss处于死亡状态 那么返回
+            if self._isDead then return end
+            --如果当前正在跑buff那么返回
+            if G_Me.devilMonsterData:getPlayAnim() then
+                return
+            end
+            --判断种族
+            if G_Me.devilMonsterData:getRace() == DevilMonsterConst.RACE_NONE then
+                G_Popup.newPopup(function ( ... )
+                    return require "app.scenes.devilMonster.DevilMonsterChooseRacePopup".new(function (race)
+                        -- body
+                       G_HandlersManager.devilMonsterHandler:sendDevilBossChooseRace(race)
+                    end)
+                end,nil,nil,true)
+                return
+            end
+            --1表示攻打怪物
+            if G_Me.devilMonsterData:isExpired() then
+                G_Me.devilMonsterData:resetData()
+            end
+            local leftCount = G_Me.devilMonsterData:getLeftCount()
+            if leftCount > 0 then
+                self:_sendAttackInfo()
+            else
+               self:_showBuyFightCount()
+            end
+        end
+    end)
+
+
+    self._csbNode:updateButton("Button_add",function ( ... )
+        self:_showBuyFightCount()
+    end)
+
+    --优化:跳过战斗动画
+    local checkBoxNode = self._csbNode:getSubNodeByName("CheckBox_skip")
+    checkBoxNode:addEventListener(handler(self, self._onSelectBox))
+    self._checkBox = checkBoxNode
+    --初始跳过选择框状态
+    self:_initSkipBattleState()
+
+    self._csbNode:updateLabel("Text_npc_name",{
+        text = G_ConfigHelper.get("knight_info",2703).name
+    })
+
+    --三个buff
+    self._csbNode:getSubNodeByName("Node_buff"):setVisible(false)
+    for i =1 ,DevilMonsterConst.MAIN_LAYER_MAX_BUFF do
+        local buffNode = DevilMonsterBuffNode.new(5,handler(self,self._onBuffClick))
+        buffNode:setScale(0.7)
+        self._csbNode:getSubNodeByName("Node_buff_"..i):addChild(buffNode)
+        table.insert(self._buffNodeList,buffNode)
+    end
+
+    --兩個card  注意，由于要考虑到card的动画，所以就添加在Node_card上
+    local node= self._csbNode:getSubNodeByName("Node_card");
+    for i = 1,DevilMonsterConst.MAIN_LAYER_MAX_CARD do
+        local cardNode = DevilMonsterCardNode.new(nil,i,handler(self,self._onCardClick))
+        node:addChild(cardNode)
+        cardNode:setPosition(self._csbNode:getSubNodeByName("Image_card_bg_"..i):getPosition())
+        cardNode:setScale(0.7)
+        table.insert(self._cardNodeList,cardNode)
+    end
+
+    --下一波的显示文字
+    self._nodeInfo= self._csbNode:getSubNodeByName("Node_next_info");
+    --开始不可见
+    self._nodeInfo:setVisible(false)
+
+    --增伤特效，开场加载
+    self:_addAttackAddEffect()
+
+    --self._csbNode:getSubNodeByName("Text_add"):setVisible(false)
+    self._csbNode:updateButton("Button_card_help", handler(self, self._onCardHelpClick))
+
+    --气泡
+    self._bubble=self._csbNode:getSubNodeByName("Image_dialog")
+
+    self._csbNode:getSubNodeByName("ProjectNode_cross_rank"):setVisible(false)
+    local posX = self._csbNode:getSubNodeByName("ProjectNode_award"):getPositionX()
+    self._csbNode:getSubNodeByName("ProjectNode_award"):setPositionX(posX + 90)
+
+    self:_initEntryIcon()
+    self:_updateEntryNode()
+end
+
+function DevilMonsterMainLayer:_initEntryIcon()
+    local funId = {G_FunctionConst.FUNC_DEVIL_BOSS,G_FunctionConst.FUNC_DEVIL_DRAGON_BOSS,G_FunctionConst.FUNC_DEVIL_GOD_BOSS}
+    for i = 1,3 do
+        local iconNode = self._csbNode:getSubNodeByName("ProjectNode_icon"..i)
+        local bossCfg = require("app.scenes.devilMonster.DevilBossHelper").getBossCfg(funId[i])
+        self._bossCfg = bossCfg
+        if bossCfg then
+            local charCfg = G_ConfigHelper.get("character_performance",bossCfg.boss_icon)
+            require("app.scenes.devilMonster.DevilMonsterUIHelper").initEntryIcon(iconNode,{
+                iconBg = "img_frame_empty02a",
+                color = bossCfg.color,
+                name = G_Responder.getFunctionName(funId[i]),
+                icon = G_Url:getIcon_knight(charCfg.icon_id),
+                callback = function()
+                    G_ModuleEntranceHelper.enterEntranceByFuncId(funId[i],nil,true)
+                end
+            })
+        end
+    end
+end
+
+function DevilMonsterMainLayer:_updateEntryNode()
+    for i = 1,3 do
+        local iconNode = self._csbNode:getSubNodeByName("ProjectNode_icon"..i)
+        iconNode:setVisible(self._bossCfg ~= nil and G_Me.devilMonsterData:isShowBoss())
+        iconNode:getSubNodeByName("Image_red_dot"):setVisible(G_Me.devilMonsterData:hasRedPointInEmail())
+    end
+end
+
+function DevilMonsterMainLayer:_onCardHelpClick()
+    -- body
+    G_Popup.newPopup(function ()
+        return require("app.scenes.devilMonster.DevilMonsterBuffDescPopup").new(G_Me.devilMonsterData:getCardList(),false)
+    end)
+end
+--此处做一些更新操作 例如分数更新,buff和卡槽列表更新,boss血量,等等。这是樱木花道,这是水户洋平,等等..
+function DevilMonsterMainLayer:_updateUI()
+    -- body
+    -- 更新左上角
+    self:_updateTopInfo()
+    --更新奖励红点
+    self:_updateAwardRedPoint()
+    --下边的是如果开放才显示，避免一些bug
+    if G_Me.devilMonsterData:isOpen() then
+        --更新跟boss有关的，尤其是血量，还要判断是否变身麻烦的一批
+        self:_updateBoss()
+        --更新buff
+        self:_updateBuff()
+        --更新卡片
+        self:_updateCard()
+         --更新攻打次数
+        self:_updateTipInfo()
+        --更新种族
+        self:_updateRace()
+        --更新下一个boss
+        self:_updateNext()
+    end
+end
+
+function DevilMonsterMainLayer:_onBuffClick()
+    -- body
+    --弹出buff详情，无视ID
+    G_Popup.newPopup(function ( ... )
+        return require("app.scenes.devilMonster.DevilMonsterBuffDescPopup").new(G_Me.devilMonsterData:getDetailList(),true)
+    end)
+end
+
+function DevilMonsterMainLayer:_onCardClick(id,index)
+    if G_Me.devilMonsterData:getPlayAnim() then return end
+    -- body
+    if self._cardNodeList[index]:getSelect()==true then
+        self._cardNodeList[index]:select(false)
+        self._selectedCard = 0
+        self._selectIndex = 0
+        return
+    end
+
+    for i=1,#self._cardNodeList do
+        self._cardNodeList[i]:select(self._cardNodeList[i]:getCardId() == id and self._cardNodeList[i]:getIndex() == index)
+        self._selectedCard = id
+        self._selectIndex = index
+    end
+    --选择卡牌，获取那个变量，如果那个变量为nil 那么 设置为true
+    local use = G_Me.devilMonsterData:getFirstUseCard()
+    if not use then
+         G_Me.devilMonsterData:firstUseCard()
+         self:_updateCard()
+    end
+end
+
+function DevilMonsterMainLayer:_updateRace( ... )
+    -- body
+    local race = G_Me.devilMonsterData:getRace()
+
+    if race == 0 then
+        self._csbNode:getSubNodeByName("Image_race"):setVisible(false)
+    else
+        self._csbNode:getSubNodeByName("Image_race"):setVisible(true)
+        self._csbNode:updateImageView("Image_race",{
+            texture = G_Url:getText_system(raceIcon[race])
+        })
+    end
+end
+
+--这里更新boss由谁谁谁击杀并且摆正位置
+function DevilMonsterMainLayer:_updateNext( ... )
+    -- body
+    local killer = G_Me.devilMonsterData:getKiller()
+    local textKillerName = ""
+    local serverName =""
+    if killer then
+        textKillerName  = killer.name or ""
+        serverName= killer.server_name or ""
+    end
+
+    local textDesc1 =self._csbNode:getSubNodeByName("Text_kill1")
+    local textKiller = self._csbNode:getSubNodeByName("Text_kill2")
+    local textDesc2 = self._csbNode:getSubNodeByName("Text_kill3")
+
+    local color = G_Me.devilMonsterData:getColor()
+    if color ~= 0 then
+        UpdateNodeHelper.updateQualityLabel(textKiller,color,textKillerName.."("..serverName..")")
+    end
+
+    textDesc1:setPositionX( textKiller:getPositionX() - textKiller:getContentSize().width/2 - 15 )
+    textDesc2:setPositionX( textKiller:getPositionX() + textKiller:getContentSize().width/2 + 15 )
+
+end
+
+function DevilMonsterMainLayer:_updateBuff(isCopy)
+    -- body
+    local isCopy =G_Me.devilMonsterData:getPlayAnim()
+     if isCopy then
+        if  self._copyBuffUpdated == true then
+            return
+        end
+        self._copyBuffUpdated = true
+    end
+
+    local buffList = isCopy and G_Me.devilMonsterData:getBuffListCopy() or G_Me.devilMonsterData:getDetailList()
+
+    --主界面最多显示三个
+    for  i=1,DevilMonsterConst.MAIN_LAYER_MAX_BUFF do
+        local node  = self._buffNodeList[i]
+        if buffList[i] ~= nil --[[and  not G_Me.devilMonsterData:buffExpire(buffList[i].buffId) and G_Me.devilMonsterData:buffLocalServer(buffList[i].buffId)]] then
+            node:setVisible(true)
+            node:updateBuff(buffList[i])
+
+        else
+            node:setVisible(false)
+        end
+    end
+
+
+end
+
+function DevilMonsterMainLayer:_updateCard()
+    
+    local isCopy = G_Me.devilMonsterData:getPlayAnim()
+    if isCopy then
+        if  self._copyCardUpdated == true then
+            return
+        end
+        self._copyCardUpdated = true
+    end
+    local showUse = not G_Me.devilMonsterData:getFirstUseCard()
+    -- body
+    local cardList =isCopy and G_Me.devilMonsterData:getCardListCopy() or G_Me.devilMonsterData:getCardList()
+
+    --主界面最多兩個
+    for i = 1 ,DevilMonsterConst.MAIN_LAYER_MAX_CARD do
+        local node = self._cardNodeList[i]
+        if cardList[i] ~= nil then
+            node:setVisible(true)
+            node:updateCard(cardList[i])
+            node:showUseText(showUse)
+        else
+            node:setVisible(false)
+        end
+    end
+    self:_resetCardNodePosition() --位置重置一下
+end
+
+function DevilMonsterMainLayer:_updateBoss( ... )
+    --percent为boss百分比 当前/总共
+    --计算差值
+    local curHp = G_Me.devilMonsterData:getBossCurHp()
+    local damageHp = self._lastBossHp - curHp
+    local percent = curHp * 100 /G_Me.devilMonsterData:getBossMaxHp()
+    local textBlood = TextHelper.getAmountText(curHp).."/"..TextHelper.getAmountText(G_Me.devilMonsterData:getBossMaxHp())
+    if G_Me.devilMonsterData:getBossRage() then
+        percent = 100
+        textBlood = "∞"
+    -- elseif self._isDead then
+    --     percent = 0
+    --     textBlood = "0".."/"..G_Me.devilMonsterData:getBossMaxHp()
+    end
+    self._progressBar:setPercent(percent)
+    self._progressEffect:setPositionX(percent / 100 * 500 - 28.5)
+
+    if curHp<self._lastBossHp then
+        self:_summaryDamageHp(damageHp)
+        self:_playMonsterHurtEffect()
+    end
+    --将当前血量保存到上一次
+    self._lastBossHp = curHp
+
+    --文字
+    self._csbNode:updateLabel("Text_blood",{
+        text = textBlood
+    })
+    --名字和等级
+    self._csbNode:updateLabel("Text_npc_level",{
+        text = G_lang.get("lang_devil_monster_level",{level = G_Me.devilMonsterData:getBossWave()})
+    })
+
+    --首先看看boss是否死亡
+    local isDead = G_Me.devilMonsterData:getBossDead()
+    if isDead then
+        if self._isDead == false then
+            --之前没死，现在死了，所以要变灰，然后走了
+            self:_bossDead(true)
+        else
+            --之前死，现在还是死，没啥好说的，更新下死亡时间就可以走了
+        end
+        --更新死亡时间 --只需要显示就可以了，也可放到函数里
+        return
+    else
+        if self._isDead == true then
+            --变为正常的情况 继续
+            self:_bossDead(false)
+        else
+            --正常情况，继续向下
+        end
+    end
+
+    --如果没死，看看是否变得狂暴，如果狂暴，首先变身，然后血条无限大？
+    --什么时候狂暴？写个方法吧
+    local rage = G_Me.devilMonsterData:getBossRage()
+
+    if rage then
+        if self._isRage == false then
+            --变身！让boss看起来无敌，然后走人
+            self:_bossRage(true)
+        else
+            --之前就是一直在变身，还是变身，所以不变，其实想走就走吧
+        end
+        return
+    else
+        if self._isRage == true then
+            --从激怒变为正常的情况 继续
+            self:_bossRage(false)
+        else
+            --从未激怒，正常情况，继续向下
+        end
+    end
+
+    --如果没死，又没狂暴，看看是否增伤，如果增伤，那么显示特效即可
+    local addAttack = G_Me.devilMonsterData:getAttackAdd()
+    self._attackAddEffect:setVisible(addAttack)
+end
+
+--击杀元宝奖励显示
+function DevilMonsterMainLayer:showBossKillGoldNode(vis)
+    if self._nodeKillGold then
+        if vis then
+            local bossId = G_Me.devilMonsterData:getBossId()
+            local hasGold = false
+            if bossId and bossId > 0 then
+                local bossInfo = ConfigHelper.get("devilboss_level_info",bossId)
+                local iType = bossInfo.item2_type
+                if iType == TypeConverter.TYPE_GOLD then
+                    self._nodeKillGold:updateLabel("Text_kill_gold",G_lang.get("lang_devil_monster_kill_award",{num=bossInfo.item2_size}))
+                    hasGold = true
+                end
+            end
+            local isOpen = G_Me.devilMonsterData:isOpen()
+            self._nodeKillGold:setVisible(hasGold and isOpen)
+        else
+            self._nodeKillGold:setVisible(false)
+        end
+    end
+end
+
+function DevilMonsterMainLayer:_addAttackAddEffect()
+    local nodeEffect = self._csbNode:getSubNodeByName("Node_effect")
+    self._attackAddEffect = EffectNode.new("effect_msys")
+  --  self._attackAddEffect:setScale(3)
+    self._attackAddEffect:play()
+    nodeEffect:addChild(self._attackAddEffect)
+    self._attackAddEffect:setVisible(false)
+end
+
+function DevilMonsterMainLayer:_onRankClick( ... )
+    G_Popup.newPopup(function ( ... )
+        return require("app.scenes.devilMonster.DevilMonsterRankPopup").new(DevilMonsterConst.RANK_TYPE_NORMAL)
+    end)
+end
+
+function DevilMonsterMainLayer:_onBackClick()
+    self:_quit()
+end
+
+function DevilMonsterMainLayer:_onHelpClick()
+    local title = G_lang.get("common_btn_help")
+    local subTitles = {
+        G_lang.get("lang_devil_monster_help_sub1"),
+        G_lang.get("lang_devil_monster_help_sub2"),
+        G_lang.get("lang_devil_monster_help_sub3"),
+        G_lang.get("lang_devil_monster_help_sub4")
+    }
+    local contents = {
+        G_lang.get("lang_devil_monster_help_content1"),
+        G_lang.get("lang_devil_monster_help_content2"),
+        G_lang.get("lang_devil_monster_help_content3"),
+        G_lang.get("lang_devil_monster_help_content4")
+    }
+    G_Popup.newHelpPopupWithSubTitle(title, subTitles, contents)
+end
+
+function DevilMonsterMainLayer:_resetEffect()
+    self._isPlayEffect = false
+end
+
+function DevilMonsterMainLayer:_playMonsterHurtEffect()
+    G_AudioManager:playSoundById(9165)
+    local nodeKnight = self._csbNode:getSubNodeByName("Node_effect")
+    if self._effect == nil then
+        self._effect = EffectNode.new("effect_guildboss_hit",function (event, ... )
+            if event == "finish" then
+
+            end
+        end)
+        self._effect:setPositionY(80)
+        self._effect:setRotation(120)
+        --self._effect:setScale(0.8)
+        nodeKnight:addChild(self._effect, 1)
+    end
+
+    self._effect:play()
+
+    self._isPlayEffect = true
+end
+
+--rage为true 表示常态变为狂暴 为false 表示狂暴变为常态
+function DevilMonsterMainLayer:_bossRage(rage)
+    self._bossAni:removeFromParent()
+    self._bossAni = nil
+    self:_createBossAni(rage)
+    self._isRage = rage
+end
+
+--dead为true表示常态变为死亡，dead表示死亡变为常态。
+--注意若是极端情况或者延迟情况，可能会出现狂暴状态直接死亡的情况。这时候应该进行一些特殊的处理
+function DevilMonsterMainLayer:_bossDead(dead)
+
+
+
+    if self._isRage then  --如果狂暴直接死亡，那么需要多做一个操作：改变spine动画为普通
+        self._bossAni:removeFromParent()
+        self._bossAni = nil
+        self:_createBossAni(false)
+
+    end
+
+    if dead then
+        self:_stopAni()  --置灰色前要停止
+        ShaderUtils.applyGrayFilter(self._bossAni)  --置灰
+        --if
+        if self._stateImg then
+            self._stateImg:setVisible(true)
+            if self._showDefeatAnim then
+                self._stateImg:setScale(5)
+                self._stateImg:runAction(cc.EaseBounceOut:create(cc.ScaleTo:create(0.3, 1.5)))
+            end
+        end
+    else
+        --死亡变回常态
+        ShaderUtils.removeFilter(self._bossAni) --变为正常
+        self:_resumeAni()
+        self._stateImg:setVisible(false)
+        self._cannotAttack = true
+        self._bossAni:setOpacity(0)
+        self._effectFlash = require("app.effect.EffectNode").new("effect_cardshow",function ( event )
+            if event == "finish" then
+                 self._bossAni:runAction(cc.Sequence:create(cc.FadeIn:create(0.1),cc.CallFunc:create(handler(self,self._onShowBoss))))
+            end
+        end)
+        self._effectFlash:play()
+        self._csbNode:getSubNodeByName("Node_effect"):addChild(self._effectFlash)
+        self._effectFlash:setPosition(-10,360)
+    end
+     --显示下一boss文字或者隐藏下一boss文字
+    self._nodeInfo:setVisible(dead)
+    self:showBossKillGoldNode(not dead)
+    self._isDead  = dead
+    self._bubble:setVisible(not dead)
+end
+
+function DevilMonsterMainLayer:_onShowBoss()
+    -- body
+     self._cannotAttack = false
+end
+
+---------------------------------------怪物信息处理-------------------------------
+--初始化怪物血量，怪物消失cd
+function DevilMonsterMainLayer:_initMonsterInfo()
+    self:_createBossAni(false)
+end
+
+--创建boss形象
+--rage 是否狂暴
+function DevilMonsterMainLayer:_createBossAni(rage)
+    -- body
+    local monsterInfoNode = self._csbNode:getSubNodeByName("Node_npc")
+
+    local bossId = G_Me.devilMonsterData:getBossId()
+    if bossId == 0 then return end
+
+    local resId = ConfigHelper.get("devilboss_level_info",bossId).char
+    if rage then
+        resId = DevilMonsterConst.BOSS_RAGE_RES
+    end
+    local spinePath = "spine/"..resId
+    self._spinePath = spinePath
+    --进入战斗boss spine会缓存，缩放比跟这里可能不一样，下面再加载的话会进一步缩小
+    if self._spinePath then
+        SpineCache:removeSpine(self._spinePath)
+    end
+    self:showBossKillGoldNode(true)
+    -- G_SpineCacheManager:addSpineAsync(spinePath, 0.6, function ()
+    --     -- if self._spineNode == nil then return end
+    --     local spineAni = SpineCache:createSkeleton(spinePath)
+    --     assert(spineAni, "Could not load the spine with path: "..tostring(spinePath))
+
+    --     if spineAni then
+    --         self._bossAni = spineAni
+    --         if self._bossAni then
+    --             monsterInfoNode:removeAllChildren()
+    --             self._bossAni:setAnchorPoint(cc.p(0.5, 0))
+    --             self._bossAni:setPosition(cc.p(0,10))
+    --             monsterInfoNode:addChild(self._bossAni)
+    --             self:_playBossAnimation("idle", nil, true)
+    --             self:_playVoice()
+
+    --             self:_updateBoss()
+
+    --         end
+    --     end
+    -- end, self)
+
+    --使用异步加载会出问题：因为在create之后会立刻刷新boss状态，假设boss状态为dead，那么由于是异步，此时的回调还没有执行，会出现boss死亡状态更新不正确的情况，暂时使用同步加载
+    SpineCache:addSpine(spinePath, 0.6)
+    local spineAni = SpineCache:createSkeleton(spinePath)
+    if spineAni then
+        self._bossAni = spineAni
+        if self._bossAni then
+            monsterInfoNode:removeAllChildren()
+            self._bossAni:setAnchorPoint(cc.p(0.5, 0))
+            self._bossAni:setPosition(cc.p(0,10))
+            monsterInfoNode:addChild(self._bossAni)
+            self:_playBossAnimation("idle", nil, true)
+            self:_playVoice()
+                   --已击败水印
+            self._stateImg = display.newSprite(G_Url:getText_signet("w_img8_signet04"))
+            monsterInfoNode:addChild(self._stateImg)
+            self._stateImg:setVisible(false)
+            self._stateImg:setPositionY(150)
+            self._stateImg:setScale(1.5)
+
+        end
+    end
+end
+
+--播放BOSS喊话
+function DevilMonsterMainLayer:_playVoice()
+
+    if self._bossVoice then return end
+
+    local bossCharacter = require("app.cfg.character_performance").get(2461)   --对应牛魔王character
+
+    if bossCharacter and bossCharacter.UI_voice ~= "0" then
+        self._bossVoice = bossCharacter.UI_voice
+        G_AudioManager:playSound("audio/UI_voice/"..self._bossVoice)
+    end
+end
+
+function DevilMonsterMainLayer:_bossTalk(bubbleId)
+    -- body
+    self._bubble:setVisible(true)
+
+    local content = ConfigHelper.get("bubble_info",bubbleId).content
+    --替换
+    self._csbNode:updateLabel("Text_boss_talk", {
+        text =  content
+    })
+
+    self._bubble:setScale(0)
+    self._bubble:runAction(cc.EaseBackOut:create(cc.Spawn:create(cc.ScaleTo:create(0.3,1,1),cc.RotateTo:create(0.3,0))))
+    self._bubble:performWithDelay(function ( ... )
+        -- 5秒后自动关闭
+        self._bubble:stopAllActions()
+        self._bubble:setVisible(false)
+    end, 5)
+end
+
+--递归函数，获取下一个不同的随机id
+function DevilMonsterMainLayer:_getRandomBubbleId(min,max)
+    -- body
+    local r = math.random(min,max)
+    local isRepeat = false
+    if r == self._curBubbleId then isRepeat = true end
+    if isRepeat then
+        return self:_getRandomBubbleId(min,max)
+    end
+    return r
+end
+
+
+--停止BOSS喊话
+function DevilMonsterMainLayer:_stopVoice()
+    if self._bossVoice then
+        G_AudioManager:stopSound("audio/UI_voice/"..self._bossVoice)
+    end
+end
+
+
+function DevilMonsterMainLayer:_playBossAnimation( animation, skinStage, loop, eventHandler )
+    -- body
+    if self._bossAni then
+        self._bossAni:setToSetupPose()
+        self._bossAni:setAnimation(0, animation, loop)
+    end
+end
+
+--更新剩余攻打次数
+function DevilMonsterMainLayer:_updateTipInfo()
+    local leftCount = G_Me.devilMonsterData:getLeftCount()
+    self._csbNode:updateLabel("Text_challenge_num",{
+        text = G_lang.get("lang_devil_monster_attack_num",{time = leftCount}),
+    })
+end
+
+--更新顶部左边信息条 留着
+function DevilMonsterMainLayer:_updateTopInfo()
+    if self._headLayer then
+        local DevilHeadLayerHelper = require("app.scenes.devilMonster.DevilHeadLayerHelper")
+        DevilHeadLayerHelper.updateHeadLayer(self._headLayer)
+    end
+end
+
+--更新修为信息
+function DevilMonsterMainLayer:_updateResNode( withoutAni )
+    UpdateNodeHelper.updateCommonSysResNode(self:getSubNodeByName("ProjectNode_feat"),
+        TypeConverter.TYPE_CONTRIBUTION,0,G_Me.userData.medal, withoutAni or false)
+end
+
+function DevilMonsterMainLayer:_updateAwardRedPoint()
+    if self._headLayer then
+        local DevilHeadLayerHelper = require("app.scenes.devilMonster.DevilHeadLayerHelper")
+        DevilHeadLayerHelper.updateRedPoint(self._headLayer)
+    end
+end
+
+--来让哥看看来的都是啥信息
+--灭世妖圣getInfo 已经存到data中，直接从data读取即可
+function DevilMonsterMainLayer:_onGetInfo()
+      --初始化boss信息，若无boss则初始化boss
+    if self._bossAni == nil then
+        self:_initMonsterInfo()
+    end
+    -- body
+    self:_updateUI()
+    self:_updateEntryNode()
+end
+
+--发送攻打信息
+-- message C2S_DevilBossBattle {
+--     repeated DevilBossEvent event_info = 1;
+-- }
+function DevilMonsterMainLayer:_sendAttackInfo()
+    if  self._cannotAttack then return end
+    local param = {}
+    if self._selectedCard~= 0 then
+        table.insert(param,self._selectedCard)
+    end
+
+    --注意，这时候获取是不是双倍buff，供后边显示
+    G_Me.devilMonsterData:setDouble(G_Me.devilMonsterData:getDoubleGold())
+    --同时设置是不是需要显示动画
+    G_Me.devilMonsterData:setPlayAnim(true)
+    --然后复制一下当前的buff
+    G_Me.devilMonsterData:copyBuffList()
+    G_Me.devilMonsterData:copyCardList()
+    self._lastSelectIndex = self._selectIndex
+
+    G_HandlersManager.devilMonsterHandler:sendDevilBossBattle(param)
+end
+
+--显示购买挑战次数
+function DevilMonsterMainLayer:_showBuyFightCount( )
+   require("app.scenes.devilMonster.DevilMonsterUIHelper").showBuyFightCount()
+end
+
+function DevilMonsterMainLayer:_clearCard()
+    -- body
+    --清空card选择
+     --主界面最多兩個
+    local cardList = G_Me.devilMonsterData:getCardList()
+    for i = 1 ,DevilMonsterConst.MAIN_LAYER_MAX_CARD do
+        local node = self._cardNodeList[i]
+       -- if cardList[i] ~= nil then
+            node:select(false)
+       -- end
+    end
+    self._selectedCard = 0
+    self._selectIndex = 0
+end
+
+function DevilMonsterMainLayer:_hasCard(buffOrCard)
+    if #buffOrCard == 0 then --如果为空那么很明显没有
+        return false
+    end
+    local id =buffOrCard [1]
+    -- body
+    --判断是否是card,如果是1或者2 那不是
+    if id < 3 then return false end
+    local cfg = ConfigHelper.get("devilboss_card_info",id)
+    if cfg.main_id == DevilMonsterConst.TYPE_CARD then
+        return true
+    end
+    return false
+end
+
+function DevilMonsterMainLayer:_hasBuff(buffOrCard)
+    if #buffOrCard == 0 then --如果为空那么很明显没有
+        return false
+    end
+    local id =buffOrCard [1]
+    -- body
+    --判断是否是card,如果是1或者2 那不是
+    if id < 3 then return false end
+    local cfg = ConfigHelper.get("devilboss_card_info",id)
+    if cfg.main_id == DevilMonsterConst.TYPE_BUFF then
+        return true
+    end
+    return false
+end
+
+--判断会不会有获得buff或者卡牌弹出
+function DevilMonsterMainLayer:_hasPopWindow(buffOrCard)
+    -- body
+    if #buffOrCard == 0 then
+        return false
+    else
+        if buffOrCard[1] < 3 then  --小于2为元宝
+            return false
+        end
+    end
+    return true
+end
+--收到攻打信息
+-- message S2C_DevilBossBattle {
+    -- required uint32 ret = 1;
+    -- optional BattleReport battle_report = 2;
+    -- repeated uint32 event_info = 3;
+    -- repeated Award extend_awards = 4;
+    -- optional uint64 boss_damage = 5;
+    -- optional uint64 score = 6;
+-- }
+function DevilMonsterMainLayer:_onBattle(data)
+
+    local battleReport = rawget(data,"battle_report") or nil
+    local damage = rawget(data,"boss_damage") or 0
+    local isWin = rawget(battleReport,"is_win")
+    local score = rawget(data,"score") or 0  --score是修为
+    local honor = math.ceil(damage/ ParameterInfo.get(1436).content) or 0
+    local awards = rawget(data,"extend_awards") or {}
+    local luckyAwards = rawget(data,"lucky_awards") or {}
+    local buffOrCard = rawget(data,"event_info") or {}
+    local addCount = rawget(data,"add_count") or false
+
+    local hasWindow =self:_hasPopWindow(buffOrCard)
+    local hasCard = self:_hasCard(buffOrCard)
+    local hasBuff = self:_hasBuff(buffOrCard)
+    --self:_playMonsterHurtEffect()
+
+
+    --如果有一个不是空
+    if #awards ~= 0 or #buffOrCard ~= 0 then
+        G_Me.devilMonsterData:setAwardsCache(awards,luckyAwards,buffOrCard)
+    end
+
+    --检查是否跳过战斗
+    local isSkip = self:_checkSkipBattle()
+    if isSkip then
+        self:_playCardAnim(hasWindow,hasCard,hasBuff,nil,addCount)
+        self:_clearCard()
+        self:_handleSkipBattle(data)
+        return
+    end
+    --如果进入战斗，那么需要把hasWindow,hasCard缓存下来供回来的时候调用
+    self._lastHasWindow = hasWindow
+    self._lastHasCard = hasCard
+    self._lastHasBuff = hasBuff
+    self._lastAddCount = addCount
+    self:_clearCard()
+    --播放战斗
+    local battleData = {
+        damage = damage,
+        score = score,
+        honor = honor,
+        isWin = isWin,
+        awards = awards,
+        battleReport = battleReport,
+        summaryType = BattleSummaryLayer.TYPE_COUNTRYWAR_MONSTER,
+        report = battleReport
+    }
+
+    if battleReport then
+        self._isPlayBattle = true
+        G_ModuleDirector:pushModuleWithAni(nil, function()
+            return require("app.scenes.devilMonster.DevilMonsterBattleScene").new(battleData)
+        end)
+    end
+    self:_updateEntryNode()
+end
+
+function DevilMonsterMainLayer:_onProcessMail()
+    if self._headLayer then
+        local DevilHeadLayerHelper = require("app.scenes.devilMonster.DevilHeadLayerHelper")
+        DevilHeadLayerHelper.updateEmailVisible(self._headLayer)
+    end
+    self:_updateEntryNode()
+end
+
+function DevilMonsterMainLayer:_onGetEmailAward(data)
+    --后端进行合并了
+    local awards = data.awards or {}
+    local ids = data.id or {}
+    --领取单个奖励
+    if #ids <= 1 then
+        if #awards > 0 then
+            G_Popup.awardTips(awards)
+            G_widgets:getTopBar():resumeWidget()
+        end
+    --一键领取
+    else
+        G_Popup.awardSummary(awards, G_lang.get("common_get_awards"), "", function ()
+            G_widgets:getTopBar():resumeWidget()
+        end)
+    end
+end
+
+function DevilMonsterMainLayer:_quit()
+    G_ModuleDirector:popModule()
+end
+
+--复选框选择状态变化事件监听
+function DevilMonsterMainLayer:_onSelectBox(sender,eventType)
+
+    if eventType == ccui.CheckBoxEventType.selected then
+        self._checkBox:setSelected(true)
+        self._isSkipBattle = true
+    elseif eventType == ccui.CheckBoxEventType.unselected then
+        self._checkBox:setSelected(false)
+        self._isSkipBattle = false
+    end
+end
+
+--初始跳过选择框状态
+--保存选择状态在本地
+function DevilMonsterMainLayer:_initSkipBattleState()
+    local storage = require("app.storage.storage")
+    local settingFilename = storage.rolePath("devilMonster_skip_boss_setting")
+    local dataSetting = storage.load(settingFilename)
+    if dataSetting ~= nil and self._checkBox then
+        self._checkBox:setSelected(dataSetting["skipValue"])
+        self._isSkipBattle = dataSetting["skipValue"]
+    elseif self._checkBox then
+        self._checkBox:setSelected(self._isSkipBattle)
+    end
+end
+
+function DevilMonsterMainLayer:_updateLocalSkipSetting()
+    local storage = require("app.storage.storage")
+    local settingFilename = storage.rolePath("devilMonster_skip_boss_setting")
+    local dataSetting = {
+        skipValue = self._checkBox:isSelected()
+    }
+    storage.save(settingFilename, dataSetting)
+end
+
+--当前跳过状态
+function DevilMonsterMainLayer:_checkSkipBattle()
+    if self._checkBox then
+        return self._checkBox:isSelected()
+    end
+    return false
+end
+
+--跳过战斗处理:扣血飘字+攻打信息飘字+获得奖励弹窗
+function DevilMonsterMainLayer:_handleSkipBattle(decodeBuffer)
+    --更新修为
+    self:_updateResNode(false)
+    local awards =rawget(decodeBuffer,"extend_awards") or {}
+    local luckyAwards =rawget(decodeBuffer,"lucky_awards") or {}
+    local buffOrCard = rawget(decodeBuffer,"event_info") or {}
+    self:_showAwards(awards,luckyAwards,buffOrCard)
+    --没有获得物品飘攻打信息
+    local params = {}
+
+    local damage = rawget(decodeBuffer,"boss_damage") or 0
+    local content = G_lang.get("lang_devil_monster_attack_monster_damage_tip",{
+        monster = G_ConfigHelper.get("knight_info",2703).name,
+        damage = TextHelper.getAmountText(damage)
+    })
+
+    params[#params + 1] = {
+        content = content,
+        startPosition = cc.p(0,90),
+        group = 1
+    }
+    G_Popup.summary(params)
+end
+
+function DevilMonsterMainLayer:_summaryDamageHp(damageHp)
+    local textTTF = cc.Label:createWithTTF("-"..TextHelper.getAmountText(damageHp),G_Path.getNormalFont(),18)
+    local node = self._csbNode:getSubNodeByName("Text_blood")
+    textTTF:setColor(cc.c3b(215,10,15))
+    textTTF:setPosition(cc.p(36,15))
+    --textTTF:setPosition(node:getContentSize().width/2-15,node:getContentSize().height/2)
+    textTTF:setAnchorPoint(cc.p(0.5,0.5))
+    textTTF:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+    node:addChild(textTTF)
+    textTTF:runAction(cc.Sequence:create(cc.Spawn:create(cc.FadeOut:create(1.9),cc.MoveBy:create(1.9,cc.p(0,35))),cc.RemoveSelf:create()))
+end
+function DevilMonsterMainLayer:_onRace()
+    -- body
+    self:_updateRace()
+end
+function DevilMonsterMainLayer:_onRunText(logs)
+    if logs == nil or #logs==0 then return end
+    local log = logs[1]
+    local logId = log.log_id
+    -- body
+    local cfgReport = ConfigHelper.get("devilboss_report_info",logId)
+
+    local cfg = ConfigHelper.get("devilboss_level_info",log.boss_id)
+    local monster = cfg.name
+    monster = string.gsub(monster, "#level#", log.boss_wave)
+
+    local item = ""
+    local logAwards = log.event_award
+    if type(logAwards) == "table" and #logAwards > 0 then
+        for k=1,#logAwards do
+            local award = logAwards[k]
+            local param = TypeConverter.convert({type = award.type, value = award.value, size = award.size})
+            local fenge = k==1 and "" or "、"
+            item = item .. fenge .. param.cfg.name .. "x" .. award.size
+        end
+    end
+
+    local logType = cfgReport.type
+    if logType ==1  or logType ==5 then --1 和 5 为普通弹幕 其他是特殊弹幕
+        local strJson = G_lang.get("lang_devil_monster_log"..logId,
+        {
+            time ="",
+            item = item,
+            monster = monster,
+            name = log.user_name,
+            colorNormal = DevilMonsterConst.COLOR_RUNTEXT_1.NORMAL,
+            colorName = DevilMonsterConst.COLOR_RUNTEXT_1.NAME,
+            colorItem = DevilMonsterConst.COLOR_RUNTEXT_1.ITEM,
+            colorMonster = DevilMonsterConst.COLOR_RUNTEXT_1.MONSTER
+        })
+        self._runText:addDanMu(strJson)
+    else
+        local strJson = G_lang.get("lang_devil_monster_log"..logId,
+        {
+            time ="",
+            item = item,
+            monster = monster,
+            name = log.user_name,
+            colorNormal = DevilMonsterConst.COLOR_RUNTEXT_2.NORMAL,
+            colorName = DevilMonsterConst.COLOR_RUNTEXT_2.NAME,
+            colorItem = DevilMonsterConst.COLOR_RUNTEXT_2.ITEM,
+            colorMonster = DevilMonsterConst.COLOR_RUNTEXT_2.MONSTER
+        })
+        self._specialRunText:addDanMu(strJson)
+    end
+end
+
+function DevilMonsterMainLayer:_stopAni()
+    if self._bossAni ~= nil then
+        self._bossAni:setToSetupPose()
+        self._bossAni:clearTracks()
+    end
+end
+
+function DevilMonsterMainLayer:_resumeAni()
+    if self._bossAni ~= nil then
+        self._bossAni:setToSetupPose()  --a nil value
+        self._bossAni:setAnimation(1, "idle", true)
+    end
+end
+
+function DevilMonsterMainLayer:_startHandler( ... )
+    if self._handler == nil then
+        self._handler = SchedulerHelper.newSchedule(handler(self,self._updateSchedule),1)
+        self:_updateSchedule()
+    end
+end
+
+function DevilMonsterMainLayer:_stopHandler( ... )
+    if self._handler ~= nil then
+        SchedulerHelper.cancelSchedule(self._handler)
+        self._handler = nil
+    end
+end
+
+function DevilMonsterMainLayer:_updateSchedule(interval, dt)
+    local nextBossTime = G_Me.devilMonsterData:getBossDeadTime()+ ParameterInfo.get(1439).content - G_ServerTime:getTime() - 1
+    if nextBossTime >= 0 then
+        self._csbNode:updateLabel("Text_next", G_lang.get("lang_devil_monster_next",{ time = nextBossTime }))
+    end
+    local addTime = G_Me.devilMonsterData:getChallengCountAddTime()
+    if addTime <= 1 then
+        self:performWithDelay(function()
+            G_HandlersManager.devilMonsterHandler:sendDevilBossGetInfo()  --1 发送拉取消息
+        end, 2)
+    end
+    local aTime = G_ServerTime:getLeftDHMSFormat(G_ServerTime:getTime()+addTime)
+    self._csbNode:updateLabel("Text_add", G_lang.get("lang_devil_monster_add_tip", {time = aTime}))
+    --结束时间
+    local activetyEndTime = G_Me.devilMonsterData:getCloseTime() - G_ServerTime:secondsFromToday(G_ServerTime:getTime())
+    if activetyEndTime<0 then
+        --活动关闭
+        local _,openTime = G_Me.devilMonsterData:isOpen()
+        self:_showHonorRank(openTime)
+        self:_setUiEnable(false)
+        self:showBossKillGoldNode(false)
+    end
+    local DevilHeadLayerHelper = require("app.scenes.devilMonster.DevilHeadLayerHelper")
+    DevilHeadLayerHelper.updateTimeInfo(self._headLayer)
+end
+
+function DevilMonsterMainLayer:_onDevilMonsterExit()
+
+end
+
+--单独显示元宝掉落
+function DevilMonsterMainLayer:_showBossGoldAards(awards)
+    if type(awards) ~= "table" then return end
+
+    local goldNum = 0
+    for i=1,#awards do
+        if awards[i].type == TypeConverter.TYPE_GOLD then
+            goldNum = goldNum + awards[i].size
+        end
+    end
+    local goldStr = G_lang.get("lang_devil_monster_award_gold",{number = goldNum})
+    local goldDouble = goldStr..G_lang.get("lang_devil_monster_award_gold_double")
+    local textGold = G_Me.devilMonsterData:getDouble() and goldDouble or goldStr
+    local doubleDesc = nil
+    if goldNum > 0 then
+        doubleDesc = self:_getDropRateDesc()
+    end
+    G_Popup.awardSummary(awards,doubleDesc,textGold,nil)
+    G_Me.devilMonsterData:setDouble(false)
+end
+
+function DevilMonsterMainLayer:_getDropRateDesc()
+    local dropRate, dropAward = G_Me.backServerData:getResDropRateByFuncId(G_FunctionConst.FUNC_DEVIL_MONSTER)
+    local doubleDesc = nil
+    if dropRate > 1 then
+        local dropItem = require("app.common.TypeConverter").convert(dropAward)
+        doubleDesc = G_lang.get("lang_battle_summary_return_weal")..G_lang.get("lang_battle_summary_award_weal",{name=dropItem.cfg.name, rate=dropRate})
+    end
+    return doubleDesc
+end
+
+--显示奖励
+function DevilMonsterMainLayer:_showAwards(awards,luckyAwards,events)
+    --分为击杀boss掉落和buff元宝掉落
+    if #luckyAwards > 0 then
+        G_Popup.awardSummary(luckyAwards,self:_getDropRateDesc(),G_lang.get("lang_devil_monster_extra_award"),function( )
+            --是否有元宝
+            if #awards > 0 then
+                self:_showBossGoldAards(awards)
+            end
+        end)
+    elseif #awards > 0 then
+        self:_showBossGoldAards(awards)
+    end
+    if #events > 0 then
+        local paramId = events[1]  --表配置一个,且不能小于3
+        self:_showEvent(paramId)
+    end
+end
+
+--显示事件
+function DevilMonsterMainLayer:_showEvent(paramId)
+    -- body
+    if type(paramId) == "number" and paramId > 2 then --表里没有1 2,所以要先判断下
+        local mainId = ConfigHelper.get("devilboss_card_info",paramId).main_id
+        local strAwardCard = G_lang.get("lang_devil_monster_award_card")
+        local strArardBuff = G_lang.get("lang_devil_monster_award_buff")
+        local showText = mainId == DevilMonsterConst.TYPE_CARD and strAwardCard or strArardBuff
+        local DevilMonsterAwardSummaryPopup = require("app.scenes.devilMonster.DevilMonsterAwardSummaryPopup")
+        local awardNode = DevilMonsterAwardSummaryPopup.new(paramId,showText,function(id,actionType)
+            --type为1 卡片 为2 buff 为3 体力，然后播放不同的动画，播放完之后刷新位置
+            local node = require("app.scenes.devilMonster.DevilMonsterUIHelper").getEventImage(id)
+            self:addChild(node)
+            node:setPosition(display.cx,display.cy)
+            if  actionType == DevilMonsterConst.ACTION_TYPE_CARD then
+                --卡片分为两部分，暂时先做第一部分
+                local endPoint ,endPointHalf
+                local nodeCard = self._csbNode:getSubNodeByName("Node_card")
+                local nodeCard1 = self._csbNode:getSubNodeByName("Image_card_bg_1")
+                local nodeCard2 = self._csbNode:getSubNodeByName("Image_card_bg_2")
+
+                --判断当前卡片个数
+                local cardShowNumber = #G_Me.devilMonsterData:getCardList()
+                local pos1x,pos1y = nodeCard:getPosition()
+                local pos2x,pos2y
+                if cardShowNumber == 0 or cardShowNumber == 1 then
+                    pos2x,pos2y = nodeCard1:getPosition()
+                else
+                    pos2x,pos2y = nodeCard2:getPosition()
+                end
+                --这个是动画中转点，为ImageCardBg2.x,ImageCardBg2.y+150
+                local posBg2x,posBg2y = nodeCard2:getPosition()
+                endPointHalf = cc.p(pos1x + posBg2x,pos1y+posBg2y+150)
+                endPoint =cc.p(pos1x+pos2x,pos1y+pos2y)
+                local action = cc.Sequence:create(cc.DelayTime:create(0.1),
+                    cc.Spawn:create(cc.MoveTo:create(0.25,endPointHalf),cc.ScaleTo:create(0.25,0.7)),
+                    cc.MoveTo:create(0.25,endPoint),
+                    cc.CallFunc:create(function ()
+                        G_Me.devilMonsterData:setPlayAnim(false)
+                        self._copyCardUpdated = false
+                        self:_updateCard()
+                    end),
+                    cc.ScaleTo:create(0.1,0.95),
+                    cc.DelayTime:create(0.1),
+                    cc.ScaleTo:create(0.1,0.7),
+                    cc.RemoveSelf:create())
+                node:runAction(action)
+            elseif actionType == DevilMonsterConst.ACTION_TYPE_BUFF then
+                --BUFF比较简单，创建动画
+                local endPoint
+                local nodeBuff = self._csbNode:getSubNodeByName("Node_buff")
+                local nodeBuff1 = self._csbNode:getSubNodeByName("Node_buff_1")
+                local nodeBuff2 = self._csbNode:getSubNodeByName("Node_buff_2")
+                local nodeBuff3 = self._csbNode:getSubNodeByName("Node_buff_3")
+                --判断当前buff个数
+                local buffShowNumber = #G_Me.devilMonsterData:getDetailList()
+                local pos1x,pos1y = nodeBuff:getPosition()
+                local pos2x,pos2y = 0,0
+                if buffShowNumber == 1 then
+                    pos2x,pos2y = nodeBuff1:getPosition()
+                elseif buffShowNumber == 2 or buffShowNumber == 0 or buffShowNumber>3 then
+                    pos2x,pos2y = nodeBuff2:getPosition()
+                elseif buffShowNumber == 3 then
+                    pos2x,pos2y = nodeBuff3:getPosition()
+                end
+                endPoint =cc.p(pos1x+pos2x,pos1y+pos2y)
+                local action = cc.Sequence:create(cc.DelayTime:create(0.1),
+                    cc.Spawn:create(cc.MoveTo:create(0.35,endPoint),cc.ScaleTo:create(0.35,0.6)),
+                    cc.CallFunc:create(function ()
+                        -- body
+                        G_Me.devilMonsterData:setPlayAnim(false)
+                        self._copyBuffUpdated = false
+                        self:_updateBuff()
+                    end),
+                    cc.ScaleTo:create(0.1,0.75),
+                    cc.DelayTime:create(0.1),
+                    cc.ScaleTo:create(0.1,0.6),
+                    cc.RemoveSelf:create())
+                node:runAction(action)
+            else
+                G_Me.devilMonsterData:setPlayAnim(false)
+                node:removeFromParent()
+            end
+        end)
+    display.getRunningScene():addToPopupLayer(awardNode)
+    end
+end
+
+function DevilMonsterMainLayer:_onReconnect()
+    -- body
+    G_HandlersManager.devilMonsterHandler:sendDevilBossGetInfo()  --1 发送拉取消息
+end
+
+--收到协议之后 调用该方法，该方法表示播放卡牌区域的动画
+function DevilMonsterMainLayer:_playCardAnim(hasWindow,hasCard,hasBuff,lastIndex,addCount)
+    local index = lastIndex or self._selectIndex
+    --击杀后攻打次数+1
+    if addCount then
+        G_Popup.tip(G_lang.get("lang_devil_monster_award_count"))
+    end
+
+    --应该先判断有没有卡片进来（当然如果已经确定有卡牌，那么必定有窗口）
+    if hasCard then
+        --如果当前使用最底部的卡片并且上边还有卡片那么使用的卡片飞出去，并且上边的也要落下来
+        if( index == 1 or index == 0 )and self._cardNodeList[2]:isVisible() then
+            local action =cc.Sequence:create(cc.MoveBy:create(0.25,cc.p(100,0)),cc.CallFunc:create(function ()
+                -- body
+                local action2 = cc.Sequence:create(cc.MoveBy:create(0.25,cc.p(0,-105)))
+                self._cardNodeList[2]:runAction(action2)
+            end))
+            local actionIndex = index == 0 and 1 or index
+            self._cardNodeList[actionIndex]:runAction(action)
+        elseif index == 1 and not self._cardNodeList[2]:isVisible() then --当前选择底部卡牌，并且上边没有任何卡牌，只需要飞出即可
+            local action =cc.Sequence:create(cc.MoveBy:create(0.25,cc.p(100,0)))
+            self._cardNodeList[1]:runAction(action)
+        elseif index == 2 then --当前选择顶部卡牌，只需要飞出即可
+            local action =cc.Sequence:create(cc.MoveBy:create(0.25,cc.p(100,0)))
+            self._cardNodeList[2]:runAction(action)
+        end
+    else
+        --假设没有卡牌进来，不仅要判断有没有窗口，而且也存在着是否选中卡牌并且打出的问题
+        if index == 0 then   --假设没有选择任何卡牌
+            --没有选择任何卡牌，也没有任何卡牌飞进来，实际上这里的卡牌是不变的，只需要判断窗口然后更新标志即可
+            if not hasWindow then
+                 --如果没窗口，那就要设置为false 并且更新下
+                G_Me.devilMonsterData:setPlayAnim(false)
+                self._copyCardUpdated = false
+                self:_updateCard()
+            elseif not hasBuff then
+                G_Me.devilMonsterData:setPlayAnim(false)
+                self._copyBuffUpdated = false
+                self:_updateBuff()
+            end
+        elseif index == 1 then --假设选择了第一张卡片
+            --选择了某一张卡牌，也没有任何卡牌飞进来，只会有一种情况会造成动画播放，那就是选择的卡牌在最下边而且上边也有卡牌
+            --这时候选择的卡牌飞出去并且上边的卡牌落下来
+            local action = cc.Sequence:create(cc.MoveBy:create(0.25,cc.p(100,0)),cc.CallFunc:create(function () --使用的卡片飞出去
+                if self._cardNodeList[2]:isVisible() then
+                    local action2 = cc.Sequence:create(cc.MoveBy:create(0.25,cc.p(0,-114.88)),cc.CallFunc:create(function ( ... )
+                        --这段动画执行完之后，位置重置，并且update
+                        if not hasWindow then
+                           G_Me.devilMonsterData:setPlayAnim(false)
+                           self._copyCardUpdated = false
+                           self:_updateCard()
+                        elseif not hasBuff then
+                           G_Me.devilMonsterData:setPlayAnim(false)
+                           self._copyBuffUpdated = false
+                           self:_updateBuff()
+                        end
+                    end))
+                    self._cardNodeList[2]:runAction(action2)
+                else
+                    if not hasWindow then
+                        G_Me.devilMonsterData:setPlayAnim(false)
+                        self._copyCardUpdated = false
+                        self:_updateCard()
+                    elseif not hasBuff then
+                        G_Me.devilMonsterData:setPlayAnim(false)
+                        self._copyBuffUpdated = false
+                        self:_updateBuff()
+                    end
+                end
+            end))
+            self._cardNodeList[1]:runAction(action)
+        elseif index == 2 then  --假设选择了第二个卡牌，那么直接飞出去即可
+            local action =cc.Sequence:create(cc.MoveBy:create(0.25,cc.p(100,0)),cc.CallFunc:create(function () --使用的卡片飞出去
+                if not hasWindow then
+                    G_Me.devilMonsterData:setPlayAnim(false)
+                    self._copyCardUpdated = false
+                    self:_updateCard()
+                elseif not hasBuff then
+                    G_Me.devilMonsterData:setPlayAnim(false)
+                    self._copyBuffUpdated = false
+                    self:_updateBuff()
+                end
+            end))
+            self._cardNodeList[2]:runAction(action)
+        end
+    end
+end
+
+--重置位置
+function DevilMonsterMainLayer:_resetCardNodePosition()
+    -- body
+    for i = 1,DevilMonsterConst.MAIN_LAYER_MAX_CARD do
+        self._cardNodeList[i]:setPosition(self._csbNode:getSubNodeByName("Image_card_bg_"..i):getPosition())
+    end
+end
+return DevilMonsterMainLayer

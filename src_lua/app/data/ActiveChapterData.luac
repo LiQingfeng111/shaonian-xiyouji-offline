@@ -1,0 +1,250 @@
+--[[
+	4.3.0
+	四象福地数据类
+	liaolx
+]]
+local ActiveChapterData = class("ActiveChapterData",require("app.data.ActivityBaseData"))
+
+function ActiveChapterData:ctor()
+	ActiveChapterData.super.ctor(self)
+	self._interval = 0 	--每隔多少秒开启下一个章节
+	self._maxStageIds = {} 	--章节通关最高关卡id
+	self._commonCount = nil	--剩余攻打次数
+end
+
+function ActiveChapterData:updateData(data)
+	self:reset(true)
+	self._interval = (rawget(data,"day_interval") or 0) * 3600 * 24
+	local maxStageIdList = rawget(data,"max_stage_id") or {}
+	local maxStageIds = {}
+	for i = 1,#maxStageIdList do
+		local idData = maxStageIdList[i]
+		maxStageIds[idData.Key] = idData.Value
+	end
+	self._maxStageIds = maxStageIds
+	self:updateCommonCount(rawget(data,"count"))
+	self:setCachedData(true)
+end
+
+function ActiveChapterData:updateCommonCount(commonCount)
+	self._commonCount = commonCount
+end
+
+function ActiveChapterData:updateAttackedData(data)
+	local reportData = rawget(data,"battle_report") or {}
+	if rawget(reportData,"is_win") then
+		local stageId = rawget(data,"stage_id") or 0
+		if stageId > 0 then
+			local cfg = G_ConfigHelper.get("active_stage_info",stageId)
+			local oldMaxStageId = self._maxStageIds[cfg.chapter_id] or 0
+			--默认id越大，关卡越高
+			if stageId > oldMaxStageId then
+				local chapterCfg = G_ConfigHelper.get("active_chapter_info",cfg.chapter_id)
+				self._maxStageIds[cfg.chapter_id] = stageId
+				if cfg.next_id == 0 then
+					G_Me.userBehaviorData:setLocalCommonCheck("active_chapter_max_chapterid_"..chapterCfg.section_id,chapterCfg.id)
+				end
+			end
+		end
+	end
+	self:updateCommonCount(rawget(data,"count"))
+end
+
+function ActiveChapterData:setBaseInfoFromPlayBaseInfo(data)
+	ActiveChapterData.super.setBaseInfoFromPlayBaseInfo(self,data)
+	self._interval = (rawget(data,"extra_param") or 0) * 3600 * 24
+end
+
+
+--获取副本已攻打最高难度章节
+function ActiveChapterData:getMaxSectionChapterId(sectionId)
+	local maxStageIds = self._maxStageIds or {}
+	local stageId = 0
+	for chapterId,cStageId in pairs(maxStageIds) do
+		local chapterCfg = G_ConfigHelper.get("active_chapter_info",chapterId)
+		if chapterCfg.section_id == sectionId then
+			if stageId < cStageId then stageId = cStageId end
+		end
+	end
+	if stageId == 0 then return 0 end
+	local stageCfg = G_ConfigHelper.get("active_stage_info",stageId)
+	local chapterId = stageCfg.chapter_id
+	--说明已通关
+	if stageCfg.next_id == 0 then
+		local chapterCfg = G_ConfigHelper.get("active_chapter_info",chapterId)
+		if chapterCfg.next_id ~= 0 then
+			return chapterCfg.next_id
+		end
+	end
+	return chapterId
+end
+
+--获取当前开放最高副本id
+function ActiveChapterData:getCurSectionIdIndex()
+	local startTime = self:getTimeInfo()
+	startTime =  G_ServerTime:timeFromSelectDay(startTime)
+	local nowTime = G_ServerTime:getTime()
+	local distanceTime = nowTime - startTime
+	if distanceTime > 0 and self._interval > 0 then
+		return math.ceil(distanceTime / self._interval)
+	end
+	return 1
+end
+
+--获取副本开放时间
+function ActiveChapterData:getSectionStarTimeByIdIndex(index)
+	local startTime = self:getTimeInfo()
+	startTime = G_ServerTime:timeFromSelectDay(startTime)
+	return startTime + (index - 1) * self._interval
+end
+
+--副本开放
+function ActiveChapterData:isSectionOpen(index)
+	local nowTime = G_ServerTime:getTime()
+	return nowTime >= self:getSectionStarTimeByIdIndex(index)
+end
+
+--红点
+function ActiveChapterData:hasRedPointer()
+	if not self:hasCachedData() then return self:hasServerRedpoint() end
+	if self:isOpen() then
+		if self:getLeftCount() > 0 then
+			return true
+		end
+		--有挑战券
+		local costItem = require("app.scenes.activeChapter.ActiveChapterHelper").getChallengeCost()
+		local ownNum = G_Responder.getNumByTypeAndValue(costItem.type,costItem.value)
+		if  ownNum >=  costItem.size then
+			return true
+		end
+		return self:hasRedPointerInTask()
+	elseif self:isReward() then
+		return self:hasRedPointerInTask()
+	end
+	return false
+end
+
+function ActiveChapterData:isShowMainCity()
+	if GlobalFunc.isServerTimeInSevenDay() then
+		return false
+	end
+	return self:isShow()
+end
+
+--是否有新的章节解锁
+function ActiveChapterData:isNewLevelPassed(sectionId)
+	local maxChapterId = self:getMaxSectionChapterId(sectionId)
+	local recodeChapterId = G_Me.userBehaviorData:getLocalCommonCheck("active_chapter_max_chapterid_"..sectionId)
+	if recodeChapterId and recodeChapterId > 0 then
+		local cfg = G_ConfigHelper.get("active_chapter_info",recodeChapterId)
+		return cfg.next_id == maxChapterId,recodeChapterId
+	else
+		return false,recodeChapterId
+	end
+end
+
+--获取章节当前最高关卡
+function ActiveChapterData:getCurStageIdByChapterId(chapterId)
+	local maxStageId = self._maxStageIds[chapterId] or 0
+	if maxStageId == 0 then
+		return 0
+	else
+		local stageCfg = G_ConfigHelper.get("active_stage_info",maxStageId)
+		--说明已经通关
+		if stageCfg.chapter_id > chapterId then
+			local ActiveChapterHelper = require("app.scenes.activeChapter.ActiveChapterHelper")
+			return ActiveChapterHelper.MAX_STAGE
+		--当前章节是最高章节
+		elseif stageCfg.chapter_id == chapterId then
+			return maxStageId
+		end
+	end
+	return 0
+end
+
+--章节是否通关
+function ActiveChapterData:isChapterPassed(chapterId)
+	local maxStageId = self._maxStageIds[chapterId] or 0
+	if maxStageId > 0 then
+		return G_ConfigHelper.get("active_stage_info",maxStageId).next_id == 0
+	end
+	return false
+end
+
+--获取剩余次数
+function ActiveChapterData:getLeftCount()
+	if self._commonCount then
+		return self._commonCount.left_count
+	end
+	return 0
+end
+
+--获取总次数
+function ActiveChapterData:getTotalCount()
+	if self._commonCount then
+		return require("app.common.CommonBuyCount").getInitCount(self._commonCount.func_id)
+	end
+	return 0
+end
+
+--章节第一关是否通过
+function ActiveChapterData:isFirstStagePassed(chapterId)
+	return self:getCurStageIdByChapterId(chapterId) > 0
+end
+
+function ActiveChapterData:getBattleStageData()
+	return self._lastChallengeStageId
+end
+
+function ActiveChapterData:setBattleStageData(lastChallengeStageId)
+	self._lastChallengeStageId = lastChallengeStageId
+end
+
+--是不是最高可攻打的关卡
+function ActiveChapterData:isMaxStageAttack(stageId)
+	local stageCfg = G_ConfigHelper.get("active_stage_info",stageId)
+	local curStageId = self:getCurStageIdByChapterId(stageCfg.chapter_id)
+	if curStageId > 0 then
+		local mCfg = G_ConfigHelper.get("active_stage_info",curStageId)
+		return (mCfg.next_id == 0 and stageId == curStageId) or mCfg.next_id == stageId
+	else
+		return  G_ConfigHelper.get("active_chapter_info",stageCfg.chapter_id).first_stage == stageId
+	end
+end
+
+--关卡是否通过
+function ActiveChapterData:isStagePassed(stageId)
+	local stageCfg = G_ConfigHelper.get("active_stage_info",stageId)
+	return stageId <= self:getCurStageIdByChapterId(stageCfg.chapter_id,stageId)
+end
+
+--任务红点
+function ActiveChapterData:hasRedPointerInTask()
+	if not self:isOpen() then
+		return false
+	end
+	local CommonTaskSystemConst = require("app.const.CommonTaskSystemConst")
+	local taskDatas = G_Me.commonSystemTaskData:getTaskDataBySystem(CommonTaskSystemConst.ACTIVE_CHAPTER_TASK)
+	local taskCfg = require("app.cfg.active_chapter_task_info")
+	local len = taskCfg.getLength()
+	for i=1,len do
+		local taskInfo = taskCfg.indexOf(i)
+		local taskData = taskDatas[taskInfo.require_type]
+		if taskData then
+			local getAward = false
+			local rewardIds = taskData.rewardIds
+			for j=1,#rewardIds do
+				if taskInfo.id == rewardIds[j] then
+					getAward = true
+					break
+				end
+			end
+			if not getAward and taskData.value >= taskInfo.require_value then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+return ActiveChapterData

@@ -1,0 +1,479 @@
+--[[
+	一键神符灵界
+	4.8.50
+]]
+local GameHelperRealmControl = {}
+
+local GameHelperConst 				= require("app.const.GameHelperConst")
+local ConfigHelper 					= require("app.common.ConfigHelper")
+local CommonBuyCount 				= require("app.common.CommonBuyCount")
+local RealmUIHelper					= require("app.scenes.realm.RealmUIHelper")
+local RealmConst					= require("app.const.RealmConst")
+
+function GameHelperRealmControl:initSet()
+    --是否启动
+    self._isRealmStart = false
+    --神符灵界宝箱开启次数
+    self._realmOpenBoxNum = 0
+    --神符灵界宝箱可开启最大配置次数
+    self._realmMaxCount = 0
+    --神符灵界当前宝箱总花费金币
+    self._realmBoxCost = 0
+    --神符灵界当前脚本参数
+    self._realmScriptParams = nil
+    --当前神符关卡类型
+    self._realmStageType = 0
+    --神符累积宝箱奖励
+    self._realmBoxAwardsList = {}
+    --神符累积宝箱元宝消耗
+    self._realmBoxCost = 0
+    --当前挑战选择的战斗难度
+    self._fightMode = RealmConst.FIGHT_MODE_DIFICULT
+
+    --是否在debug模式下显示运行log
+    self._isShowLog = true
+end
+
+function GameHelperRealmControl:resetData()
+    self._isRealmStart = false
+    self._realmScriptParams = nil
+    self._realmStageType = 0
+    self._realmBoxAwardsList = {}
+    self._realmBoxCost = 0
+    self._fightMode = RealmConst.FIGHT_MODE_DIFICULT
+end
+
+--获取神符灵界可发送协议的脚本
+function GameHelperRealmControl:getScript()
+    if not self._isRealmStart then
+        self._isRealmStart = true
+        --self:showRealmRunLog("首次请求关卡信息")
+        return function ()
+            G_HandlersManager.realmHandler:sendGetRealmInfo() --每次启动发送请求拉取关卡状态
+        end
+    end
+    if G_Me.realmData:isExpired() then
+        --self:showRealmRunLog("0点过期暂停")
+        return GameHelperConst.REALM_Expired
+    end
+    if RealmUIHelper.isInResetTime() then
+        --self:showRealmRunLog("每周一0点到0点5分结算奖励，暂不开放")
+        return GameHelperConst.REALM_IN_RESET_TIME
+    end
+    if G_Me.realmData:getCurIndex() > RealmConst.REALM_BUILDING_NUM then
+        --self:showRealmRunLog("全部完成,curIndex:"..G_Me.realmData:getCurIndex())
+        return GameHelperConst.REALM_FINISH --全部通过
+    end
+    local funcType = self._realmScriptParams.funcType
+    if funcType == GameHelperConst.REALM_FUNC_TYPE_FIGHT_FAIL then--最终挑战失败
+        --self:showRealmRunLog("挑战失败终止")
+        return GameHelperConst.REALM_FINAL_FIGHT_FAIL --全部通过
+    elseif funcType == GameHelperConst.REALM_FUNC_TYPE_FIGHT_REFRESH then--挑战刷新
+        return function ()
+            --self:showRealmRunLog("收到刷新回包，请求挑战困难模式")
+            self._fightMode = RealmConst.FIGHT_MODE_DIFICULT
+            G_HandlersManager.realmHandler:sendRealmAction({self._fightMode}) --收到刷新直接挑战困难模式
+        end
+    elseif funcType == GameHelperConst.REALM_FUNC_TYPE_GET_INFO then --当前关卡状态
+        local curIndex = G_Me.realmData:getCurIndex()
+        local buildingInfo = ConfigHelper.get("realm_building_info",curIndex)
+        local stageType = buildingInfo.type
+        --self:showRealmRunLog("收到当前关卡信息 关卡:"..curIndex.." 类型(1.战斗 2.buff 3.仙子 4.宝箱):"..stageType)
+        self._realmStageType = stageType
+        if stageType == RealmConst.TYPE_POINT then
+            return function ()
+                self:_onGetInfoSendChallenge()
+            end
+        elseif stageType == RealmConst.TYPE_BUFF then
+            return function ()
+                self:_onGetInfoChooseBuff()
+            end
+        elseif stageType == RealmConst.TYPE_SHOP then
+            return function ()
+                self:_onGetInfoShopAwards()
+            end
+        elseif stageType == RealmConst.TYPE_BOX then
+            return function ()
+                self:_onGetInfoBoxAward()
+            end
+        end
+    elseif funcType == GameHelperConst.REALM_FUNC_TYPE_ACTION then --获得状态值
+        if self:_isActionRetZero() then --收到action为0的回包如果未全通关需要请求关卡信息
+            return function ()
+                --self:showRealmRunLog("获取最新关卡信息")
+                G_HandlersManager.realmHandler:sendGetRealmInfo()
+            end
+        end
+        if self._realmStageType == RealmConst.TYPE_BUFF then
+            return function ()
+                self:_onActionBuff()
+            end
+        elseif self._realmStageType == RealmConst.TYPE_SHOP then
+            return function ()
+                self:_onActionShop()
+            end
+        elseif self._realmStageType == RealmConst.TYPE_POINT then
+            return function ()
+                self:_onActionFight()
+            end
+        elseif self._realmStageType == RealmConst.TYPE_BOX then
+            return function ()
+                self:_onActionBox()
+            end
+        end
+    end
+end
+
+function GameHelperRealmControl:_onActionBuff()
+    local decodeBuffer = self._realmScriptParams.decodeBuffer
+    local index = G_Me.realmData:getIndexByActionData(decodeBuffer) --当前选择的buff索引
+    --选择属性:攻击加成+9% 消耗星数:9星
+    local curSelectBuff = G_Me.realmData:getChooseBuffs()
+    if curSelectBuff and #curSelectBuff > 0 then
+        local propDes = ""
+        local starNum = 0
+        local buffId = curSelectBuff[index]
+        if buffId and buffId > 0 then
+            local buffInfo = G_ConfigHelper.get("common_buff_info",buffId)
+            starNum = buffInfo.need_star or 0
+            local strName,strValue = GlobalFunc.getAttrDesc(buffInfo.type, buffInfo.value)
+            propDes = propDes..strName.."+"..strValue
+        end
+
+        local childData = {
+            cType = GameHelperConst.LOG_REALM_BUFF_SELECT,
+            prop = propDes,
+            star = starNum
+        }
+        G_Me.gameHelperData:addLog(GameHelperConst.LOG_TIP,childData,nil)
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GAME_HELPER_LOG, nil, false,GameHelperConst.LOG_TIP)
+        --self:showRealmRunLog("添加选择buff日志")
+        self:_realmGotoNextStage()
+    end
+end
+
+function GameHelperRealmControl:_onActionShop()
+    local decodeBuffer = self._realmScriptParams.decodeBuffer
+    --添加日志
+    local childData = {funId = G_FunctionConst.FUNC_REALM_MAIN}
+    local awards = rawget(decodeBuffer,"award") or {}
+    local logType = GameHelperConst.LOG_REALM_AWARD_SHOP
+    G_Me.gameHelperData:addLog(logType,childData,awards)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GAME_HELPER_LOG, nil, true,logType)
+    --self:showRealmRunLog("添加获得仙子馈赠奖励日志")
+    --请求进下一关
+    self:_realmGotoNextStage()
+end
+
+function GameHelperRealmControl:_onActionBox()
+    self:_boxStateHandle(self._realmScriptParams.decodeBuffer)
+end
+
+function GameHelperRealmControl:_onActionFight()
+    local decodeBuffer = self._realmScriptParams.decodeBuffer
+    local isFast = rawget(decodeBuffer,"fast") or false
+    --local index = G_Me.realmData:getIndexByActionData(decodeBuffer) --挑战的难度(本来以为后台一定会回的，谁知道失败后台没有index字段,就读前端缓存的战斗模式吧)
+    local index = self._fightMode
+    if isFast then --扫荡处理(扫荡没有battle信息)
+        self:_realmFightWinHandle(index)
+    else --正常挑战
+        if rawget(decodeBuffer,"battle") then
+            --self:showRealmRunLog("收到战斗回包,index:"..index)
+            if decodeBuffer.battle.is_win then
+                self:_realmFightWinHandle(index)
+            else--挑战失败，降低难度继续挑战，如果当前难度简单也失败，则使用免费刷新次数刷新再挑战(挑战困难),如果还失败就结束
+                self:_realmFightFailHandle(index)
+            end
+        end
+    end
+end
+
+function GameHelperRealmControl:_realmFightWinHandle(index)
+    --self:showRealmRunLog("战斗胜利")
+    --资源合并(原先功能显示需要资源特殊分开，此处小助手奖励统一合并)
+    local decodeBuffer = self._realmScriptParams.decodeBuffer
+    local awards = rawget(decodeBuffer,"award") or {}
+    local mergeAwards = {}
+    for i=1,#awards do
+        mergeAwards[#mergeAwards + 1] = awards[i]
+    end
+    local runeStones = rawget(decodeBuffer,"runestone") or {}
+    for i=1,#runeStones do
+        mergeAwards[#mergeAwards + 1] = runeStones[i]
+    end
+    --奖励日志处理
+    local score = rawget(decodeBuffer,"score") or 0
+    local curStageNum = self:_getCurFightStageNum()
+    local childData = {
+        gateState = curStageNum,
+        fightMode = G_lang.get("lang_game_helper_realm_fight_mode"..index),
+        score = score,
+        funId = G_FunctionConst.FUNC_REALM_MAIN
+    }
+    local logType = GameHelperConst.LOG_REALM_AWARD_FIGHT
+    G_Me.gameHelperData:addLog(logType,childData,mergeAwards)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GAME_HELPER_LOG, nil, true,logType)
+    --self:showRealmRunLog("发送战斗胜利日志")
+    --进入下一关逻辑处理(不清楚之前为啥要区分处理，已请后台帮忙看逻辑，后台看得比较吃力，暂时就跟之前默认处理一致保险)
+    if rawget(decodeBuffer,"fast") == true then --扫荡请求进入下一关
+        self:_realmGotoNextStage()
+    else--非扫荡请求最新关卡状态
+        --self:showRealmRunLog("非扫荡，请求关卡信息")
+        G_HandlersManager.realmHandler:sendGetRealmInfo()
+    end
+end
+
+function GameHelperRealmControl:_getCurFightStageNum()
+    local curIndex = G_Me.realmData:getCurIndex()
+    local buildingInfo = ConfigHelper.get("realm_building_info",curIndex)
+    return buildingInfo.stage_num
+end
+
+function GameHelperRealmControl:_realmFightFailHandle(index)
+    --self:showRealmRunLog("战斗失败")
+    if index > 1 then
+        --self:showRealmRunLog("战斗失败，发送降低难度继续挑战日志")
+        self._fightMode = index-1
+        self:_addRealmFightTipLog(GameHelperConst.LOG_TIP,GameHelperConst.LOG_REALM_FIGHT_FAIL_GO_ON,index,index-1)--战斗失败降低难度继续挑战
+        G_HandlersManager.realmHandler:sendRealmAction({index - 1})
+        --self:showRealmRunLog("战斗失败，发送战斗降低难度挑战请求")
+    elseif index == 1 then
+        local freeTime = self:_getRealmBuildFreeCount()
+        local userCount = G_Me.realmData:getRefreshCount()
+        if userCount < freeTime then
+            self:_addRealmFightTipLog(GameHelperConst.LOG_TIP,GameHelperConst.LOG_REALM_FIGHT_FAIL_REFRESH,index)--战斗失败到最低难度刷新
+            G_HandlersManager.realmHandler:sendRealmRefresh()
+            --self:showRealmRunLog("战斗失败，有免费刷新次数请求刷新")
+        else
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GAME_HELPER_REALM_FINAL_FIGHT_FAIL,nil,false)
+            --self:showRealmRunLog("战斗最终失发送通知")
+        end
+    end
+end
+
+function GameHelperRealmControl:_getRealmBuildFreeCount()
+    local curIndex = G_Me.realmData:getCurIndex()
+    local buildingInfo = ConfigHelper.get("realm_building_info",curIndex)
+    return buildingInfo.free_times
+end
+
+function GameHelperRealmControl:_addRealmFightTipLog(logType,cType,fightModeCur,fightModeNex)
+    local fightModeNext = ""
+    if fightModeNex then
+        fightModeNext = G_lang.get("lang_game_helper_realm_fight_mode"..fightModeNex)
+    end
+    local childData = {
+        cType = cType,
+        stageNum = self:_getCurFightStageNum(),
+        fightModeCur = G_lang.get("lang_game_helper_realm_fight_mode"..fightModeCur),
+        fightModeNext = fightModeNext
+    }
+    G_Me.gameHelperData:addLog(logType,childData,nil)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GAME_HELPER_LOG, nil, false,logType)
+end
+
+function GameHelperRealmControl:_realmGotoNextStage()
+    --self:showRealmRunLog("请求进入下一关")
+    G_HandlersManager.realmHandler:sendRealmAction({0})
+end
+
+function GameHelperRealmControl:_isActionRetZero()
+    local decodeBuffer = self._realmScriptParams.decodeBuffer
+    local index = rawget(decodeBuffer, "index")
+    if type(index) == "table" and index[1] then
+        if index[1] == 0 then
+            return true
+        end
+    end
+    return false
+end
+
+function GameHelperRealmControl:_onGetInfoSendChallenge()
+    if G_Me.realmData:isCanSweep() then --当前挑战关卡扫荡直接挑战困难模式
+        --self:showRealmRunLog("发送挑战（扫荡模式）")
+        self._fightMode = RealmConst.FIGHT_MODE_DIFICULT
+        G_HandlersManager.realmHandler:sendRealmAction({self._fightMode},true)
+    else --当前挑战关卡首先选择困难模式
+        --self:showRealmRunLog("发送挑战（困难模式）")
+        self._fightMode = RealmConst.FIGHT_MODE_DIFICULT
+        G_HandlersManager.realmHandler:sendRealmAction({self._fightMode})
+    end
+end
+
+-- buff关卡状态处理(根据当前星数选择一个最强的buff)
+function GameHelperRealmControl:_onGetInfoChooseBuff()
+    if self:_isHaveBuffSelected() then --当前已选择过buff,直接进入下一关
+        --self:showRealmRunLog("当前buff已有选择")
+        GameHelperRealmControl:_realmGotoNextStage()
+    else
+        local canUseBuffIndex = 0
+        for i = 3, 1, -1 do --星级由高到低开始选择
+            if self:_checkAutoSelectBuffs(i) then
+                canUseBuffIndex = i
+                break
+            end
+        end
+        if canUseBuffIndex > 0 then --有可选择buff则选择
+            --self:showRealmRunLog("选择buff:"..canUseBuffIndex)
+            G_HandlersManager.realmHandler:sendRealmAction({canUseBuffIndex})
+        else --无可选直接下一关
+            --self:showRealmRunLog("当前无buff可选")
+            self:_realmGotoNextStage()
+        end
+    end
+end
+
+--当前是否有buff被选择
+function GameHelperRealmControl:_isHaveBuffSelected()
+    local result = false
+    local curCountList = G_Me.realmData:getUseCountArr()
+    local len = #curCountList
+    for i = 1, len do
+        if tonumber(curCountList[i]) > 0 then
+            result = true
+            break
+        end
+    end
+    return result
+end
+
+function GameHelperRealmControl:_checkAutoSelectBuffs(buffIndex)
+    --根据剩余星数按照消耗星数高低多选buff
+    if buffIndex > 0 then
+        local buffs = G_Me.realmData:getChooseBuffs()
+        local buffId = buffs[buffIndex] or 0
+        if buffId > 0 then
+            local buffInfo = ConfigHelper.get("common_buff_info", buffId)
+            local needStar = buffInfo.need_star or 0
+            local remainStar = G_Me.realmData:getTotalStars()
+            if remainStar >= needStar then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function GameHelperRealmControl:_onGetInfoShopAwards()
+    --self:showRealmRunLog("仙子馈赠，发送领取奖励")
+    G_HandlersManager.realmHandler:sendRealmAction({1})
+end
+
+function GameHelperRealmControl:_onGetInfoBoxAward()
+    self._realmBoxAwardsList = {}
+    self._realmBoxCost = 0
+    self:_boxStateHandle()
+end
+
+--decodeBuffer传值在收到开启宝箱回包调用
+function GameHelperRealmControl:_boxStateHandle(decodeBuffer)
+    if decodeBuffer and rawget(decodeBuffer,"award") then
+        for i=1,#decodeBuffer.award do
+            self._realmBoxAwardsList[#self._realmBoxAwardsList + 1] = decodeBuffer.award[i]
+        end
+    end
+    local openCount = G_Me.realmData:getBoxUseCount()
+    local _,initNum,_ = CommonBuyCount.getFuncCostValues(RealmConst.OPEN_BOX_BUY_FUNC_ID)
+    local canOpenMaxCount = initNum + self._realmOpenBoxNum
+    --self:showRealmRunLog("当前宝箱开启次数:"..openCount.." 可开最大次数:"..canOpenMaxCount.." 免费次数:"..initNum.." 开宝箱设置次数:"..self._realmOpenBoxNum)
+    if openCount < canOpenMaxCount then--未达成设定目标，能买尽量买
+        --self:showRealmRunLog("宝箱次数未开完")
+        local goldCost = 0
+        if openCount >= initNum then
+            local costGold,_,_ = CommonBuyCount.getFuncCostPrice(RealmConst.OPEN_BOX_BUY_FUNC_ID,openCount - initNum + 1)
+            goldCost = costGold
+        end
+        --self:showRealmRunLog("还有宝箱可开，需要花费元宝:"..goldCost)
+        if G_Me.userData.gold >= goldCost then --有钱就开宝箱
+            --self:showRealmRunLog("钱够发送开宝箱申请")
+            self._realmBoxCost = self._realmBoxCost + goldCost
+            G_HandlersManager.realmHandler:sendRealmAction({1})
+        else --钱不够进入下一关(如果当前是开宝箱回包，需要显示开宝箱日志)
+            --self:showRealmRunLog("钱不够开启宝箱")
+            if decodeBuffer then
+                self:_realmBoxAwardLog()
+            end
+            self:_realmGotoNextStage()
+        end
+    else--达成设定的最高付费购买次数进入下一关(如果当前是开宝箱回包，需要显示开宝箱日志)
+        --self:showRealmRunLog("宝箱次数用完")
+        if decodeBuffer then
+            self:_realmBoxAwardLog()
+        end
+        self:_realmGotoNextStage()
+    end
+end
+
+function GameHelperRealmControl:_realmBoxAwardLog()
+    local awardList = GlobalFunc.combineSameItems(self._realmBoxAwardsList)
+    local childData = {
+        funId = G_FunctionConst.FUNC_REALM_MAIN,
+        num = G_Me.realmData:getBoxUseCount(),
+        cost = self._realmBoxCost,
+    }
+    local logType = GameHelperConst.LOG_REALM_AWARD_BOX
+    G_Me.gameHelperData:addLog(logType,childData,awardList)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GAME_HELPER_LOG, nil, true,logType)
+    --self:showRealmRunLog("添加获得宝箱奖励日志,开启次数："..G_Me.realmData:getBoxUseCount().." 花费元宝:"..self._realmBoxCost)
+end
+
+function GameHelperRealmControl:getRealmOpenBoxNum()
+    return self._realmOpenBoxNum
+end
+
+function GameHelperRealmControl:setRealmOpenBoxNum(num)
+    --self:showRealmRunLog("设置宝箱开启次数:"..num)
+    self._realmOpenBoxNum = num
+end
+
+function GameHelperRealmControl:showRealmRunLog(content)
+    if DEBUG_FPS and self._isShowLog then
+        logWarn("神符灵界小助手运行日志=================="..tostring(content))
+    end
+end
+
+function GameHelperRealmControl:getRealmMaxCount()
+    return self._realmMaxCount
+end
+
+function GameHelperRealmControl:setRealmMaxCount(num)
+    self._realmMaxCount = num
+end
+
+--当前可开启宝箱的关数
+function GameHelperRealmControl:getCurRealmBoxStageNum()
+    local result = 0
+    local realmBuildingInfo = require("app.cfg.realm_building_info")
+    local len = realmBuildingInfo.getLength()
+    local curIndex = G_Me.realmData:getCurIndex()
+    for i=curIndex,len do
+        local info = G_ConfigHelper.get("realm_building_info",i)
+        if info.type == RealmConst.TYPE_BOX then
+            result = result + 1
+        end
+    end
+    --self:showRealmRunLog("当前关卡:"..curIndex.." 当前最多开启宝箱关数:"..result)
+    return result
+end
+
+function GameHelperRealmControl:getRealmBoxCost()
+    return self._realmBoxCost
+end
+
+function GameHelperRealmControl:setRealmBoxCost(costNum)
+    self._realmBoxCost = costNum
+end
+
+function GameHelperRealmControl:getIsRealmStart()
+    return self._isRealmStart
+end
+
+function GameHelperRealmControl:setIsRealmStart(val)
+    self._isRealmStart = val
+end
+
+function GameHelperRealmControl:setRealmScriptParams(val)
+    self._realmScriptParams = val
+end
+
+return GameHelperRealmControl

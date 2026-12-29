@@ -1,0 +1,643 @@
+--[[
+	挖宝主界面
+]]
+
+local DigTreasureMainLayer = class("DigTreasureMainLayer", function()
+	return cc.Layer:create()
+end)
+local DigTreasureConst = require("app.const.DigTreasureConst")
+local ItemConst = require("app.const.ItemConst")
+local TypeConverter = require("app.common.TypeConverter")
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+local CultureChangeInfo = require("app.cfg.culture_change_info")
+
+function DigTreasureMainLayer:ctor(digType)
+	self._csbNode = nil
+
+	self._timer = nil
+
+	self._remainTimeText = nil
+
+	self._digType = digType or DigTreasureConst.DIG_TYPE_3
+
+	self._isPlayEffect = false
+	self._luckLimit = {} --幸运值阶段限制
+	self:setNodeEventEnabled(true)
+end
+
+function DigTreasureMainLayer:onEnter()
+	-- 先判断数据是否过期
+	if G_Me.digTreasureData:isExpired() then
+		-- 如果过期了则重置数据
+		G_Me.digTreasureData:reset()
+	end
+
+	--需要拉数据
+	if G_Me.digTreasureData:isHaveNeedUpdate() then
+		G_HandlersManager.digTreasureHandler:sendGetGemDrawInfo()
+		logWarn("digTreasureHandler:sendGetGemDrawInfo")
+	end
+
+	self:_initUI()
+
+	self:_updateView(true)
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIG_TREASURE_GET_INFO, self._onGetDigInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIG_TREASURE_DIG, self._onDigTreasure, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_AWARD, self._updateShopPoint, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIG_TREASURE_GETED_ALL_SCORE_RWD, self._updateShopPoint, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_RESULT,self._onExchangeOk ,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIG_TREASURE_PURCHASE, self._onBuyShop, self)
+end
+
+function DigTreasureMainLayer:_initUI()
+	local csbNode = cc.CSLoader:createNode(G_Url:getCSB("DigTreasureMainLayer", "digTreasure"))
+	self._csbNode = csbNode
+	self:addChild(csbNode)
+	csbNode:setContentSize(cc.size(display.width, display.height))
+	ccui.Helper:doLayout(csbNode)
+
+	-- 返回按钮
+	csbNode:updateButton("Button_back", function()
+		G_ModuleDirector:popModule()
+	end)
+
+	csbNode:updateButton("Button_help", function()
+		self:_openHelpPopup()
+	end)
+
+	csbNode:getSubNodeByName("Panel_info"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	csbNode:getSubNodeByName("Node_award"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	--图标名字字体
+	csbNode:updateLabel("Text_pack", {color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,outlineColor = G_Colors.COLOR_SCENE_OUTLINE,fontSize = 22,outlineSize = 2})
+	csbNode:updateLabel("Text_shop", {color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,outlineColor = G_Colors.COLOR_SCENE_OUTLINE,fontSize = 22,outlineSize = 2})
+	csbNode:updateLabel("Text_exchange", {color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,outlineColor = G_Colors.COLOR_SCENE_OUTLINE,fontSize = 22,outlineSize = 2})
+	csbNode:updateLabel("Text_preview", {color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,outlineColor = G_Colors.COLOR_SCENE_OUTLINE,fontSize = 22,outlineSize = 2})
+
+	--幸运值配置初始化
+	local luckLimitStr = tostring(G_ConfigHelper.getParameterValue(DigTreasureConst.DIG_TYPE_3_LUCKY_LIMIT_PARAM))
+	self._luckLimit = string.split(luckLimitStr,"|")
+
+	local tipsPanel2 = csbNode:getSubNodeByName("Panel_tips1")
+	local digType4_color = 4
+	if self._digType == DigTreasureConst.DIG_TYPE_4 then
+		local info = TypeConverter.convert({type = TypeConverter.TYPE_ITEM,value = ItemConst.ITEM_DIG_SHOP_CURRENCY})
+		local nodes2 = self:_updateTip(tipsPanel2,G_lang.get("lang_dig_tips_pre1"),info.cfg.name,G_lang.get("lang_dig_tips_pre2"),G_lang.get("lang_dig_tips_good"..self._digType),info.cfg.color,digType4_color)
+		UpdateNodeHelper.updateNodeAlign(nodes2, UpdateNodeHelper.ALIGN_CENTER)
+	else
+		tipsPanel2:setVisible(false)
+	end
+
+	--积分奖励
+	local shopBtn = csbNode:updateButton("Button_shop",handler(self,self._onClickShop))
+
+	--排行榜
+	local rankBtn = csbNode:updateButton("Button_rank",handler(self,self._onClickRank))
+
+	local value = G_Me.digTreasureData:getDigItemValueByType(self._digType)
+	local param = TypeConverter.convert({type = TypeConverter.TYPE_ITEM, value = value})
+	--兑换
+	local exchangeBtn = csbNode:updateButton("Button_exchange",{
+		normalTexture = param.icon,
+		callback = handler(self,self._onClickExchange)
+	})
+	--预览
+	local previewBtn = csbNode:updateButton("Button_preview",handler(self,self._onClickPreview))
+	if not G_Me.digTreasureData:isRankOpenByType(self._digType) then
+		rankBtn:setVisible(false)
+		previewBtn:setPosition(exchangeBtn:getPosition())
+		exchangeBtn:setPosition(shopBtn:getPosition())
+		shopBtn:setPosition(rankBtn:getPosition())
+	end
+
+	--排行榜、积分奖励、兑换、预览按钮位置动态处理(灵山挖矿4.7.5优化不显示排行榜功能)
+	local icon_pos_x_list = {rankBtn:getPositionX(),shopBtn:getPositionX(),exchangeBtn:getPositionX(),previewBtn:getPositionX()}
+	if self._digType == DigTreasureConst.DIG_TYPE_3 then
+		rankBtn:setVisible(false)
+		shopBtn:setPositionX(icon_pos_x_list[1])
+		exchangeBtn:setPositionX(icon_pos_x_list[2])
+		previewBtn:setPositionX(icon_pos_x_list[3])
+	end
+
+	csbNode:updateButton("Button_add_count",handler(self,self._onClickExchange))
+
+	csbNode:updateImageView("Image_cost_item",param.icon_mini)
+	csbNode:updateLabel("Text_res_cost_title",param.cfg.name.."：")
+
+	local remainTime = G_Me.digTreasureData:getRemianTimeType(self._digType)
+	self._remainTimeText = csbNode:getSubNodeByName("Text_timeNum")
+	self:_updateTimeText(remainTime)
+	if self._timer == nil and remainTime > 0 then
+	    self._timer = GlobalFunc.addTimer(1, function()
+	        self:_onTimer()
+	    end)
+    end
+
+    UpdateButtonHelper.updateBigButton(csbNode:getSubNodeByName("Node_btn_one"), {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_dig_treasure_dig_one"),
+		redPoint = G_Me.digTreasureData:getFreeCountType(self._digType) > 0,
+		callback = handler(self,self._onClickDigOne),
+	})
+
+	UpdateButtonHelper.updateBigButton(csbNode:getSubNodeByName("Node_btn_ten"), {
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("lang_dig_treasure_dig_ten"),
+		callback = handler(self,self._onClickDigTen),
+	})
+
+	csbNode:updateLabel("Text_one_free", {
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    csbNode:updateImageView("Image_title",G_Url:getText_system("txt_sys_title_wabao0"..self._digType))
+    self:_addBgEffect()
+end
+
+function DigTreasureMainLayer:_updateTip(parent,tipStr1,tipStr2,tipStr3,tipStr4,color1,color2)
+	local nodes = {
+		parent:updateLabel("Text_drop_desc1", {
+			text = tipStr1,
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		}),
+		parent:updateLabel("Text_drop_desc2", {
+			text = tipStr2,
+			color = G_Colors.getColor(color1),
+			outlineColor = G_Colors.getColorOutline(5),
+		}),
+		parent:updateLabel("Text_drop_desc3", {
+			text = tipStr3,
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		}),
+		parent:updateLabel("Text_drop_desc4", {
+			text = tipStr4,
+			color = G_Colors.getColor(color2),
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		}),
+	}
+	return nodes
+end
+
+--跟新幸运值描述(灵山挖矿)
+function DigTreasureMainLayer:_updateLuckyDes()
+	local tipsPanel = self._csbNode:getSubNodeByName("Panel_tips")
+	local progressBar = self._csbNode:getSubNodeByName("Image_progress_bg")
+	if self._digType == DigTreasureConst.DIG_TYPE_3 then
+		tipsPanel:setVisible(true)
+		progressBar:setVisible(true)
+		--幸运值提示处理
+		local curLuckyVal = G_Me.digTreasureData:getDigLuckVal()
+		local rateIndex = 1
+		local len = #self._luckLimit
+		for i = 1, len do
+			if curLuckyVal >= tonumber(self._luckLimit[i]) then
+				rateIndex = rateIndex + 1
+			end
+		end
+		local nodes = self:_updateTip(tipsPanel,G_lang.get("lang_dig_tips_luck_desc1"),G_lang.get("lang_dig_tips_luck_rate"..tostring(rateIndex)),G_lang.get("lang_dig_tips_luck_desc2"),G_lang.get("lang_diamond_color_item_title_4"),DigTreasureConst.DIG_TYPE_3_LUCKY_RATE_COLOR[rateIndex],4)
+		UpdateNodeHelper.updateNodeAlign(nodes, UpdateNodeHelper.ALIGN_CENTER)
+		--进度条显示处理
+		local luckMax = tonumber(G_ConfigHelper.getParameterValue(DigTreasureConst.DIG_TYPE_3_LUCKY_MAX_PARAM))
+		self._csbNode:updateLabel("Text_lucky_progress",{text = G_lang.get("lang_dig_tips_luck_progress",{value = curLuckyVal.."/"..luckMax})})
+		local progressPanel = self._csbNode:getSubNodeByName("LoadingBar_progress")
+		progressPanel:setPercent(math.floor(curLuckyVal/luckMax*100))
+	else
+		tipsPanel:setVisible(false)
+		progressBar:setVisible(false)
+	end
+end
+
+--场景特效
+function DigTreasureMainLayer:_addBgEffect()
+	local bgImage = self._csbNode:getSubNodeByName("Image_background")
+	if G_GameSetting:isEffectEnabled() then
+		local effectCloud = require("app.effect.EffectNode").new("effect_scg_yun_1")
+		local effectSunShine = require("app.effect.EffectNode").new("effect_xianling_changjing_yangguang")
+
+		bgImage:addChild(effectCloud)
+		bgImage:addChild(effectSunShine)
+
+		effectCloud:play()
+		effectCloud:setPosition(display.cx,display.cy)
+
+		effectSunShine:play()
+		effectSunShine:setPosition(display.cx,display.height - 600)
+	end
+
+	local effectNamePre = self._digType == 1 and "effect_wabao_b" or "effect_wabao_a"
+	local width  = 240
+	local height = 160
+	local posX = display.cx
+	local posY = display.cy + height + 20
+	local angle90 = math.rad(90)
+
+	local addEffect = function(effectName,x,y)
+		local bgEffect = require("app.effect.EffectNode").new(effectName)
+		bgEffect:play()
+		bgImage:addChild(bgEffect)
+		bgEffect:setPosition(x, y)
+	end
+
+	for i = 1,2 do
+		local angle = -(i - 1) * angle90 * 0.5
+		local distanceX = width * math.cos(angle)
+		local py = posY + height * math.sin(angle)
+
+		local effectName = effectNamePre.."_"..i
+		addEffect(effectName,distanceX + posX,py)
+		addEffect(effectName,-distanceX + posX,py)
+	end
+
+	local effectName = effectNamePre.."_"..3
+	addEffect(effectName,posX,posY - height)
+
+
+	local effectName = effectNamePre.."_"..4
+	addEffect(effectName,posX,posY + 80)
+end
+
+function DigTreasureMainLayer:_onTimer()
+	--先判断数据是否过期
+	if G_Me.digTreasureData:isExpired() then
+		-- 如果过期了则重置数据
+		G_Me.digTreasureData:reset()
+		self:_updateView()
+	end
+
+	local remainTime = G_Me.digTreasureData:getRemianTimeType(self._digType)
+	self:_updateTimeText(remainTime)
+	if remainTime <= 0 then
+		self:_removeTimer()
+	end
+end
+
+function DigTreasureMainLayer:_updateTimeText(remainTime)
+	if remainTime > 0 then
+		local timeStr = G_ServerTime:fromatHHMMSS(remainTime)
+		if self._remainTimeText then
+			self._remainTimeText:setString(timeStr)
+		end
+	else
+		self._remainTimeText:setString(G_lang.get("lang_dig_treasure_over_time"))
+	end
+end
+
+--移除计时器
+function DigTreasureMainLayer:_removeTimer()
+	 if self._timer then
+        GlobalFunc.removeTimer(self._timer)
+        self._timer = nil
+    end
+end
+
+function DigTreasureMainLayer:_updateView(isFirstEnter)
+	local infoPanel = self._csbNode:getSubNodeByName("Panel_info")
+	infoPanel:getSubNodeByName("Text_dailyScoreNum"):updateTxtValue(G_Me.digTreasureData:getTodayScoreByType(self._digType))
+	infoPanel:getSubNodeByName("Text_scoreNum"):updateTxtValue(G_Me.digTreasureData:getTotalScoreByType(self._digType))
+
+	if self._digType ~= DigTreasureConst.DIG_TYPE_3 then
+		local rank = G_Me.digTreasureData:getRankByType(self._digType)
+		self._csbNode:updateLabel("Text_allRankNum",rank > 0 and rank or G_lang.get("common_text_no_rank"))
+	else --灵山挖宝不显示排行榜
+		----总排行榜隐藏
+		self._csbNode:updateLabel("Text_allRankNum",{visible = false})
+		self._csbNode:updateLabel("Text_allRank",{visible = false})
+		----首次添加当前layer,其他资源上移
+		if type(isFirstEnter) == "boolean" and isFirstEnter == true then
+			self:_setNodePosOffsetY("Text_res_cost_title")
+			self:_setNodePosOffsetY("Image_cost_item")
+			self:_setNodePosOffsetY("Text_res")
+			self:_setNodePosOffsetY("Button_add_count")
+			self:_setNodePosOffsetY("Node_award")
+		end
+	end
+
+
+	local remainCount = G_Me.digTreasureData:getFreeCountType(self._digType)
+	self._csbNode:updateLabel("Text_one_free", {
+		text = G_lang.get("common_text_free_count",{count = remainCount}),
+		visible = remainCount > 0,
+	})
+
+	local value = G_Me.digTreasureData:getDigItemValueByType(self._digType)
+	local param = TypeConverter.convert({type = TypeConverter.TYPE_ITEM, value = value})
+	local isAtOpenTime = G_Me.digTreasureData:isAtOpenTimeByType(self._digType)
+
+	self._csbNode:getSubNodeByName("Node_res_one"):setVisible(remainCount <= 0 and isAtOpenTime)
+	self._csbNode:getSubNodeByName("Node_res_ten"):setVisible(isAtOpenTime)
+
+	local awardNode = self._csbNode:getSubNodeByName("Node_award")
+	local isLuxury = self._digType == DigTreasureConst.DIG_TYPE_4
+	awardNode:setVisible(isLuxury)
+	if isLuxury then
+		local awardItemValue = G_Me.digTreasureData:getDigAwardItemValue()
+		local awardParam = TypeConverter.convert({type = TypeConverter.TYPE_ITEM, value = awardItemValue})
+		local imageView = awardNode:updateImageView("Image_award_item",awardParam.icon_mini)
+		local titleText = awardNode:updateLabel("Text_res_award_title",awardParam.cfg.name.."：")
+		local resText = awardNode:updateLabel("Text_num",G_Me.propsData:getPropItemNum(awardItemValue))
+		local x = titleText:getPositionX() + titleText:getContentSize().width + 8
+		imageView:setPositionX(x + imageView:getContentSize().width / 2)
+		x = x + imageView:getContentSize().width
+		resText:setPositionX(x + 2)
+	end
+
+	self._csbNode:getSubNodeByName("Node_btn_one"):updateImageView("Image_red_point", {visible = remainCount > 0})
+
+	local resText = infoPanel:updateLabel("Text_res",G_Me.propsData:getPropItemNum(value))
+	self._csbNode:getSubNodeByName("Button_add_count"):setPositionX(resText:getPositionX() + resText:getContentSize().width + 2)
+
+	UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("Node_res_one"),{
+		type = TypeConverter.TYPE_ITEM,
+		value = value,
+		size = G_Me.digTreasureData:getOneDigCostItemByType(self._digType),
+		amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+	})
+
+	UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("Node_res_ten"),{
+		type = TypeConverter.TYPE_ITEM,
+		value = value,
+		size = G_Me.digTreasureData:getTenDigCostItemByType(self._digType),
+		amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+	})
+
+	self:_updateShopPoint()
+	self:_updateLuckyDes()
+end
+
+function DigTreasureMainLayer:_setNodePosOffsetY(nodeName)
+	local nodeRes = self._csbNode:getSubNodeByName(nodeName)
+	nodeRes:setPositionY(nodeRes:getPositionY() + 26) --资源整体上移
+end
+
+function DigTreasureMainLayer:_updateShopPoint()
+	local shopBtnRedPointImg = self._csbNode:getSubNodeByName("Button_shop"):getSubNodeByName("Image_red_dot")
+	shopBtnRedPointImg:setVisible(G_Me.digTreasureData:isHaveRedPointInShop(self._digType))
+end
+
+function DigTreasureMainLayer:_onClickShop()
+	--package.loaded["app.scenes.digTreasure.DigTreasureAwardPop"] = nil
+	G_Popup.newPopup(function()
+		return require("app.scenes.digTreasure.DigTreasureAwardPop").new(self._digType)
+	end)
+end
+
+function DigTreasureMainLayer:_onClickRank()
+	G_Popup.newPopup(function()
+		return require("app.scenes.digTreasure.DigTreasureRankPopup").new(self._digType)
+	end)
+end
+
+function DigTreasureMainLayer:_openHelpPopup()
+	local subNums = self._digType == 1 and 3 or 4
+	local subTitles = {}
+	local contents = {}
+	for i = 1,subNums do
+		subTitles[#subTitles + 1] = G_lang.get("lang_dig_help_sub"..self._digType.."_"..i)
+		contents[#contents + 1] = G_lang.get("lang_dig_help_content"..self._digType.."_"..i)
+	end
+	G_Popup.newHelpPopupWithSubTitle(nil, subTitles, contents)
+end
+
+--挖一次
+function DigTreasureMainLayer:_onClickDigOne()
+	local costCount = G_Me.digTreasureData:getOneDigCostItemByType(self._digType)
+	local count = DigTreasureConst.DIG_ONE_COUNT
+
+	self:_goDigTreasure(costCount,count)
+end
+
+--挖十次
+function DigTreasureMainLayer:_onClickDigTen()
+	local costCount = G_Me.digTreasureData:getTenDigCostItemByType(self._digType)
+	local count = DigTreasureConst.DIG_TEN_COUNT
+
+	self:_goDigTreasure(costCount,count)
+end
+
+--去挖宝
+function DigTreasureMainLayer:_goDigTreasure(costCount,count)
+	if self._isPlayEffect then
+		return
+	end
+
+	--不在活动期间
+	if not G_Me.digTreasureData:isAtOpenTimeByType(self._digType) then
+		self:_updateView()
+		G_Popup.tip(G_lang.get("lang_dig_expired"))
+		return
+	end
+
+	-- 先判断数据是否过期
+	if G_Me.digTreasureData:isExpired() then
+		-- 如果过期了则重置数据
+		G_Me.digTreasureData:reset()
+	end
+
+	local value = G_Me.digTreasureData:getDigItemValueByType(self._digType)
+	local itemNum = G_Me.propsData:getPropItemNum(value)
+	local freeCount = G_Me.digTreasureData:getFreeCountType(self._digType)
+
+	local drawType = 2 --非免费
+	if freeCount >= count then
+		drawType = 1 --免费
+	else
+		if itemNum < costCount then
+			self:_openExChangePop()
+			return
+		end
+	end
+
+	G_HandlersManager.digTreasureHandler:sendDrawGemDraw(self._digType,drawType,count)
+end
+
+--兑换响应
+function DigTreasureMainLayer:_onClickExchange()
+	--不在活动期间
+	if not G_Me.digTreasureData:isAtOpenTimeByType(self._digType) then
+		self:_updateView()
+		G_Popup.tip(G_lang.get("lang_dig_expired"))
+		return
+	end
+	self:_openExChangePop()
+end
+
+--打开兑换弹窗
+function DigTreasureMainLayer:_openExChangePop()
+	if self._digType == DigTreasureConst.DIG_TYPE_3 then
+		self:_digLinShanBuyHandle()
+		
+	elseif self._digType == DigTreasureConst.DIG_TYPE_4 then
+		G_Popup.newPopup(function()
+			local value = G_Me.digTreasureData:getDigItemValueByType(self._digType)
+			return require("app.scenes.digTreasure.DigTreasureExchangePop").new({type = TypeConverter.TYPE_ITEM,value = value})
+		end,nil,nil,true)
+	end
+end
+
+--灵山挖宝兑换处理
+function DigTreasureMainLayer:_digLinShanBuyHandle()
+	local data = nil
+	local len = CultureChangeInfo.getLength()
+	for i=1,len do
+		local changeInfo = CultureChangeInfo.indexOf(i)
+		if changeInfo.function_id == G_FunctionConst.FUNC_COMMON_DIG_TREASURE then
+			data = changeInfo
+			break;
+		end
+	end
+
+	assert(data,"culture_change_info not config function_id:"..G_FunctionConst.FUNC_COMMON_DIG_TREASURE)
+
+	local maxBuyNum = G_Me.digTreasureData:getDigLeftBuyMaxNum()
+	if maxBuyNum <= 0 then
+		G_Popup.tip(G_lang.get("common_text_no_exchange_count"))
+		return
+	end
+
+	local goodsId = data["id"]
+	local costParams = {type = data.cost_type,value = data.cost_value,size = data.cost_size}
+
+	G_Popup.buyConfirm({
+		type = data.item_type,
+		value = data.item_value,
+		price = data.cost_size,
+		maxBuyNum = maxBuyNum,
+		buySize = data.item_size,
+		addtionalStr = true,
+		nums = G_Responder.getNumByTypeAndValue(data.item_type,data.item_value),
+	}, function (num, totalPrice, id)
+		if num == 0 then return end
+		local ShopUtils = require("app.scenes.shopCommon.ShopUtils")
+		ShopUtils.checkCostEnough(costParams.type,costParams.value,totalPrice,function()
+			G_HandlersManager.commonHandler:sendExchange(goodsId,num)
+		end)
+	end, costParams)
+end
+
+--奖励预览
+function DigTreasureMainLayer:_onClickPreview()
+	local awards = G_Me.digTreasureData:getGoodsByDigType(self._digType)
+
+	G_Popup.newAwardPreivewPop(awards,G_lang.get("lang_dig_award_preview_tips"))
+end
+
+function DigTreasureMainLayer:_onGetDigInfo()
+	self:_updateView()
+end
+
+function DigTreasureMainLayer:_onExchangeOk(data)
+	if self._digType == DigTreasureConst.DIG_TYPE_3 then --灵山挖宝购买流程有调整，这里需要对挖宝获得奖励做显示处理
+		local awards = rawget(data,"awards") or {}
+		G_Popup.awardTips(awards)
+	end
+	self:_updateView()
+end
+
+function DigTreasureMainLayer:_onBuyShop()
+	self:_updateView()
+end
+
+function DigTreasureMainLayer:_onDigTreasure(data)
+	local effectName = self._digType == DigTreasureConst.DIG_TYPE_3 and "effect_wabao_b" or "effect_wabao_a"
+
+	local showAward = function()
+		self:_updateView()
+		local awards = rawget(data,"awards") or {}
+		local count = data.count
+		local ids = rawget(data,"ids") or {}
+		local nAwards = {}
+		for i = 1,#awards do
+			local award = awards[i]
+			nAwards[#nAwards + 1] = {
+				type = award.type,
+				value = award.value,
+				size = award.size,
+				isRoundEffect = G_Me.digTreasureData:isBestGoods(ids[i])
+			}
+		end
+		if #nAwards > 0 then
+			local isTen = data.count == 10
+			local btnStr = isTen and G_lang.get("lang_dig_treasure_dig_ten1") or G_lang.get("lang_dig_treasure_dig_one1")
+			local value = G_Me.digTreasureData:getDigItemValueByType(self._digType)
+			local priceType = TypeConverter.convert({
+				type = TypeConverter.TYPE_ITEM,
+				value = value,
+				size = G_Me.digTreasureData:getDigCostItemByType(self._digType,count)
+			})
+			local freeCount = G_Me.digTreasureData:getFreeCountType(self._digType)
+
+			local CommonAwardShowLayer = require("app.scenes.common.CommonAwardShowLayer")
+			local layer = CommonAwardShowLayer.new(nAwards,btnStr,priceType,freeCount,function()
+				if isTen then
+					self:_onClickDigTen()
+				else
+					self:_onClickDigOne()
+				end
+			end)
+			display.getRunningScene():addToPopupLayer(layer)
+		end
+		self._isPlayEffect = false
+	end
+
+	-- 闪光特效
+	local function onShineEvent()
+		local runningScene = display.getRunningScene()
+		-- 闪光图
+		local shineSprite = display.newSprite("newui/team/whiteCircle.png")
+		runningScene:addToTopLayer(shineSprite)
+		shineSprite:setPosition(display.cx, display.cy + 180)
+
+		local duration = 0.15
+		shineSprite:runAction(cc.Sequence:create(
+			cc.ScaleTo:create(duration, 11.8),
+			cc.RemoveSelf:create()
+		))
+
+		local whiteLayer = cc.LayerColor:create(cc.c4b(255, 255, 255, 255))
+		runningScene:addToTopLayer(whiteLayer)
+		whiteLayer:setVisible(false)
+
+		whiteLayer:runAction(cc.Sequence:create(
+			cc.DelayTime:create(duration),
+			cc.Show:create(),
+			cc.FadeOut:create(0.3),
+			cc.RemoveSelf:create()
+		))
+	end
+
+	self._isPlayEffect = true
+	local effectNode = require("app.effect.EffectNode").new(effectName,function(effect)
+		if effect == "hit_1" then
+			onShineEvent()
+		elseif effect == "hit_2" then
+			showAward()
+		end
+	end)
+	G_AudioManager:playSoundById(9157)
+	local bgImage = self._csbNode:getSubNodeByName("Image_background")
+	effectNode:play()
+	bgImage:addChild(effectNode)
+	effectNode:setPosition(display.cx, display.cy + 60)
+end
+
+function DigTreasureMainLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+	self:_removeTimer()
+	self._remainTimeText = nil
+end
+
+return DigTreasureMainLayer

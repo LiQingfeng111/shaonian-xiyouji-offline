@@ -1,0 +1,270 @@
+-- ActivityExclusivePackageData.lua
+
+--[====================[
+    绝版礼包活动数据类
+    专门用于处理绝版礼包活动的数据管理
+]====================]
+
+local ActivityBaseData = require("app.data.ActivityBaseData")
+local ActivityExclusivePackageData = class("ActivityExclusivePackageData", ActivityBaseData)
+
+function ActivityExclusivePackageData:ctor()
+    ActivityExclusivePackageData.super.ctor(self)
+
+    -- 绝版礼包的活动ID(每次推送时可能会变化)
+    self._actId = 0
+
+    -- 绝版礼包的活动名字(用于识别活动)
+    self._activityName = G_lang.get("lang_activity_exclusive_package_title") --绝版礼包
+
+    -- 绝版礼包的任务列表数据
+    self._questList = {}
+end
+
+-- 通过活动名字"绝版礼包"获取act_id
+function ActivityExclusivePackageData:updateActIdByName()
+    if not G_Me.activityData.custom or not G_Me.activityData.custom.customList then
+        return false
+    end
+
+    local nowTime = G_ServerTime:getTime()
+
+    for i, v in pairs(G_Me.activityData.custom.customList) do
+        if v.act then
+            -- 检查是否是充值类型活动且标题为"绝版礼包"
+            if v.act.act_type == require("app.const.ActivityConst").CUSTOM_TYPE_PAY and v.act.title == self._activityName then
+                self._actId = v.act.act_id
+
+                -- 时间判断是否在活动时间内
+                local startTime = v.act.start_time or 0
+                local endTime = v.act.end_time or 0
+                if startTime > 0 and endTime > 0 and nowTime >= startTime and nowTime < endTime then
+                    return true
+                end
+            end
+        end
+    end
+
+    return false
+end
+
+-- 获取绝版礼包的act_id
+function ActivityExclusivePackageData:getActId()
+    return self._actId
+end
+
+-- 设置绝版礼包的act_id
+function ActivityExclusivePackageData:setActId(actId)
+    self._actId = actId or 0
+end
+
+-- 刷新绝版礼包数据
+-- 注意：绝版礼包数据已经通过活动系统自动下发，不需要单独请求
+-- 这个方法用于从活动数据中刷新绝版礼包的任务列表
+function ActivityExclusivePackageData:refreshData()
+    -- 先更新act_id
+    if not self:updateActIdByName() then
+        return false
+    end
+
+    -- 从活动数据中刷新绝版礼包数据
+    local custom = G_Me.activityData.custom:getActivityAllDataByActId(self._actId)
+    if not custom then
+        return false
+    end
+
+    -- 初始化任务列表数据
+    self._questList = {}
+
+    if custom.questList then
+        for questId, questConfig in pairs(custom.questList) do
+            -- 获取当前任务进度
+            local progress = 0
+            local awardTimes = 0
+            if custom.currentQuestList and custom.currentQuestList[questId] then
+                progress = custom.currentQuestList[questId].progress or 0
+                awardTimes = custom.currentQuestList[questId].award_times or 0
+            end
+
+            -- 初始化任务数据
+            self._questList[questId] = {
+                quest_id = questId,
+                buy_times = progress,  -- 已购买次数（充值次数）
+                remaining_can_buy_times = self:_calculateRemainingCanBuyTimes(questId, progress),
+                remaining_can_collect_times = self:_calculateRemainingCanCollectTimes(questId, awardTimes),
+            }
+        end
+    end
+
+    self:setInit()
+    return true
+end
+
+-- 计算剩余可领取次数
+function ActivityExclusivePackageData:_calculateRemainingCanCollectTimes(questId, awardTimes)
+    if self._actId == 0 then
+        return 0
+    end
+
+    -- 从限时活动配置中获取该活动的所有数据
+    local custom = G_Me.activityData.custom:getActivityAllDataByActId(self._actId)
+    if not custom or not custom.questList then
+        return 0
+    end
+
+    -- 获取该quest的配置
+    local questConfig = custom.questList[questId]
+    if not questConfig then
+        return 0
+    end
+
+    -- 获取总次数限制(从配置表的param2字段)
+    local totalTimes = tonumber(questConfig.param2) or 0
+
+    -- 剩余次数 = 总次数 - 已购买次数
+    local remaining = totalTimes - awardTimes
+    return remaining
+end
+
+-- 计算剩余购买次数
+-- @param questId 任务ID
+-- @param buyTimes 已购买次数（progress字段，表示已充值次数）
+function ActivityExclusivePackageData:_calculateRemainingCanBuyTimes(questId, buyTimes)
+    if self._actId == 0 then
+        return 0
+    end
+
+    -- 从限时活动配置中获取该活动的所有数据
+    local custom = G_Me.activityData.custom:getActivityAllDataByActId(self._actId)
+    if not custom or not custom.questList then
+        return 0
+    end
+
+    -- 获取该quest的配置
+    local questConfig = custom.questList[questId]
+    if not questConfig then
+        return 0
+    end
+
+    -- 获取总次数限制(从配置表的param2字段)
+    local totalTimes = tonumber(questConfig.param2) or 0
+
+    -- 剩余次数 = 总次数 - 已购买次数
+    local remaining = totalTimes - buyTimes
+    return remaining > 0 and remaining or 0
+end
+
+-- 当收到任务更新通知时,同步更新绝版礼包的剩余次数
+-- @param data S2C_UpdateCustomActivityQuest消息数据
+function ActivityExclusivePackageData:updateQuestProgress(data)
+    if type(data) ~= "table" then
+        return
+    end
+
+    -- 检查是否有绝版礼包活动
+    if self._actId == 0 then
+        return
+    end
+
+    local user_quest = rawget(data, "user_quest")
+    if not user_quest or #user_quest == 0 then
+        return
+    end
+
+    -- 遍历更新的任务
+    for i = 1, #user_quest do
+        local quest = user_quest[i]
+        -- 只处理绝版礼包活动的任务
+        if quest.act_id == self._actId then
+            local questData = self._questList[quest.quest_id]
+            if questData then
+                -- 更新购买次数(从progress字段获取)
+                local progress = quest.progress or 0
+                questData.buy_times = progress
+                questData.remaining_can_collect_times = self:_calculateRemainingCanCollectTimes(quest.quest_id, quest.award_times)
+                -- 重新计算剩余次数
+                questData.remaining_can_buy_times = self:_calculateRemainingCanBuyTimes(quest.quest_id, progress)
+            end
+        end
+    end
+end
+
+-- 获取任务列表
+function ActivityExclusivePackageData:getQuestList()
+    return self._questList
+end
+
+-- 根据quest_id获取任务数据
+function ActivityExclusivePackageData:getQuestById(questId)
+    return self._questList[questId]
+end
+
+-- 获取剩余购买次数
+function ActivityExclusivePackageData:getRemainingCanBuyTimes(questId)
+    local quest = self._questList[questId]
+    if not quest then
+        return 0
+    end
+    return quest.remaining_can_buy_times or 0
+end
+
+-- 获取剩余领取次数
+function ActivityExclusivePackageData:getRemainingCollectTimes(questId)
+    local quest = self._questList[questId]
+    if not quest then
+        return 0
+    end
+    return quest.remaining_can_collect_times or 0
+end
+
+-- 检查是否有绝版礼包活动
+function ActivityExclusivePackageData:hasActivity()
+    return self:updateActIdByName()
+end
+
+-- 检查活动是否在时间范围内
+function ActivityExclusivePackageData:isInTime()
+    if self._actId == 0 then
+        return false
+    end
+
+    local custom = G_Me.activityData.custom:getActivityAllDataByActId(self._actId)
+    if not custom or not custom.act then
+        return false
+    end
+
+    local nowTime = G_ServerTime:getTime()
+    local startTime = custom.act.start_time or 0
+    local endTime = custom.act.end_time or 0
+
+    if startTime > 0 and endTime > 0 then
+        return nowTime >= startTime and nowTime < endTime
+    end
+
+    return false
+end
+
+-- 检查活动是否即将过期（结束前一天显示）
+function ActivityExclusivePackageData:isWillExpired()
+    if not self:isInTime() then
+        return false
+    end
+
+    if self._actId == 0 then
+        return false
+    end
+
+    local custom = G_Me.activityData.custom:getActivityAllDataByActId(self._actId)
+    if not custom or not custom.act then
+        return false
+    end
+
+    local nowTime = G_ServerTime:getTime()
+    local endTime = custom.act.end_time or 0
+
+    -- 结束前一天显示即将过期
+    return nowTime + 86400 >= endTime and nowTime < endTime
+end
+
+return ActivityExclusivePackageData
+

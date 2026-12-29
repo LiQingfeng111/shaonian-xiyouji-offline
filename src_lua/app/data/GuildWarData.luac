@@ -1,0 +1,1085 @@
+--
+-- Author: QYQ
+-- Date: 2017-03-23 14:07:30
+--
+-- 帮派战数据类
+local GuildWarData 	= class("GuildWarData")
+local GuildConst 	= require("app.const.GuildConst")
+local storage 		= require("app.storage.storage")
+
+function GuildWarData:ctor( ... )
+	self._myGuildData = nil		-- 自己的帮派数据
+	self._enemyGuildData = nil	-- 对方的帮派数据
+	self._myGuildName = nil		-- 自己的帮派名字
+	self._enemyGuildName = nil	-- 对方的帮派名字
+	self._myGuildIcon = nil		-- 自己的帮派图标
+	self._enemyGuildIcon = nil	-- 对方的帮派图标
+	self._enemyGuildSid = nil
+	self._noEnemy = false		-- 是否轮空
+
+	self._myBuildingState = {}	-- 建筑是否被攻破状态
+	self._enemyBuildingState = {} -- 敌方建筑状态
+
+	self._myGuildScore = 0		-- 帮派积分
+	self._myGuildRank = 0		-- 帮派排行
+
+	self._myScore = 0			-- 我的积分
+	self._myOldScore = 0		-- 之前的积分
+	self._myRank = 0			-- 我的排名
+
+	self._currentState = GuildConst.STATE_CLOSE	-- 状态
+	self._stateEndTime = 0		-- 状态结束时间
+	self._signEndTime = 0		-- 报名截止时间
+	self._warStartTime = 0		-- 战斗开始时间
+
+	self._fightCount 		= 0 -- 挑战次数
+	self._maxFightCount 	= 0 -- 最大挑战次数
+	self._countRecoverTime 	= 0	-- 挑战次数恢复时间
+	self._weakRecoverTime 	= 0	-- 虚弱时间
+
+	self._hasSign = false		-- 是否报名
+	self._targetCity = 0		-- 集火城市
+
+	self._protectDuration = nil	-- 被攻击保护时长
+	self._rankReward = nil		-- 帮派排名奖励（作废）
+
+	self._seasonStartTime = 0	-- 赛季开始时间
+	self._seasonEndTime = 0		-- 赛季结束时间
+	self._lastGuildScore = 0	-- 上赛季积分
+	self._lastGuildRank = 0		-- 上赛季排名
+	self._lastAwardTime = 0		-- 上次领取赛季奖励时间
+	self._hasSeasonAward = false-- 是否有赛季奖励
+	self._peaceInfo = nil 		-- 帮派战的免战数据
+
+	self._hasCachedData = false --是否有服务器数据
+	self._showSeasonRed = nil
+end
+
+-- 设置自己的帮派数据
+function GuildWarData:setMyGuildInfo( data )
+	if data == nil then
+		return
+	end
+
+	-- 报名时间来判断是否已经报名
+	local signTime = data.sign_time or 0
+	self:setSign(signTime > 0)
+
+	-- 设置ICON
+	self._myGuildIcon = data.guild_icon
+
+	-- 帮派ID正确才更新数据
+	if data.guild_id == G_Me.userData.guild_id then
+		self._myGuildData = {}
+
+		-- 记录成员信息
+		local members = data.members or {}
+		for i,member in ipairs(members) do
+			local userInfo = self:_createMemberInfo(member)
+			self._myGuildData[userInfo.uid] = userInfo
+		end
+
+		-- 记录名字
+		self._myGuildName = data.guild_name
+	end
+
+	self._enemyGuildName = data.enemy_guild_name
+	self._enemyGuildIcon = data.enemy_guild_icon
+	self._enemyGuildSid = data.enemy_guild_sid
+
+	-- 判断是否轮空
+	self._noEnemy = data.enemy_guild_id == 0
+
+	self._myBuildingState = self:_getMyBuildingState()
+	self._hasCachedData = true
+end
+
+-- 设置对方的帮派数据
+function GuildWarData:setEnemyGuildInfo( data )
+	if data == nil then
+		return
+	end
+
+	self._enemyGuildData = {}
+
+	-- 记录ICON
+	self._enemyGuildIcon = data.guild_icon
+
+	-- 记录成员信息
+	local members = data.members or {}
+	for i,member in ipairs(members) do
+		local userInfo = self:_createMemberInfo(member)
+		self._enemyGuildData[userInfo.uid] = userInfo
+	end
+
+	-- 记录名字
+	self._enemyGuildName = data.guild_name
+
+	self._enemyBuildingState = self:_getEnemyBuildingState()
+end
+
+function GuildWarData:_getMyBuildingState( ... )
+	if self._myGuildData == nil then
+		return {}
+	end
+
+	local defendPointList = {}
+
+	for uid,member in pairs(self._myGuildData) do
+		if defendPointList[member.cityId] == nil then
+			defendPointList[member.cityId] = 0
+		end
+
+		defendPointList[member.cityId] = defendPointList[member.cityId] + member.defendPoint
+	end
+
+	local retList = {}
+	for i=1,5 do
+		if defendPointList[i] ~= nil then
+			retList[i] = defendPointList[i] > 0
+		else
+			retList[i] = false
+		end
+	end
+
+	return retList
+end
+
+function GuildWarData:_getEnemyBuildingState( ... )
+	if self._enemyGuildData == nil then
+		return {}
+	end
+
+	local defendPointList = {}
+
+	for uid,member in pairs(self._enemyGuildData) do
+		if defendPointList[member.cityId] == nil then
+			defendPointList[member.cityId] = 0
+		end
+
+		defendPointList[member.cityId] = defendPointList[member.cityId] + member.defendPoint
+	end
+
+	local retList = {}
+	for i=1,5 do
+		if defendPointList[i] ~= nil then
+			retList[i] = defendPointList[i] > 0
+		else
+			retList[i] = false
+		end
+	end
+
+	return retList
+end
+
+function GuildWarData:getMyNewBuildingState( ... )
+	local newState = self:_getMyBuildingState()
+
+	local changeList = {}
+	for i=1,5 do
+		local old = self._myBuildingState[i] or false
+		local new = newState[i] or false
+		if old ~= new and new == false then
+			table.insert(changeList,i)
+		end
+	end
+
+	self._myBuildingState = newState
+
+	return changeList
+end
+
+function GuildWarData:getEnemyNewBuildingState( ... )
+	local newState = self:_getEnemyBuildingState()
+
+	local changeList = {}
+	for i=1,5 do
+		local old = self._enemyBuildingState[i] or false
+		local new = newState[i] or false
+		if old ~= new and new == false then
+			table.insert(changeList,i)
+		end
+	end
+
+	self._enemyBuildingState = newState
+
+	return changeList
+end
+
+-- 调整布防人员分布
+function GuildWarData:changeCityMember( cityId, uids )
+	-- 将原来建筑里的所有人都移除，如果不是归隐的就放入大殿
+	for _,userInfo in pairs(self._myGuildData) do
+		if cityId == userInfo.cityId then
+			if G_Me.guildData:getGuildMemberIsOutTime(userInfo.offline) then
+				userInfo.cityId = 0
+			else
+				userInfo.cityId = GuildConst.CITY_HALL
+			end
+		end
+	end
+
+	-- 再将新放入的人，放到该建筑
+	for _,uid in ipairs(uids) do
+		self._myGuildData[uid].cityId = cityId
+	end
+end
+
+-- 创建一个成员的数据
+function GuildWarData:_createMemberInfo( member )
+	local userInfo = GlobalFunc.parseSimpleUser(member.simple_user)
+	userInfo.score = member.score
+	userInfo.cityId = member.city_id
+	userInfo.beFightTime = member.be_battle_time
+	userInfo.defendPoint = member.defense_point
+	userInfo.isDie = member.is_die
+	userInfo.defeatNum = member.be_attack_count
+
+	return userInfo
+end
+
+-- 更新帮派战数据
+function GuildWarData:updateWarData( guildId, members )
+	-- 先判断是自己还是对方
+	local guildData = self._myGuildData
+	if guildId ~= G_Me.userData.guild_id then
+		guildData = self._enemyGuildData
+	end
+
+	if guildData == nil then
+		return
+	end
+
+	-- 更新数据
+	for i,member in ipairs(members) do
+		local userInfo = guildData[member.simple_user.uid]
+		if userInfo ~= nil then
+			userInfo.score = member.score
+			userInfo.cityId = member.city_id
+			userInfo.beFightTime = member.be_battle_time
+			userInfo.defendPoint = member.defense_point
+			userInfo.isDie = member.is_die
+			userInfo.defeatNum = member.be_attack_count
+
+			if userInfo.cityId == 0 then
+				userInfo.cityId = GuildConst.CITY_HALL
+			end
+		end
+	end
+end
+
+-- 获取自己的帮派名字
+function GuildWarData:getMyGuildName( ... )
+	if self._myGuildName == nil then
+		return ""
+	end
+
+	return self._myGuildName
+end
+
+-- 获取对手的帮派名字
+function GuildWarData:getEnemyGuildName( ... )
+	if self._enemyGuildName == nil then
+		return ""
+	end
+
+	return self._enemyGuildName
+end
+
+-- 获取自己的帮派ICON
+function GuildWarData:getMyGuildIcon( ... )
+	if self._myGuildIcon == nil then
+		return 0
+	end
+
+	return self._myGuildIcon
+end
+
+-- 获取对手的帮派ICON
+function GuildWarData:getEnemyGuildIcon( ... )
+	if self._enemyGuildIcon == nil then
+		return 0
+	end
+
+	return self._enemyGuildIcon
+end
+
+function GuildWarData:getEnemyGuildSid( ... )
+	if self._enemyGuildSid == nil then
+		return 0
+	end
+
+	return self._enemyGuildSid
+end
+
+-- 获取所有成员的列表
+function GuildWarData:getAllMyMember( ... )
+	if self._myGuildData == nil then
+		return {}
+	end
+
+	local retList = {}
+
+	for uid,userInfo in pairs(self._myGuildData) do
+		table.insert(retList, clone(userInfo))
+	end
+
+	return retList
+end
+
+-- 获取特定Uid对应的成员
+function GuildWarData:getMyMemberCityId( uid )
+	if self._myGuildData == nil then
+		return 0
+	end
+
+	local userInfo = self._myGuildData[uid]
+	if userInfo then
+		return userInfo.cityId
+	end
+
+	return 0
+end
+
+function GuildWarData:getMyMemberByUid( uid )
+	if self._myGuildData == nil then
+		return nil
+	end
+
+	local userInfo = self._myGuildData[uid]
+
+	return userInfo
+end
+
+-->>Function
+--	Destription:	获取我方上阵了多少个归隐人员
+function GuildWarData:getMyOutTimeMemberCount(  )
+	if self._myGuildData == nil then
+		return 0
+	end
+
+	local retCount = 0
+
+	for _,userInfo in pairs(self._myGuildData) do
+		if userInfo.cityId ~= 0 and G_Me.guildData:getGuildMemberIsOutTime(userInfo.offline) then
+			retCount = retCount + 1
+		end
+	end
+
+	return retCount
+end
+-- 获取特定建筑内的所有成员
+function GuildWarData:getMyMembersByCityId( cityId )
+	if self._myGuildData == nil then
+		return {}
+	end
+
+	local retList = {}
+
+	for uid,userInfo in pairs(self._myGuildData) do
+		if userInfo.cityId == cityId then
+			table.insert(retList, clone(userInfo))
+		end
+	end
+
+	return retList
+end
+
+-- 获取对方特定建筑内的所有成员
+function GuildWarData:getEnemyMembersByCityId( cityId )
+	if self._enemyGuildData == nil then
+		return {}
+	end
+
+	local retList = {}
+
+	for uid,userInfo in pairs(self._enemyGuildData) do
+		if userInfo.cityId == cityId then
+			table.insert(retList, clone(userInfo))
+		end
+	end
+
+	return retList
+end
+
+-- 获取自己特定城镇内成员个数
+function GuildWarData:getMyCityMemberCount( cityId )
+	if self._myGuildData == nil then
+		return 0
+	end
+
+	local count = 0
+
+	for uid,userInfo in pairs(self._myGuildData) do
+		if userInfo.cityId == cityId then
+			count = count + 1
+		end
+	end
+
+	return count
+end
+
+-- 获取对方特定城镇内成员个数
+function GuildWarData:getEnemyCityMemberCount( cityId )
+	if self._enemyGuildData == nil then
+		return 0
+	end
+
+	local count = 0
+
+	for uid,userInfo in pairs(self._enemyGuildData) do
+		if userInfo.cityId == cityId then
+			count = count + 1
+		end
+	end
+
+	return count
+end
+
+-- 获取自己特定城镇内剩余存活的成员个数
+function GuildWarData:getMyCityMemberLeftCount( cityId )
+	if self._myGuildData == nil then
+		return 0
+	end
+
+	local count = 0
+
+	for uid,userInfo in pairs(self._myGuildData) do
+		if userInfo.cityId == cityId and userInfo.isDie == false then
+			count = count + 1
+		end
+	end
+
+	return count
+end
+
+-- 获取对方特定城镇内剩余存活的成员个数
+function GuildWarData:getEnemyCityMemberLeftCount( cityId )
+	if self._enemyGuildData == nil then
+		return 0
+	end
+
+	local count = 0
+
+	for uid,userInfo in pairs(self._enemyGuildData) do
+		if userInfo.cityId == cityId and userInfo.isDie == false then
+			count = count + 1
+		end
+	end
+
+	return count
+end
+
+-- 判断派驻其他建筑时，大殿是否会没人
+function GuildWarData:isHallEmptyWithOutUids( uids )
+	if uids == nil then
+		return
+	end
+
+	-- 获取大殿人数
+	local hallCount = self:getMyCityMemberCount(GuildConst.CITY_HALL)
+
+	-- 根据UID判断人数
+	for uid,_ in pairs(uids) do
+		local cityId = self:getMyMemberCityId(uid)
+		if cityId == GuildConst.CITY_HALL then
+			hallCount = hallCount - 1
+		end
+	end
+
+	-- 如果没人了，说明都被移走了
+	return hallCount == 0
+end
+
+-- 获取自己所有人的防御点
+function GuildWarData:getMyCityDefendPoint( cityId )
+	local cityMembers = self:getMyMembersByCityId(cityId)
+
+	local totalPoint = 0
+
+	for i,member in ipairs(cityMembers) do
+		-- 死了的不算
+		if not member.isDie then
+			totalPoint = totalPoint + member.defendPoint
+		end
+	end
+
+	return totalPoint
+end
+
+-- 获取对方所有人的防御点
+function GuildWarData:getEnemyCityDefendPoint( cityId )
+	local cityMembers = self:getEnemyMembersByCityId(cityId)
+
+	local totalPoint = 0
+
+	for i,member in ipairs(cityMembers) do
+		if not member.isDie then
+			totalPoint = totalPoint + member.defendPoint
+		end
+	end
+
+	return totalPoint
+end
+
+-- 获取自己总防御点，总人数
+function GuildWarData:getMyTotalPoint( ... )
+	if self._myGuildData == nil then
+		return 0,0
+	end
+
+	local totalPoint = 0
+	local memberCount = 0
+	for _,member in pairs(self._myGuildData) do
+		local isOutBuild = member.cityId == 0
+		if not member.isDie and not isOutBuild then
+			totalPoint = totalPoint + member.defendPoint
+		end
+		if not isOutBuild then
+			memberCount = memberCount + 1
+		end
+	end
+
+	return totalPoint, memberCount
+end
+
+-- 获取对方总防御点，总人数
+function GuildWarData:getEnemyTotalPoint( ... )
+	if self._enemyGuildData == nil then
+		return 0,0
+	end
+
+	local totalPoint = 0
+	local memberCount = 0
+	for _,member in pairs(self._enemyGuildData) do
+		local isOutBuilding = member.cityId == 0
+		if not member.isDie and not isOutBuilding then
+			totalPoint = totalPoint + member.defendPoint
+		end
+		if not isOutBuilding then
+			memberCount = memberCount + 1
+		end
+	end
+
+	return totalPoint, memberCount
+end
+
+-- 获取建筑最高人数
+function GuildWarData:getCityMaxMember( cityId )
+	-- 读表
+	local guildwar_territory = require("app.cfg.guildwar_territory")
+	local guildwarTerritory = guildwar_territory.get(cityId)
+	assert(guildwarTerritory, "guildwar_territory is nil with ID:" .. tostring(cityId))
+
+	return guildwarTerritory.number_max
+end
+
+-- 获取建筑名字
+function GuildWarData:getCityName( cityId )
+	if cityId == 0 then
+		return G_lang.get("lang_guild_war_defend_nil")
+	end
+	local guildwarTerritory = G_ConfigHelper.get("guildwar_territory",cityId)
+
+	return guildwarTerritory.name
+end
+
+function GuildWarData:getCityImprove( cityId )
+	-- 读表
+	local guildwar_territory = require("app.cfg.guildwar_territory")
+	local guildwarTerritory = guildwar_territory.get(cityId)
+	assert(guildwarTerritory, "guildwar_territory is nil with ID:" .. tostring(cityId))
+
+	return (guildwarTerritory.power_parameter / 10) .. "%"
+end
+
+-- 自己帮派数据是否为空
+function GuildWarData:hasMyGuildData( ... )
+	return self._myGuildData ~= nil
+end
+
+-- 对方帮派数据是否为空
+function GuildWarData:hasEnemyGuildData( ... )
+	return self._enemyGuildData ~= nil
+end
+
+function GuildWarData:clearEnemyGuildData( ... )
+	self._enemyGuildData = nil
+end
+
+-- 设置我的帮派积分
+function GuildWarData:setMyGuildScore( score )
+	self._myGuildScore = score or 0
+end
+
+-- 获取我的帮派积分
+function GuildWarData:getMyGuildScore( ... )
+	return self._myGuildScore
+end
+
+-- 设置我的帮派排名
+function GuildWarData:setMyGuildRank( rank )
+	self._myGuildRank = rank or 0
+end
+
+-- 获取我的帮派排名
+function GuildWarData:getMyGuildRank( ... )
+	return self._myGuildRank
+end
+
+-- 设置我的积分
+function GuildWarData:setMyScore( score )
+	self._myOldScore = self._myScore
+	self._myScore = score or 0
+end
+
+function GuildWarData:addMyScore( score )
+	self._myOldScore = self._myScore
+	score = score or 0
+	self._myScore = self._myScore + score
+end
+
+-- 获取我的积分
+function GuildWarData:getMyScore( ... )
+	return self._myScore
+end
+
+function GuildWarData:getMyOldScore( ... )
+	return self._myOldScore
+end
+
+-- 设置我的排名
+function GuildWarData:setMyRank( rank )
+	self._myRank = rank or 0
+end
+
+-- 获取我的排名
+function GuildWarData:getMyRank( ... )
+	return self._myRank
+end
+
+-- 设置当前状态阶段
+function GuildWarData:setState( state )
+	self._currentState = state or GuildConst.STATE_CLOSE
+end
+
+-- 获取当前状态阶段
+function GuildWarData:getState( ... )
+	return self._currentState
+end
+
+-- 设置当前阶段的结束时间
+function GuildWarData:setStateEndTime( endTime )
+	self._stateEndTime = endTime or 0
+end
+
+-- 获取当前阶段的结束时间
+function GuildWarData:getStateEndTime( ... )
+	return self._stateEndTime
+end
+
+function GuildWarData:setSignEndTime( endTime )
+	self._signEndTime = endTime or 0
+end
+
+function GuildWarData:getSignEndTime( ... )
+	return self._signEndTime
+end
+
+function GuildWarData:setWarStartTime( startTime )
+	self._warStartTime = startTime or 0
+end
+
+function GuildWarData:getWarStartTime( ... )
+	return self._warStartTime
+end
+
+-- 设置集火建筑
+function GuildWarData:setTargetCity( targetCity )
+	-- 非空才设置
+	if targetCity ~= nil then
+		self._targetCity = targetCity
+	end
+end
+
+-- 获取集火建筑
+function GuildWarData:getTargetCity( ... )
+	return self._targetCity
+end
+
+-- 设置是否报名
+function GuildWarData:setSign( sign )
+	self._hasSign = sign or false
+end
+
+-- 获取报名
+function GuildWarData:getSign( ... )
+	return self._hasSign
+end
+
+-- 设置挑战次数
+function GuildWarData:setFightCount( count )
+	self._fightCount = count or 0
+end
+
+-- 获取挑战次数
+function GuildWarData:getFightCount( ... )
+	-- 是否在恢复中
+	if self._countRecoverTime ~= 0 then
+		-- 如果大于最大值，就赋值最大
+		if self._fightCount >= self:getMaxFightCount() then
+			self._countRecoverTime = 0
+			self._fightCount = self:getMaxFightCount()
+
+			return self._fightCount
+		end
+
+		-- 如果已经可以恢复了
+		while G_ServerTime:getTime() > self:getCountRecoverTime() do
+			-- 战斗次数+1
+			self._fightCount = self._fightCount + 1
+
+			-- 恢复时间+
+			self._countRecoverTime = self:getCountRecoverTime()
+
+			-- 最大值判断
+			if self._fightCount >= self:getMaxFightCount() then
+				self._countRecoverTime = 0
+				self._fightCount = self:getMaxFightCount()
+				break
+			end
+		end
+	end
+
+	return self._fightCount
+end
+
+-- 获取最大攻击次数
+function GuildWarData:getMaxFightCount(  )
+	if self._maxFightCount == 0 then
+		local paramNum = checknumber(G_ConfigHelper.getParameterValue("guildwar_battle_limit_count"))
+		self._maxFightCount =  paramNum
+	end
+	return self._maxFightCount
+end
+
+-- 设置战斗次数恢复时间
+function GuildWarData:setCountRecoverTime( time )
+	self._countRecoverTime = time or 0
+end
+
+-- 获取战斗次数恢复时间
+function GuildWarData:getCountRecoverTime(  )
+
+	local recoverDuration = G_ConfigHelper.getParameterValue("guildwar_interval")
+	recoverDuration = checknumber(recoverDuration)
+	return self._countRecoverTime + recoverDuration
+end
+
+-- 设置虚弱时间
+function GuildWarData:setWeakRecoverTime( time )
+	if time ~= nil then
+
+		local recoverDuration = G_ConfigHelper.getParameterValue("guildwar_recovery")
+		recoverDuration = checknumber(recoverDuration)
+		self._weakRecoverTime = time + recoverDuration
+	else
+		self._weakRecoverTime = 0
+	end
+end
+
+-- 获取虚弱时间
+function GuildWarData:getWeakRecoverTime( ... )
+	return self._weakRecoverTime
+end
+
+-- 是否在虚弱中
+function GuildWarData:isWeakTime( ... )
+	return G_ServerTime:getTime() < self._weakRecoverTime
+end
+
+-- 是否在比赛中
+function GuildWarData:isInMatch( ... )
+	if self._currentState == GuildConst.STATE_BATTLE and G_ServerTime:getTime() < self._stateEndTime then
+		return true
+	end
+
+	return false
+end
+
+function GuildWarData:isMatchEnemyTime( ... )
+	if self._currentState == GuildConst.STATE_MATCH and G_ServerTime:getTime() < self._stateEndTime then
+		return true
+	end
+
+	return false
+end
+
+function GuildWarData:isFuncShow()
+	local isNotAppStoreVer = G_Setting.get("appstore_version") ~= "1"
+
+	return isNotAppStoreVer and self:isEnrollTime() and not self:getSign() and G_Me.userData.guild_id ~= 0
+end
+
+-- 是否在报名阶段
+function GuildWarData:isEnrollTime( ... )
+	if self._currentState == GuildConst.STATE_SIGN and G_ServerTime:getTime() < self._stateEndTime then
+		return true
+	end
+
+	return false
+end
+
+-- 是否轮空
+function GuildWarData:isNoEnemy( ... )
+	return self._noEnemy
+end
+
+-- 获取保护时长
+function GuildWarData:getProtectDuration( ... )
+	if self._protectDuration == nil then
+
+		local protectDuration = G_ConfigHelper.getParameterValue("guildwar_protect")
+		protectDuration = checknumber(protectDuration)
+
+		self._protectDuration = checknumber(protectDuration)
+	end
+
+	return self._protectDuration
+end
+
+function GuildWarData:getRankReward( rank )
+	local guildwar_rank = require("app.cfg.guildwar_rank")
+
+	if self._rankReward == nil then
+		self._rankReward = {}
+
+		local loopCount = guildwar_rank:getLength()
+
+		for i=1,loopCount do
+			local guildwarRank = guildwar_rank.indexOf(i)
+			table.insert(self._rankReward, guildwarRank)
+		end
+	end
+
+	local rewardCfg = nil
+	for i,reward in ipairs(self._rankReward) do
+		if rank >= reward.high and rank <= reward.low then
+			rewardCfg = reward
+			break
+		end
+	end
+
+	local retList = {}
+	if rewardCfg ~= nil then
+		local rewardCount = 1
+		while guildwar_rank.hasKey("type_" .. rewardCount) do
+			local itemType = rewardCfg["type_" .. rewardCount]
+			local itemValue = rewardCfg["value_" .. rewardCount]
+			local itemSize = rewardCfg["size_" .. rewardCount]
+			if itemType ~= 0 then
+				table.insert(retList,{type = itemType, value = itemValue, size = itemSize})
+			end
+
+			rewardCount = rewardCount + 1
+		end
+	end
+
+	return retList
+end
+
+-- 是否已经分出胜负
+function GuildWarData:isWarEnd( ... )
+	if self._myGuildData == nil or self._enemyGuildData == nil then
+		return false
+	end
+
+	local myLeftCount = self:getMyCityMemberLeftCount(GuildConst.CITY_HALL)
+	local enemyLeftCount = self:getEnemyCityMemberLeftCount(GuildConst.CITY_HALL)
+
+	return myLeftCount == 0 or enemyLeftCount == 0
+end
+
+-- 赛季相关
+-------------------------------------------------------------------------------------------------------
+
+function GuildWarData:setSeasonStartTime( time )
+	self._seasonStartTime = time or 0
+end
+
+function GuildWarData:getSeasonStartTime( ... )
+	return self._seasonStartTime
+end
+
+function GuildWarData:setSeasonEndTime( time )
+	self._seasonEndTime = time or 0
+end
+
+function GuildWarData:getSeasonEndTime( ... )
+	return self._seasonEndTime
+end
+
+function GuildWarData:setLastGuildScore( score )
+	self._lastGuildScore = score or 0
+end
+
+function GuildWarData:getLastGuildScore( ... )
+	return self._lastGuildScore
+end
+
+function GuildWarData:setLastGuildRank( rank )
+	self._lastGuildRank = rank or 0
+end
+
+function GuildWarData:getLastGuildRank( ... )
+	return self._lastGuildRank
+end
+
+function GuildWarData:setLastAwardTime( time )
+	self._lastAwardTime = time or 0
+end
+
+function GuildWarData:getLastAwardTime( ... )
+	return self._lastAwardTime
+end
+
+function GuildWarData:setHasSeasonAward( hasAward )
+	self._hasSeasonAward = hasAward or false
+end
+
+function GuildWarData:hasSeasonAward( ... )
+	local isNotAppStoreVer = G_Setting.get("appstore_version") ~= "1"
+
+	return self._hasSeasonAward and isNotAppStoreVer
+end
+
+function GuildWarData:getSeasonRewardByRank( rank )
+	local guildwar_season_reward = require("app.cfg.guildwar_season_reward")
+	local loopCount = guildwar_season_reward.getLength()
+
+	local rankCfg = nil
+	for i=1,loopCount do
+		local cfg = guildwar_season_reward.indexOf(i)
+		if rank >= cfg.high and rank <= cfg.low then
+			rankCfg = cfg
+			break
+		end
+	end
+
+	if rankCfg == nil then
+		rankCfg = guildwar_season_reward.indexOf(loopCount)
+	end
+
+	return rankCfg
+end
+
+function GuildWarData:getSeasonLeftDay( ... )
+	local leftSecond = self._seasonEndTime - G_ServerTime:getTime()
+	if leftSecond > 0 then
+		return math.ceil(leftSecond / (24 * 3600))
+	else
+		return 0
+	end
+end
+
+function GuildWarData:setNewIcon( icon )
+	if icon == nil then
+		return
+	end
+
+	self._myGuildIcon = icon
+end
+
+function GuildWarData:getSeasonIconRed( ... )
+	if self._showSeasonRed == nil then
+		local showRed = storage.load(storage.rolePath(GuildConst.GUILDWAR_STORAGE))
+		if showRed == nil then
+			self._showSeasonRed = true
+		else
+			self._showSeasonRed = showRed.show
+		end
+	end
+
+	return self._showSeasonRed
+end
+
+function GuildWarData:clearSeasonIconRed( ... )
+	if self._showSeasonRed ~= false then
+		self._showSeasonRed = false
+
+		storage.save(storage.rolePath(GuildConst.GUILDWAR_STORAGE), {show = self._showSeasonRed})
+	end
+end
+
+-->>Function
+--	Destription:	获取帮派的免战状态
+function GuildWarData:getGuildWarIsPeace( percent )
+	local peaceInfo = self:getGuildWarPeaceInfo(  )
+	for _,info in pairs(peaceInfo) do
+		local diff = G_ServerTime:secondsFromToday(G_ServerTime:getTime())
+		if diff < info.time then
+			if percent <= info.percent then
+				return true,info.time - diff
+			end
+		end
+	end
+	return false,0
+end
+
+
+-->>Function
+--	Destription:	获取帮派的免战信息
+function GuildWarData:getGuildWarPeaceInfo(  )
+
+	if self._peaceInfo == nil then
+
+		local str = G_ConfigHelper.getParameterValue("guildwar_time_limit")
+		str = string.split(str, "|")
+		local info = {}
+		for _,_str in pairs(str) do
+			local _info = string.split(_str,":")
+			info[#info + 1] = {
+				time =  checknumber(_info[1]),
+				percent = checknumber(_info[2])
+			}
+		end
+		self._peaceInfo = info
+	end
+	return self._peaceInfo
+end
+
+function GuildWarData.getGuildWarEndTime()
+	local info = G_ConfigHelper.get("guild_activity_info", 2)
+	return G_ServerTime:getTimestampBySeconds(info.end_time)
+end
+
+--有奖励或者在活动期间有挑战次数
+function GuildWarData:hasRedPoint()
+	if self._hasSeasonAward then return true end
+	if not self._hasCachedData then
+		if not self:getSign() then
+			return false
+		end
+
+		if G_Me.userData.guild_id == 0 then
+			return false
+		end
+
+		if self:isWarEnd() then
+			return false
+		end
+
+		local info = G_ConfigHelper.get("guild_activity_info", 2)
+		local date = G_ServerTime:getDateObject()
+		local todayOpen = string.byte(info.day,date.wday) == 49
+		if not todayOpen then return false end
+
+		local startTime =  G_ServerTime:getTimestampBySeconds(info.start_time)
+		local endTime = G_ServerTime:getTimestampBySeconds(info.end_time)
+		local nowTime = G_ServerTime:getTime()
+		return startTime <= nowTime and nowTime <= endTime
+	else
+		return self:isInMatch() and self:getFightCount() > 0 and not self:isNoEnemy()
+	end
+end
+return GuildWarData

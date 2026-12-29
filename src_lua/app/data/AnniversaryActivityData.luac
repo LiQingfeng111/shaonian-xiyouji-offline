@@ -1,0 +1,1203 @@
+--[[
+	周年庆数据类
+]]
+local AnniversaryActivityData = class("AnniversaryActivityData",require("app.data.BaseData"))
+local ConfigHelper = require("app.common.ConfigHelper")
+local AnniversaryActivityConst = require("app.const.AnniversaryActivityConst")
+
+function AnniversaryActivityData:ctor()
+	AnniversaryActivityData.super.ctor(self)
+
+	--活动时间
+	self._startTime 		= 0     	--开始时间
+	self._endTime 			= 0     	--结束时间
+	self._viewEndTime 		= 0   		--可见结束时间
+	self._isNeedPullData 	= false 	--是否需要主动拉数据
+	self._versionId 		= 0   		--活动版本Id
+	self._lastVersionId 	= 0   		--上期活动版本Id
+
+	--感谢信
+	self._isGetThanksAward = false
+
+	--每日登录
+	self._loginDay = 0      --已登入天数
+	self._preLoginTime = 0  --记录上次签到的时间
+
+	--折扣商店
+	self._shopIds = {}      --折扣商店购买信息
+	self._shopCfgIds = nil
+	self._maxShopFlushTimes = 1  --最大刷新次数
+	self._shopFlushTimes = 1	 --当前刷新次数
+
+	--周任务
+	self._taskValues = {}
+	self._taskIds = {}
+	self._tasks = nil
+	self._taskFlushTimes = 0
+
+	--字卡兑换
+	self._exchangeIds = {}   --兑换商品id与次数
+	self._exchangeCfgIds = nil
+	self._maxExchangeFlushTimes = 1
+	self._exchangeTimes = 1   --第几次刷新
+
+	--西游之路
+	self._journeyTotalScore = 0 --总积分
+	self._journeyDayScore = 0   --今日获得积分
+	self._journeyScore = 0      --剩余积分
+	self._journeyStep = 0       --当前步数
+	self._journeyPages = nil    --页面包含的Id array
+	self._journeyIds = nil      --每步对应的id
+	self._maxStep = nil         --最大的步数
+
+
+	--上届字卡兑换
+	self._lastExchangeIds = {}   --兑换商品id与次数
+end
+
+--每日重置
+function AnniversaryActivityData:resetData()
+	self:reset()
+
+	self._journeyDayScore = 0
+	--防止用户停留客户端数据没有更新
+	self._journeyPages = nil
+
+	self:updateFlushData()
+end
+
+function AnniversaryActivityData:initData(data)
+	self:reset()
+
+	self._startTime 		= rawget(data, "start_time") or 0
+	self._endTime 			= rawget(data, "end_time") or 0
+	self._viewEndTime 		= rawget(data, "view_end_time") or 0
+	self._isNeedPullData 	= false
+	self._versionId 		= rawget(data, "version") or 0
+	self._lastVersionId 	= rawget(data, "last_version") or 0
+
+	self:resetData()
+
+	self._isGetThanksAward = rawget(data, "is_thank") == true
+
+	self._loginDay = rawget(data, "sign_days") or 0
+	self._preLoginTime = rawget(data, "sign_last_time") or 0
+
+	--折扣商店的购买次数更新
+	local shopIds = rawget(data, "discount_shop_counts") or {}
+	self._shopIds = {}
+	for i = 1,#shopIds do
+		local info = shopIds[i]
+		self._shopIds[info.id] = info.count
+	end
+
+	--字卡商店购买次数更新
+	local wordShopIds = rawget(data, "word_shop_counts") or {}
+	self._exchangeIds = {}
+	for i = 1,#wordShopIds do
+		local info = wordShopIds[i]
+		self._exchangeIds[info.id] = info.count
+	end
+
+	--周任务数据更新
+	local tasks = rawget(data, "tasks")
+	self:updateTaskData(tasks)
+
+	--西游之路
+	self._journeyTotalScore = rawget(data, "total_avsy_active") or 0
+	self._journeyDayScore = rawget(data, "daily_avsy_active") or 0
+	self._journeyScore = rawget(data, "avsy_active") or 0
+	self._journeyStep = rawget(data, "avsy_cur_step") or 0
+
+
+	--上届活动字卡商店购买数量
+	local lastWordShopIds = rawget(data, "last_word_shop_counts") or {}
+	self._lastExchangeIds = {}
+	for i = 1,#lastWordShopIds do
+		local info = lastWordShopIds[i]
+		self._lastExchangeIds[info.id] = info.count
+	end
+
+end
+
+function AnniversaryActivityData:updateDataInNotice(data)
+	self._startTime 		= rawget(data, "start_time") or 0
+	self._endTime 			= rawget(data, "end_time") or 0
+	self._viewEndTime 		= rawget(data, "view_end_time") or 0
+	self._isNeedPullData 	= true
+	self._versionId 		= rawget(data, "version") or 0
+	self._lastVersionId 	= rawget(data, "last_version") or 0
+end
+
+function AnniversaryActivityData:updateFlushData()
+	local time = 0
+	--活动结束后，不刷新任务，折扣商店及字卡兑换
+	if not self:isAtOpen() then
+		time = self._endTime
+	else
+		time = G_ServerTime:getTime()
+	end
+
+	--活动开始时间，距离周一有几天
+	local sday = G_ServerTime:getWeekDayByTimeTamp(self._startTime)
+	sday = sday == 0 and 6 or sday - 1
+
+	--计算开始时间距离零点的秒数
+	local hour,min,sec = G_ServerTime:getCurrentHHMMSS(self._startTime)
+	local passSec = hour * 3600 + min * 60 + sec
+
+	local distanceTime = time - (self._startTime - passSec) + sday * 86400
+	--assert(false,math.ceil(distanceTime / 86400)..":".. distanceTime % 86400)
+	if distanceTime > 0 then
+		local day = math.ceil(distanceTime / 86400)
+		local week = math.ceil(day / 7)
+		--local weekDay = G_ServerTime:getWeekDay()
+		--星期一刷新
+		--[[if weekDay >= 1 then
+			week = week + 1
+		end]]
+		--assert(false,day..":"..week)
+
+
+		--折扣商店刷新次数计算
+		self._shopFlushTimes = week
+
+		--周任务刷新次数计算
+		local taskFlushTimes = math.min(week,AnniversaryActivityConst.TASK_MAX_FLUSH_TIMES)
+		if taskFlushTimes ~= self._taskFlushTimes then
+			self._taskFlushTimes = taskFlushTimes
+			self._taskValues = {}
+			self._taskIds = {}
+		end
+
+		----字卡兑换刷新次数计算
+		self._exchangeTimes = week
+	end
+end
+
+--[[
+--折扣商店刷新间隔
+function AnniversaryActivityData:getShopFlushInterval()
+	return tonumber(ConfigHelper.get("parameter_info",1261).content)
+end
+
+--周任务刷新间隔
+function AnniversaryActivityData:getTaskFlushInterval()
+	return tonumber(ConfigHelper.get("parameter_info",1262).content)
+end
+
+--字卡刷新间隔
+function AnniversaryActivityData:getExchangeFlushInterval()
+	return tonumber(ConfigHelper.get("parameter_info",1263).content)
+end]]
+
+function AnniversaryActivityData:_isAtTime(startTime,endTime)
+	if type(startTime) ~= "number" or type(endTime) ~= "number" then
+		return false
+	end
+
+	local nowTime = G_ServerTime:getTime()
+	if startTime > 0 and endTime > 0 then
+		if nowTime >= startTime and nowTime < endTime then
+			return true
+		end
+	end
+
+	return false
+end
+
+function AnniversaryActivityData:_getRemianNextFlushTime()
+	local nowTime = G_ServerTime:getTime()
+	local week = G_ServerTime:getWeekDay()
+	if week == 0 then
+		week = 7
+	end
+	--星期一刷新
+	local durTime = (8 - week) * 86400
+
+	--零点相差的秒数
+	local todayTamp = G_ServerTime:secondsFromToday(nowTime)
+
+
+	return durTime - todayTamp + nowTime
+end
+
+--是否在开放时间里
+function AnniversaryActivityData:isAtOpen()
+	return self:_isAtTime(self._startTime,self._endTime)
+end
+
+--是否在可见的时间里
+function AnniversaryActivityData:isAtViewTime()
+	return self:_isAtTime(self._startTime,self._viewEndTime)
+end
+
+--入口红点
+function AnniversaryActivityData:hasRedPointer()
+	--是否收到活动开启通知
+	local redPointer = self._isNeedPullData
+
+	--感谢信
+	redPointer = redPointer or self:hasRedPointerInThanksAward()
+
+	--每日登录
+	redPointer = redPointer or self:hasRedPointerInLoginSign()
+
+	--折扣商店
+	redPointer = redPointer or self:hasRedPointerInShop()
+
+	--每周任务
+	redPointer = redPointer or self:hasRedPointerInTask()
+
+	--字卡兑换
+	redPointer = redPointer or self:hasRedPointerInWordCard()
+
+	--西游之路
+	redPointer = redPointer or self:hasRedPointerInJourney()
+
+	return redPointer
+end
+
+function AnniversaryActivityData:isNeedPullData()
+	return self._isNeedPullData
+end
+
+
+-----感谢信-----
+function AnniversaryActivityData:getThanksAward()
+	local awardGoldNum = tonumber(ConfigHelper.get("parameter_info",1276).content)
+
+	local award = {
+		type = 2,
+		value = 0,
+		size = awardGoldNum
+	}
+
+	return award
+end
+
+function AnniversaryActivityData:isGetThanksAward()
+	return self._isGetThanksAward
+end
+
+function AnniversaryActivityData:updateGetThanksAward(isGot)
+	self._isGetThanksAward = isGot == true
+end
+
+function AnniversaryActivityData:hasRedPointerInThanksAward()
+	return self._isGetThanksAward == false
+end
+
+-----每日登录-----
+function AnniversaryActivityData:updateLoginData(data)
+	self._loginDay = rawget(data, "day") or 0
+	self._preLoginTime = rawget(data, "sign_last_time") or 0
+end
+
+function AnniversaryActivityData:isCanGetLoginAward()
+	local nowTime = G_ServerTime:getTime()
+
+	return nowTime > self._preLoginTime and (not G_ServerTime:isToday(self._preLoginTime)) and self:isAtOpen()
+end
+
+function AnniversaryActivityData:getLoginDay()
+	return self._loginDay
+end
+
+function AnniversaryActivityData:getLoginAwardList()
+	local day = 1
+	local AnniversaryLoginReward = require("app.cfg.anniversary_login_reward")
+	local awards = {}
+
+	local versionId = self:getActivityVersionId()
+	local loginVersion = ConfigHelper.get("anniversary_version_info",versionId).login_version
+
+	while true do
+		local cfg = AnniversaryLoginReward.get(day,loginVersion)
+		if cfg == nil then
+			break
+		end
+
+		awards[#awards + 1] = {
+			type = cfg.type,
+			value = cfg.value,
+			size = cfg.size,
+			isBetter = cfg.performance == 1,
+			day = day
+		}
+
+		day = day + 1
+
+	end
+
+	return awards
+end
+
+function AnniversaryActivityData:isGotAward(day)
+	return self._loginDay >= day
+end
+
+function AnniversaryActivityData:hasRedPointerInLoginSign()
+	return self:isCanGetLoginAward()
+end
+
+------------------
+-----折扣商店-----
+function AnniversaryActivityData:updateShopData(id,num)
+	local buyedCount = self._shopIds[id] or 0
+	buyedCount = buyedCount + num
+	self._shopIds[id] = buyedCount
+end
+
+function AnniversaryActivityData:getShopGoodList()
+	local goodsList = {}
+	local ids = self:_getShopCfgIds()
+	local TypeConverter = require("app.common.TypeConverter")
+
+	for i = 1,#ids do
+		local cfg = ConfigHelper.get("anniversary_shop_info",ids[i])
+		if cfg.level_see <= G_Me.userData.level then
+			local good = {
+				type = cfg.type,
+				value = cfg.value,
+				size = cfg.size
+			}
+			local goodCfg = TypeConverter.convert(good).cfg
+			goodsList[#goodsList + 1] = {
+				id = cfg.id,
+				name = goodCfg.name,
+				goods = {
+					good
+				},
+				costs = {
+					{
+						type = cfg.price_type,
+						value = cfg.price_value,
+						size = cfg.price
+					}
+				},
+				arrange = cfg.arrange,
+				discount = tonumber(cfg.discount_rate),
+				limitTimes = cfg.limit_times,
+				exchnageCount = self._shopIds[cfg.id] or 0,
+			}
+		end
+	end
+
+	table.sort(goodsList,function(good1,good2)
+		local isCanBuy1 = good1.limitTimes > good1.exchnageCount
+		local isCanBuy2 = good2.limitTimes > good2.exchnageCount
+		if isCanBuy1 ~= isCanBuy2 then
+			return isCanBuy1
+		end
+
+		if good1.arrange ~= good2.arrange then
+			return good1.arrange < good2.arrange
+		end
+
+		return good1.id < good2.id
+	end)
+
+	return goodsList
+end
+
+function AnniversaryActivityData:_getShopCfgIds()
+	if self._shopCfgIds == nil then
+		local maxFlushTimes = 1
+		self._shopCfgIds = {}
+		local ShopInfo = require("app.cfg.anniversary_shop_info")
+		local len = ShopInfo.getLength()
+
+		for i = 1,len do
+			local cfg = ShopInfo.indexOf(i)
+			local flushTimes = cfg.refresh_times
+			local ids = self._shopCfgIds[flushTimes.."_"..cfg.shop_version]
+			if ids == nil then
+				ids = {}
+				self._shopCfgIds[flushTimes.."_"..cfg.shop_version] = ids
+			end
+			ids[#ids + 1] = cfg.id
+			maxFlushTimes = math.max(maxFlushTimes,flushTimes)
+		end
+		self._maxShopFlushTimes = maxFlushTimes
+	end
+	local times = self._shopFlushTimes > self._maxShopFlushTimes and self._maxShopFlushTimes or self._shopFlushTimes
+
+	local versionId = self:getActivityVersionId()
+	local shopVersion = ConfigHelper.get("anniversary_version_info",versionId).shop_version
+
+	return self._shopCfgIds[times.."_"..shopVersion] or {}
+end
+
+--下次商店刷新时间
+function AnniversaryActivityData:getShopRemainFlushTime()
+	local flushTimes = self._shopFlushTimes
+	local eTime = self._viewEndTime
+
+	if self._shopFlushTimes < self._maxShopFlushTimes then
+		local rTime = self:_getRemianNextFlushTime()
+		eTime = eTime > rTime and rTime or eTime
+	end
+
+	return eTime
+end
+
+function AnniversaryActivityData:hasRedPointerInShop()
+	local ids = self:_getShopCfgIds()
+
+	for i = 1,#ids do
+		local cfg = ConfigHelper.get("anniversary_shop_info",ids[i])
+		local exchnageCount = self._shopIds[cfg.id] or 0
+		local consumeAmount = G_Responder.getNumByTypeAndValue(cfg.price_type,cfg.price_value)
+
+		if exchnageCount < cfg.limit_times and consumeAmount >= cfg.price and cfg.level_see <= G_Me.userData.level then
+			return true
+		end
+	end
+
+	return false
+end
+
+------------------
+-----周任务-----
+function AnniversaryActivityData:updateTaskData(tasks)
+	tasks = tasks or {}
+	for i = 1,#tasks do
+		local task = tasks[i]
+		self._taskValues[task.type] = task.value
+		local ids = task.reward_id or {}
+		for j = 1,#ids do
+			self._taskIds[ids[j]] = true
+		end
+	end
+end
+
+function AnniversaryActivityData:updateGetTaskIds(ids)
+	if type(ids) == "table" then
+		for i = 1,#ids do
+			self._taskIds[ids[i]] = true
+		end
+	elseif type(ids) == "number" then
+		self._taskIds[ids] = true
+	end
+end
+
+function AnniversaryActivityData:_getTasks()
+	if self._tasks == nil then
+		local TaskInfo = require("app.cfg.anniversary_task_info")
+		local len = TaskInfo.getLength()
+		local tasks = {}
+
+		for i = 1,len do
+			local cfg = TaskInfo.indexOf(i)
+			local versionList = tasks[cfg.task_version]
+			if versionList == nil then
+				versionList = {}
+				tasks[cfg.task_version] = versionList
+			end
+			local list = versionList[cfg.require_type]
+			if list == nil then
+				list = {}
+				versionList[cfg.require_type] = list
+			end
+			list[#list + 1] = {
+				id = cfg.id,
+				value = cfg.require_value
+			}
+			--logWarn(cfg.name)
+		end
+		for k,list in pairs(tasks) do
+			table.sort(list,function(t1,t2)
+				return t1.value < t2.value
+			end)
+		end
+		self._tasks = tasks
+	end
+	local versionId = self:getActivityVersionId()
+	local taskVersion = ConfigHelper.get("anniversary_version_info",versionId).task_version
+
+	return self._tasks[taskVersion]
+end
+
+function AnniversaryActivityData:getTaskList()
+	local tasks = self:_getTasks()
+	local taskList = {}
+	for requireType,list in pairs(tasks) do
+		local value = self._taskValues[requireType] or 0
+		local id
+		local status = 1--未达到条件
+
+		for i = 1,#list do
+			local task = list[i]
+			id = task.id
+
+			if self._taskIds[id] == true then
+				status = 2 --已领取
+			else
+				--1是未达到条件，0是达到条未领取
+				status = task.value <= value and 0 or 1
+				break
+			end
+		end
+
+		local cfg = ConfigHelper.get("anniversary_task_info",id)
+		local awards = {}
+		for i = 1,3 do
+			local aType = cfg["reward_type"..i]
+			if aType > 0 then
+				awards[#awards + 1] = {
+					type = aType,
+					value = cfg["reward_value"..i],
+					size = cfg["reward_size"..i]
+				}
+			end
+		end
+
+		taskList[#taskList + 1] = {
+			id = id,
+			name = cfg.name,
+			desc = cfg.description,
+			functionId = cfg.function_id,
+			awards = awards,
+			status = status,
+			reqValue = cfg.require_value,
+			curValue = value,
+			order = cfg.order
+		}
+	end
+
+	table.sort( taskList, function(task1,task2)
+		if task1.status ~= task2.status then
+			return task1.status < task2.status
+		end
+
+		if task1.order ~= task2.order then
+			return task1.order < task2.order
+		end
+
+		return task1.id < task2.id
+	end )
+
+	return taskList
+end
+
+function AnniversaryActivityData:getCanGetTaskIdList()
+	local tasks = self:_getTasks()
+	local taskIdList = {}
+	for requireType,list in pairs(tasks) do
+		local value = self._taskValues[requireType] or 0
+		local id
+		for i = 1,#list do
+			local task = list[i]
+			id = task.id
+			if not self._taskIds[id] == true then
+				if task.value <= value then
+					taskIdList[#taskIdList + 1] = id
+				end
+			end
+		end
+	end
+	return taskIdList
+end
+
+function AnniversaryActivityData:hasRedPointerInTask()
+	if not G_Me.anniversaryActivityData:isAtViewTime() then
+		return false
+	end
+	local tasks = self:_getTasks()
+	for requireType,list in pairs(tasks) do
+		local value = self._taskValues[requireType] or 0
+		local id
+
+		for i = 1,#list do
+			local task = list[i]
+			id = task.id
+
+			if not (self._taskIds[id] == true) and task.value <= value then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+--下次周任务刷新时间
+function AnniversaryActivityData:getTaskRemainFlushTime()
+	local eTime = self._endTime
+
+	if self._taskFlushTimes <= AnniversaryActivityConst.TASK_MAX_FLUSH_TIMES then
+		local rTime = self:_getRemianNextFlushTime()
+		eTime = eTime > rTime and rTime or eTime
+	end
+
+	return eTime
+end
+
+------------------
+-----字卡兑换-----
+function AnniversaryActivityData:updateExchangeData(id,num)
+	local buyedCount = self._exchangeIds[id] or 0
+	buyedCount = buyedCount + num
+	self._exchangeIds[id] = buyedCount
+end
+
+function AnniversaryActivityData:updateLastExchangeData(id,num)
+	local buyedCount = self._lastExchangeIds[id] or 0
+	buyedCount = buyedCount + num
+	self._lastExchangeIds[id] = buyedCount
+end
+
+function AnniversaryActivityData:_initWordCardCfgIds()
+	if self._exchangeCfgIds == nil then
+		self._exchangeCfgIds = {}
+		local WordCardInfo = require("app.cfg.anniversary_wordcard_info")
+		local maxFlushTimes = 1
+		local len = WordCardInfo.getLength()
+		for i = 1,len do
+			local cfg = WordCardInfo.indexOf(i)
+			local flushTimes = cfg.refresh_times
+			local wordCardKey = flushTimes.."_"..cfg.wordcard_version
+			local ids = self._exchangeCfgIds[wordCardKey]
+			if ids == nil then
+				ids = {}
+				self._exchangeCfgIds[wordCardKey] = ids
+			end
+			ids[#ids + 1] = cfg.id
+			maxFlushTimes = math.max(maxFlushTimes,flushTimes)
+		end
+		self._maxExchangeFlushTimes = maxFlushTimes
+	end
+end
+
+function AnniversaryActivityData:_getWordCardCfgIds(isLast)
+	local versionId = self:getActivityVersionId()
+	local times = self._maxExchangeFlushTimes
+	if isLast then
+		versionId = self._lastVersionId
+	else
+		times = self._exchangeTimes > self._maxExchangeFlushTimes and self._maxExchangeFlushTimes or self._exchangeTimes
+	end
+
+	self:_initWordCardCfgIds()
+	local wordCardVersion = ConfigHelper.get("anniversary_version_info",versionId).wordcard_version
+
+	return self._exchangeCfgIds[times.."_"..wordCardVersion] or {}
+end
+
+function AnniversaryActivityData:getWordCardList(isLast)
+	local goodsList = {}
+	local ids = self:_getWordCardCfgIds(isLast)
+	local WordCardInfo = require("app.cfg.anniversary_wordcard_info")
+	local costIndex = 0
+	local TypeConverter = require("app.common.TypeConverter")
+
+	while true do
+		if WordCardInfo.hasKey("money_type"..(costIndex + 1)) then
+			costIndex = costIndex + 1
+		else
+			break
+		end
+	end
+
+	for i = 1,#ids do
+		local cfg = ConfigHelper.get("anniversary_wordcard_info",ids[i])
+		if cfg.level_see <= G_Me.userData.level then
+			local costs = {}
+
+			for j = 1,costIndex do
+				local costType = cfg["money_type"..j]
+				if costType > 0 and cfg["money_price"..j] > 0 then
+					costs[#costs + 1] = {
+						type = costType,
+						value = cfg["money_value"..j],
+						size = cfg["money_price"..j]
+					}
+				end
+			end
+
+			local good = {
+				type = cfg.type,
+				value = cfg.value,
+				size = cfg.size
+			}
+			local goodCfg = TypeConverter.convert(good).cfg
+			local exchangeIds = isLast and self._lastExchangeIds or self._exchangeIds
+
+			goodsList[#goodsList + 1] = {
+				id = cfg.id,
+				name = goodCfg.name,
+				goods = {
+					good
+				},
+				costs = costs,
+				arrange = cfg.arrange,
+				limitTimes = cfg.limit_times,
+				exchnageCount = exchangeIds[cfg.id] or 0,
+				discount = cfg.discount_value1 / 10
+			}
+		end
+	end
+
+	table.sort(goodsList,function(good1,good2)
+		local isCanBuy1 = good1.limitTimes > good1.exchnageCount
+		local isCanBuy2 = good2.limitTimes > good2.exchnageCount
+		if isCanBuy1 ~= isCanBuy2 then
+			return isCanBuy1
+		end
+
+		if good1.arrange ~= good2.arrange then
+			return good1.arrange < good2.arrange
+		end
+
+		return good1.id < good2.id
+	end)
+
+	return goodsList
+end
+
+--下次字卡兑换刷新时间
+function AnniversaryActivityData:getWordCardRemainFlushTime()
+	local eTime = self._viewEndTime
+	if self._exchangeTimes < self._maxExchangeFlushTimes then
+		local rTime = self:_getRemianNextFlushTime()
+		eTime = eTime > rTime and rTime or eTime
+	end
+
+	return eTime
+end
+
+-- --根据刷新次数计算该刷新时间段
+-- 3.3.5不再支持往期
+function AnniversaryActivityData:getFlushTimeStage(flushTimes)
+
+	local cStartTime = self._startTime
+	local cEndTime = self._viewEndTime
+
+	--活动开始时间，距离周一有几天
+	local sday = G_ServerTime:getWeekDayByTimeTamp(cStartTime)
+	sday = sday == 0 and 6 or sday - 1
+
+	--计算开始时间距离零点的秒数
+	local hour,min,sec = G_ServerTime:getCurrentHHMMSS(cStartTime)
+	local passSec = hour * 3600 + min * 60 + sec
+
+	local startTime = cStartTime - passSec + ((flushTimes - 1) * 7 - sday) * 86400
+	local endTime = cStartTime - passSec + (flushTimes * 7 - sday) * 86400 - 1
+
+	startTime = startTime > cStartTime and startTime or cStartTime
+	endTime = endTime < cEndTime and endTime or cEndTime
+	if flushTimes >= self._maxExchangeFlushTimes then
+		endTime = self._viewEndTime
+	end
+
+	return startTime,endTime
+end
+
+--字卡兑换红点
+function AnniversaryActivityData:hasRedPointerInWordCard(islast)
+	local ids = self:_getWordCardCfgIds(islast)
+
+	return self:_canExchangeWordcard(ids, self._exchangeIds)
+
+end
+
+
+--检查兑换条件
+function AnniversaryActivityData:_canExchangeWordcard(wordcardIds, exchangeIds)
+
+	if not wordcardIds or not exchangeIds then return false end
+
+	local WordCardInfo = require("app.cfg.anniversary_wordcard_info")
+	local costIndex = 0
+	while true do
+		if WordCardInfo.hasKey("money_type"..(costIndex + 1)) then
+			costIndex = costIndex + 1
+		else
+			break
+		end
+	end
+
+	for i = 1,#wordcardIds do
+		local cfg = ConfigHelper.get("anniversary_wordcard_info",wordcardIds[i])
+		if cfg.level_see <= G_Me.userData.level then
+			local exchnageCount = exchangeIds[cfg.id] or 0
+			--兑换次数是否足够
+			if exchnageCount < cfg.limit_times then
+				local isEnough = true
+				--消耗道具是否足够
+				for j = 1,costIndex do
+					local costType = cfg["money_type"..j]
+					if costType > 0 then
+						local consumeAmount = G_Responder.getNumByTypeAndValue(costType,cfg["money_value"..j])
+						if consumeAmount < cfg["money_price"..j] then
+							isEnough = false
+							break
+						end
+					end
+				end
+				if isEnough then
+					return true
+				end
+			end
+		end
+	end
+
+	return false
+end
+
+
+
+
+function AnniversaryActivityData:getWordCardDropAward(functionId)
+	local award
+	local DropInfo = require("app.cfg.anniversary_worddrop_info")
+	local len = DropInfo.getLength()
+	local versionId = self:getActivityVersionId()
+	local wordDropVersion = ConfigHelper.get("anniversary_version_info",versionId).worddrop_version
+
+	for i = 1,len do
+		local cfg = DropInfo.indexOf(i)
+		if cfg and cfg.function_id == functionId and wordDropVersion == cfg.worddrop_version then
+			if cfg.drop_type > 0 then
+				award = {
+					type = cfg.drop_type,
+					value = cfg.drop_value,
+					size = cfg.drop_number
+				}
+			end
+			break
+		end
+	end
+
+	return award
+end
+
+------------------
+-----西游之路-----
+function AnniversaryActivityData:updateJourneyStep(step)
+	if type(step) == "number" then
+		self._journeyStep = step
+	end
+end
+
+function AnniversaryActivityData:getJourneyIdByStep(journeyStep)
+	if self._journeyIds == nil then
+		local JourneyInfo = require("app.cfg.anniversary_journey_info")
+		local len = JourneyInfo.getLength()
+		local journeyIds = {}
+		for i = 1,len do
+			local cfg = JourneyInfo.indexOf(i)
+			journeyIds[cfg.step.."_"..cfg.journey_version] = cfg.id
+		end
+		self._journeyIds = journeyIds
+	end
+	local versionId = self:getActivityVersionId()
+	local jouneryVersion = ConfigHelper.get("anniversary_version_info",versionId).journey_version
+
+	return self._journeyIds[journeyStep.."_"..jouneryVersion]
+end
+
+function AnniversaryActivityData:getMaxStep()
+	if self._maxStep == nil then
+		local JourneyInfo = require("app.cfg.anniversary_journey_info")
+		local len = JourneyInfo.getLength()
+		local versionId = self:getActivityVersionId()
+		local jouneryVersion = ConfigHelper.get("anniversary_version_info",versionId).journey_version
+		local maxStep = 0
+		for i = 1,len do
+			local cfg = JourneyInfo.indexOf(i)
+			if cfg.step > maxStep and jouneryVersion == cfg.journey_version then
+				maxStep = cfg.step
+			end
+		end
+		self._maxStep = maxStep
+	end
+
+	return self._maxStep
+end
+
+function AnniversaryActivityData:updateJourneyScore(data)
+	local curData = data or {}
+
+	self._journeyTotalScore = rawget(curData, "total_avsy_active") or 0
+	self._journeyDayScore = rawget(curData, "daily_avsy_active") or 0
+	self._journeyScore = rawget(curData, "avsy_active") or 0
+end
+
+function AnniversaryActivityData:getJoureyAwardById(id)
+	local awards = {}
+	local JourneyInfo = require("app.cfg.anniversary_journey_info")
+	local cfg = ConfigHelper.get("anniversary_journey_info",id)
+
+	local index = 1
+	while JourneyInfo.hasKey("reward_type"..index) do
+		local aType = cfg["reward_type"..index]
+		if aType > 0 then
+			awards[#awards + 1] = {
+				type = aType,
+				value = cfg["reward_value"..index],
+				size = cfg["reward_size"..index],
+			}
+		end
+		index = index + 1
+	end
+	--西行之路最后一个节点
+	if cfg.final_target == 1 then
+		local versionCfg = ConfigHelper.get("anniversary_version_info",self:getActivityVersionId())
+		if versionCfg.cool_name_type > 0 then
+		awards[#awards + 1] = {
+			type 	= versionCfg.cool_name_type,
+			value 	= versionCfg.cool_name_value,
+			size 	= versionCfg.cool_name_size,
+		}
+		end
+	end
+	return awards
+end
+
+--获取节点类型
+function AnniversaryActivityData:getJoureyNodeInfo(id)
+	local cfg = ConfigHelper.get("anniversary_journey_info",id)
+	local jEventInfo = self:getJoureyEventInfoById(id)
+
+	return {
+		nodeType = cfg.type,
+		nodePosX = cfg.x,
+		nodePosY = cfg.y,
+		id = cfg.id,
+		step = cfg.step,
+		resId = cfg.res_id,
+		name = jEventInfo and jEventInfo.name or "",
+		nameIcon = cfg.icon,
+	}
+end
+
+function AnniversaryActivityData:getJoureyType(id)
+	local cfg = ConfigHelper.get("anniversary_journey_info",id)
+
+	return cfg.type
+end
+
+function AnniversaryActivityData:getJoureyNodeInfoByStep()
+	local id = self:getJourneyIdByStep(self._journeyStep)
+	return self:getJoureyNodeInfo(id)
+end
+
+function AnniversaryActivityData:getJoureyStep()
+	return self._journeyStep
+end
+
+function AnniversaryActivityData:getCurStepPos()
+	if self._journeyStep > 0 then
+		local id = self:getJourneyIdByStep(self._journeyStep)
+		local cfg = ConfigHelper.get("anniversary_journey_info",id)
+
+		return cc.p(cfg.x,cfg.y)
+	end
+
+	--起点坐标
+	return cc.p(-250,92)
+end
+
+function AnniversaryActivityData:getCurJoureyPage()
+	if self._journeyStep > 0 then
+		local id = self:getJourneyIdByStep(self._journeyStep)
+		local cfg = ConfigHelper.get("anniversary_journey_info",id)
+
+		return cfg.page
+	end
+	return 1
+end
+
+function AnniversaryActivityData:getJourneyStepPosX(journeyStep)
+	local id = self:getJourneyIdByStep(journeyStep)
+	local pcfg = require("app.cfg.anniversary_journey_info").get(id)
+	if pcfg then
+		return pcfg.x
+	end
+
+	return -250
+end
+
+function AnniversaryActivityData:isStepedJouryneyNode(step)
+	return self._journeyStep >= step
+end
+
+function AnniversaryActivityData:getJoureyStepCostScore()
+	return tonumber(ConfigHelper.get("parameter_info",1272).content)
+end
+
+function AnniversaryActivityData:getJoureyScore()
+	return self._journeyScore
+end
+
+function AnniversaryActivityData:getJoureyEventInfoById(id)
+	local cfg = ConfigHelper.get("anniversary_journey_info",id)
+	if cfg.event_id ~= 0 then
+		local eventInfo = ConfigHelper.get("anniversary_event_info",cfg.event_id)
+		return {
+			name = eventInfo.name,
+			desc = eventInfo.description
+		}
+	end
+
+	return nil
+end
+
+function AnniversaryActivityData:hasRedPointerInJourney()
+	local costScore = self:getJoureyStepCostScore()
+
+
+	return self._journeyScore >= costScore and not self:isStepJourneyEnd()
+end
+
+function AnniversaryActivityData:isStepJourneyEnd()
+	local totalStep = self:getMaxStep()
+
+	return totalStep <= self._journeyStep
+end
+
+function AnniversaryActivityData:getJourneysIdByPage(page)
+	if self._journeyPages == nil then
+		local info = require("app.cfg.anniversary_journey_info")
+		local totalStep = info.getLength()
+		local versionId = self:getActivityVersionId()
+		local jouneryVersion = ConfigHelper.get("anniversary_version_info",versionId).journey_version
+		local journeyPages = {}
+
+		for i = 1,totalStep do
+			local cfg = info.indexOf(i)
+			if cfg and jouneryVersion == cfg.journey_version then
+				local page = cfg.page
+				if journeyPages[page] == nil then
+					journeyPages[page] = {}
+				end
+				local ids = journeyPages[page]
+				ids[#ids + 1] = cfg.id
+			end
+		end
+
+		self._journeyPages = journeyPages
+	end
+
+	return self._journeyPages[page]
+end
+
+function AnniversaryActivityData:isHaveThePage(page)
+	return self:getJourneysIdByPage(page) ~= nil
+end
+
+function AnniversaryActivityData:getPreviewWordCardGoodList(isLast)
+	self:_initWordCardCfgIds()
+	local cfgIds = self._exchangeCfgIds
+
+	local versionId = self:getActivityVersionId()
+	if isLast then
+		versionId = self._lastVersionId
+	end
+	local wordCardVersion = ConfigHelper.get("anniversary_version_info",versionId).wordcard_version
+
+	local goodList = {}
+	for i = 1,self._maxExchangeFlushTimes do
+		local flushIds = cfgIds[i.."_"..wordCardVersion] or {}
+		local goods = {}
+		goodList[i] = goods
+		for j = 1,#flushIds do
+			local cfg = ConfigHelper.get("anniversary_wordcard_info",flushIds[j])
+			if cfg.show == 1 and cfg.level_see <= G_Me.userData.level then
+				goods[#goods + 1] = {
+					type = cfg.type,
+					value = cfg.value,
+					size = cfg.size * cfg.limit_times
+				}
+			end
+		end
+	end
+
+	return goodList
+end
+
+--获取活动版本Id
+function AnniversaryActivityData:getActivityVersionId()
+	-- if self._versionId  == nil then
+	-- 	local startDate = G_ServerTime:getDateObject(self._startTime)
+	-- 	local endDate = G_ServerTime:getDateObject(self._endTime)
+	-- 	local startDateStr = string.format("%04d%02d%02d", startDate.year, startDate.month, startDate.day)
+	-- 	local endDateStr = string.format("%04d%02d%02d", endDate.year, endDate.month, endDate.day)
+
+	-- 	local CfgInfo = require("app.cfg.anniversary_version_info")
+	-- 	for i = 1,CfgInfo.getLength() do
+	-- 		local cfg = CfgInfo.indexOf(i)
+	-- 		if tostring(cfg.start_time) == startDateStr and tostring(cfg.finish_time) == endDateStr then
+	-- 			self._versionId = cfg.id
+	-- 			break
+	-- 		end
+	-- 	end
+	-- 	if self._versionId == nil then
+	-- 		self._versionId = CfgInfo.indexOf(1).id
+	-- 	end
+	-- end
+	-- 3.3.5 改为循环 101、102 依照后端发的为主
+	if self._versionId == 0 then
+		self._versionId = 101
+	end
+	return self._versionId
+end
+
+function AnniversaryActivityData:getActivityName()
+	local versionId = self:getActivityVersionId()
+	return ConfigHelper.get("anniversary_version_info",versionId).anniversary_name
+end
+
+function AnniversaryActivityData:getActivityEnterIcon()
+	local versionId = self:getActivityVersionId()
+	return ConfigHelper.get("anniversary_version_info",versionId).enter_icon
+end
+
+--获取字卡id列表， islast:上一期
+function AnniversaryActivityData:getWordCardItemList(isLast)
+	local versionId = self:getActivityVersionId()
+	if isLast and versionId > 1 then
+		versionId = self._lastVersionId
+	end
+
+	local cardIds = ConfigHelper.get("anniversary_version_info",versionId).card_id
+	local cardIdArr = string.split(cardIds,"|")
+	local cardList = {}
+	for i = 1,#cardIdArr do
+		cardList[#cardList + 1] = tonumber(cardIdArr[i])
+	end
+	return cardList
+end
+
+function AnniversaryActivityData:getStartTime()
+	return self._startTime
+end
+
+function AnniversaryActivityData:getEndTime()
+	return self._endTime
+end
+
+
+--------------------------------------------
+
+--是否显示上届字卡兑换
+--默认福利月版本号连续
+function AnniversaryActivityData:needShowLastExchange()
+
+	local nowTime = G_ServerTime:getTime()
+
+	--self._startTime即为上次结束时间
+	--上次活动结束后，3天之内还可以兑换字卡
+	return nowTime < self._startTime + 259200 --3*24*3600
+end
+
+
+-->>Function
+--	Destription:	获取上一期的version
+function AnniversaryActivityData:getLastVersion( )
+	--3.3.5改为以后端发的为基准
+	return self._lastVersionId
+end
+
+return AnniversaryActivityData

@@ -1,0 +1,2932 @@
+
+
+--[[
+	-----------------------Modification Instruction-------------------------
+	Author:			Mol
+	Version:		2.9.0
+	Data:			2018年5月9日 17:31:00
+	Description:	通过仙灵新的抽卡需求修改仙灵抽卡（银两）的一系列逻辑，抽卡消耗由
+					原本的走参数表调整为走function_cost_info表，尽管如此，参数表旧的
+					数据仍有保留，策划也没有迁移所有数据，
+					**目前只有银两十连是走function_cost_info，其余仍然是paramter_info**
+]]
+local BaseData = require "app.data.BaseData"
+local SoulData = class("SoulData", BaseData)
+
+local SoulTeamInfo = require "app.cfg.soul_team_info"
+local SoulInfo = require "app.cfg.soul_info"
+local ParameterInfo = require "app.cfg.parameter_info"
+
+local SoulUnit = require "app.data.SoulUnit"
+local SoulTeamUnit = require "app.data.SoulTeamUnit"
+local SoulConst = require "app.const.SoulConst"
+
+local SoulPracticeHelper = require("app.scenes.soulPractice.SoulPracticeHelper")
+
+SoulData.PARAM_KEY_MONEY_1_TOTAL_COUNT = 602
+SoulData.PARAM_KEY_MONEY_10_TOTAL_COUNT = 603
+SoulData.PARAM_KEY_MONEY_1_PRICE = 604
+SoulData.PARAM_KEY_MONEY_10_PRICE = 605
+SoulData.PARAM_KEY_GOLD_1_PRICE = 606
+SoulData.PARAM_KEY_GOLD_10_PRICE = 607
+SoulData.PARAM_KEY_TEAM_MAX_LV = 608
+SoulData.PARAM_KEY_MONEY_1_GOT = 609
+SoulData.PARAM_KEY_MONEY_10_GOT = 610
+SoulData.PARAM_KEY_GOLD_1_GOT = 611
+SoulData.PARAM_KEY_GOLD_10_GOT = 612
+SoulData.RECRUITING_TYPE_MONEY_1 = 1
+SoulData.RECRUITING_TYPE_MONEY_10 = 2
+SoulData.RECRUITING_TYPE_GOLD_1 = 3
+SoulData.RECRUITING_TYPE_GOLD_10 = 4
+SoulData.RECRUITING_TYPE_MONEY_LEFT = 5
+
+SoulData.RECRUITING_PROP_ID = 6001
+
+---=========
+---仙灵数据
+---=========
+function SoulData:ctor()
+	SoulData.super.ctor(self)
+
+	self._soulList = {} --当前玩家拥有的仙灵
+	self._soulTeamList = {} --仙灵组合列表
+	self._moneyDrawNum = 0 --银两单抽已用次数
+	self._moneyDrawTenNum = 0 --银两10连已用次数
+	self._goldDrawFreeNum = 0 --元宝免费已用次数
+	self._goldUsedCount = 0 --元宝抽已经花费的次数
+	self._goldLeftCount = 0--元宝剩余次数
+	self._scoreActiveIDList = {}
+	self._maxLevelList = nil -- 保存每个对应对应可升级的最大等级
+	self._dungeonData = nil
+
+	self._dungeonTempXianhun = nil
+	self._handBookTempValue = nil
+	self:_initTeamList()
+	self._eggAndGoldData = nil
+	self._goldAndEggData = nil
+	self._reFineData = nil
+	self._noPowerCheck = false
+	self._noLockTipCheck = false
+	self._noLockHelperTipCheck = false
+	self._noHigherCheck = false
+	--领悟提示
+	self._noTipCheck = false
+	self._deityNodeRank = {}	--记录通神大节点
+	--仙灵图鉴属性
+	self._soulTeamChanged = true
+	self._soulTeamAttr = {}
+	--上次更新仙灵灵修的时间
+	self._lastUpdateSoulPracticeTime = nil
+	self._isUpdatePracticeAchievement = false--灵修增幅成就是否更新过
+	self._practiceGotAchievementIds = {}--灵修增幅领取的id集合
+end
+
+--仙灵数据初始化
+function SoulData:onGetSouls(serverData)
+	self._soulList = {}
+	local souls = serverData.souls or {}
+	for i = 1, #souls do
+		if souls[i].base_id ~= 0 then
+			local soulUnit = SoulUnit.new(souls[i])
+			self._soulList[#self._soulList + 1] = soulUnit
+		end
+	end
+
+	self._lastUpdateSoulPracticeTime = G_ServerTime:getTime()
+end
+
+--仅当有仙灵上阵或者卸下时才更新
+function SoulData:updateSoulPos( id,pos )
+	-- body
+	local tData = self:getSoulUnitById(id)
+
+	if tData ~= nil then
+		tData:updatePos(pos)
+	end
+
+end
+
+---获取服务器的仙灵抽卡信息
+function SoulData:onGetSoulDrawInit(serverData)
+	self._moneyDrawNum = serverData.money_draw_num
+	self._moneyDrawTenNum = serverData.money_draw_ten_num
+	self._goldDrawFreeNum = serverData.gold_free_draw_num
+	self._goldUsedCount = serverData.total_gold_draw_num
+	local commonCount = rawget(serverData, "common_count") or {}
+	self._goldLeftCount = rawget(commonCount, "left_count") or 0
+	self:reset()
+end
+
+--重置招募数据
+function SoulData:resetSoulDraw()
+	self:resetSoulData()
+end
+
+function SoulData:resetSoulData( ... )
+	-- body
+	self._moneyDrawNum = 0
+	self._moneyDrawTenNum = 0
+	self._goldDrawFreeNum = 1
+	self._dungeonData = nil
+	self:reset()
+end
+
+---获取服务器的仙灵图鉴信息
+function SoulData:onGetActivedSoulsInit(serverData)
+	--更新点亮情况和星数
+	local activeSouls = serverData.actived_soul or {}
+	for i = 1, #self._soulTeamList do
+		local teamUnit = self._soulTeamList[i]
+		for j = 1, #activeSouls do
+			local activeData = activeSouls[j]
+			if teamUnit:getId() == activeData.id then
+				teamUnit:setBeenLighted(true)
+				teamUnit:setLevel(activeData.star)
+			end
+		end
+	end
+
+	self._soulTeamChanged = true
+end
+
+--仙灵招募反馈。
+function SoulData:onRecruitingBack(decodeBuffer)
+	local payment = decodeBuffer.payment
+	if payment == SoulData.RECRUITING_TYPE_MONEY_1 then
+		self._moneyDrawNum = self._moneyDrawNum + 1
+	elseif payment == SoulData.RECRUITING_TYPE_MONEY_10 then
+		self._moneyDrawTenNum = self._moneyDrawTenNum + 1
+	elseif payment == SoulData.RECRUITING_TYPE_GOLD_1 then
+		self._goldUsedCount = self._goldUsedCount + 1
+		if self._goldDrawFreeNum == 0 then self._goldDrawFreeNum = 1 end --如果当前有免费次数，则使用免费次数优先
+	elseif payment == SoulData.RECRUITING_TYPE_GOLD_10 then
+		self._goldUsedCount = self._goldUsedCount + 5
+	elseif payment == SoulData.RECRUITING_TYPE_MONEY_LEFT then
+		self._moneyDrawNum = self:getRecruitingMoneyTotalNum1()
+	end
+	local commonCount = rawget(decodeBuffer, "common_count") or {}
+	self._goldLeftCount = rawget(commonCount, "left_count") or self._goldLeftCount
+end
+
+--仙灵是否能洗练
+function SoulData:isSoulCanCultivate(id)
+	local soulData = self:getSoulUnitById(id)
+	if not soulData then return false end
+	local info = soulData:getInfo()
+	if info.color >= 7 and soulData:getTypeEx() ~= SoulConst.TYPE_EGG then
+		return true
+	end
+	return false
+end
+
+function SoulData:onActiveSoulsBack(decodeBuffer)
+	local activeId = decodeBuffer.id
+	local star = decodeBuffer.star
+	for i = 1, #self._soulTeamList do
+		local teamUnit = self._soulTeamList[i]
+		if teamUnit:getId() == activeId then
+			teamUnit:setBeenLighted(true)
+			teamUnit:setLevel(star)
+			break
+		end
+	end
+	self._soulTeamChanged = true
+end
+
+--仙灵图鉴重生
+function SoulData:setSoulTeamRollBack( id )
+	-- body
+	for i = 1, #self._soulTeamList do
+		local teamUnit = self._soulTeamList[i]
+		if teamUnit:getId() == id then
+			teamUnit:setBeenLighted(false)
+			teamUnit:setLevel(0)
+			break
+		end
+	end
+	self._soulTeamChanged = true
+end
+
+--添加新的仙灵
+function SoulData:insertSouls(souls)
+	for i = 1, #souls do
+		local soulUnit = SoulUnit.new(souls[i])
+		self._soulList[#self._soulList + 1] = soulUnit
+	end
+end
+
+--更新仙灵数据
+function SoulData:updateSouls(souls)
+	for i = 1, #souls do
+		local data = souls[i]
+		local soulUnit = self:getSoulUnitById(data.id)
+		if soulUnit then
+			soulUnit:updateServerData(data)
+		end
+	end
+end
+
+--删除仙灵
+function SoulData:deleteSouls(souls)
+	for i = 1, #souls do
+		local id = souls[i]
+		for j = 1, #self._soulList do
+			local soulUnit = self._soulList[j]
+			if soulUnit:getId() == id then
+				table.remove(self._soulList, j)
+				break
+			end
+		end
+	end
+end
+
+--获取当前玩家拥有的仙灵列表
+function SoulData:getSoulList()
+	return self._soulList
+end
+
+--获取未上阵的、未养成的仙灵
+function SoulData:getNotCultivateUnPosSoulList( notSort )
+	-- body
+	local list = {}
+	if self._soulList ~= nil then
+		for i=1,#self._soulList do
+			local unit = self._soulList[i]
+			local info = unit:getInfo()
+			if unit:isEquiped() == false and unit:getLevel() < 1 and unit:getRank() < 1 and unit:getExp() == 0 and info.color < 5 then
+				local baseId = info.id
+				local isNeed = self:isNeedForActiveSoulTeam(baseId)
+				local soulData = clone(unit)
+				soulData.isNeedForSoulTeam = isNeed  --用于排序
+				list[#list+1] = soulData
+			end
+		end
+	end
+
+	if notSort ~= true then
+		table.sort(list,function(a,b)
+			local colorA = a:getInfo().color
+			local colorB = b:getInfo().color
+			local baseIdA = a:getInfo().id
+			local baseIdB = b:getInfo().id
+			local idA = a:getId()
+			local idB = b:getId()
+			if colorA ~= colorB then
+				return colorA < colorB
+			end
+
+			--图鉴不需要的优先显示
+			if a.isNeedForSoulTeam ~= b.isNeedForSoulTeam then
+				return not a.isNeedForSoulTeam
+			end
+
+			if baseIdA ~= baseIdB then
+				return baseIdA < baseIdB
+			end
+
+			return idA < idB
+
+		end)
+	end
+
+	return list
+end
+
+---获取图鉴内的仙灵组合列表
+function SoulData:getSoulTeamList()
+	return self._soulTeamList
+end
+
+-->>Function
+--	Destription:	获取仙灵图鉴加的总属性
+function SoulData:getSoulTeamAttr( ... )
+	if self._soulTeamChanged then
+		self._soulTeamAttr = {}
+		for i = 1,#self._soulTeamList do
+			local data = self._soulTeamList[i]
+			local starLevel = data:getLevel()
+
+			local soulInfo = data:getInfo()
+			if data:isBeenLighted() then
+				for j = 0,starLevel do
+					local teamInfo = require("app.cfg.soul_team_info").get(soulInfo.id,j)
+					for k = 1,3 do
+						if self._soulTeamAttr[teamInfo["base_attr"..k.."_type"]] == nil then
+							self._soulTeamAttr[teamInfo["base_attr"..k.."_type"]] = 0
+						end
+						self._soulTeamAttr[teamInfo["base_attr"..k.."_type"]] = self._soulTeamAttr[teamInfo["base_attr"..k.."_type"]] + teamInfo["base_attr"..k.."_number"]
+					end
+				end
+			end
+		end
+
+		self._soulTeamChanged = false
+	end
+
+	return self._soulTeamAttr
+end
+
+--获取总的仙灵图鉴值（激活的仙灵图鉴数量）
+function SoulData:getSoulTeamTotalActiveValue( ... )
+	-- body
+	local numCurr = 0
+	local numTotal = 0
+	for i=1,#self._soulTeamList do
+		local soulTeamUnit = self._soulTeamList[i]
+		local numCurrItem,numTotalItem = soulTeamUnit:getValueProgress()
+		numTotal = numTotal + numTotalItem
+		numCurr = numCurr + numCurrItem
+	end
+	return numCurr,numTotal
+end
+
+function SoulData:getSoulTeamListByChapterId( chapterId )
+	-- body
+	local list = {}
+	local numCurr = 0
+	local numTotal = 0
+	for i=1,#self._soulTeamList do
+		local soulTeamUnit = self._soulTeamList[i]
+		local soulTeamInfo = soulTeamUnit:getInfo()
+		if soulTeamInfo.chapter == chapterId then
+			list[#list+1] = soulTeamUnit
+			local numCurrItem,numTotalItem = soulTeamUnit:getValueProgress()
+			numTotal = numTotal + numTotalItem
+			numCurr = numCurr + numCurrItem
+		end
+	end
+	return list,numCurr,numTotal
+end
+
+function SoulData:getSoulTeamListToAuto(list)
+	local newList = {}
+	--遍历图鉴列表选出所有未满星的图鉴
+	for i=1,#list do
+		local soulTeamUnit = list[i]
+		if soulTeamUnit:enable2Light() then
+			newList[#newList + 1] = soulTeamUnit
+		end
+	end
+	return newList
+end
+
+--获取仙灵图鉴已拥有的仙灵条数
+function SoulData:getSoulTeamCardNum(teamUnit)
+	if type(teamUnit) ~= "table" then return 0 end
+
+	local cardNum = 0
+	local info = teamUnit:getInfo()
+	for i = 1, 5 do  --目前配表中最多5条
+		local id = info["soul_" .. i]
+		if self:getSoulNumByBaseId(id) > 0 then
+			cardNum = cardNum + 1
+		end
+	end
+
+	return cardNum
+end
+
+--根据仙灵组合ID获取仙灵组合数据
+function SoulData:getSoulTeamUnitById(id)
+	for i = 1, #self._soulTeamList do
+		local soulTeamUnit = self._soulTeamList[i]
+		if soulTeamUnit:getId() == id then
+			return soulTeamUnit
+		end
+	end
+
+	return nil
+end
+
+--判断仙灵id是否能用于任何一组仙灵图鉴激活或升星
+--soulBaseId：仙灵配置id
+function SoulData:isNeedForActiveSoulTeam(soulBaseId)
+	--需要遍历所有图鉴，这里有个隐患，
+	--如果同一个仙灵图鉴不同星数激活需要的材料不一样，则可能遍历不到，
+	--因为self._soulTeamList是根据id去重了的，参考 _initTeamList
+	--为了减少循环次数暂时这样，现在配置同一个仙灵图鉴不同星数需要材料一样
+	--否则要遍历整张soul_team_info
+	if #self._soulTeamList == 0 then
+		self:_initTeamList()
+	end
+
+	for i = 1, #self._soulTeamList do
+		local soulTeamUnit = self._soulTeamList[i]
+		if soulTeamUnit:isSoulNeed4Update(soulBaseId) then
+			return true
+		end
+	end
+
+	return false
+end
+
+
+--获取仙灵对象
+function SoulData:getSoulUnitById(id)
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		if soulUnit:getId() == id then
+			return soulUnit
+		end
+	end
+
+	return nil
+end
+
+---根据基础ID获取所有同样的仙灵对象。
+function SoulData:getSoulUnitsByBaseId(baseId)
+	local retList = {}
+
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		if soulUnit:getBaseId() == baseId then
+			retList[#retList + 1] = soulUnit
+		end
+	end
+
+	return retList
+end
+
+function SoulData:getSoulUnitForEat( baseId )
+	-- body
+	local unit = nil
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		local bool = self:_isSoulCanBeEat(soulUnit,baseId)
+		if bool then
+			if unit == nil then
+				unit = soulUnit
+			elseif soulUnit:getLevel() < unit:getLevel() then
+				unit = soulUnit
+			end
+		end
+	end
+
+	return unit
+end
+
+function SoulData:_isSoulCanBeEat( soulUnit,baseId )
+	-- body
+	if soulUnit ~= nil then
+		return soulUnit:getBaseId() == baseId and soulUnit:isEquiped() == false and soulUnit:getLevel() < 10 and soulUnit:getRank() < 1
+	end
+	return false
+end
+
+function SoulData:isSoulUnitCanBeEat( baseId )
+	-- body
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		local bool = self:_isSoulCanBeEat(soulUnit,baseId)
+		if bool then
+			return true
+		end
+	end
+
+	return false
+end
+
+--获取仙灵银两招募的预览列表
+function SoulData:getSoulReviewListMoney()
+	local count = SoulInfo.getLength()
+	local retArr = {}
+
+	for i = 1, count do
+		local info = SoulInfo.indexOf(i)
+		if info.is_silver_show == 1 and info.color >= 4 then
+			retArr[#retArr + 1] = info
+		end
+	end
+
+	return retArr
+end
+
+
+--获取仙灵元宝招募的预览列表
+function SoulData:getSoulReviewListGold()
+	local count = SoulInfo.getLength()
+	local retArr = {}
+
+	for i = 1, count do
+		local info = SoulInfo.indexOf(i)
+		if info.is_gold_show == 1 and info.color >= 5 then
+			retArr[#retArr + 1] = info
+		end
+	end
+
+	return retArr
+end
+
+--仙灵银两招募是否免费
+function SoulData:hasFreeMoney()
+	return self._moneyDrawNum == 0
+end
+
+--仙灵元宝招募是否免费
+function SoulData:hasFreeGold()
+	return self._goldDrawFreeNum == 0
+end
+
+--仙灵单次银两招募剩余次数
+function SoulData:getRecruitingMoneyLeft1()
+	return self:getRecruitingMoneyTotalNum1() - self._moneyDrawNum
+end
+
+--仙灵10次银两招募剩余次数
+function SoulData:getRecruitingMoneyLeft10()
+	return self:getRecruitingMoneyTotalNum10() - self._moneyDrawTenNum
+end
+
+--仙灵元宝招募剩余几次必出好的, 等于0说明本次必出
+function SoulData:getRecruitingGoldBigLeftCount()
+	local num = 5 - (self._goldUsedCount % 5)
+
+	return num - 1
+end
+
+---获取当前仙灵组合可以突破的最高等级
+function SoulData:getSoulTeamMaxLv()
+	-- local info = ParameterInfo.get(SoulData.PARAM_KEY_TEAM_MAX_LV)
+	-- assert(info, "can't find in parameter_info of id = " .. tostring(SoulData.PARAM_KEY_TEAM_MAX_LV))
+
+	-- return tonumber(info.content)
+	return require("app.const.SoulConst").HAND_BOOK_MAX_LEVEL
+end
+
+--仙灵招募单次招募总次数
+function SoulData:getRecruitingMoneyTotalNum1()
+	local info = ParameterInfo.get(SoulData.PARAM_KEY_MONEY_1_TOTAL_COUNT)
+	assert(info, "can't find in parameter_info of id = " .. tostring(SoulData.PARAM_KEY_MONEY_1_TOTAL_COUNT))
+
+	return tonumber(info.content)
+end
+
+--仙灵招募10连总次数
+function SoulData:getRecruitingMoneyTotalNum10()
+	--修改上限获取配表
+	local maxTimes,initNum,priceId = require("app.common.CommonBuyCount").getFuncCostValues(G_FunctionConst.FUNC_SOUL_RECRUITING)
+	return maxTimes
+end
+
+--仙灵招募银两花费1次
+function SoulData:getRecruitingMoneyCost1()
+	local info = ParameterInfo.get(SoulData.PARAM_KEY_MONEY_1_PRICE)
+	assert(info, "can't find in parameter_info of id = " .. tostring(SoulData.PARAM_KEY_MONEY_1_PRICE))
+
+	return tonumber(info.content)
+end
+
+--仙灵招募银两花费10次
+function SoulData:getRecruitingMoneyCost10()
+	--2.9.0修改消耗获取，转读function_cost_info表
+	local price = require("app.common.CommonBuyCount").getFuncCostPrice(
+		G_FunctionConst.FUNC_SOUL_RECRUITING,
+		self._moneyDrawTenNum + 1
+	)
+	return price
+end
+
+--仙灵招募元宝花费1次
+function SoulData:getRecruitingGoldCost1()
+	return 1
+	-- local info = ParameterInfo.get(SoulData.PARAM_KEY_GOLD_1_PRICE)
+	-- assert(info, "can't find in parameter_info of id = " .. tostring(SoulData.PARAM_KEY_GOLD_1_PRICE))
+
+	-- return tonumber(info.content)
+end
+
+--仙灵招募元宝花费10次
+function SoulData:getRecruitingGoldCost10()
+	local info = ParameterInfo.get(SoulData.PARAM_KEY_GOLD_10_PRICE)
+	assert(info, "can't find in parameter_info of id = " .. tostring(SoulData.PARAM_KEY_GOLD_10_PRICE))
+
+	return tonumber(info.content)
+end
+
+--仙灵招募一次，银两获得
+function SoulData:getRecruitingMoneyGot1()
+	local info = ParameterInfo.get(SoulData.PARAM_KEY_MONEY_1_GOT)
+	assert(info, "can't find in parameter_info of id = " .. tostring(SoulData.PARAM_KEY_MONEY_1_GOT))
+
+	return tonumber(info.content)
+end
+
+--仙灵招募10次，银两获得
+function SoulData:getRecruitingMoneyGot10()
+	local info = ParameterInfo.get(SoulData.PARAM_KEY_MONEY_10_GOT)
+	assert(info, "can't find in parameter_info of id = " .. tostring(SoulData.PARAM_KEY_MONEY_10_GOT))
+
+	return tonumber(info.content)
+end
+
+--仙灵元宝招募1次，银两获得
+function SoulData:getRecruitingGoldGot1()
+	local info = ParameterInfo.get(SoulData.PARAM_KEY_GOLD_1_GOT)
+	assert(info, "can't find in parameter_info of id = " .. tostring(SoulData.PARAM_KEY_GOLD_1_GOT))
+
+	return tonumber(info.content)
+end
+
+--仙灵元宝招募10次，银两获得
+function SoulData:getRecruitingGoldGot10()
+	local info = ParameterInfo.get(SoulData.PARAM_KEY_GOLD_10_GOT)
+	assert(info, "can't find in parameter_info of id = " .. tostring(SoulData.PARAM_KEY_GOLD_10_GOT))
+
+	return tonumber(info.content)
+end
+
+--获取仙灵招募令的数量
+function SoulData:getRecruitingPropNum()
+	 local propNum = G_Me.propsData:getPropItemNum(SoulData.RECRUITING_PROP_ID)
+    propNum = propNum == nil and 0 or propNum
+    return propNum
+end
+
+--初始化仙灵组合数据
+function SoulData:_initTeamList()
+	local count = SoulTeamInfo.getLength()
+	local addedList = {}
+	self._soulTeamList = {}
+
+	for i = 1, count do
+		local info = SoulTeamInfo.indexOf(i)
+		if addedList[info.id] == nil then
+			addedList[info.id] = true
+			local teamUnit = SoulTeamUnit.new(info.id)
+			self._soulTeamList[#self._soulTeamList + 1] = teamUnit
+		end
+	end
+	self._soulTeamChanged = true
+end
+
+--获取未穿戴的仙灵列表
+function SoulData:getUnWearSoulList( pos,slot )
+	-- body
+	local list = {}
+	if self._soulList == nil then return list end
+	local soulIdHash = G_Me.teamData:getPosResourcesByFlag(pos, 6) or {}
+	local typeList = {}
+	for i=1,8 do
+		local soulId = soulIdHash["slot_"..tostring(i)]
+		if soulId ~= nil and soulId ~= 0 then
+			local soulData = self:getSoulUnitById(soulId)
+			assert(soulData,"can't find id = "..tostring(soulId))
+			local info = soulData:getInfo()
+
+			typeList[#typeList+1] = info.soul_type
+		end
+	end
+
+	--这里如果指定了slot 那么要排除自己所属的类型
+	local slotSoulId = soulIdHash["slot_"..tostring(slot)] or 0
+	if slotSoulId ~= 0 then
+		local slotSoulData = self:getSoulUnitById(slotSoulId)
+		local slotSoulInfo = slotSoulData:getInfo()
+		local index = table.indexof(typeList,slotSoulInfo.soul_type)
+		if index ~= false then
+			table.remove(typeList,index)
+		end
+	end
+
+	local hasNum = 0
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		if soulUnit:getPos() == 0 then
+			hasNum = hasNum + 1
+			local info = soulUnit:getInfo()
+			if table.indexof(typeList,info.soul_type) == false then
+				list[#list+1] = soulUnit
+			end
+		end
+	end
+
+	--表示 是否只是阵位上没有可以上的仙灵类型（每个阵位不能上重复的仙灵类型），但是实际还是有其它剩余的仙灵
+	local isOnlyTypeEmpty = (#list == 0 and hasNum > 0)
+	return list,isOnlyTypeEmpty
+end
+
+--仙灵是否有红点(红点顺序很重要-根据计算量依次往后排序)
+function SoulData:hasRedPoint()
+	return self:hasRedPointRecruiting() or self:isSoulDungeonHasRedPoint() or self:isSoulComposeRedPoint()
+	or self:isSoulEggHasRedPoint() or self:isSoulDeityHasRedPoint()
+	or self:isSoulRefineHasRedPoint() or self:isSoulAchiveHasRedPoint() or G_Me.soulTotemData:isTotemRed()
+	or self:hasRedPointPractice()
+end
+
+function SoulData:hasRedPointUpgrade()
+	local TeamUtils = require "app.scenes.team.TeamUtils"
+
+	for i = 1, 6 do
+		if TeamUtils.isPosSoulShowRed(i) then
+			return true
+		end
+	end
+
+	return false
+end
+
+--仙灵图鉴是否有红点
+function SoulData:hasRedPointHandbook(chapterId)
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_HAND_BOOK) then
+		return false
+	end
+
+	for i = 1, #self._soulTeamList do
+		local teamUnit = self._soulTeamList[i]
+		local teamSoulInfo = teamUnit:getInfo()
+
+		local isFuncOpen = true
+		if teamSoulInfo.function_id > 0 then
+			isFuncOpen = G_Responder.funcIsOpened(teamSoulInfo.function_id)
+		end
+
+		if isFuncOpen and teamUnit:enable2Light() then
+			if chapterId ~= nil then
+				if teamSoulInfo.chapter == chapterId then
+					return true
+				end
+			else
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+--仙灵招募是否有红点。
+function SoulData:hasRedPointRecruiting()
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_RECRUITING) then
+		return false
+	end
+	if not self:isRecruitNumEnough(1) then
+		return false
+	end
+
+	--有免费次数或者招募道具
+	local propNum = self:getRecruitingPropNum()
+
+	if propNum > 0 then
+		return true
+	end
+
+	return self:hasFreeMoney() or self:hasFreeGold()
+end
+
+--获取可以被吞掉的仙灵列表
+function SoulData:getCanEatSoulList( noSort,exceptId,isAuto )
+	local TeamUtils = require "app.scenes.team.TeamUtils"
+
+	local list = {}
+	local exp = 0
+	if self._soulList == nil then return list end
+	for i=1,#self._soulList do
+		local soulData = self._soulList[i]
+		local pos = soulData:getPos()
+		local color = soulData:getInfo().color
+		local rank = soulData:getRank()
+		local id = soulData:getId()
+		local isColorCanEat = true
+		if isAuto == true then
+			isColorCanEat = color < 4
+		end
+		--屏蔽金仙灵
+		local isGoldCanEat = color < 7
+		-- if soulData ~= nil and rank < 1 and color < 4 and pos == 0 and exceptId ~= id then
+		if rank < 1 and isColorCanEat and pos == 0 and exceptId ~= id and isGoldCanEat then
+			local baseId = soulData:getBaseId()
+			local isNeed = self:isNeedForActiveSoulTeam(baseId)
+			local soulUnit = clone(soulData)
+			soulUnit.isNeedForSoulTeam = isNeed  --用于排序
+			list[#list + 1] = soulUnit
+			exp = exp + TeamUtils.getSoulExp(id)
+		end
+	end
+
+	if not noSort then
+		table.sort(list,function(a,b)
+			local aColor = a:getInfo().color
+			local bColor = b:getInfo().color
+			if aColor ~= bColor then
+				return aColor < bColor
+			end
+			--图鉴不需要的优先显示
+			if a.isNeedForSoulTeam ~= b.isNeedForSoulTeam then
+				return not a.isNeedForSoulTeam
+			end
+
+			local aLevel = a:getLevel()
+			local bLevel = b:getLevel()
+			if aLevel ~= bLevel then
+				return aLevel < bLevel
+			end
+
+			return a:getInfo().id < b:getInfo().id
+		end)
+	end
+	return list,exp
+end
+
+--获取仙灵是否可以升级（阵容中使用，去掉排序功能）
+function SoulData:getCanEatSoulList1( noSort,exceptId,isAuto,nextExp )
+	local TeamUtils = require "app.scenes.team.TeamUtils"
+	local exp = 0
+	for i=1,#self._soulList do
+		local soulData = self._soulList[i]
+		local pos = soulData:getPos()
+		local color = soulData:getInfo().color
+		local rank = soulData:getRank()
+		local id = soulData:getId()
+		local isColorCanEat = true
+		if isAuto == true then
+			isColorCanEat = color < 4
+		end
+		--屏蔽金仙灵
+		local isGoldCanEat = color < 7
+		-- if soulData ~= nil and rank < 1 and color < 4 and pos == 0 and exceptId ~= id then
+		if rank < 1 and isColorCanEat and pos == 0 and exceptId ~= id and isGoldCanEat then
+			exp = exp + TeamUtils.getSoulExp(id)
+			if exp >= nextExp then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+--获取指定仙灵baseID的个数
+function SoulData:getSoulNumByBaseId(baseId)
+	local soulList = self:getSoulUnitsByBaseId(baseId)
+
+	return #soulList
+end
+
+--获取指定仙灵可以升级的最大等级
+function SoulData:getMaxLevel( soulId )
+	-- body
+	if self._maxLevelList == nil then
+		self._maxLevelList = {}
+	end
+	local soulData = self:getSoulUnitById(soulId)
+	local soulInfo = soulData:getInfo()
+	local tempId = soulInfo.soul_lvup_id
+
+	local maxLevel = self._maxLevelList["key_"..tostring(tempId)]
+	if maxLevel == nil then
+		local soulLvupInfo = require("app.cfg.soul_lvup_info")
+		local len = soulLvupInfo.getLength()
+		local max = 0
+		for i=1,len do
+			local info = soulLvupInfo.indexOf(i)
+			max = math.max(max,info.level)
+		end
+		maxLevel = max
+		self._maxLevelList["key_"..tostring(tempId)] = maxLevel
+	end
+
+	return maxLevel
+end
+
+--筛选指定品质仙灵用于升级
+function SoulData:hasColorSoulList2Eat( color )
+	-- body
+	local bool = false
+	if self._soulList ~= nil then
+		for i=1,#self._soulList do
+			local soulData = self._soulList[i]
+			if soulData:getPos() == 0 and soulData:getRank() == 0 and soulData:getInfo().color == color then
+				bool = true
+				break
+			end
+		end
+	end
+	return bool
+end
+
+--已装备的仙灵是否有更高品质的同类型为装备的仙灵
+function SoulData:hasHighColor( soulId )
+	-- body
+	local soulData = self:getSoulUnitById(soulId)
+	if soulData ~= nil then
+		local color = soulData:getInfo().color
+		-- if color >= 5 and color < 10 then
+		-- 	return false
+		-- end
+		for i=1,#self._soulList do
+			local item = self._soulList[i]
+			local itemInfo = item:getInfo()
+			local itemColor = itemInfo.color
+
+			if item:getPos() == 0 and itemColor > color and itemInfo.soul_type == soulData:getInfo().soul_type then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+--设置仙灵图鉴值 激活列表
+function SoulData:setSoulScoreActiveList( list )
+	-- body
+	self._scoreActiveIDList = list or {}
+end
+
+function SoulData:getSoulScoreActiveList( ... )
+	-- body
+	return self._scoreActiveIDList or {}
+end
+
+--仙灵图鉴值成就是否已激活
+function SoulData:isSoulScoreActive( id )
+	-- body
+	return table.indexof(self._scoreActiveIDList,id) ~= false
+end
+
+--仙灵成就是否显示红点
+function SoulData:isSoulAchiveHasRedPoint( ... )
+	-- body
+	local bool = false
+	local soulScore = G_Me.userData:getUserRes(8)
+	local soulScoreInfo = require("app.cfg.soul_score_info")
+	local len = soulScoreInfo.getLength()
+	for i=1,len do
+		local info = soulScoreInfo.indexOf(i)
+		if soulScore >= info.score then
+			local isActived = self:isSoulScoreActive(info.id)
+			if isActived == false then
+				bool = true
+				break
+			end
+		end
+	end
+	return bool
+end
+
+--点击仙灵图鉴值成就
+function SoulData:addSoulScoreActiveId( id )
+	-- body
+	if self._scoreActiveIDList == nil then
+		self._scoreActiveIDList = {}
+	end
+	local index = table.indexof(self._scoreActiveIDList,id)
+	if index == false then
+		table.insert(self._scoreActiveIDList,id)
+	end
+end
+
+--
+function SoulData:setHandBookTempValue( value )
+	-- body
+	self._handBookTempValue = value
+end
+
+function SoulData:getHandBookTempValue( ... )
+	-- body
+	return self._handBookTempValue
+end
+
+-------------------------------------------------------------
+-------------------------------------------------------------
+
+function SoulData:_createDungeonUnit( data )
+	-- body
+	-- optional uint32 dungeon_id = 2;
+	-- optional bool is_kill = 3;
+	-- optional uint32 flush_count = 4;
+	-- optional uint32 challenge_count = 5;
+	if type(data) ~= "table" then
+		assert(nil,"data must be a table")
+	end
+
+	local t = {}
+	t["id"] = rawget(data, "dungeon_id") or 0
+	t["isKilled"] = rawget(data, "is_kill") or false
+	t["flushCount"] = rawget(data, "flush_count") or 0
+	t["pkCount"] = rawget(data, "challenge_count") or 0
+
+	return t
+end
+
+function SoulData:updateDungeonId( dungeonId )
+	-- body
+	if self._dungeonData == nil then return end
+	if dungeonId ~= nil and dungeonId ~= 0 then
+		self._dungeonData["id"] = dungeonId
+		self._dungeonData["isKilled"] = false
+	end
+end
+
+function SoulData:updateDungeonBossKilled( isWin )
+	-- body
+	if self._dungeonData == nil then return end
+	self._dungeonData["isKilled"] = isWin
+end
+
+function SoulData:updatePkCount( count )
+	-- body
+	if self._dungeonData == nil then return end
+	self._dungeonData["pkCount"] = count
+end
+
+function SoulData:setDungeonData( buffValue )
+	-- body
+	self._dungeonData = self:_createDungeonUnit(buffValue)
+end
+
+function SoulData:getDungeonData( ... )
+	-- body
+	return self._dungeonData
+end
+
+function SoulData:setDungeonTempXianhun( value )
+	-- body
+	self._dungeonTempXianhun = value
+end
+
+function SoulData:getDungeonTempXianhun( ... )
+	-- body
+	return self._dungeonTempXianhun
+end
+
+function SoulData:isSoulDungeonHasRedPoint( ... )
+	-- body
+	local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_DUNGEON)
+	if not isOpen then return false end
+
+	local bool = false
+	if self._dungeonData == nil then
+		bool = G_Me.redPointData:isSoulDungeonHasCount()
+	else
+		local info = require("app.cfg.parameter_info").get(615)
+		assert(info,"parameter_info can't find id = 615")
+		local maxPkCount = tonumber(info.content)
+		local hadPkCount = self._dungeonData["pkCount"] or 0
+		bool = maxPkCount - hadPkCount > 0
+	end
+
+	return bool
+end
+-------------------------------------------------------------------------------------------------
+--获取仙灵蛋列表
+function SoulData:getSoulEggList(souldId ,fromId)
+	local list = {}
+	local count = SoulInfo.getLength()
+	for i = 1, count do
+		local info = SoulInfo.indexOf(i)
+		if info.soul_type1 == SoulConst.TYPE_EGG and info.id ~= souldId then
+			local level,rank = self:getHatchDataBySoul(fromId,info.id)
+			local item = {}
+			item.level = level
+			item.rank = rank
+			item.info = info
+			item.isSameEquiped = self:_isSameSoulEquiped(info.soul_type,fromId)
+			list[#list+1] = item
+		end
+	end
+	return list
+end
+--获取红仙灵列表
+function SoulData:getSoulGoldRedList(souldId )
+	local list = {}
+	if self._soulList == nil then return list end
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		local info = soulUnit:getInfo()
+		if info.color == 6 and soulUnit:getId() ~= souldId then
+			list[#list+1] = soulUnit
+		end
+	end
+	return list
+end
+
+function SoulData:getGoldSoulByEggId(soulId)
+	local data = self:_getEggAndGoldData()
+	return data[soulId]
+end
+function SoulData:getEggByGoldSoulId(soulId)
+	local data = self:_getGoldAndEggData()
+	return data[soulId]
+end
+function SoulData:_getEggAndGoldData()
+	self:_initEggAndGoldData()
+	return self._eggAndGoldData
+end
+function SoulData:_getGoldAndEggData()
+	self:_initEggAndGoldData()
+	return self._goldAndEggData
+end
+function SoulData:_initEggAndGoldData()
+    -- body
+    if self._eggAndGoldData ~= nil then return end
+
+    self._eggAndGoldData = {}
+    self._goldAndEggData = {}
+
+    local soul_info = require("app.cfg.soul_info")
+    local len = soul_info.getLength()
+    local tmpData = {}
+    local tmpData1 = {}
+     for i=1, len do
+        local soulInfo = soul_info.indexOf(i)
+        if soulInfo.soul_type1 == SoulConst.TYPE_GOLD_SOUL then
+	        tmpData[soulInfo.soul_type] = soulInfo
+	    end
+	    if soulInfo.soul_type1 == SoulConst.TYPE_EGG then
+	        tmpData1[soulInfo.soul_type] = soulInfo
+	    end
+    end
+    for i=1, len do
+        local soulInfo = soul_info.indexOf(i)
+        if soulInfo.soul_type1 == SoulConst.TYPE_EGG then
+	        self._eggAndGoldData[soulInfo.id] = tmpData[soulInfo.soul_type]
+	    end
+	    if soulInfo.soul_type1 == SoulConst.TYPE_GOLD_SOUL then
+	        self._goldAndEggData[soulInfo.id] = tmpData1[soulInfo.soul_type]
+	    end
+    end
+end
+
+--仙灵潜能领悟提示
+function SoulData:getNoTipCheck( ... )
+	return self._noTipCheck
+end
+
+--仙灵潜能领悟提示设置
+function SoulData:setNoTipCheck( bool )
+	self._noTipCheck = checkbool(bool)
+end
+
+--当前孵化id
+function SoulData:getCurHatchId( )
+	if self._soulList == nil then return end
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		if self:isEgg(soulUnit:getId()) then
+			return soulUnit:getId()
+		end
+	end
+	return nil
+end
+--当前孵化数据
+function SoulData:getCurHatchData( )
+	if self._soulList == nil then return nil end
+
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		if self:isEgg(soulUnit:getId()) then
+			return soulUnit
+		end
+	end
+	return nil
+end
+function SoulData:isHatchingEgg( )
+	return checkbool(self:getCurHatchData())
+end
+--分解材料
+function SoulData:getHatchRecycleMaterials()
+	local hatchData = self:getCurHatchData()
+	if not hatchData then return {} end
+	local itemCost = {}
+	local cost_silver = 0
+
+	local soul_hatch_info = require("app.cfg.soul_hatch_info")
+
+	for level = 1,hatchData._incubateLevel do
+		local hatchInfo = soul_hatch_info.get(hatchData:getBaseId(),level)
+		if hatchInfo then
+			for i =1,2 do
+				local iType = hatchInfo["cost_type" .. i]
+				local iSize = hatchInfo["cost_size" .. i] or 0
+				if iSize > 0 and iType > 0 then
+					itemCost[#itemCost + 1] = {
+						type  = iType,
+						value = hatchInfo["cost_value" .. i],
+						size  = iSize
+					}
+				end
+			end
+
+			cost_silver = cost_silver + hatchInfo["cost_silver"]
+		end
+	end
+	local TypeConverter = require("app.common.TypeConverter")
+	if cost_silver > 0 then
+
+		itemCost[#itemCost + 1] = {
+			type  = TypeConverter.TYPE_MONEY,
+			value = 0,
+			size  = cost_silver
+		}
+	end
+	hatchData = self:getCurHatchData()
+	if hatchData and hatchData._oldBaseId >0 then
+		local info = require("app.cfg.soul_info").get(hatchData._oldBaseId)
+		itemCost[#itemCost + 1] = {
+			type  = TypeConverter.TYPE_SOUL_MATERIAL,
+			value = hatchData._oldBaseId,
+			size  = 1,
+			level = hatchData:getLevel(),
+			name = info.name .. (hatchData:getRank() == 0 and "" or ("+" .. hatchData:getRank())),
+		}
+	end
+    itemCost = GlobalFunc.combineSameItems(itemCost)
+	return itemCost
+end
+--孵化属性
+function SoulData:getHatchAttrInfo()
+	local curHatchLevel = self:getCurHatchLevel()
+	local nextHatchLevel = curHatchLevel + 1
+	return self:getHatchAttrInfoByLevel(curHatchLevel),self:getHatchAttrInfoByLevel(nextHatchLevel)
+end
+--孵化等级获取
+function SoulData:getHatchAttrInfoByLevel(level)
+	local hatchData = self:getCurHatchData()
+	local attrs = {}
+	if not hatchData then return attrs end
+
+	local soul_hatch_info = require("app.cfg.soul_hatch_info")
+	local info = soul_hatch_info.get(hatchData:getBaseId(),level)
+	if not info then return attrs end
+	for i = 1, SoulConst.MAX_SOUL_ATTR_NUM do
+		table.insert(attrs, {
+        	value = info["attr_size"..i],
+        	name = info.name,
+        	ctype = info["attr_type"..i],
+        } )
+	end
+	return attrs
+end
+function SoulData:getGoldHatchAttrInfo(baseId)
+	local attrs = {}
+	local attrsPre = {}
+	local soul_hatch_info = require("app.cfg.soul_hatch_info")
+	local lastLevel = SoulConst.MAXBIGLEVEL
+	local preLevel = lastLevel - 1
+	local infoCur = soul_hatch_info.get(baseId,lastLevel)
+	local infoPre = soul_hatch_info.get(baseId,preLevel)
+	if not infoCur or not infoPre then return nil,nil end
+	for i = 1, 3 do
+		if infoCur["attr_type"..i] ~= 0 and infoPre["attr_type"..i] ~= 0 then
+			table.insert(attrs, {
+	        	value = infoCur["attr_size"..i],
+	        	name = infoCur.name,
+	        	ctype = infoCur["attr_type"..i],
+	        } )
+	        table.insert(attrsPre, {
+	        	value = infoPre["attr_size"..i],
+	        	name = infoPre.name,
+	        	ctype = infoPre["attr_type"..i],
+	        } )
+	    end
+	end
+	return attrs,attrsPre
+end
+--最大孵化等级
+function SoulData:isReachMaxLevel()
+	local hatchData = self:getCurHatchData()
+	if not hatchData then return false end
+	if hatchData._incubateLevel >=  SoulConst.MAXLEVEL then
+		return true
+	else
+		return false
+	end
+end
+function SoulData:getCurHatchLevel()
+	local hatchData = self:getCurHatchData()
+	return hatchData and hatchData._incubateLevel or 0
+end
+
+--孵化消耗,有孵化数据则传入孵化数据减少计算次数
+function SoulData:getHatchCost(hatchData)
+	local itemCost = {}
+	hatchData = hatchData or self:getCurHatchData()
+	local curLevel = hatchData and hatchData._incubateLevel or 0
+	--没有选择的时候固定消耗模板2301：来自策划
+	local baseId = hatchData and hatchData:getBaseId() or 2301
+	local soul_hatch_info = require("app.cfg.soul_hatch_info")
+	local info = soul_hatch_info.get(baseId,curLevel + 1)
+	if not info  then return itemCost,0 end
+
+	local silverCost = info.cost_silver
+	for index=1,2 do
+		local iType = info["cost_type"..index]
+		local iSize = info["cost_size"..index] or 0
+		if iSize > 0 and iType > 0 then
+			itemCost[#itemCost + 1] = {
+				type  = iType,
+				value = info["cost_value"..index],
+				size  = iSize
+			}
+		end
+		index = index + 1
+	end
+
+	return itemCost,silverCost
+end
+--孵化天赋
+function SoulData:getCurSoulHatchDes()
+	local desArr = self:getSoulHatchDeses()
+	local curBigLevel
+	local hatchData = self:getCurHatchData()
+	if not hatchData  then
+		curBigLevel = 0
+	else
+		local baseLevel = math.ceil(hatchData._incubateLevel/SoulConst.SMALL_LEVEL_NUMBER)
+		curBigLevel = hatchData._incubateLevel%SoulConst.SMALL_LEVEL_NUMBER == 0 and baseLevel + 1 or baseLevel
+	end
+
+	return desArr[tostring(curBigLevel)]
+
+end
+function SoulData:getSoulHatchDeses()
+	local desData = {}
+	local hatchData = self:getCurHatchData()
+	local curLevel = hatchData and hatchData._incubateLevel or 0
+	if not hatchData then return desData end
+	local hatchBaseId = hatchData:getBaseId()
+	local soul_hatch_info = require("app.cfg.soul_hatch_info")
+	local maxLevel = SoulConst.MAXLEVEL
+	local maxInfo = soul_hatch_info.get(hatchBaseId,maxLevel)
+	if not maxInfo then return desData end
+	for index = 4,SoulConst.SMALL_LEVEL_NUMBER do
+		local item = {}
+		item.des = maxInfo["attr_name" .. index]
+		local bigLevel = index-3
+		local bigInfo = soul_hatch_info.get(hatchBaseId,bigLevel*SoulConst.SMALL_LEVEL_NUMBER)
+		item.name = bigInfo.name
+		item.isActive = bigLevel*SoulConst.SMALL_LEVEL_NUMBER <= curLevel
+		desData[tostring(bigLevel)] = item
+	end
+	return desData
+end
+function SoulData:getSoulHatchDesesList()
+	local data = self:getSoulHatchDeses()
+	local list = {}
+	for level = 1,SoulConst.MAXBIGLEVEL do
+		list[#list+1] = data[tostring(level)]
+	end
+	return list
+end
+--孵化关卡
+function SoulData:getCurHatchPointIndex()
+	local curLevel = self:getCurHatchLevel()
+	return curLevel%SoulConst.SMALL_LEVEL_NUMBER
+end
+function SoulData:getCurHatchBigPointIndex()
+	local curLevel = self:getCurHatchLevel()
+	return math.floor(curLevel/SoulConst.SMALL_LEVEL_NUMBER)
+end
+function SoulData:setSoulHatchStr(serverData)
+	local potentialAttrs = serverData.potential_attrs
+
+	local pAttrs = potentialAttrs[1]
+	if not pAttrs then return nil end
+	self._curPotentialAttr = {
+		ctype= pAttrs.Key,
+		cvalue = pAttrs.Value
+	}
+end
+function SoulData:getSoulHatchAttr()
+	return self._curPotentialAttr
+end
+function SoulData:noTihuanCheck( ... )
+	return self._noPowerCheck
+end
+
+function SoulData:setNoTihuanCheck( bool )
+	self._noPowerCheck = checkbool(bool)
+end
+--[[
+	<<--Function-->>
+	Destription:	本次登陆替换领悟锁的警告弹窗是否提示
+]]
+function SoulData:noLockTipCheck()
+	return self._noLockTipCheck
+end
+
+function SoulData:setNoLockTipCheck( bool )
+	self._noLockTipCheck = checkbool(bool)
+end
+--[[
+	<<--Function-->>
+	Destription:	本次登陆领悟锁的功能Tip弹窗是否提示
+]]
+function SoulData:noLockHelperTipCheck()
+	return self._noLockHelperTipCheck
+end
+
+function SoulData:setNoLockHelperTipCheck( bool )
+	self._noLockHelperTipCheck = checkbool(bool)
+end
+
+
+function SoulData:noHigherCheck( ... )
+	return self._noHigherCheck
+end
+
+function SoulData:setNoHigherCheck( bool )
+	self._noHigherCheck = checkbool(bool)
+end
+
+--是否有仙灵炼体（金仙灵蛋没炼体）
+--5.9.0幻金仙灵，没有仙灵孵化
+function SoulData:isGoldSoulFuhua(soulId)
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return false end
+	if soulData:getInfo().color >= G_Colors.COLD_GOLD_ID then
+		return false
+	end
+	if soulData:getInfo().color >= 7 then
+		return true
+	end
+	return false
+end
+
+--是否有仙灵炼体（金仙灵蛋没炼体）
+--5.9.0幻金仙灵，没有仙灵炼体
+function SoulData:isGoldSoulGoldRefine(soulId)
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return false end
+	if soulData:getInfo().color >= G_Colors.COLD_GOLD_ID then
+		return false
+	end
+	if soulData:getInfo().color > 7 then
+		return true
+	elseif soulData:getInfo().color == 7 then
+		return self:isGoldSoul(soulId)
+	end
+	return false
+end
+
+--是否有仙灵通神
+--5.9.0幻金仙灵，没有仙灵通神
+function SoulData:isPurpleGoldSoulDeity(soulId)
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return false end
+	if soulData:getInfo().color >= G_Colors.COLD_GOLD_ID then
+		return false
+	end
+	if soulData:getInfo().color >= 8 then
+		return true
+	end
+	return false
+end
+
+--是否有仙灵灵修
+function SoulData:isColdSoulPractice(soulId)
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return false end
+	if soulData:getColor() >= G_Colors.COLD_GOLD_ID then
+		return true
+	end
+	return false
+end
+
+--是否有仙灵吞噬（灵修过的才有）
+function SoulData:isColdSoulDevour(soulId)
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return false end
+	if soulData:getInfo().color >= G_Colors.COLD_GOLD_ID then
+		if soulData:getPracticelevelId() > 1 or soulData:getPracticeProgress() > 0 then
+			return true
+		end
+	end
+	return false
+end
+
+--是否是赤金色品质以上
+function SoulData:isRedGoldSoulHightColor(soulId)
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return false end
+	if soulData:getInfo().color >= 9 then
+		return true
+	end
+	return false
+end
+
+--是否赤金仙灵
+function SoulData:isRedGoldSoul( soulId )
+	local data = self:getSoulUnitById(soulId)
+	if not data then return false end
+	if data:getTypeEx() == SoulConst.TYPE_RED_GOLD_SOUL then
+		return true
+	end
+	return false
+end
+function SoulData:isRedGoldSoulByInfo( info )
+	if not info then return false end
+	if info.soul_type1 == SoulConst.TYPE_RED_GOLD_SOUL then
+		return true
+	end
+	return false
+end
+--是否紫金仙灵
+function SoulData:isPurpleGoldSoul(soulId)
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return false end
+	if soulData:getTypeEx() == SoulConst.TYPE_PURPLE_GOLD_SOUL then
+		return true
+	end
+	return false
+end
+function SoulData:isPurpleGoldSoulByInfo(info)
+	if not info then return false end
+	if info.soul_type1 == SoulConst.TYPE_PURPLE_GOLD_SOUL then
+		return true
+	end
+	return false
+end
+--是否金仙灵
+function SoulData:isGoldSoul(soulId)
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return false end
+	if soulData:getTypeEx() == SoulConst.TYPE_GOLD_SOUL then
+		return true
+	end
+	return false
+end
+function SoulData:isGoldSoulByInfo(info)
+	if not info then return false end
+	if info.soul_type1 == SoulConst.TYPE_GOLD_SOUL then
+		return true
+	end
+	return false
+end
+--是否金仙灵蛋
+function SoulData:isEgg(soulId)
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return false end
+	if soulData:getTypeEx() == SoulConst.TYPE_EGG then
+		return true
+	end
+	return false
+end
+function SoulData:isEggByInfo(info)
+	if not info then return false end
+	if info.soul_type1 == SoulConst.TYPE_EGG then
+		return true
+	end
+	return false
+end
+
+function SoulData:isRedSoul(soulId)
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return false end
+	if soulData._info.color == 6 then
+		return true
+	end
+	return false
+end
+
+--孵化总属性
+function SoulData:getHatchTotalAttr(soulId)
+	local attrs = {}
+	if not self:isGoldSoulFuhua(soulId) then return attrs end
+
+	local soulData = self:getSoulUnitById(soulId)
+	if not soulData then return attrs end
+
+	local baseId
+	if self:isEgg(soulId) then
+		baseId = soulData:getBaseId()
+	else
+		--获取金仙灵baseid
+		local goldBaseId = self:getGoldBaseIdBySoulId(soulId)
+		local eggData = self:getEggByGoldSoulId(goldBaseId)
+		baseId = eggData.id
+	end
+	local hatchLevel = soulData._incubateLevel
+	if hatchLevel <=0 then return attrs end
+	local soul_hatch_info = require("app.cfg.soul_hatch_info")
+
+	local info = soul_hatch_info.get(baseId,hatchLevel)
+	if info then
+		for i=1,SoulConst.MAX_SOUL_ATTR_NUM do
+			local attrType = info["attr_type" .. i]
+			local attrValue = info["attr_size" .. i]
+			if attrType and attrType ~= 0 then
+				if attrs[attrType] == nil then
+					attrs[attrType] = {attrType=attrType,attrValue=0}
+				end
+				attrs[attrType].attrValue = attrs[attrType].attrValue + attrValue
+			end
+		end
+	end
+	return attrs
+end
+--获得天赋
+function SoulData:getHatchTianfuAttrByGoldId(goldBaseId,level )
+	local eggData = self:getEggByGoldSoulId(goldBaseId)
+	if not eggData then return nil end
+	local eggBaseId = eggData.id
+	local soul_hatch_info = require("app.cfg.soul_hatch_info")
+	local info = soul_hatch_info.get(eggBaseId,level)
+	return info.attr_name4
+end
+--更新仙灵的锁信息
+function SoulData:updateLock(decodeBuffer)
+	local soulId  	= rawget(decodeBuffer, "id")
+	local pos  		= rawget(decodeBuffer, "pos")
+	local isLock  	= rawget(decodeBuffer, "lock")
+	if not soulId or not pos or not isLock then
+		return
+	end
+	self:getSoulUnitById(soulId):updateLock(pos,isLock)
+end
+-----蛋属性计算
+function SoulData:getSoulTotalExp(soulId )
+	local SoulLvupInfo = require "app.cfg.soul_lvup_info"
+	local soulItemData = self:getSoulUnitById(soulId)
+	local totalExp = soulItemData:getExp()
+	local lvupId = soulItemData:getInfo().soul_lvup_id
+	local currentLv = soulItemData:getLevel()
+
+	for i = 1, currentLv do
+		local lvUpInfo = SoulLvupInfo.get(lvupId, i)
+		totalExp = totalExp + lvUpInfo.exp
+	end
+
+	return totalExp
+end
+function SoulData:getLevelByExp(baseId,exp )
+	local soul_info = require("app.cfg.soul_info")
+	local SoulLvupInfo = require "app.cfg.soul_lvup_info"
+	local toInfo = soul_info.get(baseId)
+	local lvupId = toInfo.soul_lvup_id
+	local level = 1
+	local totalExp = 0
+	while SoulLvupInfo.get(lvupId, level) do
+		local lvUpInfo = SoulLvupInfo.get(lvupId, level)
+
+		totalExp = totalExp + lvUpInfo.exp
+		if exp < totalExp then
+			break
+		else
+			level = level + 1
+		end
+	end
+	return level - 1
+end
+function SoulData:_getSoulRankCost(soulItemData)
+	local SoulRankInfo = require "app.cfg.soul_rank_info"
+	local items = {}
+	local rankId = soulItemData:getInfo().soul_rank_id
+	local rankLv = soulItemData:getRank()
+
+	for i = 1, rankLv do
+		local rankInfo = SoulRankInfo.get(rankId, i)
+		for j = 1, 3 do
+			if rankInfo["type_" .. j] ~= 0 then
+				items[#items + 1] = {
+					type = rankInfo["type_" .. j],
+					value = rankInfo["value_" .. j],
+					size = rankInfo["size_" .. j]
+				}
+			end
+		end
+	end
+	return items
+end
+function SoulData:_getNewRankLevelByCost(newLevel,costData,baseId)
+	local newRankLevel = 1
+	costData = GlobalFunc.combineSameItems(costData)
+	for costIndex =1,3 do
+		local costItem = costData[costIndex]
+		if not costItem then break end
+		local SoulRankInfo = require "app.cfg.soul_rank_info"
+		local soul_info = require("app.cfg.soul_info")
+		local toInfo = soul_info.get(baseId)
+		local rankId = toInfo.soul_rank_id
+		local totalValue = 0
+		local over = false
+		while SoulRankInfo.get(rankId, newRankLevel) do
+			local rankInfo = SoulRankInfo.get(rankId, newRankLevel)
+			for j = 1, 3 do
+				if rankInfo["type_" .. j] == costItem.type and  rankInfo["value_" .. j] == costItem.value then
+					totalValue = totalValue + rankInfo["size_" .. j]
+					if costItem.size < totalValue or newLevel < rankInfo.lvup_level then
+						over = true
+						break
+					end
+				end
+			end
+			if over then
+				break
+			else
+				newRankLevel = newRankLevel + 1
+			end
+		end
+	end
+	return newRankLevel - 1
+
+end
+function SoulData:getHatchDataBySoul(fromId,toId )
+	local soulItemData = self:getSoulUnitById(fromId)
+	local totalExp = self:getSoulTotalExp(fromId)
+	local newLevel = self:getLevelByExp(toId,totalExp)
+
+	local costData = self:_getSoulRankCost(soulItemData)
+	local newRankLevel = self:_getNewRankLevelByCost(newLevel,costData,toId)
+
+	return newLevel,newRankLevel
+end
+function SoulData:_hasRedSoulToHatch( ... )
+	if self._soulList == nil then return false end
+	local hasRed = false
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		local info = soulUnit:getInfo()
+		if info.color == 6  then
+			hasRed = true
+			break
+		end
+	end
+	if not hasRed then
+		return false
+	else
+		local cost = require("app.cfg.parameter_info").get(1414).content
+		if G_Me.userData.gold >= tonumber(cost) then
+			return true
+		else
+			return false
+		end
+	end
+end
+function SoulData:isSoulEggHasRedPoint( ... )
+	local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_EGG)
+	if not isOpen then return false end
+
+	local hatchData = self:getCurHatchData()
+	if hatchData == nil then
+		return self:_hasRedSoulToHatch()
+	end
+	local itemCost,silverCost = self:getHatchCost(hatchData)
+	local notEnoughMoney = G_Me.userData.money < silverCost
+	if notEnoughMoney then
+		return false
+	end
+
+	local index = 1
+	while index <= #itemCost do
+		local good = itemCost[index]
+		local ownNum = G_Responder.getNumByTypeAndValue(good.type, good.value)
+		if ownNum < tonumber(good.size) then
+			return false
+		end
+		index = index + 1
+	end
+
+	return true
+end
+
+--金色以上养成(仙灵蛋，孵化，炼体)，只对单个仙灵icon上的红点生效
+function SoulData:isSoulIconRed( soulId )
+	local hasRed = self:isSoulEggHasRedPoint() and self:isEgg(soulId)
+	hasRed = hasRed or self:isSoulRefineRedById(soulId)
+	hasRed = hasRed or self:isSoulDeityRedById(soulId)
+	hasRed = hasRed or self:hasRedPointPractice(soulId)
+	--hasRed = hasRed or self:isSoulDevourRedPoint(soulId)
+	return hasRed
+end
+
+function SoulData:getOldSoulData( ... )
+	return self._oldSoulData
+end
+
+function SoulData:setOldSoulData( data )
+	self._oldSoulData = clone(data)
+end
+--测试战力用
+function SoulData:getKnightSoulFuhuaAddAtrr( pos )
+	local resData = self:getPosResourcesByFlag(pos, 6)
+	local attr = {}
+	if resData ~= nil then
+		for i=1,8 do
+			local soulId = resData["slot_"..tostring(i)] or 0
+			local soulData = self:getSoulUnitById(soulId)
+			if soulId ~= 0 and soulData ~= nil then
+				--孵化属性
+				attr = self:getHatchTotalAttr(soulId)
+			end
+		end
+	end
+	return attr
+end
+function SoulData:getRefineCfgByGroup( groupId )
+	local soul_potential_info = require("app.cfg.soul_potential_info")
+	local loopCount = soul_potential_info.getLength()
+	groupId = tonumber(groupId)
+
+	local tempData = {}
+	for i=1,loopCount do
+		local cfgData = soul_potential_info.indexOf(i)
+		if groupId == tonumber(cfgData.group_id) then
+			if tempData[tostring(cfgData.attr_type)] == nil then
+				local item = {}
+				item.min = cfgData.attr_size_min
+				item.max = cfgData.attr_size_max
+				item.type = cfgData.attr_type
+				tempData[tostring(cfgData.attr_type)] = item
+			end
+
+			local item = tempData[tostring(cfgData.attr_type)]
+			item.min = math.min(item.min,cfgData.attr_size_min)
+			item.max = math.max(item.max,cfgData.attr_size_max)
+		end
+	end
+	local list = {}
+	for k,v in pairs(tempData) do
+		table.insert(list,v)
+	end
+
+	return list
+end
+
+--修改为以仙灵类型来判断
+function SoulData:_isSameSoulEquiped( soulType,fromId)
+	local pos, _ = G_Me.teamData:getKnightPosBySoulId(fromId)
+	if pos and pos > 0 then
+		local soulIdHash = G_Me.teamData:getPosResourcesByFlag(pos, 6) or {}
+		for i=1,8 do
+			local soulId = soulIdHash["slot_"..tostring(i)]
+			if soulId ~= nil and soulId ~= 0 then
+				local soulData = self:getSoulUnitById(soulId)
+				assert(soulData,"can't find id = "..tostring(soulId))
+				local info = soulData:getInfo()
+
+				if info and tonumber(info.soul_type) == tonumber(soulType) then return true end
+			end
+		end
+	end
+
+	return false
+end
+function SoulData:isSameSoulTypeEquiped( fromData)
+	local curSoulId = fromData:getId()
+	local baseId = fromData._oldBaseId
+	local pos, _ = G_Me.teamData:getKnightPosBySoulId(curSoulId)
+	if pos and pos > 0 then
+		local soulIdHash = G_Me.teamData:getPosResourcesByFlag(pos, 6) or {}
+		for i=1,8 do
+			local soulId = soulIdHash["slot_"..tostring(i)]
+			if soulId ~= nil and soulId ~= 0 then
+
+				local soulData = self:getSoulUnitById(soulId)
+				assert(soulData,"can't find id = "..tostring(soulId))
+				local info = soulData:getInfo()
+
+				if tonumber(info.id) == tonumber(baseId) then return true end
+			end
+		end
+	end
+
+	return false
+end
+--[[
+	-----------------------Supplementary Instruction-------------------------
+	Author:			Mol
+	Version:		2.9.0
+	Data:			2018年5月5日 15:58:37
+	Description:	仙灵图鉴显示更改
+	Modification：	增加新的仙灵图鉴进度获取方法，暂时保留旧的接口
+]]
+
+--[[
+	<<--Function-->>
+	@ChapterId 		章节ID
+	@return 		soulBookInfo{
+		curLight 	= 当前点亮数目
+		maxLight 	= 可以点亮的条目上限
+		curStar 	= 当前星星数目
+		maxStar 	= 可以升星的条目上限
+	}
+	Destription:	获取仙灵图鉴当前状态
+]]
+function SoulData:getSoulBookInfoByChapterId( chapterId)
+		-- body
+
+	local curLights = 0
+	local maxLights = 0
+	local curStars = 0
+	local maxStars = 0
+
+	for i=1,#self._soulTeamList do
+		local soulTeamUnit = self._soulTeamList[i]
+		local soulTeamInfo = soulTeamUnit:getInfo()
+		if soulTeamInfo.chapter == chapterId then
+			maxLights = maxLights+1
+			if soulTeamUnit:isBeenLighted() then
+				curLights = curLights + 1
+			end
+			curStars = curStars + soulTeamUnit:getLevel()
+		end
+	end
+
+	maxStars = maxLights * self:getSoulTeamMaxLv()
+
+	local soulBookInfo = {
+		curLight = curLights,
+		maxLight = maxLights,
+		curStar = curStars,
+		maxStar = maxStars,
+	}
+
+	return soulBookInfo
+end
+
+
+--[[
+	-----------------------Supplementary Instruction-------------------------
+	Author:			shuihuo
+	Version:		3.6.0
+	Data:			2019年2月14日 15:58:37
+	Description:	紫金仙灵养成模块
+]]
+--获取金仙灵列表
+function SoulData:getSoulGoldList(souldId)
+	local list = {}
+	if self._soulList == nil then return list end
+	for i=1,#self._soulList do
+		local soulUnit = self._soulList[i]
+		local info = soulUnit:getInfo()
+		if info.soul_type1 == SoulConst.TYPE_GOLD_SOUL and soulUnit:getId() ~= souldId then
+			list[#list+1] = soulUnit
+		end
+	end
+	return list
+end
+
+--获取炼体中的仙灵id
+function SoulData:getRefineingSoulId()
+	if self._soulList == nil then return 0 end
+	for i=1,#self._soulList do
+		local soulUnit = self._soulList[i]
+		local info = soulUnit:getInfo()
+
+		local refineLv = soulUnit:getSoulRefinelv()
+		local maxLv = SoulConst.SOUL_REFINE_MAX_LVL
+		if refineLv > 0 and refineLv < maxLv and info.soul_type1 == SoulConst.TYPE_GOLD_SOUL then
+			return soulUnit:getId()
+		end
+	end
+	return 0
+end
+
+--获取炼体中的仙灵信息
+-- function SoulData:getRefineingSoulInfo()
+-- 	local soulId = self:getRefineingSoulId()
+-- 	if soulId <= 0 then
+-- 		return nil
+-- 	end
+-- 	return self:getSoulUnitById(soulId)
+-- end
+
+--获取紫金仙灵对应的金仙灵baseid
+function SoulData:getRefineingGoldSoulBaseId(soulId)
+	local baseId = 0
+
+	local soulData = self:getSoulUnitById(soulId)
+	local soulInfo = soulData:getInfo()
+	if self:isGoldSoulByInfo(soulInfo) then
+		baseId = soulData:getBaseId()
+		return baseId
+	end
+	if self:isPurpleGoldSoulByInfo(soulInfo) then
+		baseId = soulInfo.former
+	end
+	return baseId
+end
+
+--获取(紫金仙灵对应金仙灵或本身金仙灵的)炼体属性
+function SoulData:getRefineingGoldSoulAttr(souldId)
+	local refineAttr = {}
+	local soulData = self:getSoulUnitById(souldId)
+	local soulInfo = soulData:getInfo()
+	local isGold = self:isGoldSoulByInfo(soulInfo)
+	local isPurpleGoldHeight = self:isPurpleGoldSoulDeity(souldId)
+	if not isPurpleGoldHeight and not isGold then
+		return refineAttr
+	end
+	local goldBaseId = isPurpleGoldHeight and self:getGoldBaseIdBySoulId(souldId) or soulData:getBaseId()
+	local refineLv = soulData:getSoulRefinelv()
+	if goldBaseId == 0 or refineLv == 0 then
+		return refineAttr
+	end
+	local cfg = G_ConfigHelper.get("soul_refine_info",goldBaseId, refineLv)
+	for i=1,SoulConst.SOUL_REFINE_ATTR_ALL do
+		local attrType = cfg["attr_type"..i]
+		if attrType > 0 then
+			if refineAttr[attrType] then
+				refineAttr[attrType] = refineAttr[attrType] + cfg["attr_size"..i]
+			else
+				refineAttr[attrType] = cfg["attr_size"..i]
+			end
+		end
+	end
+	return refineAttr
+end
+
+--炼体中的金仙灵
+function SoulData:isRefineingSoul()
+	local soulId = self:getRefineingSoulId()
+	return soulId > 0
+end
+
+--炼体消耗
+function SoulData:getRefineCost(id)
+	local itemCost = {}
+
+	local soulInfo = self:getSoulUnitById(id)
+	if not soulInfo then return itemCost end
+
+	local nextLevel = math.min(soulInfo:getSoulRefinelv()+1,SoulConst.SOUL_REFINE_MAX_LVL)
+	local baseId = soulInfo:getBaseId()
+	local info = G_ConfigHelper.get("soul_refine_info",baseId, nextLevel)
+	if info == nil then return itemCost end
+	for i=1,SoulConst.SOUL_REFINE_COST_NUM do
+		local iType = info["cost_type"..i]
+		local iSize = info["cost_size"..i] or 0
+		if iSize > 0 and iType > 0 then
+			itemCost[#itemCost + 1] = {
+				type  = iType,
+				value = info["cost_value"..i],
+				size  = iSize
+			}
+		end
+	end
+	return itemCost
+end
+
+--获取金仙灵数量，和炼体中的金仙灵id，无任何炼体返回第一个进仙灵id
+function SoulData:getGoldSoulAndRefineSoulId()
+	local goldSoulNum = 0  --金仙灵数量
+	local soulId = 0   --炼体仙灵id
+	local goldNoRefineId = 0  --无炼体第一个进仙灵id
+	if self._soulList == nil then return false end
+	for i=1,#self._soulList do
+		local soulUnit = self._soulList[i]
+		local info = soulUnit:getInfo()
+		local refineLv = soulUnit:getSoulRefinelv()
+		local maxLv = SoulConst.SOUL_REFINE_MAX_LVL
+		if info.soul_type1 == SoulConst.TYPE_GOLD_SOUL then
+			goldSoulNum = goldSoulNum + 1
+			if refineLv > 0 and refineLv < maxLv then  --炼体条件中
+				soulId = soulUnit:getId()
+				break
+			elseif goldNoRefineId == 0 then  --获取第一个金仙灵id(无任何炼体)
+				goldNoRefineId = soulUnit:getId()
+			end
+		end
+	end
+	return goldSoulNum,soulId,goldNoRefineId
+end
+
+--是否有炼体仙灵红点(条件：1.金仙灵，2.满足消耗的材料，3.开放等级)
+function SoulData:isSoulRefineHasRedPoint()
+	local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_REFINE)
+	if not isOpen then return false end
+
+	--获取是否有金仙灵数量，和炼体中的金仙灵id
+	local goldSoulNum,soulId,goldNoRefineId = self:getGoldSoulAndRefineSoulId()
+	if goldSoulNum <= 0 then
+		return false
+	end
+	local dtId = soulId > 0 and soulId or goldNoRefineId
+	if dtId > 0 then
+		return self:isSoulCostEnoughById(dtId)
+	end
+	return false
+end
+
+function SoulData:isSoulCostEnoughById( soulId )
+	local itemCost = self:getRefineCost(soulId)
+	local index = 1
+	while index <= #itemCost do
+		local good = itemCost[index]
+		local ownNum = G_Responder.getNumByTypeAndValue(good.type, good.value)
+		if ownNum < tonumber(good.size) then
+			return false
+		end
+		index = index + 1
+	end
+	return true
+end
+
+--当前仙灵icon是否有红点
+function SoulData:isSoulRefineRedById( soulId )
+	local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_REFINE)
+	if not isOpen then return false end
+
+	local goldSoulNum,refineId = self:getGoldSoulAndRefineSoulId()
+	--无金仙灵
+	if goldSoulNum <= 0 then
+		return false
+	end
+	--有炼体的仙灵不是本仙灵
+	if refineId > 0 and refineId ~= soulId then
+		return false
+	end
+	--本金仙灵炼体，或无炼体且材料符合的
+	if refineId == soulId or (refineId == 0 and self:isGoldSoul(soulId)) then
+		return self:isSoulCostEnoughById(soulId)
+	end
+	return false
+end
+
+--重置材料(id, 是否携带金仙灵node)
+function SoulData:getSoulRefineRecycleMaterials(id, hasSoulGold)
+	local soulInfo = self:getSoulUnitById(id)
+	if not soulInfo then return {} end
+	local itemCost = {}
+
+	local refineAward = soulInfo:getSoulRefineAward()
+	for i=1,#refineAward do
+		itemCost[#itemCost+1] = refineAward[i]
+	end
+	--是否加上仙灵icon
+	if hasSoulGold == true then
+		local TypeConverter = require("app.common.TypeConverter")
+		local baseId = soulInfo:getBaseId()
+		if baseId > 0 then
+			local info = require("app.cfg.soul_info").get(baseId)
+			itemCost[#itemCost + 1] = {
+				type  = TypeConverter.TYPE_SOUL_MATERIAL,
+				value = baseId,
+				size  = 1,
+				level = soulInfo:getLevel(),
+				name = info.name .. (soulInfo:getRank() == 0 and "" or ("+" .. soulInfo:getRank())),
+			}
+		end
+	end
+	itemCost = GlobalFunc.combineSameItems(itemCost)
+	return itemCost
+end
+
+--[[
+	-----------------------Supplementary Instruction-------------------------
+	Author:			567
+	Version:		4.8.0
+	Data:			2020/05/11
+	Description:	八卦通神（赤金仙灵养成）
+]]
+
+--获取紫金仙灵列表
+function SoulData:getSoulPurpleGoldList( soulId )
+	local list = {}
+	if self._soulList == nil then return list end
+
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		local info = soulUnit:getInfo()
+		if info.soul_type1 == SoulConst.TYPE_PURPLE_GOLD_SOUL and soulUnit:getId() ~= soulId then
+			list[#list + 1] = soulUnit
+		end
+	end
+	return list
+end
+
+--获取通神中的仙灵id
+function SoulData:getDeityingSoulId( )
+	if self._soulList == nil then return 0 end
+
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		local info = soulUnit:getInfo()
+
+		local deityLv = soulUnit:getSoulDeityLevel()
+		local maxLv = SoulConst.SOUL_DEITY_MAX_LEVEL
+		if deityLv > 0 and deityLv < maxLv and info.soul_type1 == SoulConst.TYPE_PURPLE_GOLD_SOUL then
+			return soulUnit:getId()
+		end
+	end
+
+	return 0
+end
+
+--获取赤金仙灵对应的紫金仙灵baseid
+function SoulData:getDeitySoulBaseId( soulId )
+	local baseId = 0
+
+	local soulUnit = self:getSoulUnitById(soulId)
+	local soulInfo = soulUnit:getInfo()
+	if self:isPurpleGoldSoulByInfo(soulInfo) then
+		baseId = soulUnit:getBaseId()
+		return baseId
+	end
+
+	if self:isRedGoldSoulByInfo(soulInfo) then
+		baseId = soulInfo.former
+	end
+
+	return baseId
+end
+
+--获取金仙灵baseid
+function SoulData:getGoldBaseId( baseId )
+	if baseId == nil or baseId == 0 then return end
+
+	local cfg = G_ConfigHelper.get("soul_info", baseId)
+	if cfg.former == nil or cfg.former == 0 then
+		if cfg.soul_type1 == SoulConst.TYPE_GOLD_SOUL then
+			return baseId
+		else
+			return 0
+		end
+	else
+		return self:getGoldBaseId(cfg.former)
+	end
+
+end
+
+--获取金仙灵baseid
+function SoulData:getGoldBaseIdBySoulId( soulId )
+	local baseId = 0
+
+	local soulUnit = self:getSoulUnitById(soulId)
+	baseId = soulUnit:getBaseId()
+
+	return self:getGoldBaseId(baseId)
+
+end
+
+--获取紫金仙灵baseid
+function SoulData:getPurpleGoldBaseId( baseId )
+	if baseId == nil or baseId == 0 then return end
+
+	local cfg = G_ConfigHelper.get("soul_info", baseId)
+	if cfg.former and cfg.former ~= 0 then
+		if cfg.soul_type1 == SoulConst.TYPE_PURPLE_GOLD_SOUL then
+			return baseId
+		else
+			return self:getPurpleGoldBaseId(cfg.former)
+		end
+	else
+		return 0
+	end
+
+end
+
+--获取紫金仙灵baseid
+function SoulData:getPurpleGoldBaseIdBySoulId( soulId )
+	local baseId = 0
+
+	local soulUnit = self:getSoulUnitById(soulId)
+	baseId = soulUnit:getBaseId()
+
+	return self:getPurpleGoldBaseId(baseId)
+
+end
+
+--获取通神属性
+function SoulData:getDeityingSoulAttr(soulId)
+	local deityAttr = {}
+	local soulData = self:getSoulUnitById(soulId)
+	local isPurpleGoldHeight = self:isPurpleGoldSoulDeity(soulId)
+	local isRedGoldHeight = self:isRedGoldSoulHightColor(soulId)
+	if not isPurpleGoldHeight then
+		return deityAttr
+	end
+	local baseId = isRedGoldHeight and self:getPurpleGoldBaseIdBySoulId(soulId) or soulData:getBaseId()
+	local deityLv = soulData:getSoulDeityLevel()
+	if baseId == 0 or deityLv == 0 then
+		return deityAttr
+	end
+	local cfg = G_ConfigHelper.get("soul_deity_info", baseId, deityLv)
+	for i = 1, SoulConst.SOUL_DEITY_ATTR_ALL do
+		local attrType = cfg["attr_type_"..i]
+		if attrType > 0 then
+			if deityAttr[attrType] then
+				deityAttr[attrType] = deityAttr[attrType] + cfg["attr_size_"..i]
+			else
+				deityAttr[attrType] = cfg["attr_size_"..i]
+			end
+		end
+	end
+	return deityAttr
+end
+
+--通神消耗
+function SoulData:getDeityCost( soulId )
+	local itemCost = {}
+
+	local soulUnit = self:getSoulUnitById(soulId)
+	if not soulUnit then return itemCost end
+
+	local nextLevel = math.min(soulUnit:getSoulDeityLevel() + 1, SoulConst.SOUL_DEITY_MAX_LEVEL)
+	local baseId = soulUnit:getBaseId()
+	local info = G_ConfigHelper.get("soul_deity_info", baseId, nextLevel)
+	if info == nil then return itemCost end
+	for i = 1, SoulConst.SOUL_DEITY_COST_NUM do
+		local iType = info["cost_type_"..i]
+		local iSize = info["cost_size_"..i] or 0
+		if iSize > 0 and iType > 0 then
+			itemCost[#itemCost + 1] = {
+				type  = iType,
+				value = info["cost_value_"..i],
+				size  = iSize
+			}
+		end
+	end
+	return itemCost
+end
+
+--是否有赤炼仙灵红点
+function SoulData:isSoulDeityHasRedPoint()
+	local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_DEITY)
+	if not isOpen then return false end
+
+	local firstId = self:getFirstPurpleGoldSoulId()
+	if firstId == 0 then return false end
+
+	local deityingSoulId = self:getDeityingSoulId()
+	if deityingSoulId == 0 then
+		return self:isDeityCostEnoughById(firstId)
+	else
+		return self:isDeityCostEnoughById(deityingSoulId)
+	end
+end
+
+--获取第一个紫金仙灵id
+function SoulData:getFirstPurpleGoldSoulId( )
+	if self._soulList == nil then return false end
+
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		local info = soulUnit:getInfo()
+		if info.soul_type1 == SoulConst.TYPE_PURPLE_GOLD_SOUL then
+			return soulUnit:getId()
+		end
+	end
+	return 0
+end
+
+--获取通神材料是否足够
+function SoulData:isDeityCostEnoughById( soulId )
+	local itemCost = self:getDeityCost(soulId)
+	for i = 1, #itemCost do
+		local good = itemCost[i]
+		local ownNum = G_Responder.getNumByTypeAndValue(good.type, good.value)
+		if ownNum < tonumber(good.size) then
+			return false
+		end
+	end
+	return true
+end
+
+--当前仙灵icon是否有红点
+function SoulData:isSoulDeityRedById( soulId )
+	local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_DEITY)
+	if not isOpen then return false end
+
+	local soulUnit = self:getSoulUnitById(soulId)
+	local soulInfo = soulUnit:getInfo()
+	if soulInfo.soul_type1 ~= SoulConst.TYPE_PURPLE_GOLD_SOUL then
+		return false
+	end
+
+	local deityingSoulId = self:getDeityingSoulId()
+	if deityingSoulId > 0 and deityingSoulId ~= soulId then
+		return false
+	else
+		return self:isDeityCostEnoughById(soulId)
+	end
+end
+
+--获取重置材料
+function SoulData:getSoulDeityRecycleMaterials(soulId)
+	local soulUnit = self:getSoulUnitById(soulId)
+	if not soulUnit then return {} end
+	local itemCost = {}
+
+	local deityCost = soulUnit:getSoulDeityCost()
+	for i = 1, #deityCost do
+		itemCost[#itemCost + 1] = deityCost[i]
+	end
+
+	--加上仙灵icon
+	local TypeConverter = require("app.common.TypeConverter")
+	local baseId = soulUnit:getBaseId()
+	if baseId > 0 then
+		local info = require("app.cfg.soul_info").get(baseId)
+		itemCost[#itemCost + 1] = {
+			type  = TypeConverter.TYPE_SOUL_MATERIAL,
+			value = baseId,
+			size  = 1,
+			level = soulUnit:getLevel(),
+			name = info.name .. (soulUnit:getRank() == 0 and "" or ("+" .. soulUnit:getRank())),
+		}
+	end
+
+	itemCost = GlobalFunc.combineSameItems(itemCost)
+	return itemCost
+end
+
+-->>Function
+--	Destription: 获取通神大阶小阶（因为每个仙灵通神大小阶一致，只要算一次）
+function SoulData:getDeityNodeRank( )
+	if #self._deityNodeRank == 0 then
+		local DeityInfo = require("app.cfg.soul_deity_info")
+		local firstId = DeityInfo.indexOf(1).id
+		for i = 0, SoulConst.SOUL_DEITY_MAX_LEVEL do
+			local cfg = DeityInfo.get(firstId, i)
+			if cfg.is_big == SoulConst.SOUL_DEITY_IS_BIGNODE then
+				local length = #self._deityNodeRank
+				self._deityNodeRank[length + 1] = {
+					level = cfg.level,
+					nodeLevel = cfg.node_level
+				}
+				if i < SoulConst.SOUL_DEITY_MAX_LEVEL then
+					self._deityNodeRank[length + 1].nextLevel = cfg.level + 1
+				end
+			end
+		end
+
+		table.sort(self._deityNodeRank, function ( a, b )
+			return a.level < b.level
+		end)
+	end
+	return self._deityNodeRank
+end
+
+--返回元宝抽奖次数信息
+function SoulData:getRecruitNumInfo()
+    local CommonBuyCount = require("app.common.CommonBuyCount")
+    local initNum = CommonBuyCount.getInitCount(require("app.const.FunctionConst").FUNC_SOUL_RECRUITING_ADVANCE)
+    return initNum, self._goldLeftCount
+end
+
+--元宝抽取次数足够
+function SoulData:isRecruitNumEnough(count)
+    local _, dropCount = self:getRecruitNumInfo()
+    return dropCount >= count
+end
+
+--========================================
+-- 5.9.0-幻金仙灵 仙灵灵修
+--========================================
+
+--是否是幻金仙灵
+function SoulData:isColdGoldSoul(soulId)
+	local soulUnit = self:getSoulUnitById(soulId)
+	if not soulUnit then
+		return false
+	end
+	if soulUnit:getColor() == G_Colors.COLD_GOLD_ID then
+		return true
+	end
+	return false
+end
+
+--获取幻金仙灵可灵修列表
+function SoulData:getSoulColdGoldList(souldId)
+	local list = {}
+	if self._soulList == nil then
+		return list
+	end
+	for i=1,#self._soulList do
+		local soulUnit = self._soulList[i]
+		local info = soulUnit:getInfo()
+		-- if info.soul_type1 == SoulConst.TYPE_COLD_GOLD_SOUL and soulUnit:getId() ~= souldId then
+		if info.soul_type1 >= SoulConst.TYPE_COLD_GOLD_SOUL and soulUnit:getId() ~= souldId then
+			local curLv = soulUnit:getPracticelevelId()
+			local _,maxLv = SoulPracticeHelper.getPracticeLevelCount(soulUnit:getBaseId(),curLv)
+			local curStage = soulUnit:getPracticelevelStage()
+			--排除满级
+			if curLv < maxLv and curStage == 0 then
+				list[#list+1] = soulUnit
+			end
+		end
+	end
+	return list
+end
+
+--获取幻金仙灵有灵修的列表
+function SoulData:getSoulColdGoldPracticeList(souldId)
+	local list = {}
+	if self._soulList == nil then
+		return list
+	end
+	for i=1,#self._soulList do
+		local soulUnit = self._soulList[i]
+
+		if soulUnit:getColor() >= 10 and soulUnit:getId() ~= souldId then
+			if (soulUnit:getPracticelevelId() > 1) or soulUnit:getPracticeProgress() > 0 then
+				list[#list+1] = soulUnit
+			end
+		end
+	end
+	return list
+end
+
+--当前灵修仙灵数据
+function SoulData:getCurPracticeData( )
+	if self._soulList == nil then
+		return nil,0
+	end
+
+	for i = 1, #self._soulList do
+		local soulUnit = self._soulList[i]
+		-- local curLv = soulUnit:getPracticelevelId()
+		-- local _,maxLv = SoulPracticeHelper.getPracticeLevelCount(soulUnit:getBaseId(),curLv)
+		-- if (curLv < maxLv and curLv > 1) or (curLv == 1  and soulUnit:getPracticeProgress() > 0) then
+		-- 	return soulUnit,soulUnit:getId()
+		-- end
+		
+		--8.5.0版本，改为可以将灵修仙灵卸下，换其他仙灵进行灵修
+		local curStage = soulUnit:getPracticelevelStage()
+		if curStage == 1 then
+			return soulUnit,soulUnit:getId()
+		end
+	end
+
+	return nil,0
+end
+
+--下一阶是否是当前境界的最大突破等级
+function SoulData:isPracticeCurRankMaxLevel()
+	local curSoulUnit = self:getCurPracticeData()
+	if not curSoulUnit then
+		return
+	end
+	local baseId = curSoulUnit:getBaseId()
+	local curLevel = curSoulUnit:getPracticelevelId()
+	local cfgData = G_ConfigHelper.get("soul_practice",baseId,curLevel)
+	local maxLevel = SoulPracticeHelper.getPracticeLevelCount(baseId,curLevel)
+	local isMaxLevel = maxLevel <= (cfgData.stage + 1)
+
+	return isMaxLevel
+end
+
+--获取灵修重置材料
+function SoulData:getSoulPracticeRecycleMaterials(id)
+	local soulUnit = id and self:getSoulUnitById(id) or self:getCurPracticeData()
+	if not soulUnit then
+		return {}
+	end
+	local itemCost = {}
+
+	local deityCost = soulUnit:getPracticeAllCost()
+	for i = 1, #deityCost do
+		itemCost[#itemCost + 1] = deityCost[i]
+	end
+
+	--加上仙灵icon
+	local TypeConverter = require("app.common.TypeConverter")
+	local baseId = soulUnit:getBaseId()
+	if baseId > 0 then
+		local info = require("app.cfg.soul_info").get(baseId)
+		itemCost[#itemCost + 1] = {
+			type  = TypeConverter.TYPE_SOUL_MATERIAL,
+			value = baseId,
+			size  = 1,
+			level = soulUnit:getLevel(),
+			name = info.name .. (soulUnit:getRank() == 0 and "" or ("+" .. soulUnit:getRank())),
+		}
+	end
+
+	itemCost = GlobalFunc.combineSameItems(itemCost)
+	return itemCost
+end
+
+--是否超过半小时没拉数据了
+function SoulData:isExpiredSoupPractice()
+	if self:getCurPracticeData() == nil then
+		return false
+	end
+
+	local curTime = G_ServerTime:getTime()
+	local deltaTime = curTime - (self._lastUpdateSoulPracticeTime or 0)
+	if deltaTime >= 1800 then
+		self._lastUpdateSoulPracticeTime = curTime
+		return true
+	end
+	return false
+end
+
+--仙灵境界
+function SoulData:getSoulPracticeRank(soulId)
+	if type(soulId) ~= "number" then
+		return 0
+	end
+
+	local soulUnit = self:getSoulUnitById(soulId)
+	if not soulUnit then
+		return 0
+	end
+	local curCfg = G_ConfigHelper.get("soul_practice",soulUnit:getBaseId(),soulUnit:getPracticelevelId())
+	return curCfg.realm
+end
+
+--灵修是否有红点
+--外部红点
+function SoulData:hasRedPointPractice(soulId)
+	local isOpened = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_PRACTICE)
+	if not isOpened then
+		return false
+	end
+
+	local curSoulData = nil
+	if soulId ~= nil and soulId > 0 then
+		curSoulData = self:getSoulUnitById(soulId)
+		if curSoulData:getColor() < G_Colors.COLD_GOLD_ID then
+			return false
+		end
+		-- if curSoulData:getPracticelevelId() > 1 then
+		-- 	return false
+		-- end
+		if self:getCurPracticeData() and self:getCurPracticeData():getId() ~= soulId then
+			return false
+		end
+	else
+		curSoulData = self:getCurPracticeData()
+	end
+	if not curSoulData then
+		--有可灵修的仙灵
+		return #self:getSoulColdGoldList(soulId) > 0
+	end
+
+	local curLevel = curSoulData:getPracticelevelId()
+	local cfgData = G_ConfigHelper.get("soul_practice",curSoulData:getBaseId(),curLevel)
+	local maxLevel,maxLevelId = SoulPracticeHelper.getPracticeLevelCount(curSoulData:getBaseId(),curLevel)
+	if curLevel >= maxLevelId then
+		return false
+	end
+	local isRankUp = maxLevel <= (cfgData.stage + 1)
+
+	--材料消耗
+	local rankData = G_ConfigHelper.get("soul_practice_type",cfgData.realm)
+	local isProgressEnough = rankData.max <= curSoulData:getPracticeProgress()
+	local progressCost,upCost = SoulPracticeHelper.getPracticeCost(curSoulData:getBaseId(),curLevel)
+
+	local checkFunction = function (goods)
+		local isEnough = true
+		for _,good in pairs(goods) do
+			local ownNum = G_Responder.getNumByTypeAndValue(good.type,good.value)
+			if ownNum < good.size then
+				isEnough = false
+				break
+			end
+		end
+		return isEnough
+	end
+
+	if isRankUp then
+		--飞升无进度要求，能直接点
+		if checkFunction(upCost) then
+			return true
+		end
+	end
+
+	if not isProgressEnough and not isRankUp then
+		if self:practiceAchieveRedPoint() or checkFunction(progressCost) then
+			return true
+		end
+	else
+		if checkFunction(upCost) then
+			return true
+		end
+	end
+
+	--判断吞噬红点
+	if soulId == nil  then
+		if self:isAllSoulDevourRedPoint()  then
+			return true
+		end
+	else
+		if self:isSoulDevourRedPoint(nil,curSoulData)  then
+			return true
+		end
+	end
+
+	return false
+end
+
+--灵修增幅有可领奖
+function SoulData:practiceAchieveRedPoint()
+
+	local curPracticeSoul = self:getCurPracticeData()
+	if not curPracticeSoul then
+		return false
+	end
+	local cfgData = G_ConfigHelper.get("soul_practice",curPracticeSoul:getBaseId(),curPracticeSoul:getPracticelevelId())
+	local rankData = G_ConfigHelper.get("soul_practice_type",cfgData.realm)
+	local maxProgress = rankData.max * 1.5
+	if curPracticeSoul:getPracticeProgress() >= maxProgress then
+		--进度条到当前最大值
+		return false
+	end
+
+	local achDatas = G_Me.achievementData:getFullDataListByArea(11,true)
+	for k,v in pairs(achDatas) do
+		for i  = 1,#v do
+			local achData = v[i]
+			local requireId = achData.cfgData.requirement_id
+			if self._practiceGotAchievementIds[requireId] == nil then
+				if achData.canGet then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+--更新灵修增幅成就数据
+function SoulData:updatePracticeAchievement(bufferData)
+	self._isUpdatePracticeAchievement = true
+
+	local achievementList = rawget(bufferData, "achievement_ids") or {}
+	local achievementIds = {}
+	for i = 1,#achievementList do
+		achievementIds[achievementList[i]] = true
+	end
+	self._practiceGotAchievementIds = achievementIds
+end
+
+--拿到当前需要显示的增幅成就
+function SoulData:getPracticeAchievement()
+	local achievementList = {}
+	local achDatas = G_Me.achievementData:getFullDataListByArea(11,false)
+	for k,v in pairs(achDatas) do
+		table.sort(v,function(item1,item2)
+			return item1.maxValue < item2.maxValue
+		end)
+		for i  = 1,#v do
+			local achData = v[i]
+			local requireId = achData.cfgData.requirement_id
+			if self._practiceGotAchievementIds[requireId] ~= nil then
+				achData.getAward = true
+				--最后一条奖励都领完了，那就没了，显示已领取
+				if i == #v then
+					achievementList[#achievementList + 1] = achData
+				end
+			else
+				achData.getAward = false
+				achievementList[#achievementList + 1] = achData
+				break
+			end
+		end
+	end
+	return achievementList
+end
+
+--已领取的增幅成就
+function SoulData:getGotPracticeAchievement()
+	return self._practiceGotAchievementIds or {}
+end
+
+--是否更新过增幅成就
+function SoulData:getUpdatePracticeAchievement()
+	return self._isUpdatePracticeAchievement
+end
+--设置是否更新过增幅成就
+function SoulData:setUpdatePracticeAchievement(isUpDate)
+	self._isUpdatePracticeAchievement = isUpDate
+end
+
+--========================================
+-- 5.9.0-幻金仙灵 仙灵吞噬
+--========================================
+--仙灵吞噬
+--灵修入口红点
+function SoulData:isAllSoulDevourRedPoint()
+	--吞噬取决于灵修
+	local isOpened = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_PRACTICE)
+	if not isOpened then
+		return false
+	end
+
+	--判断所有可吞噬的仙灵
+	local practiceList = self:getSoulColdGoldPracticeList()
+	for i = 1, #practiceList do
+		local data = practiceList[i]
+		if self:isSoulDevourRedPoint(nil,data) then
+			return true
+		end
+	end
+	return false
+end
+
+--仙灵吞噬红点
+function SoulData:isSoulDevourRedPoint(soulId,soulUnit)
+	--吞噬取决于灵修
+	local isOpened = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_PRACTICE)
+	if not isOpened then
+		return false
+	end
+
+	local curSoulData = soulUnit
+	if curSoulData == nil then
+		curSoulData = self:getSoulUnitById(soulId)
+		if curSoulData == nil then
+			return false
+		end
+	end
+
+	local SoulDevourHelper = require("app.scenes.soulDevour.SoulDevourHelper")
+	--吞噬满了
+	if SoulDevourHelper.isSoulDevourMax(curSoulData) then
+		return false
+	end
+
+	local curBaseId = curSoulData:getBaseId()
+	local nextLevel = curSoulData:getSoulDevourLevel() + 1
+	--灵修境界不够
+	local curPracticeCfg = G_ConfigHelper.get("soul_practice",curBaseId,curSoulData:getPracticelevelId())
+	local curCfg = G_ConfigHelper.get("soul_practice_eat",curBaseId,nextLevel)
+	if curPracticeCfg.realm < curCfg.color_need then
+		return false
+	end
+	--材料
+	local costItems = SoulDevourHelper.getSoulDevourCost(curBaseId,nextLevel)
+	local checkFunction = function (goods)
+		local isEnough = true
+		for _,good in pairs(goods) do
+			local ownNum = G_Responder.getNumByTypeAndValue(good.type,good.value)
+			if ownNum < good.size then
+				isEnough = false
+				break
+			end
+		end
+		return isEnough
+	end
+	return checkFunction(costItems)
+end
+
+--========================================
+-- 5.9.0-幻金仙灵 仙灵合成
+--========================================
+
+--获取仙灵碎片列表
+function SoulData:getSoulFragmentList()
+	local list = G_Me.fragmentData:getFragListInfoByType(SoulConst.SOUL_FRAG_TYPE)
+	table.sort(list,function(frag1,frag2)
+		--可以合成排前面
+		local canCompose1 = frag1.num >= frag1.cfgData.max_num
+		local canCompose2 = frag2.num >= frag2.cfgData.max_num
+		if canCompose1 ~= canCompose2 then
+			return canCompose1
+		end
+
+		--品质色
+		if frag1.cfgData.color ~= frag2.cfgData.color then
+			return frag1.cfgData.color > frag2.cfgData.color
+		end
+
+		--id
+		return frag1.cfgData.id > frag1.cfgData.id
+	end)
+
+	return list
+end
+--仙灵合成红点判断
+--外部红点
+function SoulData:isSoulComposeRedPoint()
+	local fragmentList = self:getSoulFragmentList()
+	for i = 1,#fragmentList do
+		local data = fragmentList[i]
+		--local fragNum = math.floor(data.serverData.num/data.cfgData.max_num)
+		if data.serverData.num >= data.cfgData.max_num then
+			return true
+		end
+	end
+
+	return false
+end
+
+--拿到所有可转移的仙灵
+function SoulData:getAllTransferSoul()
+	local list = {}
+	if self._soulList == nil then
+		return list
+	end
+	for i=1,#self._soulList do
+		local soulUnit = self._soulList[i]
+
+		if soulUnit:getColor() >= G_Colors.GOLD_ID
+		and soulUnit:getTypeEx() ~= SoulConst.TYPE_EGG
+		-- and soulUnit:getColor() < G_Colors.COLD_GOLD_ID
+		-- and soulUnit:getColor() < G_Colors.GREEN_GOLD_ID
+		and soulUnit:getColor() <= G_Colors.SKY_GOLD_ID
+		and soulUnit:isEquiped() == false then
+			list[#list+1] = soulUnit
+		end
+	end
+	return list 
+end
+
+function SoulData:getHasToTransferSoul(baseId)
+	local list = {}
+	if self._soulList == nil then
+		return list
+	end
+	for i=1,#self._soulList do
+		local soulUnit = self._soulList[i]
+		if soulUnit:getBaseId() == baseId then
+			list[#list+1] = soulUnit
+		end
+	end
+	return list
+end
+
+return SoulData

@@ -23,7 +23,8 @@ python -m http.server 8899 --bind 127.0.0.1
 - 原版 Lua 按钮绑定逐点行为验收（226/226）：<http://127.0.0.1:8899/tools/activity_behavior_audit.html>
 - 功能封锁/解锁链与原版经验曲线验收：<http://127.0.0.1:8899/tools/function_gate_e2e.html>
 - 原版 Lua 动态行为与 Cocos Action 直译验收：<http://127.0.0.1:8899/tools/lua_dynamics_e2e.html>
-- 原版明文 Lua 直跑底座验收（P0）：<http://127.0.0.1:8899/tools/lua_runtime_e2e.html>；路线与阶段计划见 `TODO/1to1-parity/LUA-RUNTIME-PLAN.md`
+- 原版明文 Lua 直跑与主城构造验收（P1）：<http://127.0.0.1:8899/tools/lua_runtime_e2e.html>；路线与阶段计划见 `TODO/1to1-parity/LUA-RUNTIME-PLAN.md`
+- 原版 Lua 桥接探针：`node tools/lua_probe.js --scan`（369 入口场景）、`node tools/lua_probe.js --new app.scenes.mainCity.MainCityLayer`（原版主城构造）
 - 调试直达：<http://127.0.0.1:8899/index.html?scene=city>
 
 ## 目录

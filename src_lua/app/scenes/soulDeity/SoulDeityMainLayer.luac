@@ -1,0 +1,820 @@
+--[[
+	八卦通神主界面
+	au:567
+	date:2020/05/09
+	ver:4.8.0
+]]
+
+local SoulDeityMainLayer = class("SoulDeityMainLayer",function()
+	return display.newLayer("SoulDeityMainLayer")
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local SoulDeityHelper = require("app.scenes.soulDeity.SoulDeityHelper")
+local SoulConst = require("app.const.SoulConst")
+local AttributeConst = require("app.const.AttributeConst")
+
+SoulDeityMainLayer.SHOW_ATTRS = {
+	[1] = AttributeConst.ATTACK,--攻击
+	[2] = AttributeConst.DEFENSE,--防御
+	[3] = AttributeConst.HP,--生命
+}
+
+function SoulDeityMainLayer:ctor( soulId )
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._castNode = nil
+	self._talentBtn = nil
+	self._deityBtn = nil
+
+	self._isPlayLvUpEffect = false --是否在播特效
+	self._isTurning = false
+	self._oldSoulUnit = {} --通神前仙灵数据单元
+	self._skillDescs = {}
+	self._lastPower = 0
+	self._curStage = 1
+	self._deitySuccess = true
+	self._soulId = soulId or G_Me.soulData:getDeityingSoulId()
+
+	self._isAuto = false --5.8.5 仙灵自动通神
+end
+
+function SoulDeityMainLayer:onEnter( )
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_DEITY, self._onDeityResult, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_DEITY_RESET, self._onResetSuccess,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_RESULT_RETURN_MSG_POP, self._onEffectFinished, self)
+
+	self:_initData()
+	self:_initUI()
+end
+
+function SoulDeityMainLayer:_initData( )
+	self._isPlayLvUpEffect = false --是否在播特效
+	self._curStage = 1
+	self._skillDescs = {}
+	self._lastPower = G_Me.userData.power
+	self._oldSoulUnit = {} --通神前仙灵数据单元
+	local soulUnit = G_Me.soulData:getSoulUnitById(self._soulId)
+	if soulUnit then
+		self._deitySuccess = soulUnit:getSoulDeityTimes() == 0 and true or false
+	else
+		self._deitySuccess = true
+	end
+
+end
+
+function SoulDeityMainLayer:_initUI( )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SoulDeityMainLayer","soulDeity"))
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	self:addChild(self._csbNode)
+
+	self._castNode = self._csbNode:getSubNodeByName("Node_cast_node")
+
+	--ipad适配
+	if GlobalFunc.isIpadPx() then
+		self:getSubNodeByName("Image_attr_arrow"):setVisible(false)
+	end
+
+	--添加背景
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {
+		imgUrl="bg_pet01",
+		alignType=display.CENTER,
+		tagName = "Image_bg_all",
+	})
+
+	--添加活动名艺术字
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode, "txt_sys_title_soul_deity01",true,-10,10)
+	--添加帮助按钮、返回按钮
+	UpdateNodeHelper.addHelpAndBackNode(self._csbNode, handler(self, self._onHelpClick))
+
+	local chooseSoul = self._csbNode:updateButton("Button_choose", handler(self, self._onButtonChooseClick))
+	self:_addSparkNode( chooseSoul )
+
+	self._csbNode:getSubNodeByName("Panel_soul_touch"):addClickEventListener(handler(self,self._onPanelTouchSoul))
+
+	self._talentBtn = self._csbNode:getSubNodeByName("ProjectNode_talent")
+	UpdateNodeHelper.updateUIBigButton(self._talentBtn, {
+		texture = G_Url:getUI_icon("icon_lv1_souldeity"),
+		text = G_lang.get("lang_soul_deity_talent"),
+		callback = handler(self, self._onTalentPreivewClick),
+		visible = false,
+	})
+
+	self._csbNode:updateLabel("Text_title_sel", G_lang.get("lang_soul_deity_sel_text"))
+	self._csbNode:getSubNodeByName("Panel_bot"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2, true)
+	self._csbNode:getSubNodeByName("Panel_big_desc"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2, true)
+	self._csbNode:getSubNodeByName("Button_reset"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2, true)
+	self._csbNode:updateLabel("Text_criut_info", G_lang.get("lang_soul_deity_criut_info"))
+
+	--通神
+	self._deityBtn = self._csbNode:getSubNodeByName("ProjectNode_deityBtn")
+	UpdateButtonHelper.updateBigButton(self._deityBtn,{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = handler(self, self._onDeityBtnClick)
+	})
+	self._deityBtn:getSubNodeByName("Text_btn_desc"):disableEffect()
+
+	local buttomNode = self._csbNode:getSubNodeByName("Node_buttom_info")
+	local autoBtn = buttomNode:getSubNodeByName("ProjectNode_auto")
+	--自动通神
+	UpdateButtonHelper.updateBigButton(autoBtn,{
+		desc = G_lang.get("lang_gold_soul_deity_auto"),
+		state = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_DEITY_AUTO) and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_GRAY,
+		callback = handler(self, self._onClickAutoBtn),
+		visible = not self._isAuto,
+	})
+	autoBtn:getSubNodeByName("Text_btn_desc"):disableEffect()
+	local stopBtn = buttomNode:getSubNodeByName("ProjectNode_stop")
+	--停止
+	UpdateButtonHelper.updateBigButton(stopBtn,{
+		desc = G_lang.get("common_btn_stop"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = function ()
+			self:_resetAuto(false)
+		end,
+		visible = self._isAuto,
+	})
+	stopBtn:getSubNodeByName("Text_btn_desc"):disableEffect()
+	--自动按钮开启等级
+	buttomNode:updateLabel("Text_title_auto_level",{
+		text = G_lang.get("common_text_unlock_level", {level = G_Responder.getFunctionLevel(G_FunctionConst.FUNC_SOUL_DEITY_AUTO)}),
+		visible = not G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_DEITY_AUTO),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	self._csbNode:updateButton("Button_reset", handler(self, self._onResetClick))
+
+	self._csbNode:getSubNodeByName("Node_buttom_info"):setVisible(false)
+	self._csbNode:getSubNodeByName("Panel_soul"):setVisible(false)
+
+	--是否有仙灵id
+	if self._soulId > 0 then
+		self._skillDescs = SoulDeityHelper.getSoulDeitySkill(self._soulId)
+		self._curStage = SoulDeityHelper.getSoulCurStageAndDeity(self._soulId) + 1
+		self:_updateUI()
+		self:_showSoulName()
+		self:_updateCastNode()
+	else
+		self:_updateNodeVis()
+	end
+end
+
+-->>Function
+--	Destription: UI界面初始化
+function SoulDeityMainLayer:_updateUI()
+	self:_updateNodeVis()
+	self:_initOvalNode()
+	self:_updateDeityInfo()
+end
+
+-->>Function
+--	Destription: UI节点是否隐藏
+function SoulDeityMainLayer:_updateNodeVis()
+	local hasSoul = self._soulId > 0
+	self._csbNode:getSubNodeByName("Node_choose"):setVisible(not hasSoul)
+	self._csbNode:getSubNodeByName("Node_no_soul"):setVisible(not hasSoul)
+	self._csbNode:getSubNodeByName("Panel_soul"):setVisible(hasSoul)
+	self._csbNode:getSubNodeByName("Node_buttom_info"):setVisible(hasSoul)
+	self._csbNode:getSubNodeByName("Panel_big_desc"):setVisible(hasSoul)
+	self._csbNode:getSubNodeByName("Button_reset"):setVisible(hasSoul)
+	self._talentBtn:setVisible(hasSoul)
+end
+
+-->>Function
+--	Destription: 创建节点转盘
+function SoulDeityMainLayer:_initOvalNode()
+	local imgNode = self._csbNode:getSubNodeByName("Node_soul")
+	local soulImg = imgNode:getChildByName("Image_soul")
+	if soulImg then
+		soulImg:removeFromParent(true)
+		soulImg = nil
+	end
+	if self._soulId > 0 then
+		soulImg = SoulDeityHelper.createSoulImg(self._soulId)
+		soulImg:setName("Image_soul")
+		imgNode:addChild(soulImg)
+	end
+
+	self._castNode:setRotation(45 * (self._curStage - 1))
+
+	local soulUnit = G_Me.soulData:getSoulUnitById(self._soulId)
+	local curLevel = 0
+	if soulUnit then
+		curLevel = soulUnit:getSoulDeityLevel()
+	end
+
+	for i = 1, SoulConst.SOUL_DEITY_BIG_NUM do
+		local curNode = self._castNode:getSubNodeByName("ProjectNode_deity_" .. i)
+		local deityRing = curNode:getSubNodeByName("Image_deity_ring")
+		curNode:setScale(0.9)
+		deityRing:setVisible(false)
+		if i < self._curStage then
+			curNode:getSubNodeByName("Node_gua"):setVisible(true)
+		elseif i == self._curStage then
+			local stageLevel = SoulDeityHelper.getSoulDeityStageLevel(curLevel)
+			curNode:getSubNodeByName("Node_gua"):setVisible(true)
+			local nodes = curNode:getSubNodeByName("Node_gua"):getChildren()
+			for j = 1, #nodes do
+				if j <= stageLevel then
+					curNode:getSubNodeByName("Image_node_gua_" .. j):setVisible(true)
+				else
+					curNode:getSubNodeByName("Image_node_gua_" .. j):setVisible(false)
+				end
+			end
+			curNode:setScale(1)
+			if self._soulId > 0 then
+				deityRing:setVisible(true)
+			end
+		else
+			curNode:getSubNodeByName("Node_gua"):setVisible(false)
+		end
+	end
+end
+
+-->>Function
+--	Destription: 通神成功等信息更改
+function SoulDeityMainLayer:_updateDeityInfo()
+	self._isPlayLvUpEffect = false
+	self:_updateBottom()
+	self:_updateAttr()
+
+	if self._isAuto then
+		self:_onDeityBtnClick()
+	end
+end
+
+-->>Function
+--	Destription: 更新底部按钮和消耗
+function SoulDeityMainLayer:_updateBottom()
+	local isMaxLv = SoulDeityHelper.isSoulDeityMaxLv(self._soulId)
+	local soulStage, deityLv = SoulDeityHelper.getSoulCurStageAndDeity(self._soulId)
+	local isCastIng = soulStage + 1 == self._curStage and not isMaxLv
+	local botPanel = self._csbNode:getSubNodeByName("Panel_bot")
+
+	local isUp = false
+	local deityNodeRank = G_Me.soulData:getDeityNodeRank()
+	for i = 1, #deityNodeRank do
+		if deityLv == deityNodeRank[i].level - 1 then
+			isUp = true
+		end
+	end
+
+	UpdateButtonHelper.updateBigButton(self._deityBtn,{
+		desc = isUp and G_lang.get("common_text_upRank") or G_lang.get("lang_soul_deity_btn"),
+		visible = isCastIng and (not self._isAuto)
+	})
+	botPanel:getSubNodeByName("Node_material"):setVisible(isCastIng)
+	local costNode = botPanel:getSubNodeByName("Node_cost")
+	costNode:setVisible(isCastIng)
+	local stageNode = botPanel:getSubNodeByName("Node_stage_desc")
+	stageNode:setVisible(not isCastIng)
+
+	local curStage = math.min(self._curStage, SoulConst.SOUL_DEITY_BIG_NUM)
+	local skillDesc = self._skillDescs[curStage] or {}
+	local bigDesc = G_lang.get("common_text_big_des",{name = skillDesc.name, desc = skillDesc.description})
+	local color = skillDesc.isActive and G_Colors.COLOR_SCENE_ADD_PROPERTY or G_Colors.COLOR_SCENE_DESC_NORMAL
+	self._csbNode:updateLabel("Text_big_desc", bigDesc)
+	self._csbNode:updateLabel("Text_stage_desc",{text = bigDesc, color = color})
+	--处于当前阶段炼体中
+	if isCastIng then
+		stageNode:setPositionX(0)
+		local itemCost = G_Me.soulData:getDeityCost(self._soulId)
+		local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+		--道具消耗
+		for i = 1,SoulConst.SOUL_DEITY_COST_NUM do
+			local item = itemCost[i]
+			local itemNode = costNode:getSubNodeByName("ProjectNode_cost"..i)
+			if item then
+				item.sizeVisible = false
+				TeamUIHelper.updateIconTupoCost(itemNode,item,handler(self,self._onJumpClick))
+			end
+			itemNode:setVisible(item ~= nil)
+		end
+	end
+end
+
+-->>Function
+--	Destription: 更新属性显示
+function SoulDeityMainLayer:_updateAttr()
+	local curInfo, nextInfo = SoulDeityHelper.getCurAndNextSoulDeityAttrs(self._soulId)
+	local showAttrs = SoulDeityMainLayer.SHOW_ATTRS
+	local updateAttrByInfo = function(attrNode,info)
+		if attrNode == nil then return end
+		if info == nil then
+			attrNode:setVisible(false)
+			return
+		end
+		attrNode:setVisible(true)
+		if type(info.title) == "string" then
+			attrNode:updateLabel("Text_title_attr",info.title)
+		end
+		local attrInfos = info.baseAttrs or {}
+		for i = 1, SoulConst.SOUL_DEITY_ATTR_NUM do
+			local attrNum = attrNode:getSubNodeByName("Text_num_"..i)
+			local attrValue = attrInfos[showAttrs[i]] or 0
+			attrNum:updateTxtValue(attrValue)
+		end
+	end
+
+	updateAttrByInfo(self._csbNode:getSubNodeByName("Panel_attr_lf"), curInfo)
+	updateAttrByInfo(self._csbNode:getSubNodeByName("Panel_attr_rt"), nextInfo)
+	if nextInfo then
+		local cAttrs = curInfo.baseAttrs
+		local nAttrs = nextInfo.baseAttrs
+		local rtPanel = self._csbNode:getSubNodeByName("Panel_attr_rt")
+		for i = 1, SoulConst.SOUL_DEITY_ATTR_NUM do
+			local index = showAttrs[i]
+			local addNum = (nAttrs[index] or 0) - (cAttrs[index] or 0) 
+			rtPanel:updateLabel("Text_num_add_" .. i, {
+				text = "+" .. tostring(addNum),
+				visible = addNum > 0
+			})
+			rtPanel:updateImageView("Image_arrow" .. i,{visible = addNum > 0})
+		end
+	end
+	self._csbNode:getSubNodeByName("Text_criut_info"):setVisible(nextInfo ~= nil)
+	self._csbNode:getSubNodeByName("Text_reach_max_level"):setVisible(nextInfo == nil)
+	self:_updateAttrTextPos()
+end
+
+-->>Function
+--	Destription: 更新位置属性偏移
+function SoulDeityMainLayer:_updateAttrTextPos()
+	local posyList = {80, 55, 30}
+	local panelLf = self._csbNode:getSubNodeByName("Panel_attr_lf")
+	local panelrt = self._csbNode:getSubNodeByName("Panel_attr_rt")
+	local posIndex = 1
+	for i = 1,SoulConst.SOUL_REFINE_ATTR_NUM do
+		local nodeValue1 = panelLf:getSubNodeByName("Text_num_"..i)
+		local nodeValue2 = panelrt:getSubNodeByName("Text_num_"..i)
+		local nodeTitle1 = panelLf:getSubNodeByName("Text_title_"..i)
+		local nodeTitle2 = panelrt:getSubNodeByName("Text_title_"..i)
+		local nodeTitleAdd = panelrt:getSubNodeByName("Image_arrow"..i)
+		local nodeValueAdd = panelrt:getSubNodeByName("Text_num_add_"..i)
+		local showVis = true
+		if nodeValue1:getString() == "0" and nodeValue2:getString() == "0" then
+			showVis = false
+		end
+		nodeValue1:setVisible(showVis)
+		nodeValue1:setPositionY(posyList[posIndex])
+		nodeValue2:setVisible(showVis)
+		nodeValue2:setPositionY(posyList[posIndex])
+		nodeTitle1:setVisible(showVis)
+		nodeTitle1:setPositionY(posyList[posIndex])
+		nodeTitle2:setVisible(showVis)
+		nodeTitle2:setPositionY(posyList[posIndex])
+
+		nodeTitleAdd:setPositionY(posyList[posIndex])
+		nodeValueAdd:setPositionY(posyList[posIndex])
+		posIndex = showVis and posIndex+1 or posIndex
+	end
+end
+
+function SoulDeityMainLayer:onExit( )
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	display:getRunningScene():clearTextSummary()
+	self._isAuto = false
+end
+
+-->>Function
+--	Destription: 添加呼吸效果
+function SoulDeityMainLayer:_addSparkNode(node)
+	local fadeout = cc.FadeTo:create(1, 80)
+	local fadein = cc.FadeTo:create(1, 255)
+	local seq = cc.Sequence:create(fadeout, fadein)
+	local repeatAction = cc.RepeatForever:create(seq)
+	repeatAction:setTag(567)
+	node:runAction(repeatAction)
+end
+-->>Function
+--	Destription: 移除呼吸效果
+function SoulDeityMainLayer:_removeSparkNode( node )
+	if node:getActionByTag(567) then
+		node:stopAllActionsByTag(567)
+		node:setOpacity(255)
+		return
+	end
+end
+
+-->>Function
+--	Destription: 展示soul名字
+function SoulDeityMainLayer:_showSoulName()
+	if self._soulId > 0 then
+		local soulData = G_Me.soulData:getSoulUnitById(self._soulId)
+		local soulInfo = soulData:getInfo()
+		local rankStr = soulData:getRank() > 0 and "+"..soulData:getRank() or ""
+		self._csbNode:updateLabel("Text_soul_name", {
+			text = soulInfo.name..rankStr,
+			color = G_Colors.getColor(soulInfo.color),
+			outlineSize = 2,
+			outlineColor = G_Colors.getColorOutline(soulInfo.color),
+		})
+	end
+end
+
+-->>Function
+--	Destription: 更新转盘
+function SoulDeityMainLayer:_updateCastNode( isBigActive )
+	if isBigActive and self._deitySuccess then
+		return
+	end
+
+	local soulUnit = G_Me.soulData:getSoulUnitById(self._soulId)
+	local curLevel = soulUnit:getSoulDeityLevel()
+	local curNode = self._castNode:getSubNodeByName("ProjectNode_deity_" .. self._curStage)
+	local stageLevel = SoulDeityHelper.getSoulDeityStageLevel(curLevel)
+	curNode:getSubNodeByName("Node_gua"):setVisible(true)
+
+	local baseId = G_Me.soulData:getDeitySoulBaseId(self._soulId)
+	if not self._deitySuccess then
+		if SoulDeityHelper.isLong(baseId, curLevel + 1) then
+			--下一挂是长卦的情况下必是同一大节点
+			local nodeGuaNext = curNode:getSubNodeByName("Image_node_gua_" .. stageLevel + 1)
+			nodeGuaNext:setVisible(true)
+			self:_addSparkNode(nodeGuaNext)
+		end
+	elseif stageLevel > 0 then
+		local nodeGua = curNode:getSubNodeByName("Image_node_gua_" .. stageLevel)
+		nodeGua:setVisible(true)
+		if SoulDeityHelper.isLong(baseId, curLevel) then
+			self:_removeSparkNode(nodeGua)
+		end
+	end
+end
+
+-->>Function
+--	Destription: 通神成功飘字
+function SoulDeityMainLayer:_showAttrsChangeTips( isBigActive, lastFailed )
+	if not self._deitySuccess then
+		local textParams = {{
+			content = G_lang.get("lang_soul_deity_failed"),
+		}}
+		G_Popup.summary(textParams)
+		self:_updateDeityInfo()
+		return
+	end
+	local soulUnit = G_Me.soulData:getSoulUnitById(self._soulId)
+	local curLevel = soulUnit and soulUnit:getSoulDeityLevel() or 0
+	if curLevel < 1 then return end
+
+	local isUpdateFun = true
+	local lastLevel = self._oldSoulUnit and self._oldSoulUnit:getSoulDeityLevel() or curLevel - 1
+	local baseId = G_Me.soulData:getDeitySoulBaseId(self._soulId)
+	local attrs = SoulDeityHelper.getSoulDeityAddAttrs(baseId, lastLevel, curLevel)
+	local endY = display.cy
+	if #attrs > 0 then
+		local startPosition = cc.p(0,110)
+		local rtPanel = self._csbNode:getSubNodeByName("Panel_attr_lf")
+		local attrLabel = rtPanel:getSubNodeByName("Text_num_2")
+		local dst = attrLabel:convertToWorldSpace(cc.p(0.5,0.5))
+		local params = {}
+		for t,v in pairs(attrs) do
+			local attrName,attrValue = GlobalFunc.getAttrDesc(t,v)
+			if  tonumber(attrValue) > 0 then
+				params[#params + 1] = {
+					content = G_lang.get("lang_soul_deity_attr_text",{text = attrName,numStr = " +"..attrValue}),
+					startPosition = startPosition,
+					dstPosition = dst, 
+					finishCallback = isUpdateFun and handler(self, self._updateDeityInfo) or nil,
+					group = 2
+				}
+				isUpdateFun = false
+			end
+		end
+		--解锁天赋
+		if isBigActive then
+			local bigDesc = self._csbNode:getSubNodeByName("Text_big_desc")
+			local bigDst = bigDesc:convertToWorldSpace(cc.p(0.5,0.5))
+			local soulStage = SoulDeityHelper.getSoulCurStageAndDeity(self._soulId)
+			local skillDesc = self._skillDescs[soulStage] or {}
+			params[#params + 1] = {
+				content = G_lang.get("lang_soul_deity_attr_text",{text = skillDesc.description or "",numStr = ""}),
+				startPosition = startPosition,
+				dstPosition = bigDst,
+				group = 2
+			}
+		end
+
+		if SoulDeityHelper.isLong(baseId, lastLevel + 1) and not lastFailed then
+			--是否暴击
+			local cruitStr = G_Url:getText_system("txt_com_intensify_instrument06")
+			local cruitDesc = G_lang.get("lang_soul_deity_criut_add",{imgUrl = cruitStr})
+			table.insert(params,1,{content = cruitDesc,startPosition = cc.p(0,110),group = 1})
+		end
+
+		display:getRunningScene():clearTextSummary()
+		endY = G_Popup.summary(params)
+	end
+	if isUpdateFun then
+		self:_updateDeityInfo()
+	end
+	self:_showPowerChange(endY)
+end
+
+-->>Function
+--	Destription: 战力飘字
+function SoulDeityMainLayer:_showPowerChange(endY)
+	local nowPower  = G_Me.userData.power
+	local difPower  = nowPower - self._lastPower
+	self._lastPower = nowPower
+	if difPower > 0 then
+		G_Popup.newPowerAddEffect(difPower,endY + 150)
+	end
+end
+
+-->>Function
+--	Destription: 旋转转盘
+function SoulDeityMainLayer:turnCastNode( )
+	local oldStage = self._curStage - 1
+
+	local oldNode = self._castNode:getSubNodeByName("ProjectNode_deity_" .. oldStage)
+	local curNode = self._castNode:getSubNodeByName("ProjectNode_deity_" .. self._curStage)
+	local oldDeityRing = oldNode:getSubNodeByName("Image_deity_ring")
+	local curDeityRing = curNode:getSubNodeByName("Image_deity_ring")
+	oldDeityRing:setVisible(false)
+	curDeityRing:setVisible(true)
+
+	self._castNode:runAction(cc.Sequence:create(
+			cc.CallFunc:create(function ( )
+				self._isTurning = true
+
+			end),
+			cc.Spawn:create(
+				cc.RotateBy:create(0.5, 45),
+				cc.CallFunc:create(function ( )
+					oldNode:runAction(cc.Spawn:create(cc.ScaleTo:create(0.4, 0.9)))
+				end),
+				cc.CallFunc:create(function ( )
+					curNode:runAction(cc.Spawn:create(cc.ScaleTo:create(0.4, 1)))
+				end)
+			),
+			cc.CallFunc:create(function ( )
+				self._isTurning = false
+			end)
+		)
+	)
+
+	local nodes = curNode:getSubNodeByName("Node_gua"):getChildren()
+	for i = 1, #nodes do
+		curNode:getSubNodeByName("Image_node_gua_" .. i):setVisible(false)
+	end
+end
+
+--------------------------------------------------------------------------------
+--事件回调
+
+-->>Function
+--	Destription: 通神结果协议
+function SoulDeityMainLayer:_onDeityResult( )
+	local stage , curLevel = SoulDeityHelper.getSoulCurStageAndDeity(self._soulId)
+	local isBigActive = SoulDeityHelper.isBigActive(curLevel)
+
+	local soulUnit = G_Me.soulData:getSoulUnitById(self._soulId)
+
+	local lastFailed = false
+	if not self._deitySuccess then
+		lastFailed = true
+	end
+	if soulUnit then
+		self._deitySuccess = soulUnit:getSoulDeityTimes() == 0
+	else
+		self._deitySuccess = true
+	end
+
+	if curLevel == SoulConst.SOUL_DEITY_MAX_LEVEL then
+		--变为赤金仙灵
+		G_Popup.newPopup(function()
+			local resultNode = require("app.scenes.soulDeity.SoulDeityResultNode")
+			local newSoulUtil = G_Me.soulData:getSoulUnitById(self._soulId)
+			local node = resultNode.new(self._oldSoulUnit, newSoulUtil,true,self._isAuto)
+			self:_resetAuto(false)
+			return node
+		end)
+	elseif isBigActive and self._deitySuccess then
+		self._curStage = stage + 1
+		self:turnCastNode()
+	end
+	self:_showAttrsChangeTips(isBigActive, lastFailed)
+	self:_updateCastNode(isBigActive)
+end
+
+-->>Function
+--	Destription: 重置成功返回
+function SoulDeityMainLayer:_onResetSuccess( data )
+	if data == nil or type(data) ~= "table" then return end
+
+	local awards = rawget(data, "left_awards") or {}
+	local soulData = rawget(data, "soul_info")
+	if soulData then
+		local TypeConverter = require("app.common.TypeConverter")
+		awards[#awards + 1] = {
+			type = TypeConverter.TYPE_SOUL_MATERIAL,
+			value = soulData.base_id,
+			size = 1
+		}
+	end
+	if #awards > 0 then
+		G_Popup.awardTips(awards)
+	end
+	G_Popup.tip(G_lang.get("lang_soul_deity_reset_success"))
+
+	self._isPlayLvUpEffect = false
+	self._curStage = 1
+	self._soulId = 0
+	self:_updateNodeVis()
+	self:_initOvalNode()
+end
+
+-->>Function
+--	Destription: 最后一阶升品特效结束
+function SoulDeityMainLayer:_onEffectFinished(isAuto)
+	self._isPlayLvUpEffect = false
+	self._curStage = 1
+	self._soulId = 0
+	self:_updateNodeVis()
+	self:_initOvalNode()
+
+	if isAuto then
+		self:_resetAuto(false)
+		self:_onButtonChooseClick()
+	end
+end
+
+--------------------------------------------------------------------------------
+--按钮回调
+
+-->>Function
+--	Destription: 点击帮助
+function SoulDeityMainLayer:_onHelpClick( )
+	local subTitles = {}
+	local contents = {}
+	for i = 1, 2 do
+		subTitles[#subTitles + 1] = G_lang.get("lang_soul_deity_help_sub"..i)
+		contents[#contents + 1] = G_lang.get("lang_soul_deity_help_content"..i)
+	end 
+	G_Popup.newHelpPopupWithSubTitle(nil, subTitles, contents)
+end
+
+-->>Function
+--	Destription: 选择仙灵
+function SoulDeityMainLayer:_onButtonChooseClick( )
+	self:_resetAuto(false)
+	local params = {
+		tip = G_lang.get("lang_soul_deity_purple_gold_tip"),
+		tipBoard = G_lang.get("lang_soul_deity_purple_gold_board_tip"),
+		chooseTitle = G_lang.get("lang_soul_deity_purple_gold_str"),
+		soulId = self._soulId,
+		dataList = G_Me.soulData:getSoulPurpleGoldList(self._soulId),
+	}
+	local layer = require("app.scenes.soul.SoulQualityChoseLayer").new(handler(self,self._onChooseChangeClick),params)
+	display.getRunningScene():addToPopupLayer(layer)
+end
+
+-->>Function
+--	Destription: 选择返回
+function SoulDeityMainLayer:_onChooseChangeClick( cellValue )
+	if type(cellValue) == nil then return end
+
+	local id = cellValue:getId()
+	self._soulId = id
+	self._skillDescs = SoulDeityHelper.getSoulDeitySkill(self._soulId)
+	self:_updateUI()
+	self:_showSoulName()
+end
+
+-->>Function
+--	Destription: 仙灵形象点击监听
+function SoulDeityMainLayer:_onPanelTouchSoul()
+	local soulUnit = G_Me.soulData:getSoulUnitById(self._soulId)
+	local curLevel = 0
+	if soulUnit then
+		curLevel = soulUnit:getSoulDeityLevel()
+	end
+
+	if curLevel == 0 and not self._isPlayLvUpEffect then
+		self:_onButtonChooseClick()
+	end
+end
+
+-->>Function
+--	Destription: 通神天赋
+function SoulDeityMainLayer:_onTalentPreivewClick()
+	self:_resetAuto(false)
+	local params = {
+		title = G_lang.get("lang_soul_deity_talent"),
+		dataList = SoulDeityHelper.getSoulDeitySkill(self._soulId)
+	}
+	G_Popup.newPopup(function()
+		return require("app.common.CommonTianFuPreviewPop").new(params)
+	end)
+end
+
+-->>Function
+--	Destription: 通神按钮点击
+function SoulDeityMainLayer:_onDeityBtnClick()
+	if self._isPlayLvUpEffect then
+		self:_resetAuto(false)
+		return
+	end
+	if self._isTurning and (not self._isAuto) then return end
+	if not G_Me.soulData:isPurpleGoldSoul(self._soulId) then
+		self:_resetAuto(false)
+		return
+	end
+
+	local sendDeity = function ( )
+		self._lastPower = G_Me.userData.power
+		self._isPlayLvUpEffect = true
+		local soulUnit = G_Me.soulData:getSoulUnitById(self._soulId)
+		self._oldSoulUnit = clone(soulUnit)
+		G_HandlersManager.soulHandler:sendSoulDeity(self._soulId)
+	end
+
+	local itemCost = G_Me.soulData:getDeityCost(self._soulId)
+	local isEnough = G_Responder.enoughGoods(itemCost, sendDeity)
+	if not isEnough then
+		self:_resetAuto(false)
+	end
+end
+
+-->>Function
+--	Destription: 重置
+function SoulDeityMainLayer:_onResetClick( )
+	self:_resetAuto(false)
+	local soulUnit = G_Me.soulData:getSoulUnitById(self._soulId)
+	local curLevel = 0
+	if soulUnit then
+		curLevel = soulUnit:getSoulDeityLevel()
+	end
+	if curLevel == 0 then
+		G_Popup.tip(G_lang.get("lang_soul_deity_no_soul"))
+		return
+	end
+	--返还
+	local SoulHatchResetLayer = require("app.scenes.soulHatch.SoulHatchResetLayer")
+	local deityMaterials = G_Me.soulData:getSoulDeityRecycleMaterials(self._soulId, true)
+	SoulHatchResetLayer.popup(deityMaterials, 0, function ()
+		if self._soulId > 0 then
+		G_HandlersManager.soulHandler:sendCancelSoulDeity(self._soulId)
+		end
+	end, G_lang.get("lang_soul_deity_reset_text"))
+end
+
+-->>Function
+--	Destription: 点击获取弹框
+function SoulDeityMainLayer:_onJumpClick( sender,params,isEnough )
+	G_Popup.newPopup(function ()
+		local pType = params.type
+		local pValue = params.value
+		local pSize = params.size
+		return require("app.scenes.common.guiderPop.ItemGuiderPop").new(pType,pValue,false,pSize,true)
+	end)
+end
+
+--更新自动按键状态与文本
+function SoulDeityMainLayer:_updateAutoButton()
+	local node = self._csbNode:getSubNodeByName("Node_buttom_info")
+	--非自动
+	UpdateButtonHelper.updateBigButton(node:getSubNodeByName("ProjectNode_deityBtn"),{
+		visible = not self._isAuto,
+	})
+
+	--自动
+	UpdateButtonHelper.updateBigButton(node:getSubNodeByName("ProjectNode_auto"),{
+		state = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_DEITY_AUTO) and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_GRAY,
+		visible = not self._isAuto,
+	})
+
+	--停止
+	UpdateButtonHelper.updateBigButton(node:getSubNodeByName("ProjectNode_stop"),{
+		visible = self._isAuto,
+	})
+end
+
+function SoulDeityMainLayer:_onClickAutoBtn()
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_DEITY_AUTO) then
+		G_Popup.langTip("lang_purple_gold_onekey_not_open", {level = G_Responder.getFunctionLevel(G_FunctionConst.FUNC_SOUL_DEITY_AUTO)})
+		return
+	end
+
+	if not G_Me.soulData:isPurpleGoldSoul(self._soulId) then
+		self:_onButtonChooseClick()
+		return
+	end
+
+	self:_resetAuto(true)
+	self:_onDeityBtnClick()
+end
+
+function SoulDeityMainLayer:_resetAuto(bool)
+	self._isAuto = bool == true
+	self:_updateAutoButton()
+end
+
+return SoulDeityMainLayer

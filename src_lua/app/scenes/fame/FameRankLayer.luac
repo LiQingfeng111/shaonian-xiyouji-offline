@@ -1,0 +1,411 @@
+--
+-- Author: QYQ
+-- Date: 2016-06-27 11:33:34
+--
+-- 排行榜层
+local modulename = ...
+
+local FameRankLayer = class("FameRankLayer",function ( ... )
+	return display.newNode()
+end)
+
+local TabButtonsHelper = require("app.common.TabButtonsHelper")
+local TextHelper = require("app.common.TextHelper")
+local WListView = require("app.ui.WListView")
+local ChapterConfigConst = require("app.const.ChapterConfigConst")
+local GuildUtils = require("app.scenes.guild.GuildUtils")
+
+-- 定义页签类型
+FameRankLayer.TYPE_POWER = 1	-- 战力
+FameRankLayer.TYPE_LEVEL = 2	-- 等级
+FameRankLayer.TYPE_ARENA = 3	-- 竞技场
+FameRankLayer.TYPE_MISSION = 4	-- 主线副本
+FameRankLayer.TYPE_TOWER = 5	-- 九重天
+FameRankLayer.TYPE_GUILD = 6	-- 公会
+FameRankLayer.TYPE_SPOOK = 7	-- 围剿群妖
+FameRankLayer.TYPE_FAIRY = 8	-- 仙界副本
+
+-- @param
+--  index 默认页签位置
+function FameRankLayer:ctor( index )
+    self:setNodeEventEnabled(true)
+	self._index = index or 1 -- 默认页签位置
+	self._csbNode = nil
+
+	self._listNode = nil -- ui控件指针
+	self._listView = nil -- 创建的WLISTVIEW
+
+	self._totalRankList = {} -- 服务器返回数据缓存
+end
+
+function FameRankLayer:onEnter( ... )
+	self:_initUI()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ARENA_GET_ARENA_TOP_INFO,	self._onAreanRank,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_GET_RANK_LIST, 		self._onMissionRank, 	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MT_GET_TOWER_RANK, 			self._onTowerRank, 		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_GET_RANK_INFO, 		self._onGuildRank, 		self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_GET_RANK_LIST,		self._onSpookRank, 		self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FAIRY_LAND_GET_RANK, 		self._onFairyRank,		self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FAME_LEVEL_RANK, 			self._onLevelRank,		self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FAME_POWER_RANK, 			self._onPowerRank,		self)
+end
+
+function FameRankLayer:onExit( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	self._listNode = nil
+	self._listView = nil
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	--------------------------------------------------------
+	-- package.loaded[modulename] = nil
+	-- package.loaded["app.scenes.fame.FameRankCell"] = nil
+	--------------------------------------------------------
+end
+
+function FameRankLayer:getIndex( ... )
+	return self._index
+end
+
+function FameRankLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("FameRankLayer","fame"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._listNode = self._csbNode:getSubNodeByName("ProjectNode_FullList")
+	self._listNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._listNode)
+
+	-- 返回按钮位置不符合，调整一下
+	local btnBack = self._listNode:getSubNodeByName("ProjectNode_back")
+	btnBack:setPositionY(display.height - 35)
+
+	local myrank_title = self._csbNode:updateLabel("Text_myRank_title", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	local myrank_value =self._csbNode:updateLabel("Text_myRank", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	local power_title = self._csbNode:updateLabel("Text_power_title", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	local power_value = self._csbNode:updateLabel("Text_power", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	self._listNode:updateButton("Button_back",handler(self,self._onBackClick))
+
+	-- 创建列表
+	self:_initListView()
+
+	-- 创建tab页签
+	self:_initTab()
+end
+
+-- tab页签
+function FameRankLayer:_initTab( ... )
+	local tabinfo = {
+		[FameRankLayer.TYPE_POWER] = {text = G_lang.get("lang_fame_rank_titles")[FameRankLayer.TYPE_POWER]},
+		[FameRankLayer.TYPE_LEVEL] = {text = G_lang.get("lang_fame_rank_titles")[FameRankLayer.TYPE_LEVEL]},
+		[FameRankLayer.TYPE_ARENA] = {text = G_lang.get("lang_fame_rank_titles")[FameRankLayer.TYPE_ARENA]},
+		[FameRankLayer.TYPE_MISSION] = {text = G_lang.get("lang_fame_rank_titles")[FameRankLayer.TYPE_MISSION]},
+		[FameRankLayer.TYPE_TOWER] = {text = G_lang.get("lang_fame_rank_titles")[FameRankLayer.TYPE_TOWER]},
+		[FameRankLayer.TYPE_GUILD] = {text = G_lang.get("lang_fame_rank_titles")[FameRankLayer.TYPE_GUILD]},
+		[FameRankLayer.TYPE_SPOOK] = {text = G_lang.get("lang_fame_rank_titles")[FameRankLayer.TYPE_SPOOK]},
+		[FameRankLayer.TYPE_FAIRY] = {text = G_lang.get("lang_fame_rank_titles")[FameRankLayer.TYPE_FAIRY]},
+	}
+
+	local tabBtns = self._listNode:getSubNodeByName("ProjectNode_tab_buttons")
+	tabBtns:updateImageView("Image_tab_bg", {visible = false})
+	tabBtns:setPositionY(display.height - 56)
+
+	local params = {
+        tabs = tabinfo,
+        isBig = true,
+        scrollRect = cc.rect(20,-1,590,0),
+        defaultIndex = self._index,
+    }
+
+	self._tabButtons = TabButtonsHelper.updateTabButtons(tabBtns, params, handler(self,self._onTabChange))
+end
+
+-- list创建
+function FameRankLayer:_initListView()
+	if self._listView ~= nil then
+		return
+	end
+
+	self._listView = WListView.new(640,display.height - 276,584,135)
+	self._listView:setPositionY(148)
+	self._listNode:addChild(self._listView)
+
+	self._listView:setCreateCell(function ( view,index )
+		return require("app.scenes.fame.FameRankCell").new()
+	end)
+end
+
+-- 根据type向服务器请求
+-- @param
+--  RankType 类型
+function FameRankLayer:_requestListByType( RankType )
+	if RankType == FameRankLayer.TYPE_POWER then
+		G_HandlersManager.fameHandler:sendGetUserPowerRank()
+
+	elseif RankType == FameRankLayer.TYPE_LEVEL then
+		G_HandlersManager.fameHandler:sendGetUserLevelRank()
+
+	elseif RankType == FameRankLayer.TYPE_ARENA then
+		G_HandlersManager.arenaHandler:sendGetArenaTopInfo(0,false)
+
+	elseif RankType == FameRankLayer.TYPE_MISSION then
+		G_HandlersManager.chapterHandler:sendRequestRankList(ChapterConfigConst.NORMAL_CHAPTER)
+
+	elseif RankType == FameRankLayer.TYPE_TOWER then
+		G_HandlersManager.thirtyThreeHandler:sendGetTowerDailyRank()
+
+	elseif RankType == FameRankLayer.TYPE_GUILD then
+		G_HandlersManager.guildHandler:sendGetGuildRank()
+
+	elseif RankType == FameRankLayer.TYPE_SPOOK then
+		G_HandlersManager.spookyHandler:sendGetRankList()
+
+	elseif RankType == FameRankLayer.TYPE_FAIRY then
+		G_HandlersManager.fairyLandHandler:senGetFairyLandRank()
+
+	else
+		assert(false,"Wrong Rank Type:" ..  RankType)
+	end
+end
+
+-- 根据type更新列表
+-- @param
+--  RankType 类型
+function FameRankLayer:_updateListByType( RankType )
+	-- 调用时数据未缓存，则不处理
+	if self._totalRankList[RankType] == nil then-- or #self._totalRankList[RankType] == 0 then
+		return
+	end
+
+	-- 显示列表
+	self._listView:setVisible(true)
+
+	-- 重新设置更新函数
+	self._listView:setUpdateCell(function ( view,cell,idx )
+		cell:setInfo(RankType,self._totalRankList[RankType][idx + 1],idx)
+	end)
+
+	-- 列表长度固定50个
+	self._listView:setCellNums(50)--#self._totalRankList[RankType])
+
+	-- 更新我的排名
+	local myRank = self._totalRankList[RankType].myRank
+	local rankStr = tostring(myRank)
+	if myRank == 0 or myRank == nil then
+		rankStr = G_lang.get("lang_fame_not_on_board") -- 未上榜
+	end
+
+	self._csbNode:updateLabel("Text_myRank_title", G_lang.get("lang_fame_myrank"))
+	self._csbNode:updateLabel("Text_myRank", rankStr)
+
+	local myValue = self._totalRankList[RankType].myValue
+	if myValue == nil then
+		myValue = ""
+	else
+		if type(myValue) == "number" then
+			myValue = TextHelper.getAmountText(myValue)
+		end
+	end
+	local power_title = self._csbNode:updateLabel("Text_power_title", G_lang.get("lang_fame_attr_titles_special")[RankType])
+	local power_value = self._csbNode:updateLabel("Text_power", myValue)
+	power_title:setPositionX(power_value:getPositionX() - power_value:getContentSize().width - 10)
+end
+
+-- 返回
+function FameRankLayer:_onBackClick( ... )
+	G_ModuleDirector:popModule()
+end
+
+-- 列表切换
+function FameRankLayer:_onTabChange(index)
+	self._index = index
+	self._listView:setVisible(false)
+
+	-- 是否有缓存
+	if self._totalRankList[self._index] == nil then
+		self:_requestListByType(self._index)
+	else
+		self:_updateListByType(self._index)
+	end
+end
+
+-- 竞技场，其他同下
+function FameRankLayer:_onAreanRank(buff)
+	-- 列表
+	local userList = buff.user_list
+
+	-- 重新封装数据
+	local areanList = {myRank = buff.user_arena_rank,myValue = G_Me.userData.power}
+	for i,user in ipairs(userList) do
+		local simpleUser = GlobalFunc.parseSimpleUser(user.simple_user)
+		local data = {}
+		data.uId = user.user_id
+		data.rank = user.rank
+
+		data.simpleUser = simpleUser
+		
+		table.insert(areanList,data)
+	end
+
+	self._totalRankList[FameRankLayer.TYPE_ARENA] = areanList
+
+	self:_updateListByType(FameRankLayer.TYPE_ARENA)
+end
+
+-- 主线副本
+function FameRankLayer:_onMissionRank( buff )
+	local userList = buff.ranks
+
+	local missionList = {myRank = buff.self_rank,myValue = G_Me.allChapterData:getTotalStarByChapterType(ChapterConfigConst.NORMAL_CHAPTER)}
+	for i,user in ipairs(userList) do
+		local data = {}
+		local simpleUser = GlobalFunc.parseSimpleUser(user.simple_user)
+		data.star = user.star
+		data.rank = user.rank
+		data.simpleUser = simpleUser
+
+		table.insert(missionList,data)
+	end
+
+	self._totalRankList[FameRankLayer.TYPE_MISSION] = missionList
+
+	self:_updateListByType(FameRankLayer.TYPE_MISSION)
+end
+
+-- 九重天
+function FameRankLayer:_onTowerRank( buff )
+	local userList = buff.tower_daily_rank
+
+	local towerList = {myRank = buff.in_rank,myValue = G_lang.get("lang_fame_tower_value",{layer = buff.layer,stage = buff.stage})}
+	for i,user in ipairs(userList) do
+		local simpleUser = GlobalFunc.parseSimpleUser(user.simple_user)
+		local data = {}
+		data.layer = user.layer
+		data.stage = user.stage
+		data.rank = user.rank
+		data.simpleUser = simpleUser
+
+		table.insert(towerList,data)
+	end
+
+	self._totalRankList[FameRankLayer.TYPE_TOWER] = towerList
+
+	self:_updateListByType(FameRankLayer.TYPE_TOWER)
+end
+
+-- 公会
+function FameRankLayer:_onGuildRank( buff )
+	local userList = buff.guild_rank
+
+	local value = GuildUtils.getGuildLevel(buff.user_guild_exp or 0)
+	if G_Me.userData.guild_id == 0 then
+		value = G_lang.get("common_text_no")
+	end
+	local guildList = {myRank = buff.user_guild_rank,myValue = value}
+	for i,user in ipairs(userList) do
+		local data = {}
+		data.rank = i
+		data.name = user.name
+		data.leaderName = user.leader_name
+		data.icon = user.icon
+		data.guildNum = user.member_num
+		data.guildId = user.id
+		data.guildLv = GuildUtils.getGuildLevel(user.exp)
+		if data.guildName == nil or data.guildName == "" then
+			data.guildName = G_lang.get("common_text_no")
+		end
+
+		table.insert(guildList,data)
+	end
+
+	self._totalRankList[FameRankLayer.TYPE_GUILD] = guildList
+
+	self:_updateListByType(FameRankLayer.TYPE_GUILD)
+end
+
+-- 围剿群妖
+function FameRankLayer:_onSpookRank( buff )
+	local userList = buff.exploit_rank
+
+	local spookList = {myRank = buff.my_exploit_rank,myValue = buff.devil_exploit}
+	for i,user in ipairs(userList) do
+		local simpleUser = GlobalFunc.parseSimpleUser(user.simple_user)
+		local data = {}
+		data.rank = i
+		data.value = user.value
+		data.simpleUser = simpleUser
+
+		table.insert(spookList,data)
+	end
+
+	self._totalRankList[FameRankLayer.TYPE_SPOOK] = spookList
+
+	self:_updateListByType(FameRankLayer.TYPE_SPOOK)
+end
+
+-- 仙界副本
+function FameRankLayer:_onFairyRank( buff )
+	local userList = buff.ranks
+
+	local fairyList = {myRank = buff.self_rank,myValue = G_Me.fairyLandData:getTotalStarOfChapter()}
+	for i,user in ipairs(userList) do
+		local simpleUser = GlobalFunc.parseSimpleUser(user.simple_user)
+		local data = {}
+		data.star = user.star
+		data.rank = user.rank
+		data.simpleUser = simpleUser
+
+		table.insert(fairyList,data)
+	end
+
+	self._totalRankList[FameRankLayer.TYPE_FAIRY] = fairyList
+
+	self:_updateListByType(FameRankLayer.TYPE_FAIRY)
+end
+
+-- 等级排行
+function FameRankLayer:_onLevelRank( buff )
+	local userList = buff.rank_list
+
+	local levelList = {myRank = buff.user_rank,myValue = G_Me.userData.level}
+	for i,user in ipairs(userList) do
+		local simpleUser = GlobalFunc.parseSimpleUser(user.simple_user)
+		local data = {}
+		data.rank = user.rank
+		data.simpleUser = simpleUser
+
+		table.insert(levelList,data)
+	end
+
+	self._totalRankList[FameRankLayer.TYPE_LEVEL] = levelList
+
+	self:_updateListByType(FameRankLayer.TYPE_LEVEL)
+end
+
+-- 战力排行
+function FameRankLayer:_onPowerRank( buff )
+	local userList = buff.rank_list
+
+	local powerList = {myRank = buff.user_rank,myValue = G_Me.userData.power}
+	for i,user in ipairs(userList) do
+		local data = {}
+		local simpleUser = GlobalFunc.parseSimpleUser(user.simple_user)
+		data.rank = user.rank
+		data.simpleUser = simpleUser
+
+		table.insert(powerList,data)
+	end
+
+	self._totalRankList[FameRankLayer.TYPE_POWER] = powerList
+
+	self:_updateListByType(FameRankLayer.TYPE_POWER)
+end
+
+return FameRankLayer

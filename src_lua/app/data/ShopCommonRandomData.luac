@@ -1,0 +1,343 @@
+--
+-- Author: lyChen
+-- Date: 2015-10-28 21:48:29
+--
+--[[
+	随机商店数据
+]]
+local ShopCommonRandomData=class("ShopCommonRandomData")
+local ShopConst = require("app.const.ShopConst")
+local storage = require("app.storage.storage")
+
+local SOUL_RANDOM_SHOP = "soul_random_shop"
+
+function ShopCommonRandomData:ctor( ... )
+	-- body
+	self._shopDataList = {
+		-- ["key_"..tostring(shopId)] = {
+		-- ShopUnit,
+		-- },
+		-- ["key_"..tostring(shopId)] = {
+		-- ShopUnit
+		-- }
+	}
+
+	self._shopRedPoints = {}
+
+	self._showWarningOnce = {}  --用于记录某些商店显示本次登录提示
+
+	self._randomShopList = nil
+
+	self._shopRandomFastChoice = {}
+
+	self._choice = {}
+
+end
+
+--创建商店物品数据单元
+function ShopCommonRandomData:_createGoodsUnit()
+	return {randomCfg = nil,goodsId = 0,buyCount = 0}
+end
+
+--创建商店数据单元
+function ShopCommonRandomData:_createShopUnit( ... )
+	-- body
+	return {bornTime = 0,todayManualCount = 0,forever = true,goods = nil,createdStamp = 0}
+end
+-- //随机商品购买信息
+-- message RandomGoodsBuyInfo {
+-- 	required uint32 goods_id = 1; //商店商品id
+-- 	required uint32 buy_count = 2; //已购买数量
+-- }
+
+-- //随机商店信息
+-- message RandomShopInfo {
+-- 	required uint32 born_time = 1;  //生成时间
+-- 	required uint32 today_manual_count = 2; //今天手动刷新累积次数
+-- 	required bool forever = 3; //是否永久存在
+-- 	repeated RandomGoodsBuyInfo goods = 4; //刷新出的商品
+-- }
+
+--组织指定shop_id的商店数据
+function ShopCommonRandomData:setShopData( shopId,randomShopInfo )
+	-- body
+	self._shopDataList["key_"..tostring(shopId)] = {}
+	local goods = randomShopInfo.goods or {}
+	local goodsList = {}
+	for i=1,#goods do
+		local goodsData = self:_createGoodsUnit()
+		local goodsId = goods[i].goods_id
+		local buyCount = goods[i].buy_count
+		local cfg = require("app.cfg.shop_random_info").get(goodsId)
+		assert(cfg,"shop_random_info can't find id = "..tostring(goodsId))
+
+		goodsData["randomCfg"] = cfg
+		goodsData["goodsId"] = goodsId
+		goodsData["buyCount"] = buyCount
+		goodsData["serverIndex"] = i
+		goodsList["key_"..tostring(goodsId)] = goodsData
+	end
+
+	local shopData = self:_createShopUnit()
+	shopData["createdStamp"] = G_ServerTime:getTime()
+	shopData["bornTime"] = randomShopInfo.born_time
+	shopData["todayManualCount"] = randomShopInfo.today_manual_count
+	shopData["forever"] = randomShopInfo.forever
+	shopData["goods"] = goodsList
+
+	self._shopDataList["key_"..tostring(shopId)] = shopData
+end
+
+--获取上一次请求商店数据的时间戳
+function ShopCommonRandomData:isShopDataDirty( shopId )
+	-- body
+	local shopData = self._shopDataList["key_"..tostring(shopId)]
+	if(shopData ~= nil)then
+		local lastStamp = shopData["createdStamp"]
+		local nowStamp = G_ServerTime:getTime()
+	end
+	return true
+end
+
+--商店数据是否已经创建
+function ShopCommonRandomData:isShopCreated( shopId )
+	-- body
+	return self._shopDataList["key_"..tostring(shopId)] ~= nil
+end
+
+--获取商品数据列表
+function ShopCommonRandomData:getGoodsDataList( shopId,tab )
+	-- body
+	local goodsList = self._shopDataList["key_"..tostring(shopId)]
+	local list = {}
+	if(goodsList ~= nil and goodsList.goods ~= nil)then
+		for k,v in pairs(goodsList.goods) do
+			list[#list+1] = v
+			if v.randomCfg.new_ddl ~= "" then
+				local lookTime = G_Me.userBehaviorData:getLocalCommonCheck("random_shop_look_"..v.randomCfg.id) or 0
+				local ddlTime = G_ServerTime:getTimeByStr(v.randomCfg.new_ddl)
+				v.isNewGood = ddlTime > lookTime
+				v.isNewSetting = false
+			end
+		end
+	end
+	table.sort(list,function(a,b)
+		if a.randomCfg.arrange ~= b.randomCfg.arrange then
+			return a.randomCfg.arrange < b.randomCfg.arrange
+		end
+
+		if a.serverIndex ~= b.serverIndex then
+			return a.serverIndex < b.serverIndex
+		end
+	end)
+	return list
+end
+
+--获取单个商品的数据信息
+function ShopCommonRandomData:getGoodsData( shopId,goodsId )
+	-- body
+	local shopData = self._shopDataList["key_"..tostring(shopId)]
+	if(shopData == nil or shopData.goods == nil)then return nil end
+	return shopData.goods["key_"..tostring(goodsId)]
+end
+
+--更新商店物品数据
+function ShopCommonRandomData:updateGoodsData( shopId,goodsId,buyCount )
+	-- body
+	local goodsData = self:getGoodsData(shopId,goodsId)
+	if(goodsData ~= nil)then
+		goodsData.buyCount = buyCount
+	end
+end
+
+--获取指定商店的刷新次数
+function ShopCommonRandomData:getRefreshCount(shopId)
+	-- body
+	local shopData = nil
+	local count = 0
+
+	if(self._shopDataList == nil)then
+		shopData = nil
+	else
+		shopData = self._shopDataList["key_"..tostring(shopId)]
+	end	
+
+	if(shopData ~= nil)then
+		count = shopData["todayManualCount"] or 0
+	else
+		count = 0
+	end
+
+	return count
+end
+
+--设置商店是否显示红点(到点的时候后要设置下,点进去后要设置下)
+function ShopCommonRandomData:updateShopRedPoint( shopId,isShowRed )
+	-- body
+	self._shopRedPoints["shop_"..tostring(shopId)] = isShowRed
+end
+
+--商店是否显示红点
+function ShopCommonRandomData:isShopShowRedPoint( shopId )
+	-- body
+	local bool = self._shopRedPoints["shop_"..tostring(shopId)]
+	if shopId == 20 and G_Me.userData.guild_id == 0 then
+		bool = false
+	end	
+	local todayNum = G_Me.userBehaviorData:getDayLoginNum(G_ServerTime:getTime())
+	if bool == nil then
+		bool = todayNum <= 1
+	end
+	return bool
+end
+
+--是否有随机商店显示红点
+function ShopCommonRandomData:isAnyShopShowRedPoint( ... )
+	-- body
+	local list = self:getShopRandomList() or {}
+	for i=1,#list do
+		local itemData = list[i]
+		local shopId = itemData.info.shop_id
+		--这里待策划确认 部分随机商店并没有加入 商店入口集合中
+		if shopId == 8 or shopId == 5 or shopId == 23 or shopId == 102 or shopId == 103 or shopId == 20 
+			or shopId == 121 then
+			if G_Responder.funcIsOpened(itemData.info.function_id) == true then
+				local bool = self:isShopShowRedPoint(shopId)
+				if bool == true then
+					return true
+				end
+			end
+		end
+	end
+
+	return false
+end
+
+--获取随机商店列表
+function ShopCommonRandomData:getShopRandomList( ... )
+	-- body
+	if self._randomShopList == nil then
+		self._randomShopList = {}
+		local len = require("app.cfg.shop_info").getLength()
+		for i=1,len do
+			local info = require("app.cfg.shop_info").indexOf(i)
+			if info.shop_type == 1 then
+				local list = require("app.scenes.shopCommon.ShopUtils").getFixRefreshSecList(info)
+				self._randomShopList[#self._randomShopList+1] = {info = info,refreshTimeList = list}
+			end
+		end
+	end
+
+	return self._randomShopList
+end
+
+
+--设置商店本次登录提示是否记录过
+function ShopCommonRandomData:setShowWaringOnce( shopId, hasShow )
+	-- body
+	self._showWarningOnce["shop_"..tostring(shopId)] = hasShow
+end
+
+--商店本次登录提示是否记录过
+function ShopCommonRandomData:hasShowWaringOnce( shopId )
+	-- body
+	local hasShow = self._showWarningOnce["shop_"..tostring(shopId)]
+	if hasShow == nil then
+		hasShow = false
+	end
+	return hasShow
+end
+
+function ShopCommonRandomData:setRandomFastChoice( shopId, params )
+	if not self._shopRandomFastChoice[shopId] then
+		self._shopRandomFastChoice[shopId] = {}
+	end
+
+	if params.type and params.value and params.size then
+		if params.size == 0 then
+			self._shopRandomFastChoice[shopId][params.type .. "_" .. params.value] = nil
+		end
+		
+		self._shopRandomFastChoice[shopId][params.type .. "_" .. params.value] = {
+			type = params.type,
+			value = params.value,
+			size = params.size,
+        	infinity = params.infinity or false,
+		}
+	end
+end
+
+function ShopCommonRandomData:getRandomFastChoice( shopId )
+	return self._shopRandomFastChoice[shopId] or {}
+end
+
+function ShopCommonRandomData:getRandomFastChoiceNum( shopId, type, value )
+	if self._shopRandomFastChoice[shopId] and 
+		self._shopRandomFastChoice[shopId][type .. "_" .. value] then
+			local infinity = self._shopRandomFastChoice[shopId][type .. "_" .. value].infinity
+		return infinity and -1 or (self._shopRandomFastChoice[shopId][type .. "_" .. value].size or 0)
+	end
+	--仙魂商店特殊处理，通过本地获取数据
+	if shopId == ShopConst.SOUL_RANDOM_SHOP then
+		local infinity = false
+		local size = 0
+		local data = storage.load(storage.rolePath(SOUL_RANDOM_SHOP))
+		if data == nil and self._shopRandomFastChoice[shopId] and 
+		self._shopRandomFastChoice[shopId][type .. "_" .. value] then
+				local infinity = self._shopRandomFastChoice[shopId][type .. "_" .. value].infinity
+				return infinity and -1 or (self._shopRandomFastChoice[shopId][type .. "_" .. value].size or 0)
+		elseif data ~= nil then
+			for i = 1,#data do
+				if data[i].value == value then
+					infinity = data[i].infinity
+					size = data[i].size
+					break
+				elseif self._shopRandomFastChoice[shopId] and self._shopRandomFastChoice[shopId][type .. "_" .. value] then
+					infinity = self._shopRandomFastChoice[shopId][type .. "_" .. value].infinity
+					return infinity and -1 or (self._shopRandomFastChoice[shopId][type .. "_" .. value].size or 0)
+				else 
+					infinity = false
+					size = 0
+				end
+			end
+			return infinity and -1 or size
+
+		end
+	end
+
+
+	return 0
+end
+
+-->>Function
+--	Destription: 通过商店id获得选择
+function ShopCommonRandomData:getTabChoiceById( shopId )
+	if not self._choice[shopId] then
+		self._choice[shopId] = {}
+		local shopRandomInfo = require("app.cfg.shop_automatic_info")
+		for i = 1, shopRandomInfo.getLength() do
+			local itemInfo = shopRandomInfo.indexOf(i)
+			if itemInfo.shop_id == shopId and
+				G_Me.userData.level >= itemInfo.level_min and
+				G_Me.userData.level <= itemInfo.level_max then
+				if self._choice[shopId][itemInfo.tags_1] == nil then
+					self._choice[shopId][itemInfo.tags_1] = {}
+				end
+				self._choice[shopId][itemInfo.tags_1][#self._choice[shopId][itemInfo.tags_1] + 1] = {
+					itemInfo = itemInfo,
+					selected = false,
+				}
+			end
+		end
+
+		for k, itemList in pairs(self._choice[shopId]) do
+			table.sort(itemList, function ( a, b )
+				return a.itemInfo.arrange < b.itemInfo.arrange
+			end)
+		end
+	end
+
+	return self._choice[shopId]
+end
+
+return ShopCommonRandomData

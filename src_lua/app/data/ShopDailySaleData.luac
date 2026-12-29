@@ -1,0 +1,773 @@
+--
+-- Author: hedl
+-- Date: 2016-8-12 15:41:29
+--
+--[[
+	每日特惠DailySale
+]]
+
+local BaseData = require("app.data.BaseData")
+local ShopDailySaleData=class("ShopDailySaleData",BaseData)
+local ConfigHelper = require("app.common.ConfigHelper")
+
+
+ShopDailySaleData.SYS_TYPE_RECHAREG = 1 --充值类型
+ShopDailySaleData.SYS_TYPE_SCORE = 2 -- 积分类型
+ShopDailySaleData.SYS_TYPE_FIRST_WEEK = 3 -- 周首冲，每日奖励
+ShopDailySaleData.SYS_TYPE_FIRST_DAY  = 4 -- 日首冲
+
+ShopDailySaleData.ST_NO_TAKE = 1 --充值，不能领取
+ShopDailySaleData.ST_CAN_TAKE = 2 --领取奖励
+ShopDailySaleData.ST_HAVE_TOKEN = 3 -- 已领取
+
+ShopDailySaleData.TAB_ITEM = 1
+ShopDailySaleData.TAB_WEEK = 2
+ShopDailySaleData.TAB_RECHARGE = 3
+
+function ShopDailySaleData:ctor( ... )
+	ShopDailySaleData.super.ctor(self)
+	self._maxRefreshCount = 0
+
+
+	--第一次进入每日商店页面
+	self._firstEnterShop = false
+	self._firstEnterRechargeShop = false
+	self._needShowPopBuyDialog = true
+	self:initData()
+
+	self._nextWeekExpireTime = self:_calNextExpiredTime()
+
+	self._weekSaleData = {}
+	-- 不再读取这个字段，从玩家等级判断
+	--self._weekLevel = 1
+end
+
+function ShopDailySaleData:initData( ... )
+	self._serverData = {}
+
+	self._serverDataUpdate = false
+
+
+--[[
+	serverData数据结构
+	--用的是DailySale的数据
+	message DailySale {
+		repeated uint32 all_goods = 1; //全部商品
+		repeated IntMap buy_goods = 2; //已经购买的商品和位置
+		repeated uint32 daily_recharge = 3; //每日充值档位
+		repeated uint32 daily_recharge_award = 4; //每日充值档位领奖（包括每日首冲奖励）
+		optional uint32 week_recharge = 5; //每周充值
+		repeated uint32 week_recharge_award = 6; //每周充值领奖
+		optional uint32 shop_refresh_time = 7; //商店刷新时间
+	}
+]]
+	self._confDataCache = {}
+	self._serverData.allGoods = {} -- 全部商品
+	self._serverData.buyGoods = {} -- 已经购买的商品和位置
+	self._serverData.dailyRecharge = {} -- 每日充值档位
+	self._serverData.dailyRechargeAward = {} -- 每日充值档位领奖（包括每日首冲奖励）
+	self._serverData.weekRecharge = 0 -- 每周充值
+	self._serverData.weekRechargeAward = {} --每周充值领奖
+	self._serverData.refreshCout = 0 -- 商店刷新时间
+end
+
+function ShopDailySaleData:_calNextExpiredTime( ... )
+	local daySeconds = 24 * 3600
+	local currTime = G_ServerTime:getTime()
+	local date = G_ServerTime:getDateObject(currTime)
+	local todayPassedSeconds = date.hour*3600 + date.min*60 + date.sec
+	local todayLeftSeconds = daySeconds - todayPassedSeconds
+	local weekDay = tonumber(os.date("%w",currTime))
+	if weekDay == 0 then
+		weekDay = 7
+	end
+
+	local leftExpiredTime = todayLeftSeconds + (7 - weekDay) * daySeconds
+	return currTime + leftExpiredTime
+end
+
+--设置一条任务数据，可以增量刷新
+function ShopDailySaleData:_setOneBuyGoodData( goodData )
+    -- body
+    if goodData==nil or type(goodData)~="table" then
+        return
+    end
+
+    local t = {}
+    t.Key = goodData.Key
+    t.Value = goodData.Value
+
+    self._serverData.buyGoods["GOOD"..t.Key] = t
+
+end
+
+
+--数据重置
+function ShopDailySaleData:setReset()
+	ShopDailySaleData.super.reset(self)
+	self:initData()
+end
+
+
+
+
+--是否需要请求物品数据
+function ShopDailySaleData:needRequestData()
+
+	--数据过期了
+	if self:isExpired() then
+		return true
+	end
+
+	--没有服务器数据
+	if self._serverDataUpdate == false then
+		return true
+	end
+
+	return false
+end
+
+function ShopDailySaleData:setFirstEnterShop()
+	self._firstEnterShop = true
+end
+
+function ShopDailySaleData:setFirstEnterRechargeShop()
+	self._firstEnterRechargeShop = true
+end
+
+function ShopDailySaleData:isEnterRechargeShop()
+	return self._firstEnterRechargeShop
+end
+
+function ShopDailySaleData:getOpen()
+	return true
+end
+
+--根据充值奖励，判定是否有小红点
+function ShopDailySaleData:hasRewardPoint()
+	--积分
+	local itemList = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_SCORE) or {}
+	for i, itemData in ipairs(itemList) do
+		if self:getRewardTakeState(itemData.id) == ShopDailySaleData.ST_CAN_TAKE then
+			return true
+		end
+	end
+	--充值
+	itemList = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_RECHAREG) or {}
+	for i, itemData in ipairs(itemList) do
+		if self:getRewardTakeState(itemData.id) == ShopDailySaleData.ST_CAN_TAKE then
+			return true
+		end
+	end
+	--周首冲
+	itemList = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_FIRST_WEEK) or {}
+	for i, itemData in ipairs(itemList) do
+		if self:getRewardTakeState(itemData.id) == ShopDailySaleData.ST_CAN_TAKE then
+			return true
+		end
+	end
+	--日首冲
+	itemList = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_FIRST_DAY) or {}
+	for i, itemData in ipairs(itemList) do
+		if self:getRewardTakeState(itemData.id) == ShopDailySaleData.ST_CAN_TAKE then
+			return true
+		end
+	end
+
+	return false
+
+end
+
+--部分数据读表初始化
+function ShopDailySaleData:_initDataFromConf()
+	if self._maxRefreshCount == 0 then
+		--通过读表，更新最大刷新上限
+		local cfgData = ConfigHelper.find("parameter_info","key", "daily_sale_refresh")
+		if cfgData then
+			self._maxRefreshCount =  tonumber(cfgData.content)
+		end
+		if self._maxRefreshCount == 0 then
+			self._maxRefreshCount  = 3
+		end
+	end
+end
+
+--从服务器刷新数据
+function ShopDailySaleData:updateDataFromServer(data)
+
+	self:setReset()
+
+	local allGoods = rawget(data.daily_sale,"all_goods") or {}
+	for i, value in ipairs(allGoods) do
+		table.insert(self._serverData.allGoods, value)
+	end
+
+	local buy_goods =  rawget(data.daily_sale,"buy_goods") or {}
+    for i=1, #buy_goods do
+        self:_setOneBuyGoodData( buy_goods[i] )
+    end
+
+	local daily_recharge = rawget(data.daily_sale,"daily_recharge") or {}
+	for i, value in ipairs(daily_recharge) do
+		table.insert(self._serverData.dailyRecharge, value)
+	end
+
+	local daily_recharge_award = rawget(data.daily_sale,"daily_recharge_award") or {}
+	for i, value in ipairs(daily_recharge_award) do
+		table.insert(self._serverData.dailyRechargeAward, value)
+	end
+
+	self._serverData.weekRecharge = rawget(data.daily_sale,"week_recharge") or 0
+	self._serverData.weekRechargeAward = rawget(data.daily_sale,"week_recharge_award") or {}
+	self._serverData.refreshCount = rawget(data.daily_sale,"refresh_count") or 0
+
+	self._serverDataUpdate = true
+
+	self:_initDataFromConf()
+end
+
+--根据物品id，获得该物品当前状态， 未领取，已领取，可领取
+function ShopDailySaleData:getRewardTakeState(itemId)
+	local cfgData = self:getRechargeCfgData(itemId)
+	if cfgData == nil then
+		return ShopDailySaleData.ST_NO_TAKE
+	end
+
+	--每日充值项
+	local function dailyRecharge(cfgData)
+		local state = ShopDailySaleData.ST_NO_TAKE
+		--判定有先后逻辑，不能直接return
+
+		--1.判定充值数据是否存在
+		self._serverData.dailyRecharge = self._serverData.dailyRecharge or {}
+		for i, value in ipairs(self._serverData.dailyRecharge) do
+			if cfgData.require_value == value then
+				state = ShopDailySaleData.ST_CAN_TAKE
+				break
+			end
+		end
+
+		--2.判定该奖励是否领过
+		self._serverData.dailyRechargeAward = self._serverData.dailyRechargeAward or {}
+		for i, value in ipairs(self._serverData.dailyRechargeAward) do
+			if itemId == value then
+				state = ShopDailySaleData.ST_HAVE_TOKEN
+				break
+			end
+		end
+
+		return state
+	end
+
+	--周首冲奖励
+	local function weekRecharge(cfgData)
+		local state = ShopDailySaleData.ST_NO_TAKE
+		--判定周首冲奖励是否能领取
+		self._serverData.weekRecharge = self._serverData.weekRecharge or 0
+		self._serverData.weekRechargeAward = self._serverData.weekRechargeAward or {}
+		if self._serverData.weekRecharge > 0 then
+
+			state = ShopDailySaleData.ST_CAN_TAKE
+
+			for i, value in ipairs(self._serverData.weekRechargeAward) do
+				if cfgData.id == value then
+					state = ShopDailySaleData.ST_HAVE_TOKEN
+					break
+				end
+			end
+
+		end
+
+		return state
+	end
+
+	--日首冲
+	local function dailyFirstRecharge(cfgData)
+		local state = ShopDailySaleData.ST_NO_TAKE
+		self._serverData.dailyRecharge = self._serverData.dailyRecharge or {}
+		if #self._serverData.dailyRecharge > 0 then
+			state = ShopDailySaleData.ST_CAN_TAKE
+
+			--判定是否领过奖励
+			self._serverData.dailyRechargeAward = self._serverData.dailyRechargeAward or {}
+			for i, value in ipairs(self._serverData.dailyRechargeAward) do
+				if itemId == value then
+					state = ShopDailySaleData.ST_HAVE_TOKEN
+					return state
+				end
+			end
+		end
+
+		return state
+	end
+
+	local function scoreReward(cfgData)
+		local state = ShopDailySaleData.ST_NO_TAKE
+
+		local ResTypeConst = require("app.const.ResTypeConst")
+		local current_score = G_Me.userData:getUserRes(ResTypeConst.DAILY_SALE_SCORE) or 0
+
+
+		if current_score >= cfgData.require_value then
+			state = ShopDailySaleData.ST_CAN_TAKE
+
+			--判定是否领过奖励
+			self._serverData.weekRechargeAward = self._serverData.weekRechargeAward or {}
+			for i, value in ipairs(self._serverData.weekRechargeAward) do
+				if itemId == value then
+					state = ShopDailySaleData.ST_HAVE_TOKEN
+					return state
+				end
+			end
+		end
+
+		return state
+	end
+
+	if cfgData then
+		if cfgData.system_type == ShopDailySaleData.SYS_TYPE_RECHAREG then
+			return dailyRecharge(cfgData)
+		end
+
+		if cfgData.system_type == ShopDailySaleData.SYS_TYPE_FIRST_DAY then
+			return dailyFirstRecharge(cfgData)
+		end
+
+		if cfgData.system_type == ShopDailySaleData.SYS_TYPE_FIRST_WEEK then
+			return weekRecharge(cfgData)
+		end
+
+		if cfgData.system_type == ShopDailySaleData.SYS_TYPE_SCORE then
+			return scoreReward(cfgData)
+		end
+	end
+	return ShopDailySaleData.ST_NO_TAKE
+end
+
+
+--获取商店充值物品，用于充值标签
+function ShopDailySaleData:getRechargeData()
+	local rechargeData = {}
+
+	local function getRechageList()
+		local tempList = {}
+		local itemList = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_RECHAREG)
+		local weekData = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_FIRST_WEEK,false)
+		local dailyData = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_FIRST_DAY,false)
+
+		table.insert(tempList,weekData)
+		table.insert(tempList,dailyData)
+		for i,value in ipairs(itemList) do
+			table.insert(tempList,value)
+		end
+		return tempList
+	end
+
+	local itemList = getRechageList()
+
+	for i,value in ipairs(itemList) do
+
+		local currentState = self:getRewardTakeState(value.id)
+		local saleTempData = {
+			goodsId = value.id,
+			cfgData = value,
+			getAward = currentState,
+			sortId =  value.order
+		}
+		if currentState == ShopDailySaleData.ST_CAN_TAKE then
+			saleTempData.sortId = saleTempData.sortId - 100
+		end
+		if currentState == ShopDailySaleData.ST_HAVE_TOKEN then
+			saleTempData.sortId = value.order + 100
+		end
+		table.insert(rechargeData, saleTempData)
+	end
+	--排序由大到小
+	table.sort(rechargeData, function(table1, table2)
+		return table1.sortId < table2.sortId
+	end)
+
+
+	return rechargeData
+end
+
+--判定每日特惠物品是否能购买
+function ShopDailySaleData:isItemBuy(itemId)
+	self._serverData.buyGoods = self._serverData.buyGoods or {}
+	for key, value in pairs(self._serverData.buyGoods) do
+		if value.Key == itemId then
+			return true
+		end
+	end
+	return false
+end
+
+
+--获取商店出售物品信息，用于特惠标签
+function ShopDailySaleData:getSaleItem()
+	local saleDataList = {}
+
+	self._serverData.allGoods = self._serverData.allGoods or {}
+	for i,value in ipairs(self._serverData.allGoods) do
+		local saleData = ConfigHelper.find("daily_sale_item","id", value)
+		if saleData then
+			local buyTimes = 0
+			if self:isItemBuy(value) then
+				buyTimes = 1
+			end
+
+			local saleTempData = {
+			goodsId = value,
+			buyCount = buyTimes,
+			randomCfg = saleData,
+			}
+			table.insert(saleDataList, saleTempData)
+		end
+	end
+	return saleDataList
+end
+
+--获取积分奖励宝箱数据
+function ShopDailySaleData:getBoxRewardDatas()
+
+	local ResTypeConst = require("app.const.ResTypeConst")
+	local score = G_Me.userData:getUserRes(ResTypeConst.DAILY_SALE_SCORE) or 0
+
+	local returnData = {
+		reward_id = {},
+		value = score,
+	}
+	self._serverData.weekRechargeAward = self._serverData.weekRechargeAward or {}
+
+	--已领取物品id
+	for i,value in ipairs(self._serverData.weekRechargeAward) do
+		local cfgData = self:getRechargeCfgData(value)
+		if cfgData and cfgData.system_type == ShopDailySaleData.SYS_TYPE_SCORE then
+			table.insert(returnData.reward_id, value)
+			print("insert reward_id return value"..value)
+		end
+	end
+	return returnData
+end
+
+function ShopDailySaleData:getBoxRewardConfigDatas()
+	local scoreRewards = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_SCORE) or {}
+
+	if #scoreRewards > 0 then
+		table.sort(scoreRewards, function(item1, item2)
+			return item1.require_value < item2.require_value
+		end)
+	end
+
+    return scoreRewards
+end
+
+--周首冲
+function ShopDailySaleData:isFirstWeek()
+	self._serverData.weekRechargeAward = self._serverData.weekRechargeAward or {}
+
+	self._serverData.weekRecharge = self._serverData.weekRecharge or 0
+
+	if #self._serverData.weekRechargeAward == 0 then
+		return true
+	end
+
+	return false
+end
+
+--日首冲
+function ShopDailySaleData:isFirstDay()
+	return true
+end
+
+
+--获取周首冲，日首冲数据
+function ShopDailySaleData:getDailyRechargeData()
+	local retData = {}
+
+	--周首冲
+	if self:isFirstWeek() then
+		local cfgData = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_FIRST_WEEK,false)
+		retData.cfgData =  cfgData
+		local rewardState = self:getRewardTakeState(retData.cfgData.id)
+		retData.getAward = rewardState
+		return retData
+	end
+
+	local cfgData = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_FIRST_DAY,false)
+	retData.cfgData = cfgData
+	local rewardState = self:getRewardTakeState(retData.cfgData.id)
+	retData.getAward = rewardState
+	return retData
+end
+
+
+
+function ShopDailySaleData:getFirstRechargeDatas()
+	local itemList = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_FIRST_RECHARGE)
+
+    return itemList
+end
+
+
+function ShopDailySaleData:getRechargeDatas()
+	local itemList = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_RECHAREG)
+
+    return itemList
+end
+
+function ShopDailySaleData:getRechargeCfgData(itemId)
+	local rechargeData = ConfigHelper.find("daily_sale","id",itemId)
+
+	return rechargeData
+end
+
+
+
+function ShopDailySaleData:getSaleCfgData(itemId)
+	local data = ConfigHelper.find("daily_sale_item","id",itemId)
+
+	return data
+end
+
+
+--根据system类型获得列表
+function ShopDailySaleData:_getDailyItemByType(systemType ,needPack)
+
+	if needPack == nil then
+		needPack = true
+	end
+
+	local function getCacheData()
+		if self._confDataCache[systemType] ~= nil then
+			if needPack == false then-- needPack 为 false， 将数据解压
+				return unpack( self._confDataCache[systemType] )
+			end
+			return self._confDataCache[systemType]
+		end
+		return nil
+	end
+	--是否有缓存数据
+	local cacheData = getCacheData()
+
+	if cacheData == nil then
+		--默认读取的数据，应该没unpack的数据列表。
+		local dailySaleItemList = ConfigHelper.find("daily_sale","system_type",systemType,true)
+		self._confDataCache[systemType] = dailySaleItemList
+
+		if needPack == false then-- needPack 为 false， 将数据解压
+			return unpack(dailySaleItemList)
+		end
+		return dailySaleItemList
+	end
+
+	return cacheData
+
+end
+
+--每日物品只能购买一次
+function ShopDailySaleData:buySaleItem(itemId)
+	if self:isItemBuy(itemId) == false then
+		local intMap = {Key = itemId, Value = 1}
+
+		self:_setOneBuyGoodData( intMap )
+		--table.insert(self._serverData.buyGoods, intMap)
+	end
+end
+
+--获取积分列表
+function ShopDailySaleData:getScoreList()
+	local scoreList = self:getBoxRewardConfigDatas()
+	local returnList = {}
+	for i, value in ipairs(scoreList) do
+		table.insert(returnList, value.require_value)
+	end
+
+	return returnList
+end
+
+--遍历表格，获得最高积分
+function ShopDailySaleData:getMaxScore()
+	local scoreList = self:getBoxRewardConfigDatas()
+
+	if #scoreList > 0 then
+		local maxData = scoreList[#scoreList]
+		if maxData then
+			return maxData.require_value
+		end
+	end
+
+	return 0
+end
+
+--在购买每日特惠物品时，显示弹出对话框
+function ShopDailySaleData:needShowBuyPopDialog()
+	return self._needShowPopBuyDialog
+end
+
+
+function ShopDailySaleData:setShowBuyPopDialog(needShow)
+	self._needShowPopBuyDialog = needShow
+end
+
+
+--获取积分重置时间
+function ShopDailySaleData:getScoreResetTime()
+
+end
+
+--用于充值界面
+--根据充值数量，获得是否显示水晶icon
+function ShopDailySaleData:needShowCrystal(rechargeMoney)
+
+	if G_Responder.funcIsOpened(G_FunctionConst.FUNC_SHOP_DAILY_SALE) == false then
+		return false,nil
+	end
+	local itemList = self:_getDailyItemByType(ShopDailySaleData.SYS_TYPE_RECHAREG)
+	for i, value in ipairs(itemList) do
+		--dump(value.require_value)
+		local rechargeValue = tonumber(value.require_value)
+		local rechargeMoneyNum = tonumber(rechargeMoney)
+
+		--充值奖励未领取状态，显示水晶
+		if rechargeValue == rechargeMoneyNum then
+			local rechargeState = self:getRewardTakeState(value.id)
+			if rechargeState == ShopDailySaleData.ST_NO_TAKE then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+function ShopDailySaleData:takeRechargeReward(itemId)
+	local cfgData = self:getRechargeCfgData(itemId)
+
+	if cfgData then
+		--充值奖励
+		if cfgData.system_type == ShopDailySaleData.SYS_TYPE_RECHAREG then
+			table.insert(self._serverData.dailyRechargeAward, itemId)
+		end
+
+		--日首冲奖励
+		if cfgData.system_type == ShopDailySaleData.SYS_TYPE_FIRST_DAY then
+			table.insert(self._serverData.dailyRechargeAward, itemId)
+		end
+		--周首充值奖励
+		if cfgData.system_type == ShopDailySaleData.SYS_TYPE_FIRST_WEEK then
+			table.insert(self._serverData.weekRechargeAward, itemId)
+		end
+
+		--积分奖励
+		if cfgData.system_type == ShopDailySaleData.SYS_TYPE_SCORE then
+			table.insert(self._serverData.weekRechargeAward, itemId)
+		end
+
+	end
+end
+
+
+--获取刷新次数
+function ShopDailySaleData:getRefreshCount()
+	local current = self._serverData.refreshCount or 0
+	local max = self._maxRefreshCount
+	local diff = max - current
+	if diff < 0 then
+		diff = 0
+	end
+	return diff, max
+end
+
+-- 每周限购
+--------------------------------------------------------------
+
+function ShopDailySaleData:setWeekData( decodeBuffer )
+	--self._weekLevel = rawget(decodeBuffer, "level") or 1
+	self._weekSaleData = {}
+
+	local goods = rawget(decodeBuffer, "goods") or {}
+	for i,good in ipairs(goods) do
+		self._weekSaleData[good.Key] = good.Value
+	end
+end
+
+function ShopDailySaleData:updateWeekData( id, count )
+	if self._weekSaleData[id] ~= nil then
+		self._weekSaleData[id] = self._weekSaleData[id] + count
+	else
+		self._weekSaleData[id] = count
+	end
+end
+
+function ShopDailySaleData:_getWeekShopList( ... )
+	local week_sale_shop = require("app.cfg.week_sale_shop")
+	local loopCount = week_sale_shop.getLength()
+
+	local retList = {}
+	for i=1,loopCount do
+		local cfg = week_sale_shop.indexOf(i)
+		if G_Me.userData.level >= cfg.level_min1 and G_Me.userData.level <= cfg.level_max1 then
+			local retItem = {
+				cfgData = cfg,
+				buyCount = self._weekSaleData[cfg.id] or 0
+			}
+
+			table.insert(retList, retItem)
+		end
+	end
+
+	return retList
+end
+
+-- 道具筛选
+-- add for 周水晶商店UI优化
+-- @includeTypes	物品类型
+-- @excludesColors	物品品质
+-- return 筛选后的物品列表
+function ShopDailySaleData:getWeekShopListByExclude(includeTypes, excludesColors)
+    includeTypes = includeTypes
+    excludesColors = excludesColors or {}
+    local tempList = self:_getWeekShopList()
+    local items = {}
+
+    for i = 1, #tempList do
+        local item = tempList[i]
+        local cfgData = item.cfgData
+        local isAdd = true
+        local data = require("app.common.TypeConverter").convert({type = cfgData.type, value = cfgData.value, size = cfgData.size})
+        if data ~= nil then
+			local color = data.cfg.color
+			isAdd = isAdd and excludesColors[color] ~= true
+		else
+			isAdd = false
+		end
+        isAdd = isAdd and (includeTypes == nil or includeTypes[cfgData.choose_type] == true)
+
+        if isAdd then
+            items[#items + 1] = item
+        end
+    end
+
+    return items
+
+end
+
+
+function ShopDailySaleData:isWeekExpire( ... )
+	local currTime = G_ServerTime:getTime()
+
+	if currTime > self._nextWeekExpireTime then
+		return true
+	end
+
+	return false
+end
+
+function ShopDailySaleData:resetWeekData( ... )
+	self._nextWeekExpireTime = self:_calNextExpiredTime()
+
+	self._weekSaleData = {}
+end
+
+return ShopDailySaleData

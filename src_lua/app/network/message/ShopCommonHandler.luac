@@ -1,0 +1,128 @@
+--
+-- Author: lyChen
+-- Date: 2015-10-27 15:42:10
+--
+local ShopCommonHandler=class("ShopCommonHandler",require("app.network.message.HandlerBase"))
+
+function ShopCommonHandler:initHandler( ... )
+    -- ID_C2S_GetShopInfo = 11101;
+    -- ID_S2C_ShopInfoNtf = 11102;
+    -- ID_C2S_BuyShopGoods = 11103;
+    -- ID_S2C_BuyShopGoods = 11104;
+    -- ID_C2S_RefreshShop = 11105;
+    -- ID_S2C_RefreshShop = 11106;
+    -- ID_C2S_ForeverMagicShop = 11107;
+    -- ID_S2C_ForeverMagicShop = 11108;
+    -- ID_C2S_GetMagicShopId = 11109;
+    -- ID_S2C_GetMagicShopId = 11110;
+    uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_ShopInfoNtf, self._recvShopInfoNtf, self)
+    uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_RefreshShop, self._recvRefreshShop, self)
+    uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_BuyShopGoods, self._recvBuyShopGoods, self)
+end
+
+--请求商店数据
+function ShopCommonHandler:sendGetShopInfo( shop_id )
+    -- body
+    local msg = {shop_id = shop_id}
+    local msgBuffer = protobuf.encode("cs.C2S_GetShopInfo", msg) 
+    self:sendMsg(NetMsg_ID.ID_C2S_GetShopInfo, msgBuffer)
+end
+
+function ShopCommonHandler:_recvShopInfoNtf(msgId, msg, len)
+    local decodeBuffer = self:_decodeBuf("cs.S2C_ShopInfoNtf", msg, len)
+    if type(decodeBuffer) ~= "table" then 
+        return 
+    end
+
+    local shopId = decodeBuffer.shop_id
+    if decodeBuffer.ret == G_NetMsgError.RET_OK then
+        G_Me.shopCommonData:setShopData(decodeBuffer)
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SHOP_INFO_NTF,nil,false,decodeBuffer)
+    end
+end
+
+--刷新商店
+function ShopCommonHandler:sendRefreshShop( shop_id,refresh_by_item,equipUpRank )
+    -- body
+    -- required uint32 shop_id = 1;
+    -- required bool refresh_by_item = 2; //false表示通过金币刷新，true表示通过道具刷新
+    -- repeated IntKey64Map refresh_rule = 3;   //仙玉商店刷新规则，给后端需要升品的道具和要升到的品阶，目前只有仙玉商店自动购买会用
+    local msg = {
+        shop_id = shop_id,
+        refresh_by_item = refresh_by_item or false,
+        refresh_rule = equipUpRank or nil
+    }
+    local msgBuffer = protobuf.encode("cs.C2S_RefreshShop", msg) 
+    self:sendMsg(NetMsg_ID.ID_C2S_RefreshShop, msgBuffer)
+end
+
+function ShopCommonHandler:_recvRefreshShop(msgId, msg, len)
+	-- body
+    local decodeBuffer = self:_decodeBuf("cs.S2C_RefreshShop", msg, len)
+    if type(decodeBuffer) ~= "table" then 
+        return 
+    end
+
+    if decodeBuffer.ret == G_NetMsgError.RET_OK then
+        G_Me.shopCommonData:setAfterRefreshShop(decodeBuffer)
+    else
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_BUY_SHOP_REFRESH_FAIL, nil, false, decodeBuffer)
+    end
+end
+
+--购买商品
+function ShopCommonHandler:sendBuyShopGoods( shop_id,goods_id,buy_count )
+    -- body
+    -- required uint32 shop_id = 1;   //购买商品所属商店
+    -- required uint32 goods_id = 2;  //购买商品id
+    -- required uint32 buy_count = 3; //购买数量
+    local msg = {shop_id = shop_id,goods_id = goods_id,buy_count = buy_count}
+
+    --dump(msg,"购买商品")
+
+    local msgBuffer = protobuf.encode("cs.C2S_BuyShopGoods", msg) 
+    self:sendMsg(NetMsg_ID.ID_C2S_BuyShopGoods, msgBuffer)
+end
+
+function ShopCommonHandler:_recvBuyShopGoods(msgId, msg, len)
+	-- body
+    local decodeBuffer = self:_decodeBuf("cs.S2C_BuyShopGoods", msg, len)
+    if type(decodeBuffer) ~= "table" then 
+        return 
+    end
+
+    if decodeBuffer.ret == G_NetMsgError.RET_OK then
+        local FixedShopConfigConst = require "app.const.FixedShopConfigConst"
+        local FixedShopInfo = require "app.cfg.shop_fixed_info"
+        local ItemInfo = require "app.cfg.item_info"
+        local TypeConverter = require "app.common.TypeConverter"
+
+        local shopId = decodeBuffer.shop_id
+
+        G_Me.shopCommonData:setAfterBuyShopGoods(decodeBuffer)
+
+        local isGift = false
+
+        ---此处特殊判断是否为购买vip礼包，vip礼包类型，需要客户端自己添加一个获得到礼包数据的信息。
+        if shopId == FixedShopConfigConst.FIXED_SHOP_ID then
+            local shopInfo = FixedShopInfo.get(decodeBuffer.goods_id)
+            if shopInfo.type == TypeConverter.TYPE_ITEM then ---当购买的商品为道具类型时，判断类型是否为vip礼包
+                local itemInfo = ItemInfo.get(shopInfo.value)
+                if itemInfo.item_type == FixedShopConfigConst.VIP_GIFT_TYPE then
+                    local dropItems = GlobalFunc.getDropItems(itemInfo.item_value)
+                    isGift = true
+                    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_VIP_GET_VIP_GIFT_ITEMS, nil, false, dropItems,decodeBuffer)
+                end 
+            end
+        end
+
+        if isGift == false then
+            -- 为了防止其他地方同时监听购买时吊起弹窗所以礼包的单独处理
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_BUY_SHOP_RESULT, nil, false, decodeBuffer)    
+        end
+    else
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_BUY_SHOP_RESULT_FAIL, nil, false, decodeBuffer)
+    end
+end
+
+return ShopCommonHandler

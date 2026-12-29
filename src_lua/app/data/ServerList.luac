@@ -1,0 +1,409 @@
+local ServerList = class("ServerList")
+local SERVER_FILE = "server.data"
+local SERVER_LIST = "serverlist.data"
+local storage = require("app.storage.storage")
+local json = require("framework.json")
+local ComSdkUtils = require("upgrade.ComSdkUtils")
+local SchedulerHelper = require("app.common.SchedulerHelper")
+
+--老的服务器url，防止新的不可用保留着
+ServerList.SERVERLIST_URL_TEMPLATE = "http://url/servers/?userId=#userId#&gameId=#gameId#&gameOpId=#gameOpId#&opId=#opId#&time=#time#&columns=name%7Cfirst_opentime"
+ServerList.SERVERLIST_URL_OLD = "msl.youzu.com"
+
+--新的服务器请求url
+ServerList.SERVERLIST_URL = "https://gssf.youzu.com/server/queryServerList?"
+
+function ServerList:ctor()
+    self._inited = false
+    self._list = {}             --服务器列表
+    self._useTestList = false   --是否使用测试服务器列表
+    self._lastRemoteTime = 0    --上次获取时间戳，避免频繁请求
+    self._lastRequestTime = 0
+    self._lastRandServer = nil
+    self._requestCount = 0
+end
+
+-- 手动修改opid和gameid后再重新获得一次服务器列表
+function ServerList:getServerListNew()
+    self:_getRemoteServerListNew()
+end
+
+--qa包和正式包需要从拉取服务器列表
+function ServerList:_shouldUseRemoteList()
+
+    if APP_RUN_MODE == nil or APP_RUN_MODE == 1 then
+        if (G_NativeProxy.platform ~= "ios" and G_NativeProxy.platform ~= "android") then
+            return false
+        end
+    else
+        return false
+    end
+
+    return true
+end
+
+--请求开服系统
+--open打开服务器列表
+function ServerList:getServerList(open)
+    self:init()
+    
+    --优化下，已经有，不再请求（3.19放开限制条件，保证每次重新打开服务器列表时都会去拉取一下最新的列表）
+    
+    if self._useTestList then
+        local test_servers = G_Setting.get("test_servers")
+        if test_servers == nil or test_servers == "" then
+            self._useTestList = false
+        end
+    end
+    --没有配置测试服务器列表则请求
+    if self:_shouldUseRemoteList() and not self._useTestList then
+        if self._lastRemoteTime == 0 or (ufhelper:getCurrentTime() - self._lastRemoteTime) > 30 then
+            if not open then
+                self._requestCount = self._requestCount + 1
+            end
+            
+            --优先用新的方式访问, 尝试3次后，再尝试老的方式
+            if self._requestCount <= 3 then
+                self:_getRemoteServerListNew()
+                return
+            --多次请求不到，不再请求
+            elseif self._requestCount <= 6 then
+                self:_getRemoteServerList()
+                return
+            end              
+        end
+    end
+
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_UPDATE_SERVER_LIST, nil, false, true)
+ 
+end
+
+--
+function ServerList:init()
+    if not self._inited then
+        self._inited = true
+
+        if self:_shouldUseRemoteList() then
+            local test_servers = G_Setting.get("test_servers")
+            if test_servers ~= nil and test_servers ~= "" then
+                self._list = json.decode(test_servers)
+                self._useTestList = true
+            else
+                self._list = {}
+            end
+        else
+            local serverList = {}
+            if device.platform == "windows" then
+                serverList = decodeJsonFile("serverlist.json")
+            end
+
+            self._list = serverList
+
+        end
+    end
+end
+
+--获取动态服务器列表，基本没用了
+function ServerList:_getPlusServerList()
+    local ret = {}
+    local list_servers = G_Setting.get("list_servers")
+    if list_servers ~= nil and list_servers ~= "" then
+        local list = json.decode(list_servers)
+        for k,v in pairs(list) do
+            ret[v.id] = v
+        end
+    end
+
+    return ret
+end
+
+--请求服务器列表, 走老的url 
+-- SERVERLIST_URL_TEMPLATE = "http://url/servers/?gameId=#gameId#&gameOpId=#gameOpId#&opId=#opId#&time=#time#
+-- SERVERLIST_URL = "msl.youzu.com"
+-- 老的服务器状态status说明：
+-- 1-正常；2-新开；3-火爆；4-维护；
+-- 5-停服；6-合服；7-即将开启
+-- 9-已配服；10-待开启；11-待开服
+-- 表现为：tatus=1,3表示已关闭注册，  status=2表示新开服，status=11暂未开的服
+function ServerList:_getRemoteServerList()
+    self:_getRemoteServerListNew()
+end
+
+
+--请求服务器列表, 走新url
+--https://gssf.youzu.com/server/queryServerList?gameId=156&opId=2106&opgameId=1296&appId=%22156.youzu.com%22
+--参考文档：http://wiki.youzu.com/pages/viewpage.action?pageId=11177914#id-%E6%B8%B8%E6%88%8F%E5%8C%BA%E6%9C%8D%E6%9C%8D%E5%8A%A1%E5%89%8D%E7%BD%AE-2%E3%80%81%E6%9F%A5%E8%AF%A2%E5%8C%BA%E6%9C%8D%E5%88%97%E8%A1%A8%EF%BC%88%E5%A4%9A%E6%9C%8D%EF%BC%89
+-- new_style取值：
+-- 1：正常开启（开服30天以上）
+-- 3：火爆开启（开服1周-30天）
+-- 4：即将开启（到达预告时间或在IP白名单内可见）
+-- 5：停服维护
+-- 6：停止激活
+-- 7：新开服（开服1周）
+function ServerList:_getRemoteServerListNew()
+    local send = function ()
+        local url = ServerList.SERVERLIST_URL
+        url = url .. "opId=" .. ComSdkUtils.getOpId()
+        url = url .. "&gameId=156"
+        url = url .. "&opgameId=" .. ComSdkUtils.getGameOpId()
+        url = url .. "&appId=" .. "156.youzu.com"
+        G_PlatformProxy:showDebugInfo("get new serverlist: "..url)
+        local xhr = cc.XMLHttpRequest:new()
+        xhr.responseType = cc.XMLHTTPREQUEST_RESPONSE_STRING
+        xhr:open("POST", url)
+        xhr.timeout = 15
+
+        local function onReadyStateChange()
+            G_widgets:getWaiting():showWaiting(false)
+
+            G_PlatformProxy:showDebugInfo("get new serverlist readyState: "..(xhr.readyState))
+            G_PlatformProxy:showDebugInfo("get new serverlist status: "..(xhr.status))
+
+            if xhr.readyState == 4 and (xhr.status >= 200 and xhr.status < 207) then
+                local ret = json.decode(xhr.response)
+                G_PlatformProxy:showDebugInfo("get new serverlist response: "..(ret and ret.retCode or 0))
+                --获取成功
+                if ret and ret.retCode == "000" then
+                    local list = {}
+                    if ret.data and ret.data.list and #ret.data.list > 0 then
+                        local total = #ret.data.list
+                        for i=1, total do
+                            local info = ret.data.list[i]                            
+                            if info.new_style ~= '6' then
+                                local server = {
+                                    name            = info.server_name,
+                                    id              = info.server_id,
+                                    status          = tonumber(info.new_style),
+                                    first_opentime  = tonumber(info.first_opentime),
+                                    locked          = false,
+                                    openTimeRank    = 1,
+                                }
+                                self:_checkServerShouldAddLock(server, true)
+                                table.insert(list, server)
+                            end
+                        end
+                    end
+                    --
+                    if #list > 0 then
+                        --对没有lock的服务器列表进行开服时间排序， 赋值给openTimeRank
+                        self:_setOpenTimeRankForList(list)
+                        self._lastRemoteTime = ufhelper:getCurrentTime()
+                        self._list = list
+                        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_UPDATE_SERVER_LIST, nil, false, true)
+
+                    else
+                        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_UPDATE_SERVER_LIST, nil, false, false)
+                    end
+                else
+                    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_UPDATE_SERVER_LIST, nil, false, false)          
+                end
+            else
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_UPDATE_SERVER_LIST, nil, false, false)          
+            end
+            xhr:unregisterScriptHandler()
+        end
+
+        xhr:registerScriptHandler(onReadyStateChange)
+        xhr:send()
+        self._lastRequestTime = ufhelper:getCurrentTime()
+    end
+
+    -- 显示菊花
+    G_widgets:getWaiting():showWaiting(true)
+
+    -- 延迟请求
+    local t = 10
+    if (ufhelper:getCurrentTime() - self._lastRequestTime) > 10 then
+        t = 0
+    end
+    SchedulerHelper.newScheduleOnce(function()
+        send()
+    end, t)
+end
+
+
+--
+function ServerList:_isValid(server)
+    if server['showTime'] ~= nil and os.time() < checkint(server['showTime']) then
+        return false
+    else
+        return true
+    end
+
+end
+
+--
+function ServerList:getList()
+    self:init()
+    local list = {}
+
+    for i,v in ipairs(self._list) do
+        if self:_isValid(v) then
+            table.insert(list, v)
+        end
+    end
+
+    return list
+end
+
+--
+function ServerList:getServerById(serverId)
+    self:init() 
+    
+    for i,server in ipairs(self._list) do
+        if tostring(server.id) == tostring(serverId) then
+            return server
+        end
+    end
+    
+    return nil
+end
+
+--获取默认服务器
+function ServerList:getFirstServer()
+    if NO_ENTER_GAME then
+        local serverInfo = storage.load(storage.path(SERVER_FILE))
+        if DEBUG_FPS then
+            serverInfo = serverInfo[display.widthInPixels.."_"..display.heightInPixels] or serverInfo
+        end
+        local server = {
+            name            = serverInfo.name or G_lang.get("login_unknown_server"),
+            id              = serverInfo.lastServerId,
+            status          = 1,
+            gateway         = "g1.snxyj.uuzuonline.net",  --"g1.qq.snxyj.uuzuonline.net"
+            login           = "http://gm.snxyj.youzu.com/tools/token.php", --http://gm.qq.snxyj.youzu.com/tools/token.php
+            port            = 38422,
+        }
+        return server
+    end
+
+    self:init()
+    
+    local default_server = checkint(G_Setting.get("default_server"))
+
+    if default_server == nil then
+        default_server = 0
+    end
+
+    default_server = tostring(default_server)
+    local list = self:getList()
+    if list and #list then
+        for i,server in ipairs(list) do 
+            if tostring(server.id) == default_server then
+                return server
+            end
+        end
+
+        --if no default server, if there is random server , pick one from them
+        local randomServers = {}
+        for i,server in ipairs(list) do 
+            if server.random ~= nil  then
+                table.insert(randomServers, server)
+            end
+        end
+        if #randomServers > 0 then
+            if self._lastRandServer then
+                return self._lastRandServer
+            end
+
+            --math.randomseed( os.time() )
+            local serverIndex = math.random(#randomServers)
+            self._lastRandServer = randomServers[serverIndex]
+            return self._lastRandServer
+        end
+
+        dump(list[1])
+        return list[1]
+    end
+
+    return nil
+end
+
+--获取上一次登录的服务器
+function ServerList:getLastServer()
+    local serverInfo = storage.load(storage.path(SERVER_FILE))
+    if serverInfo then
+        if DEBUG_FPS then
+            serverInfo = serverInfo[display.widthInPixels.."_"..display.heightInPixels] or serverInfo
+        end
+        local server = self:getServerById(serverInfo.lastServerId)
+
+        --启用本地缓存服务器
+        if not server then
+            local gateway = "g1.snxyj.uuzuonline.net"  --qa服和混服
+            local port = serverInfo.port or 38422
+            local login = "http://gm.snxyj.youzu.com/tools/token.php"
+
+            --内网不考虑，无法区分内网还是外网pc包
+            -- if APP_RUN_MODE == 0 then
+            --     gateway = "192.168.240.186"  
+            --     port = 8111
+            --     login = "http://192.168.240.186/tools/token.php"
+            --应用宝
+            if G_PlatformProxy:isQQPlatform() then
+                gateway = "g1.qq.snxyj.uuzuonline.net"
+                login = "http://gm.qq.snxyj.youzu.com/tools/token.php"
+            end
+
+            server = {
+                id = serverInfo.lastServerId, 
+                name = serverInfo.name or G_lang.get("login_unknown_server"), 
+                status = 1,
+                gateway = gateway,
+                port = port,
+                login = login
+            }
+        end
+        return server
+    else
+        return nil
+    end
+end
+
+--
+function ServerList:setLastServerId(sid, sname)
+    if DEBUG_FPS then
+        local serverList = storage.load(storage.path(SERVER_FILE)) or {lastServerId = sid, name = sname or G_lang.get("login_unknown_server")}
+        serverList[display.widthInPixels.."_"..display.heightInPixels] = {lastServerId = sid, name = sname or G_lang.get("login_unknown_server")}
+        storage.save(storage.path(SERVER_FILE), serverList)
+    else
+        storage.save(storage.path(SERVER_FILE), {lastServerId = sid, name = sname or G_lang.get("login_unknown_server")})
+    end
+end
+
+--
+function ServerList:_checkServerShouldAddLock(server, isNew)
+    local locked = false
+
+    --新老url返回的状态定义不一样
+    if not isNew then
+        locked = server.status == 9 or server.status == 10 or server.status == 11
+    else
+        locked = server.status == 4
+    end
+   
+    server.locked = locked
+end
+
+--
+function ServerList:_setOpenTimeRankForList(list)
+    local unlockList = {}
+
+    for i, server in ipairs(list) do 
+        if (server.locked == nil or server.locked == false ) and server.first_opentime ~= nil then
+            table.insert(unlockList, server)
+        end
+    end
+
+    local sortFunc = function(a,b)
+        return a.first_opentime > b.first_opentime        
+    end
+    table.sort(unlockList, sortFunc)
+
+    for i, server in ipairs(unlockList) do 
+        server.openTimeRank = i
+    end
+end
+
+
+return ServerList

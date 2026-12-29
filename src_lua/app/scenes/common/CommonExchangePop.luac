@@ -1,0 +1,223 @@
+--
+-- Author: kakchen
+-- Date: 2017-3-7 16:10:45
+-- 通用兑换弹框（文化部修改）
+-- 4.1.0新增exParams，限制购买次数，兑换成功协议增加CommonCount字段
+local CommonExchangePop = class("CommonExchangePop",function()
+	return display.newNode()
+end)
+
+local CultureChangeInfo = require("app.cfg.culture_change_info")
+local FunctionConst = require("app.const.FunctionConst")
+
+function CommonExchangePop:ctor( funcId, exParams, extraFuncIds)
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._listView = nil
+	self._dataList = nil
+	self._exParams = exParams or {}
+	self._funcId = funcId or 0
+	self._extraFuncIds = extraFuncIds or {}
+end
+
+function CommonExchangePop:_initUI( ... )
+	-- body
+	self:setPosition(display.cx, display.cy)
+	self._csbNode = cc.CSLoader:createNode("csb/common/CommonExchangePop.csb")
+	self:addChild(self._csbNode)
+
+	self._dataList = {}
+	local len = CultureChangeInfo.getLength()
+	self._leftCount = self._exParams.leftCount
+	for i=1,len do
+		local changeInfo = CultureChangeInfo.indexOf(i)
+		if changeInfo.function_id == self._funcId then
+			table.insert(self._dataList, changeInfo)
+		else
+			for j = 1, #self._extraFuncIds do
+				if changeInfo.function_id == self._extraFuncIds[j] then
+					table.insert(self._dataList, changeInfo)
+				end
+			end
+		end
+	end
+
+	local title = G_lang.get("common_title_exchange")
+	if #self._dataList > 0 then
+		local TypeConverter = require("app.common.TypeConverter")
+		local item = TypeConverter.convert({
+			type = self._dataList[1].item_type,
+			value = self._dataList[1].item_value})
+		title = G_lang.get("common_title_exchange_good")
+	end
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	UpdateNodeHelper.updateCommonNormalPop(self,title)
+
+	local panelList = self._csbNode:getSubNodeByName("Panel_list")
+	local listSize = panelList:getContentSize()
+	self._listView = require("app.ui.WListView").new(listSize.width,listSize.height,listSize.width,135)
+	self._listView:setCreateCell(function(view,idx)
+		return require("app.scenes.common.CommonExchangeCell").new(handler(self,self._onExchangeClick))
+	end)
+	self._listView:setUpdateCell(function(view,cell,idx)
+		cell:updateCell(self._dataList[idx+1],idx,self._exParams)
+	end)
+	panelList:addChild(self._listView)
+
+	self:_updateView(true)
+end
+
+--获取最大购买次数
+function CommonExchangePop:_getLeftMaxNum(data)
+	local maxCount = 999
+	local SunShootConst = require("app.const.SunShootConst")
+	if self._funcId == FunctionConst.FUNC_ARTIFACT_EXCHANGE then
+		maxCount = G_Me.artifactData:getLeftBuyCount()
+	elseif self._funcId == FunctionConst.FUNC_SHOP_DAILY_SALE then
+		local _, leftCapacity = G_Responder.isSparFull()
+		maxCount = leftCapacity
+	elseif self._funcId == FunctionConst.FUNC_SECRET_TREASURE_AROUSE_EXCHANGE then
+		maxCount = G_Me.secretTreasureData:getCurSecretBuyNum()
+	elseif data and self._funcId == SunShootConst.EXCHANGE_LIMIT_FUNC then
+		if data.function_id == SunShootConst.EXCHANGE_LIMIT_FUNC then
+			if self._leftCount then
+				maxCount = self._leftCount
+			end
+		elseif data.function_id == SunShootConst.EXCHANGE_NO_LIMIT_FUNC then
+			return maxCount
+		end
+
+	else
+		if self._leftCount then
+			maxCount = self._leftCount
+		end
+	end
+	return maxCount
+end
+
+function CommonExchangePop:_onExchangeClick( cellValue )
+	-- body
+	if type(cellValue) ~= "table" then return end
+	--3.3.6优化，添加自定义拦截
+	if not self:_checkExtraCondition(cellValue) then return end
+
+	local maxBuyNum = self:_getLeftMaxNum(cellValue)
+	if maxBuyNum <= 0 then
+		local TypeConverter = require("app.common.TypeConverter")
+		local ResTypeConst = require("app.const.ResTypeConst")
+		if checknumber(cellValue.item_type) == TypeConverter.TYPE_NEW_RES and
+			checknumber(cellValue.item_value) == ResTypeConst.DAILY_SALE_COIN then
+			G_Popup.langTip("lang_pack_spar_full")
+		else
+			G_Popup.tip(G_lang.get("common_text_no_exchange_count"))
+		end
+		return
+	end
+
+	local goodsId = cellValue["id"]
+	local costParams = {type = cellValue.cost_type,value = cellValue.cost_value,size = cellValue.cost_size}
+
+	G_Responder.enoughGood(costParams,function()
+		G_Popup.buyConfirm({
+	        type = cellValue.item_type,
+	        value = cellValue.item_value,
+	        price = cellValue.cost_size,
+	        maxBuyNum = maxBuyNum,
+	        buySize = cellValue.item_size,
+	        nums = G_Responder.getNumByTypeAndValue(cellValue.item_type,cellValue.item_value),
+	    },
+	    function (num, totalPrice, id)
+	        if num == 0 then return end
+	        local ShopUtils = require("app.scenes.shopCommon.ShopUtils")
+	        ShopUtils.checkCostEnough(costParams.type,costParams.value,totalPrice,function()
+	        	G_HandlersManager.commonHandler:sendExchange(goodsId,num)
+	        end)
+	    end, costParams)
+	end)
+   
+
+end
+
+-- 其他自定义条件拦截
+function CommonExchangePop:_checkExtraCondition( data )
+	local SunShootConst = require("app.const.SunShootConst")
+	local isValid = true
+	if self._funcId == FunctionConst.FUNC_FORTREASURE then
+		if not G_Me.forTreasureData:isAtViewTime() then
+			isValid = false
+			G_Popup.tip(G_lang.get("common_text_activity_over"))
+		end
+	elseif self._funcId == FunctionConst.FUNC_ARTIFACT_EXCHANGE then
+		if G_Me.artifactData:isExpired() then
+			isValid = false
+			G_Popup.tip(G_lang.get("common_data_expired"))
+		end
+	elseif data and self._funcId == SunShootConst.EXCHANGE_LIMIT_FUNC then
+		if data.function_id == SunShootConst.EXCHANGE_LIMIT_FUNC then
+			if G_Responder.getNumByTypeAndValue(data.cost_type, data.cost_value) < data.cost_size then
+				isValid = false
+				G_Popup.newExchangePop(G_FunctionConst.FUNC_SHOP_DAILY_SALE)
+			end
+		end
+	end
+
+	return isValid
+end
+
+function CommonExchangePop:_onExchangeOk( data )
+	-- body
+	if type(data) ~= "table" then return end
+
+	local awards = rawget(data,"awards") or {}
+	G_Popup.awardTips(awards)
+
+	--是否额外参数显示，更新listview
+	if type(self._exParams) == "table" then
+
+		local id = rawget(data, "id")
+		if id then
+			--九天射日特殊处理
+			local SunShootConst = require("app.const.SunShootConst")
+			local changeInfo = G_ConfigHelper.get("culture_change_info", id)
+			if changeInfo.function_id == SunShootConst.EXCHANGE_NO_LIMIT_FUNC then
+				return
+			elseif self._funcId == SunShootConst.EXCHANGE_LIMIT_FUNC and 
+				changeInfo.function_id ~= SunShootConst.EXCHANGE_LIMIT_FUNC then
+				return
+			end
+		end
+
+		local num = rawget(data,"num") or 0
+		if self._leftCount then
+			self._leftCount = self._leftCount - num
+			self._leftCount = self._leftCount >= 0 and self._leftCount or 0
+		end
+		self._exParams.leftCount = self:_getLeftMaxNum()
+		self:_updateView(false)
+	end
+end
+
+function CommonExchangePop:_updateView( withAni )
+	-- body
+	local len = self._dataList ~= nil and #self._dataList or 0
+	self._listView:setCellNums(len, withAni)
+end
+
+function CommonExchangePop:onEnter( ... )
+	-- body
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_RESULT,self._onExchangeOk ,self)
+end
+
+function CommonExchangePop:onExit( ... )
+	-- body
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._listView = nil
+end
+
+return CommonExchangePop

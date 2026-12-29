@@ -1,0 +1,1188 @@
+--[[
+    [6.0.0]-登仙四圣坛
+    by:蓝翼柯
+    date:2021-11.26
+    ------------------------
+
+]]
+
+
+local GroupFightData = class("GroupFightData",require("app.data.BaseData"))
+
+local GroupFightConst = require("app.scenes.groupFight.GroupFightConst")
+local GroupFightHelper = require("app.scenes.groupFight.GroupFightHelper")
+
+function GroupFightData:ctor()
+    GroupFightData.super.ctor(self)
+
+    self._zoneType = nil        --战区类型,不同战区读取的奖励表不一样
+    self._curSeason = 0
+
+    self._lastInfo = nil
+    self._talentInfo = nil      --天赋表数据
+    self._serverTalent = {}    --队伍当前天赋信息
+    self._teamList = {}
+    self._inviteMeNum = 0  --邀请我的玩家数量
+    self._inviteMeList = {}     --邀请我的玩家列表
+    self._teamJoinList = {}     --可进入的队伍列表
+    self._canInviteList = {}    --可邀请的玩家列表
+
+    self._beginTime = nil       --活动开始时间
+    self._isOut = true          --是否被淘汰，区别于未报名
+    self._disuseStage = nil     --被淘汰的阶段
+    self._isFinish = false      --当前阶段，战斗是否结束
+    self._curStage = 0          --当前阶段
+    self._curStageStartTime = nil--当前阶段开始时间
+    self._curStageOffset = 0    --当前阶段的时间偏移量,为了延迟本阶段比赛所用
+    self._stageInfo = {}        --阶段信息，前端自己根据_beginTime组装
+    self._teamId = 0            --队伍id，不为0说明当前有队伍
+    self._teamData = nil        --队伍
+    self._teamKeyList = {}      --队员key队列
+    self._teamSimpleData = {}   --队伍简易信息
+    self._isSign = false        --是否报名
+    self._signTeamCount = 0      --当前已经报名的队伍数量
+    self._isGetSignAward = true --是否领取报名奖励
+    self._userPoint = 0
+    --不放在这里初始化
+    -- self:initDisuse()--初始化淘汰赛
+    -- self:initfinal()--初始化决赛
+end
+
+-- S2C_GroupFightGetInfo
+function GroupFightData:setFlushInfo(flushData)
+    self._isFinish = rawget(flushData, "is_finish") or false
+    self._disuseStage = rawget(flushData, "eliminate_stage")
+    self._isOut = self._disuseStage ~= 0--没被淘汰的话一直是0
+    self._isGetSignAward = rawget(flushData, "is_reward") == true
+    self._curSeason = rawget(flushData, "season") or 0
+    self._signTeamCount = rawget(flushData, "team_count") or 0
+    self._isSign = rawget(flushData, "is_confirm") or false
+    self._beginTime = rawget(flushData, "start_time") or 0
+    self._curStage = rawget(flushData, "stage") or 0
+    self._curStageStartTime = rawget(flushData, "stage_start_time") or 0
+    self._curStageOffset = rawget(flushData, "stage_time_offset") or 0
+    self._teamId = rawget(flushData, "team_id") or 0
+    self._userPoint = rawget(flushData, "used_skill_point") or 0
+    if self._teamId == 0 then
+        self._teamData = nil
+    end
+
+    --上届信息
+    local lastData = rawget(flushData, "prev_info")
+    self._lastInfo = nil
+    if lastData then
+        self._lastInfo = {
+            startTime = lastData.start_time,
+            endTime = lastData.end_time,
+            stageId = lastData.stage,
+        }
+    end
+
+    self:setCurStageInfo()
+    self._inviteMeNum = rawget(flushData, "invite_count") or 0
+    --父类BaseData数据
+    self._startTime = rawget(flushData,"start_time") or 0--其实同上self._beginTime
+    self._endTime = self._stageInfo[GroupFightConst.STAGE_SHOW].totleTime or 0
+
+    if self:isOpenActive() then
+        self:initDisuse()--初始化淘汰赛
+        self:initfinal()--初始化决赛
+    end
+end
+
+--设置活动阶段数据
+--如果对这里时间计算有疑问，不妨dump一下数据看看
+-- S2C_GroupFightGetInfo - GroupFightTimeInfo
+function GroupFightData:setCurStageInfo()
+    local timgInfo = require("app.cfg.groupfight_time_info")
+    local startTime = self._beginTime
+    for i = 1, timgInfo.getLength() do
+        local data = timgInfo.indexOf(i)
+        local stageInfo = {}
+        stageInfo.startTime = startTime--阶段开始时间
+
+        if self._curStage == i then
+            --当前节点开始时间以服务器给的时间为准
+            stageInfo.startTime = self._curStageStartTime
+            --处理比赛延迟的必要
+            startTime = self._curStageStartTime + self._curStageOffset--本阶段延长时间(其实是延长了备战时间)
+        end
+
+        stageInfo.battleStartTime = startTime + data.start_time--阶段战斗开始时间
+        stageInfo.battleEndTime = startTime + data.over_time--阶段战斗结束时间
+        stageInfo.rewardTime = startTime + data.prize_time--发奖时间
+        stageInfo.totleTime = startTime + data.stage_total_time--阶段结束时间
+
+        startTime = stageInfo.totleTime
+
+        stageInfo.stageType = data.type--阶段类型
+        stageInfo.skillPoint = data.point--当前阶段天赋点
+        stageInfo.stageName = data.name--阶段名
+
+        self._stageInfo[data.id] = stageInfo
+    end
+end
+
+--队伍详细信息，包含天赋技能，每个队员信息，是否报名，是否开放房间等信息
+--  proto.cs:GroupFightSimpleTeam
+function GroupFightData:setTeamInfo(data)
+    self._teamData = nil
+    self._teamKeyList = {}
+    if data ~= nil then
+        local team = self:createTeamData(data,nil,true)
+        self._isSign = team.isSign
+        self._teamData = team
+        self._teamId = rawget(data, "id") or 0
+        if not self:isInTeam() then
+            self._isSign = false
+            self._teamData = nil
+            self._teamId = 0
+        end
+    end
+end
+
+--解析队伍详细信息
+function GroupFightData:createTeamData(data, isEnemy,isSort)
+    local team = {}
+    team.teamId = data.id--队伍Id
+    team.isOpen = rawget(data, "is_open") or false--房间是否开放
+    team.isSign = rawget(data, "is_confirm") or false--是否报名
+    -- team.battleIndex = rawget(data, "index") or {}
+    team.name = rawget(data, "name") or ""
+    team.isAutoSign = rawget(data, "is_auto") or false
+    team.autoSignTime = rawget(data, "auto_time") or 0
+
+    --玩家唯一id和simpleuser映射
+    local userList = {}
+    local totalPower = 0
+    local serverUsers = rawget(data, "users") or {}--data.users--队伍成员信息
+
+    if isSort == true then
+        table.sort(serverUsers, function(a,b)
+            --bool值先转化为数值，不然排序函数可能会报错
+            --具体原理想知道可以去深究下
+            local aLeader,bLeader = 1,1
+            if a.is_leader then
+                aLeader = 2
+            end
+            if b.is_leader then
+                bLeader = 2
+            end
+            if aLeader ~= bLeader then
+                return aLeader > bLeader
+            end
+            return a.user.power > b.user.power
+        end)
+    end
+
+    for i = 1,#serverUsers do
+        local curUser = serverUsers[i]
+        local curSimpleUser = curUser.user
+        curSimpleUser = GlobalFunc.parseSimpleUser(curSimpleUser or {})
+
+        totalPower = totalPower + curSimpleUser.power
+
+        local userKey = curSimpleUser.sid .. "_" .. curSimpleUser.uid--唯一id
+        userList[userKey] = curSimpleUser
+        if not checkbool(isEnemy) then
+            self._teamKeyList[#self._teamKeyList + 1] = userKey
+        end
+        if curUser.is_leader == true then
+            team.teamLeaderKey = userKey--队长id
+        end
+    end
+    team.teamUsers = userList
+    team.totalPower = totalPower
+    team.userCount = #userList
+
+    --出战顺序
+    local serverBattleIndex = rawget(data, "index") or {}
+    -- local battleIndex = {}
+    -- for i = 1,#serverBattleIndex do
+    --     local curBattleList = serverBattleIndex[i]
+    --     local keyList = {}
+    --     curBattleList = curBattleList.values
+    --     for j = 1,#curBattleList do
+    --         local valueMap = curBattleList[j]
+    --         keyList[j] = valueMap.key .. "_" .. valueMap.value
+    --     end
+    --     battleIndex[i] = keyList
+    -- end
+    team.battleIndex = self:createBattleIndex(serverBattleIndex)
+
+    return team
+end
+
+function GroupFightData:setTeamBattleIndex(data)
+    if self._teamData == nil then
+        return
+    end
+    local serverBattleIndex = rawget(data, "index") or {}
+    self._teamData.battleIndex = self:createBattleIndex(serverBattleIndex)
+end
+
+function GroupFightData:createBattleIndex(serverBattleIndex)
+    local battleIndex = {}
+    for i = 1,#serverBattleIndex do
+        local curBattleList = serverBattleIndex[i]
+        local keyList = {}
+        curBattleList = curBattleList.values
+        for j = 1,#curBattleList do
+            local valueMap = curBattleList[j]
+            keyList[j] = valueMap.key .. "_" .. valueMap.value
+        end
+        battleIndex[i] = keyList
+    end
+    return battleIndex
+end
+
+--活动开启广播(也意味着队伍重置)
+function GroupFightData:setActInfoNtf(data)
+    self._startTime = rawget(data,"start_time") or 0
+    self._beginTime = self._startTime
+
+    self._zoneType = nil        --战区类型,不同战区读取的奖励表不一样
+
+    self._lastInfo = nil
+    self._talentInfo = nil      --天赋表数据
+    self._serverTalent = {}    --队伍当前天赋信息
+    self._teamList = {}
+    self._inviteMeNum = 0  --邀请我的玩家数量
+    self._inviteMeList = {}     --邀请我的玩家列表
+    self._teamJoinList = {}     --可进入的队伍列表
+    self._canInviteList = {}    --可邀请的玩家列表
+
+    self._isOut = true          --是否被淘汰，区别于未报名
+    self._disuseStage = nil     --被淘汰的阶段
+    self._isFinish = false      --当前阶段，战斗是否结束
+    self._curStage = 0          --当前阶段
+    self._curStageStartTime = nil--当前阶段开始时间
+    self._curStageOffset = 0    --当前阶段的时间偏移量,为了延迟本阶段比赛所用
+    self._stageInfo = {}        --阶段信息，前端自己根据_beginTime组装
+    self._teamId = 0            --队伍id，不为0说明当前有队伍
+    self._teamData = nil        --队伍
+    self._teamKeyList = {}      --队员key队列
+    self._teamSimpleData = {}   --队伍简易信息
+    self._isSign = false        --是否报名
+    self._signTeamCount = 0      --当前已经报名的队伍数量
+    self._isGetSignAward = false
+    self:setCurStageInfo()
+end
+
+function GroupFightData:getTeammateAtIndex(index)
+    if self._teamData ~= nil then
+        return self._teamData.teamUsers[self._teamKeyList[index]]
+    end
+    return nil
+end
+
+function GroupFightData:getTeamCount()
+    return self._signTeamCount
+end
+
+function GroupFightData:isTeamReady()
+    if self._teamData ~= nil then
+        return #self._teamKeyList >= GroupFightConst.TEAM_PLAYER_COUNT
+    end
+    return false
+end
+
+function GroupFightData:isTeamOpen()
+    return self._teamData ~= nil and self._teamData.isOpen or false
+end
+
+function GroupFightData:isTeamAutoSign()
+    return self._teamData ~= nil and self._teamData.isAutoSign or false
+end
+
+function GroupFightData:getAutoSignTime()
+    return self._teamData ~= nil and self._teamData.autoSignTime or 0
+end
+
+function GroupFightData:isInTeam()
+    if self._teamData == nil then
+        return false
+    end
+
+    local mates = self._teamData.teamUsers
+    for k, v in pairs(mates) do
+        if v.uid == G_Me.userData.id and GlobalFunc.isMySelfServerBySid(v.sid) then
+            return true
+        end
+    end
+    return false
+end
+
+--是否已报名
+function GroupFightData:isSign()
+    return self._isSign
+end
+
+function GroupFightData:clearMyTeam()
+    self._teamData = nil
+    self._teamKeyList = {}
+end
+
+--初始化天赋表数据
+function GroupFightData:initTalentCfg()
+    if self._talentInfo ~= nil then
+        return
+    end
+
+    local talentInfo =require("app.cfg.groupfight_talent_info")
+    local skills = {}
+    for i = 1,talentInfo.getLength() do
+        local indexInfo = talentInfo.indexOf(i)
+        local skill = skills[indexInfo.id] or {}
+        skill[#skill + 1] = {
+            level = indexInfo.level,
+            desc = indexInfo.talent_txt,
+            cost = indexInfo.talent_cost,
+            name = indexInfo.name,
+            icon = indexInfo.icon,
+            cfg = indexInfo,
+        }
+        skills[indexInfo.id] = skill
+    end
+    self._talentInfo = skills
+end
+
+--阶段变化更新
+function GroupFightData:setStageUpdateInfo(data)
+    self._curStage = rawget(data, "stage")
+    self._curStageStartTime = rawget(data, "stage_start_time")
+
+    local curOffset = rawget(data, "stage_time_offset") or 0
+    if self._curStageOffset ~= curOffset then
+        --出现延期比赛
+        self._curStageOffset = curOffset
+        self._stageInfo = {}
+        self:setCurStageInfo()
+    end
+end
+
+--天赋技能更新
+function GroupFightData:setTalentUpdateInfo(data)
+    --天赋
+    self:initTalentCfg()
+    local talent = {}
+    local serverSkill = rawget(data, "team_skills") or {}
+    for talentId,talentInfo in pairs(self._talentInfo) do
+        local curTalent = {}
+        --找到服务器给的数据里对应的技能id
+        for k,v in pairs(serverSkill) do
+            if v.Key == talentId then
+                curTalent = v
+                break
+            end
+        end
+        talent[talentId] = curTalent.Value or 0
+    end
+    self._serverTalent.talent = talent
+    self._serverTalent.myUsePoint = rawget(data, "used_skill_point") or 0
+    self._serverTalent.teamPoint = rawget(data, "team_used_skill_point") or 0
+    self._userPoint = self._serverTalent.myUsePoint
+end
+
+--获取队伍天赋信息
+function GroupFightData:getTeamTalent()
+    --clone是因为这个信息不希望给改变
+    return clone(self._serverTalent or {})
+end
+
+--获取天赋信息
+function GroupFightData:getTalentInfo(id,level)
+    self:initTalentCfg()
+
+    local lv = level or 1
+    local curTalentList = self._talentInfo[id] or {}
+    local maxLevel = #curTalentList
+    return self._talentInfo[id][lv] or {},maxLevel
+end
+
+--获取队伍信息
+function GroupFightData:getMyTeamInfo()
+    return self._teamId or 0,clone(self._teamData)
+end
+
+function GroupFightData:getMyteamTotalPower()
+    local totalPower = 0
+    if self._teamData ~= nil then
+        for key, value in pairs(self._teamData.teamUsers) do
+            totalPower = totalPower + value.power
+        end
+    end
+    return totalPower
+end
+
+function GroupFightData:getMyteamName()
+    if self._teamData ~= nil then
+        return self._teamData.name
+    end
+    return 0
+end
+
+--获取本赛季时间
+function GroupFightData:getActiveOpenTime()
+    return self._startTime,self._endTime
+end
+
+--获取被淘汰的阶段
+function GroupFightData:getOutStage()
+    return self._disuseStage
+end
+
+--活动是否开启
+function GroupFightData:isOpenActive()
+    local isopen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_GROUP_FIGHT)
+    if not isopen then
+        return false
+    end
+
+    local curTime = G_ServerTime:getTime()
+    return self._startTime <= curTime and self._endTime > curTime
+end
+
+--主城是否可见
+function GroupFightData:isMainCityShow()
+    local isShow = self:hasSignStage() and not self:isSign()
+
+    return isShow
+end
+
+--主城快捷入口是否可见
+function GroupFightData:isMainCityShowWidget()
+    local isopen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_GROUP_FIGHT)
+    if not isopen then
+        return false
+    end
+
+    local isShow = false
+    local state = self:getCurStageState()
+    local isInBattle = state == GroupFightConst.STATE_IN_BATTLE
+    local isInPreBattle = state == GroupFightConst.STATE_PREPARE_BATTLE
+    if self._isSign then
+        --报名后，战斗开启或者有天赋点能点时，显示
+        if self._isOut then
+            isShow = self:isInFinalStage() and isInBattle
+        else
+            local isPopCheck = not G_Me.userBehaviorData:getCommonCheck("groupfight_has_point_entry")
+            isShow = isInBattle or (isPopCheck and self:hasNotUserPoint() and isInPreBattle)
+        end
+    else
+        isShow = self:isInFinalStage() and isInBattle
+    end
+
+    return isShow
+end
+
+--是否是备战阶段
+function GroupFightData:isPrepareBattle()
+    local state = self:getCurStageState()
+    return state == GroupFightConst.STATE_PREPARE_BATTLE
+end
+
+--是否有未用天赋点
+function GroupFightData:hasNotUserPoint()
+    local maxPoint = self:getCurStagePoint()
+
+    return self._userPoint < maxPoint
+end
+
+--活动是否是报名阶段（以时间判断）
+function GroupFightData:hasSignStage()
+    local isopen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_GROUP_FIGHT)
+    if not isopen then
+        return false
+    end
+
+    local stageInfo = self._stageInfo[GroupFightConst.STAGE_IN_SIGN] or {}
+    local curTime = G_ServerTime:getTime()
+    if self._startTime < curTime and curTime < (stageInfo.totleTime or 0) then
+        return true
+    end
+    return false
+end
+
+--活动是否是预览状态
+function GroupFightData:hasPreStage()
+    if self._lastInfo ~= nil then
+        --有上届信息说明还不是预览状态
+        return false
+    end
+    local curTime = G_ServerTime:getTime()
+    if self._startTime > curTime then
+        return true
+    end
+    return false
+end
+
+--是否报名
+function GroupFightData:isSign()
+    if self:isOpenActive() ~= true then
+        return false
+    end
+    if self._teamId and self._teamId == 0 then
+        return false
+    end
+    return self._isSign
+end
+
+--是否淘汰
+function GroupFightData:isOut()
+    return self._isOut,self._disuseStage
+end
+
+--是否是队长
+function GroupFightData:isTeamCaptain()
+    return self._teamData ~= nil and self._teamData.teamLeaderKey == G_PlatformProxy:getLoginServer().id .. "_" .. G_Me.userData.id or false
+end
+
+--当前玩家能拥有的总天赋点
+function GroupFightData:getCurStagePoint()
+    local point = 0
+    -- for i = 1, self._curStage do
+    --     point = point + self._stageInfo[i].skillPoint
+    -- end
+    if self._stageInfo[self._curStage] == nil then
+        return point
+    end
+    point = self._stageInfo[self._curStage].skillPoint
+    return point
+end
+
+--当前活动阶段
+function GroupFightData:getCurStageInfo()
+    if self:isOpenActive() ~= true then
+        return GroupFightConst.STAGE_NO_OPEN,{}
+    end
+    local curSatgeInfo = self._stageInfo[self._curStage] or {}
+    return self._curStage or 0,curSatgeInfo
+end
+
+--某个活动阶段
+function GroupFightData:getStageInfoById(stageId)
+    if self:isOpenActive() ~= true then
+        return {}
+    end
+    local satgeInfo = self._stageInfo[stageId] or {}
+    return satgeInfo
+end
+
+--邀请列表
+function GroupFightData:getInviteMeNum()
+    return self._inviteMeNum
+end
+
+function GroupFightData:setInviteMeNum(num)
+    self._inviteMeNum = num
+end
+
+--是否是决赛阶段
+function GroupFightData:isInFinalStage()
+    local stageInfo = self._stageInfo[self._curStage] or {}
+    local stageType = stageInfo.stageType or 0
+
+    return stageType == GroupFightConst.STAGE_TYPE_FINALS
+end
+
+--出战顺序
+function GroupFightData:getBattleIndex()
+    if not self._teamData then
+        return
+    end
+    return clone(self._teamData.battleIndex)
+end
+
+--玩家此时应该处于的，比赛的状态
+function GroupFightData:getCurStageState()
+    if self._curStage == GroupFightConst.STAGE_IN_SIGN then
+        --报名阶段默认备战,没有战斗和结算
+        return GroupFightConst.STATE_PREPARE_BATTLE
+    elseif self._curStage == GroupFightConst.STAGE_SHOW then
+        return GroupFightConst.STATE_SHOW_STAGE
+    end
+
+    local curTime = G_ServerTime:getTime()
+    local curStage,curStageInfo = self:getCurStageInfo()
+    if table.nums(curStageInfo) == 0 then
+        return GroupFightConst.STATE_IS_NO_OPEN
+    end
+    if curTime < curStageInfo.battleStartTime then
+        return GroupFightConst.STATE_PREPARE_BATTLE
+    elseif curTime < curStageInfo.battleEndTime then
+        if not self._isFinish then
+            --本轮虽然还是在战斗时间内，但是队伍少，已经提前打完了
+            return GroupFightConst.STATE_IN_BATTLE
+        else
+            return GroupFightConst.STATE_IS_REWARD
+        end
+    elseif curTime < curStageInfo.rewardTime then
+        return GroupFightConst.STATE_IS_REWARD
+    elseif curTime < curStageInfo.totleTime then
+        return GroupFightConst.STATE_END_STAGE
+    end
+    --按理来说不应该到这里
+    return GroupFightConst.STATE_END_STAGE
+end
+
+--上届信息
+function GroupFightData:getLastInfo()
+    return self._lastInfo
+end
+
+function GroupFightData:setInviteList(data)
+    self._inviteMeList = {}
+    for i = 1, #data do
+        local info = data[i]
+        self._inviteMeList[#self._inviteMeList + 1] = {
+            user = GlobalFunc.parseSimpleUser(rawget(info, "user") or {}),
+            name = rawget(info, "name") or "",
+            userCount = rawget(info, "user_count") or 0,
+            totalPower = rawget(info, "total_power") or 0,
+            teamId = rawget(info, "id") or 0,
+        }
+    end
+    self._inviteMeNum = #self._inviteMeList
+end
+
+function GroupFightData:setTeamJoinList(data)
+    self._teamJoinList = {}
+    for i = 1, #data do
+        local info = data[i]
+        local userCount = rawget(info, "user_count") or 0
+        if userCount > 0 then
+            self._teamJoinList[#self._teamJoinList + 1] = {
+                user = GlobalFunc.parseSimpleUser(rawget(info, "user") or {}),
+                name = rawget(info, "name") or "",
+                userCount = userCount,
+                totalPower = rawget(info, "total_power") or 0,
+                teamId = rawget(info, "id") or 0,
+            }
+
+        end
+    end
+
+    table.sort(self._teamJoinList, function (a,b)
+        if a.userCount ~= b.userCount then
+            return a.userCount > b.userCount
+        else
+            return a.totalPower > b.totalPower
+        end
+    end)
+end
+
+function GroupFightData:getInviteList()
+    return self._inviteMeList
+end
+
+function GroupFightData:hasInvitation()
+    return #self._inviteMeList > 0
+end
+
+function GroupFightData:getTeamJoinList()
+    return self._teamJoinList
+end
+
+function GroupFightData:clearInviteList()
+    self._inviteMeList = {}
+    self._inviteMeNum = 0
+end
+
+function GroupFightData:setCanInviteList(data)
+    self._canInviteList = {}
+    for i = 1, #data do
+        local info = data[i]
+        self._canInviteList[#self._canInviteList + 1] = {
+            user = GlobalFunc.parseSimpleUser(info),
+            hasInvited = false
+        }
+    end
+end
+
+function GroupFightData:getCanInviteList()
+    return self._canInviteList
+end
+
+function GroupFightData:updateInviteStateById(uid, sid)
+    for i = 1, #self._canInviteList do
+        local info = self._canInviteList[i]
+        if info.user.uid == uid and info.user.sid == sid then
+            info.hasInvited = true
+            return
+        end
+    end
+end
+
+function GroupFightData:updateAllInviteState()
+    for i = 1, #self._canInviteList do
+        local info = self._canInviteList[i]
+        info.hasInvited = true
+    end
+end
+
+
+function GroupFightData:deletePlayerInTeam(userId)
+    if self._teamData == nil then
+        return
+    end
+    local userList = {}
+    self._teamKeyList = {}
+    for key, value in pairs(self._teamData.teamUsers) do
+        if key ~= userId.key.."_"..userId.value then
+            userList[key] = value
+            self._teamKeyList[#self._teamKeyList + 1] = key
+        end
+    end
+    self._teamData.teamUsers = userList
+end
+
+function GroupFightData:deleteTeam(teamIds)
+    for i = 1, #teamIds do
+        local id = teamIds[i]
+        local j = 1
+        while self._inviteMeList[j] ~= nil do
+            if self._inviteMeList[j].teamId == id then
+                table.remove(self._inviteMeList, j)
+                j = j - 1
+            end
+            j = j + 1
+        end
+    end
+end
+
+function GroupFightData:getZoneType()
+    return self._zoneType
+end
+
+--获取当前赛季
+function GroupFightData:getCurSeason()
+    return self._curSeason or 0
+end
+
+function GroupFightData:setTeamOpenState(isOpen,isAuto)
+    if self._teamData ~= nil then
+        self._teamData.isOpen = isOpen
+        self._teamData.isAutoSign = isAuto
+    end
+end
+
+function GroupFightData:setSignAward(bool)
+    self._isGetSignAward = bool == true
+end
+
+function GroupFightData:getIsSignAward()
+    return self._isGetSignAward
+end
+
+--淘汰赛 disuse
+--------------------------------------------------------------------------------------
+function GroupFightData:initDisuse()
+    self._disuseEnemyTeam = nil
+
+    self._disuselastEnemyTeamId = 0--上一轮敌方队伍id
+    self._disuseLastBattleReport = nil--上轮比赛战报
+    self._disuseWinCount = 0--胜利场数
+    self._disuseLossCount = 0--失败场数
+    self._disuseRound = 1
+end
+
+--getInfo更新-S2C_GroupFightDisuseGetInfo
+function GroupFightData:setDisuseGetInfo(data)
+    if self._disuseEnemyTeam ~= nil then
+        self._disuselastEnemyTeamId = self._disuseEnemyTeam.teamId
+    end
+
+    local enemyData = rawget(data, "enemy") or nil
+    if enemyData ~= nil then
+        local team = self:createTeamData(enemyData, true)
+        self._disuseEnemyTeam = team
+    else
+        self._disuseEnemyTeam = nil
+    end
+
+    self._isFinish = rawget(data, "is_finish") or false
+    self._disuseWinCount = rawget(data, "win_count") or 0
+    self._disuseLossCount = rawget(data, "loss_count") or 0
+    local report = rawget(data, "last_report") or nil
+    -- local realRound = rawget(report or {}, "round") or 0
+    --self._disuseRound = realRound + 1--前端要显示倒计时，这个时候后端还没打，所以轮次加1
+    self._disuseRound = rawget(data, "round") or 0
+    self._disuseLastBattleReport = report
+end
+
+--淘汰赛比赛时的胜负场次
+function GroupFightData:getDisuseWinAndLoss()
+    return self._disuseWinCount,self._disuseLossCount
+end
+
+--当前淘汰赛敌方队伍信息
+function GroupFightData:getDisuseCurEnemyTeam()
+    return self._disuseEnemyTeam or nil
+end
+
+--当前淘汰赛第几轮
+function GroupFightData:getDisuseCurRound()
+    return self._disuseRound or 1
+end
+
+--返回上一轮战报信息
+function GroupFightData:getDisuseLastData()
+    if self._disuselastEnemyTeamId == 0 or self._disuseLastBattleReport == nil then
+        return nil,nil,nil,nil
+    end
+    return GroupFightHelper.analysisDisuseReport(self._disuseLastBattleReport, self._teamId, self._disuselastEnemyTeamId)
+end
+
+--重置淘汰赛数据
+function GroupFightData:resetDisuseData()
+    self._disuseEnemyTeam = nil
+    self._disuselastEnemyTeamId = 0
+    self._disuseLastBattleReport = nil
+end
+
+--------------------------------------------------------------------------------------
+
+--决赛 final
+--------------------------------------------------------------------------------------
+
+function GroupFightData:initfinal()
+    self._finalTeamSimpleData = {}--决赛当前存在的最多十六个队伍的简易信息 key-value
+    self._finalTeamKeyList = {}--存储每阶段队伍的key
+    self._finalStageRoomData = nil
+    self._finalDetailsByKey = nil--已经战斗的所有房间的比分详情
+    self._finalRoomBattleTime = {}--阶段战斗中每个房间可能开打的时间，轮空的跳过
+
+    self._finalBattleReport = {}--决赛某2个队的战报
+    self:initfinalStageRoom()
+end
+
+--初始化决赛阶段房间
+function GroupFightData:initfinalStageRoom()
+    if self._finalStageRoomData == nil then
+        -- local stageRoomCount = {
+        --     [GroupFightConst.STAGE_TOP_8] = 8,
+        --     [GroupFightConst.STAGE_TOP_4] = 4,
+        --     [GroupFightConst.STAGE_TOP_2] = 2,
+        --     [GroupFightConst.STAGE_TOP_1] = 1,
+        -- }
+        self._finalStageRoomData = {}
+        for k,v in pairs(GroupFightConst.RoomCount) do
+            local roomData = {}
+            for i = 1, v do
+                roomData[i] = {
+                    [1] = 0,
+                    [2] = 0,
+                }
+            end
+            self._finalStageRoomData[k] = roomData
+        end
+    end
+end
+
+--决赛getinfo S2C_GroupFightGetFinalInfo
+function GroupFightData:setFinialGetInfo(data)
+    --队伍简易信息
+    local teams = rawget(data, "teams") or {}
+    self:setFinialTeamList(teams)
+
+    --阶段信息
+    local stagesData = rawget(data, "stages") or {}
+    self:setFinalStageInfo(stagesData)
+
+    local isFinish = rawget(data, "is_stage_finish") or false
+    self._isFinish = isFinish
+end
+
+function GroupFightData:setFinialTeamList(teams)
+    self._finalTeamSimpleData = {}
+    self._finalTeamKeyList[GroupFightConst.STAGE_TOP_8] = {}
+    for i = 1, GroupFightConst.FINAL_MAX_TEAM_COUNT do
+        local teamSimpleData = rawget(teams, i) or {}
+        local teamId = teamSimpleData.id or 0
+        if teamId > 0 then
+            --说明有队伍
+            self._finalTeamSimpleData[teamId] = {
+                teamId = teamId,
+                leaderUser = GlobalFunc.parseSimpleUser(teamSimpleData.user or {}),
+                totalPower = teamSimpleData.total_power or 0,
+                name = teamSimpleData.name,
+                isOut = false,--初始化默认没淘汰
+            }
+        end
+        self._finalTeamKeyList[GroupFightConst.STAGE_TOP_8][i] = teamId
+    end
+end
+
+--设置阶段已经完成的结果信息
+function GroupFightData:setFinalStageInfo(stagesData)
+    self._finalDetailsByKey = {}
+    for k,v in pairs(stagesData) do
+        local stage = v.stage
+        local teamIds = rawget(v, "team_ids") or {}
+
+        local roomData = self._finalStageRoomData[stage]
+        local keyList = {}
+        local index = 1
+        for k,v in pairs(roomData) do
+            local room = roomData[k]
+            for i = 1, 2 do
+                local teamId = teamIds[index] or 0
+                room[i] = teamId
+
+                keyList[index] = teamId
+                index = index + 1
+            end
+            roomData[k] = room
+        end
+        self._finalStageRoomData[stage] = roomData
+        self._finalTeamKeyList[stage] = keyList
+
+        local details = rawget(v, "details") or {}
+        local detailList = {}
+        for i = 1, #details do
+            local curData = self:createFinalDetail(details[i],i)
+            detailList[i] = curData
+
+            if curData.lossId > 0 then
+                --说明有队伍淘汰
+                self._finalTeamSimpleData[curData.lossId].isOut = true
+            end
+        end
+        self._finalDetailsByKey[stage] = detailList
+    end
+end
+
+--添加广播的决赛信息
+function GroupFightData:setFinialRoomTeamDataNtf(data)
+    self._isFinish = rawget(data, "is_finish")
+    if self._finalDetailsByKey == nil then
+        return
+    end
+
+    if self._finalDetailsByKey[self._curStage] == nil then
+        self._finalDetailsByKey[self._curStage] = {}
+    end
+
+    local curDetials = self._finalDetailsByKey[self._curStage]
+    local detailDatas = data.detail
+
+    for i = 1, #detailDatas do
+        local addData = detailDatas[i]
+        local atkId = rawget(addData, "atk_id") or 0
+        local defId = rawget(addData, "def_id") or 0
+        for index = 1, #curDetials do
+            local curDetial = curDetials[index]
+            if curDetial.atkId == atkId and curDetial.defId == defId then
+                local curData = self:createFinalDetail(addData,index)
+                self._finalDetailsByKey[self._curStage][index] = curData
+
+                if curData.lossId > 0 then
+                    --说明有队伍淘汰
+                    self._finalTeamSimpleData[curData.lossId].isOut = true
+                end
+                break
+            end
+        end
+    end
+end
+
+function GroupFightData:createFinalDetail(detailData,curIndex)
+    local winId = -1--表示还未出结果
+    local lossId = -1
+    local atkScore = rawget(detailData, "atk_score") or 0
+    local defScore = rawget(detailData, "def_score") or 0
+    local atkId = rawget(detailData, "atk_id") or 0
+    local defId = rawget(detailData, "def_id") or 0
+    local totalScore = atkScore + defScore
+
+    --有轮空
+    -- if atkId == 0 then
+    --     if defId > 0 then
+    --         winId,lossId = defId,atkId
+    --         atkScore,defScore = 0,3
+    --     end
+    -- else
+    --     if defId == 0 then
+    --         winId,lossId = atkId,defId
+    --         atkScore,defScore = 3,0
+    --     end
+    -- end
+
+    --正常对打
+    if totalScore >= 3 then
+        if detailData.atk_score > detailData.def_score then
+            winId,lossId = atkId,defId
+        else
+            winId,lossId = defId,atkId
+        end
+    end
+
+
+    return {
+        atkId = atkId,
+        defId = defId,
+        atkScore = atkScore,
+        defScore = defScore,
+        totalScore = totalScore,--总局数
+        winId = winId,
+        lossId = lossId,
+        roomIndex = curIndex,
+    }
+end
+
+function GroupFightData:initFinalRoomBattleTime(stage)
+    if self._finalRoomBattleTime[stage] == nil then
+        local stageRoomTime = {}
+
+        local curStageInfo = self._stageInfo[stage] or {}
+
+        local battleStartTime = curStageInfo.battleStartTime or 0
+        local battleTime = G_ConfigHelper.getParameterValue("groupfight_session_interval")--三轮休息时间
+        -- local matchTime = G_ConfigHelper.getParameterValue("groupfight_match_interval")--不同房间间隔时间
+        local matchTime = 0--不同房间间隔时间
+        local hasFirstNone = 0
+        local rooms = self._finalStageRoomData[stage] or {}
+        for i = 1, #rooms do
+            local curRoomTime = {}
+            curRoomTime.startTime = battleStartTime--开始比赛了，但是还没开打
+
+            local roomData = rooms[i]
+            local atkId = roomData[1]
+            local defId = roomData[2]
+            if atkId > 0 and defId > 0 then
+                curRoomTime.battleTime1 = battleStartTime + battleTime--第一局
+                curRoomTime.battleTime2 = curRoomTime.battleTime1 + battleTime--第二局
+                curRoomTime.battleTime3 = curRoomTime.battleTime2 + battleTime--第三局
+                curRoomTime.hasBattle = true
+                battleStartTime = curRoomTime.battleTime3--下一个房间开始比赛时间
+            else
+                -- if i == 1 then
+                --     --第一个房间轮空，需要多加一个时间
+                -- else
+                --     curRoomTime.battleTime1 = battleStartTime
+                -- end
+                --轮空直接跑完跳到下个房间
+                curRoomTime.battleTime1 = battleStartTime
+                curRoomTime.battleTime2 = curRoomTime.battleTime1
+                curRoomTime.battleTime3 = curRoomTime.battleTime2
+                curRoomTime.hasBattle = false
+
+                battleStartTime = curRoomTime.battleTime3
+            end
+            stageRoomTime[i] = curRoomTime
+        end
+        self._finalRoomBattleTime[stage] = stageRoomTime
+    end
+end
+
+--获取本阶段某个队伍出战时间信息（前端时间，可能会和后端偏差一定时间）
+function GroupFightData:getFinialTeamIdTime(teamId)
+    if teamId == 0 then
+        return nil
+    end
+    if self._finalRoomBattleTime[self._curStage] == nil then
+        self:initFinalRoomBattleTime(self._curStage)
+    end
+    local rooms = self._finalStageRoomData[self._curStage]
+    for i = 1, #rooms do
+        local roomData = rooms[i]
+        if roomData[1] == teamId or roomData[2] == teamId then
+            local stageRoom = self._finalRoomBattleTime[self._curStage]
+            local roomTime = stageRoom[i]
+            return roomTime
+        end
+    end
+    return nil
+end
+
+--获取当前节点所有房间战斗时间轴
+function GroupFightData:getFinialTeamListTime()
+    if self._finalRoomBattleTime[self._curStage] == nil then
+        self:initFinalRoomBattleTime(self._curStage)
+    end
+    return self._finalRoomBattleTime[self._curStage]
+end
+
+--获取某节点所有房间战斗时间轴
+function GroupFightData:getFinialTeamListTimeByStage(stage)
+    if self._finalRoomBattleTime[stage] == nil then
+        self:initFinalRoomBattleTime(stage)
+    end
+    return self._finalRoomBattleTime[stage]
+end
+
+function GroupFightData:getFinialTeamListData()
+    return self._finalTeamKeyList,self._finalTeamSimpleData
+end
+
+function GroupFightData:getFinialTeamDataById(teamId)
+    return self._finalTeamSimpleData[teamId]
+end
+
+function GroupFightData:getFinialDetailData()
+    return self._finalDetailsByKey or {}
+end
+
+function GroupFightData:getFinialDetailDataByStage(stage)
+    if not self._finalDetailsByKey then
+        return {}
+    end
+    return self._finalDetailsByKey[stage] or {}
+end
+
+function GroupFightData:getFinialStageRoomData(stage)
+    local stageData = self._finalStageRoomData[stage] or {}
+    return stageData
+end
+
+--获取战报返回,解析，以atkId _ defId为唯一键值
+function GroupFightData:setFinialReportInfo(decodeBuffer)
+    local atkTeam = rawget(decodeBuffer, "atk_team")
+    local atkTeamData = self:createTeamData(atkTeam, true)
+    local defTeam = rawget(decodeBuffer, "def_team")
+    local defTeamData = self:createTeamData(defTeam, true)
+
+    local reportKey = atkTeamData.teamId .. defTeamData.teamId
+
+    local reportData = {}
+    reportData.atkTeam = atkTeamData
+    reportData.defTeam = defTeamData
+
+    for i = 1, 3 do
+        local roundReports = rawget(decodeBuffer, "round" .. i) or {}
+        local indexDatas = {}
+
+        local atkWinCount,defWinCount = 0,0
+
+        local reports = {}
+        for j = 1, #roundReports do
+            local indexReport = roundReports[j]
+            reports[j] = {}
+            reports[j].atkKey = indexReport.atk_sid .. indexReport.atk_uid
+            reports[j].defKey = indexReport.def_sid .. indexReport.def_uid
+            reports[j].atkUserIsWin = indexReport.is_win
+            if indexReport.is_win then
+                atkWinCount = atkWinCount + 1
+            else
+                defWinCount = defWinCount + 1
+            end
+            reports[j].reportId = indexReport.report_id
+        end
+        indexDatas.reports = reports
+        indexDatas.indexCount = atkWinCount + defWinCount
+        indexDatas.atkTeamIsWin = atkWinCount > defWinCount
+        indexDatas.round = i
+        reportData["round" .. i] = indexDatas
+    end
+
+    self._finalBattleReport[reportKey] = reportData
+end
+
+function GroupFightData:getFinialReportInfo(atkId,defId)
+    local key = atkId .. defId
+    return self._finalBattleReport[key]
+end
+
+--------------------------------------------------------------------------------------
+return GroupFightData

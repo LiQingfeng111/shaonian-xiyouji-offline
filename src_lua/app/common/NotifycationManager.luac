@@ -1,0 +1,273 @@
+local NotifycationManager = class("NotifycationManager")
+
+local ActivityDrinkInfo = require("app.cfg.activity_drink_info")
+--
+function NotifycationManager:ctor()
+	self._closeList = {}
+	self._notificationList = {}
+	self._notifycationBackList = {}
+	self._isBackServerPushClose = nil
+end
+
+-- 注意，所有要添加的本地推送都要在这个方法里构建，并且登记在self._notificationList里
+-- 需要更新本地推送一律调用registerNotifycation方法，然后在init方法里一个个添加
+function NotifycationManager:init()
+	self:_closeListSet()
+	self._notificationList = {}
+	local curTime = G_ServerTime:getTime()
+
+	if self._closeList["EAT_VIT"] ~= true then
+		self:_initVit(curTime)
+	end
+	if self._closeList["MOUNTAIN"] ~= true then
+		self:_initMountain(curTime)
+	end
+	if self._closeList["GUILD_PARTY"] ~= true then
+		self:_initGuildParty(curTime)
+	end
+	if self._closeList["THREEGROUP_GVG"] ~= true then
+		self:_initThreeGroupGVG(curTime)
+	end
+	if self._closeList["GOD_STRIVE"] ~= true then
+		self:_initGodStrive(curTime)
+	end
+
+	-- 这个固定推送
+	self:initBack(curTime)
+end
+
+
+-- {"少年，午餐已准备好了，快来享用人参果宴补充体力吧！",  "少年，晚餐已准备好了，快来享用人参果宴补充体力吧！", "少年，夜宵已准备好了，快来享用人参果宴补充体力吧！"}
+function NotifycationManager:_initVit( curTime )
+
+	local seconds = G_ServerTime:secondsFromToday(curTime)
+	local daySeconds = 24 * 3600
+
+	local len = ActivityDrinkInfo.getLength()
+	for i=1, len do
+		local info = ActivityDrinkInfo.indexOf(i)
+		local delta = info.start_time - seconds
+		if delta < 0 then
+		    delta = delta + daySeconds
+		end
+		for j=1, 3 do
+			table.insert(self._notificationList, {
+				seconds = delta + (j-1) * daySeconds,
+				msg = info.message
+			})
+		end
+	end
+end
+
+-- 巡山
+function NotifycationManager:_initMountain( curTime )
+
+	local MountainInfo = require "app.cfg.mountain_info"
+	local MountainData = require "app.data.MountainData"
+
+	-- 遍历所有城池，找出在巡逻或者暴动状态下的城池
+	for i=1, MountainInfo.getLength() do
+
+		local info = MountainInfo.indexOf(i)
+		local mountainStatus = G_Me.mountainData:getMountainStatus(info.id)
+
+		-- 巡逻或者暴动状态才表示是巡逻状态
+		if mountainStatus == MountainData.MOUNTAINSTATUS.COUNTDOWN or mountainStatus == MountainData.MOUNTAINSTATUS.ROIT then
+			-- 这里结束时间已经是算是开始时间和持续时间了
+			local endTime = G_Me.mountainData:getMountainEndTime(info.id)
+
+			if endTime > curTime then
+				self._notificationList[#self._notificationList + 1] = {
+					seconds = endTime - curTime,
+					msg = G_lang.get("lang_mountain_patrol_finish_desc", {name = info.name})
+				}
+			end
+		end
+	end
+end
+
+-- 帮派
+function NotifycationManager:_initGuildParty( curTime )
+	--帮派聚会  距离还剩3分钟时通知
+	local startTime, endTime = G_Me.guildPartyData:getTimeInfo()
+	if curTime + 180 < startTime then
+		table.insert(self._notificationList, {
+			seconds = startTime - curTime - 180,
+			msg = G_lang.get("lang_guild_party_notification")
+		})
+	end
+end
+
+-- 三界
+function NotifycationManager:_initThreeGroupGVG( curTime )
+
+	if not G_Me.threeGroupData:isOpen() or G_Me.threeGroupData:getIsNeedChoosingGroup() then
+		return
+	end
+	local ThreeGroupConst = require("app.const.ThreeGroupConst")
+	local timeInfo = G_Me.threeGroupData:getMainTimeInfoByPhase( ThreeGroupConst.PHASE_GROUP_GVG )
+	if curTime + 15*60 < timeInfo.beginTime then
+		table.insert(self._notificationList, {
+			seconds = timeInfo.beginTime - curTime - 15 * 60,
+			msg = G_lang.get("lang_3g_time_notification")
+		})
+	end
+end
+
+--诸神争霸
+function NotifycationManager:_initGodStrive( curTime )
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_GODSTRIVE) then
+        return
+    end
+
+	local timeList = {}
+	local GodStriveConst = require("app.scenes.godStrive.GodStriveConst")
+	--晋级8强下半场不需要通知
+	local stageIdList = {
+							GodStriveConst.STAGE_TOP1024,GodStriveConst.STAGE_TOP256,GodStriveConst.STAGE_TOP64,
+						  	GodStriveConst.STAGE_TOP16,GodStriveConst.STAGE_TOP8A, GodStriveConst.STAGE_TOP4,
+							GodStriveConst.STAGE_TOP2,GodStriveConst.STAGE_TOP1,
+						}
+	local stageLen = #stageIdList
+	local stageInfo
+	for i = 1, stageLen do
+		stageInfo = G_Me.godStriveData:getStageInfo(stageIdList[i])
+		if stageInfo then
+			table.insert(timeList,#timeList + 1,stageInfo.startTime)
+		end
+	end
+	local timeLen = #timeList
+	for i = 1, timeLen do
+		if curTime + 180 < timeList[i] then
+			table.insert(self._notificationList, {
+				seconds = timeList[i] - curTime - 180,
+				msg = G_lang.get("lang_godstrive_notification")
+			})
+		end
+	end
+end
+
+-- 回归
+function NotifycationManager:initBack( curTime )
+	-- body
+	self._notifycationBackList = {}
+
+	if device.platform == "android" then return end
+
+	if G_ServerTime and G_Me and G_Me.isFlushDataReady then
+		if self._isBackServerPushClose == nil then
+			local pInfo = require("app.cfg.parameter_info").get(1061)
+			if pInfo ~= nil then
+				local bool = tonumber(pInfo.content) == 1
+				self._isBackServerPushClose = bool
+			end
+		end
+		if self._isBackServerPushClose == true then return end
+
+		local curTime = G_ServerTime:getTime()
+		local seconds = G_ServerTime:secondsFromToday(curTime)
+		local level = G_Me.userData.level
+		local vipLevel = G_Me.vipData:getVipLevel()
+		local leaveday_push_info = require("app.cfg.leaveday_push_info")
+		if not leaveday_push_info then return end
+    -- [298] = {1054,"leaveday_push_viplevel","4",},
+    -- [299] = {1055,"leaveday_push_level","40",},
+    	local infoVip = require("app.cfg.parameter_info").get(1054)
+    	local infoLv = require("app.cfg.parameter_info").get(1055)
+    	local limitLevel = infoLv ~= nil and tonumber(infoLv.content) or 40
+    	local limitVip = infoVip ~= nil and tonumber(infoVip.content) or 4
+
+		local len = leaveday_push_info.getLength()
+		for i=1,len do
+			local info = leaveday_push_info.indexOf(i)
+			if vipLevel >= limitVip and level >= limitLevel then
+				local leaveDay = info.leave_day
+				local endTime = (curTime - seconds) + (24*3600 - seconds) + 24*3600*leaveDay + info.time + 60
+				if endTime > curTime then
+					self._notifycationBackList[#self._notifycationBackList + 1] = {
+						seconds = endTime - curTime,
+						msg = info.message,
+					}
+				end
+			end
+		end
+	end
+end
+
+--添加老玩家召回通知
+function NotifycationManager:addPlayerBackNotify( ... )
+	-- body
+	--老玩家召回
+	self:initBack()
+	self:registerNotifycation()
+end
+
+--移除老玩家召回通知（比如从后台切到前台）
+function NotifycationManager:removePlayerBackNotify( ... )
+	-- body
+	self._notifycationBackList = {}
+	self:registerNotifycation()
+end
+
+--
+function NotifycationManager:registerNotifycation()
+	--
+	self:cancelAllNotifycation()
+	if G_Setting.get("open_notification") == "0" then
+	    return
+	end
+
+	self:init()
+	for i,notifycation in ipairs(self._notificationList) do
+		G_NativeProxy.native_call("registerLocalNotification", {{seconds=notifycation.seconds}, {msg=notifycation.msg}})
+	end
+
+	if self._notifycationBackList ~= nil then
+		for i,notifycation in ipairs(self._notifycationBackList) do
+			G_NativeProxy.native_call("registerLocalNotification", {{seconds=notifycation.seconds}, {msg=notifycation.msg}})
+		end
+	end
+end
+
+--
+function NotifycationManager:addGMNotifycation(seconds,message)
+	self:cancelAllNotifycation()
+	if G_Setting.get("open_notification") == "0" then
+	    return
+	end
+	--
+	self:registerNotifycation()
+
+	if type(seconds) ~= "number" then
+		return
+	end
+	if not message or message == "" then
+		return
+	end
+
+	G_NativeProxy.native_call("registerLocalNotification", {{seconds=seconds}, {msg=message}})
+end
+
+--
+function NotifycationManager:cancelAllNotifycation()
+	G_NativeProxy.native_call("unregisterAllLocalNotifications")
+end
+
+--更新通知列表
+function NotifycationManager:updateDeviceNotifyData()
+	self:registerNotifycation()
+end
+
+function NotifycationManager:_closeListSet()
+	local excludeIndexs = G_Me.userBehaviorData:getDeviceNotifySetting()
+	local NotifyConst = require("app.const.NotifyConst")
+	local closeList = {}
+	for k,v in pairs(NotifyConst) do
+		closeList[k] = checkbool(excludeIndexs[v])
+	end
+	for k,v in pairs(closeList) do
+		self._closeList[k] = v
+	end
+end
+
+return NotifycationManager

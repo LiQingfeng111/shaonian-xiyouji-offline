@@ -1,0 +1,824 @@
+--
+-- Author: QYQ
+-- Date: 2016-04-21 14:09:04
+--
+-- 占山为王
+local MountainData = class("MountainData", require("app.data.BaseData"))
+local MountainUnit = require("app.data.MountainUnit")
+local MountainInfo = require("app.cfg.mountain_info")
+local storage = require("app.storage.storage")
+local ConfigHelper = require("app.common.ConfigHelper")
+
+local NameMap = {
+	"txt_sys_title_forward02",
+	"txt_sys_title_forward03",
+	"txt_sys_title_forward04",
+	"txt_sys_title_forward05",
+	"txt_sys_title_forward06",
+	"txt_sys_title_forward07",
+}
+
+local NameTitle = {
+	"txt_sys_title_forward08",
+	"txt_sys_title_forward09",
+	"txt_sys_title_forward10",
+	"txt_sys_title_forward11",
+	"txt_sys_title_forward12",
+	"txt_sys_title_forward13",
+}
+
+local MOUNTAIN_FILE = "mountain"
+local MOUNTAIN_EASY_FILE = "mountain_easy"
+
+MountainData.MOUNTAINSTATUS = {
+	NONE = 0, -- 无状态
+	LOCK = 1,
+	FIGHT = 2,
+	ADD = 3,
+	COUNTDOWN = 4,
+	ROIT = 5,
+	FINISH = 6,
+	ADDED = 7,
+}
+
+function MountainData:ctor()
+	MountainData.super.ctor(self)
+
+	self._mountainList = {
+		-- MountainUnit.new()
+	}
+
+	-- 自己山脉的信息
+	self._selfMountainList = {
+		-- MountainUnit.new()
+	}
+
+	self._userId = nil -- 当前展示的用户ID，自己或者好友的
+	self._userInfo = nil -- 记录好友的simpleUser，展示镇压后效果用
+	self._remainAssistCount = 0 -- 记录当前还可镇压次数
+	self._wayType = nil -- 巡逻方式和时间本地数据记录用
+	self._battleAward = nil -- 第一次攻占山脉记录奖励用
+	self._costInfo = nil
+
+	self._easyData = nil -- 一键巡山数据
+	--[[
+		knightId = 0,
+		wayType = 0,
+		timeType = 0,
+	]]
+	self._totalPatrolTime = 0 -- 縂巡山時間
+
+	self._friendList = {}
+end
+
+
+-- 设置山脉信息，自己或好友
+function MountainData:setMountainData( buffer )
+	local citys = buffer.citys
+
+	self._mountainList = {}
+	-- 服务器返回数据长度不确定，相信表数据
+	for i=1,MountainInfo.getLength() do
+		local city = citys[i]
+		local unit = MountainUnit.new(i,city)
+
+		self._mountainList[unit:getMountainId()] = unit
+
+		-- 获取上一个山脉
+		local pre = self._mountainList[unit:getPreMountainId()]
+		if pre then
+			-- 如果上一个山脉已经开启且当前山脉等级到达，则可攻打
+			if pre:getIsOpen() and unit:IsReady() then
+				unit:setCanFight(true)
+			end
+			-- 上一个山脉设置下一个山脉为当前
+			pre:setNextId(unit:getMountainId())
+		else
+			-- 如果没有上一个山脉，则可攻打
+			if unit:IsReady() then
+				unit:setCanFight(true)
+			end
+		end
+	end
+
+	if buffer.user_id == G_Me.userData.id then
+		self._selfMountainList = self._mountainList
+	end
+
+	-- 设置展示用户ID
+	self._userId = buffer.user_id
+	-- 如果是自己，设置可镇压次数
+	if self._userId == G_Me.userData.id then
+		self._remainAssistCount = buffer.remain_assist_count or 0
+	end
+	-- 设置展示名称
+	self._name = buffer.user_name
+end
+
+function MountainData:setFriendList(params)
+	self._friendList = {}
+	local friends = rawget(params, "friends") or {}
+	for i = 1, #friends do
+		local friend = friends[i]
+		local model = {
+			simpleUser = GlobalFunc.parseSimpleUser(friend.simple_user),
+			patrolNum = friend.patrol_num,
+			rebelNum = friend.rebel_num,
+		}
+		self._friendList[#self._friendList + 1] = model
+	end
+end
+
+function MountainData:getFriendList()
+	return self._friendList
+end
+
+-- 获取是否是自己的山脉
+function MountainData:getIsSelf()
+	return self._userId == G_Me.userData.id
+end
+
+-- 获取当前山脉的用户ID
+function MountainData:getUserId()
+	return self._userId
+end
+
+-- 获取当前山脉的用户名字
+function MountainData:getShowName()
+	return self._name or ""
+end
+
+-- 设置目前可镇压次数
+function MountainData:setAssistCount( count )
+	if count ~= nil then
+		self._remainAssistCount = count
+	end
+end
+
+-- 获取目前可镇压次数
+function MountainData:getAssistCount( )
+	return self._remainAssistCount or 0
+end
+
+-- 设置好友信息
+function MountainData:setFriendInfo( userInfo )
+	self._userInfo = userInfo
+end
+
+-- 获取好友的信息
+function MountainData:getFriendInfo()
+	return self._userInfo
+end
+
+-- 设置第一次攻打掉落奖励，在之后界面显示用
+function MountainData:setBattleAward( award )
+	if award == nil then
+		return
+	end
+	self._battleAward = clone(award)
+end
+
+-- 获取第一次攻打奖励，仅一次之后清除
+function MountainData:getBattleAward()
+	local award = self._battleAward
+	self._battleAward = nil
+	return award
+end
+
+-- 获取所有山脉正在巡逻的神将ID
+function MountainData:getKnightIds()
+	local ids = {}
+	for i,unit in ipairs(self._mountainList) do
+		-- 按哈希表存，方便取
+		ids[unit:getKnightId()] = true
+	end
+
+	return ids
+end
+
+-- 获取锁定状态提示
+function MountainData:getLockMsg( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getLockMsg()
+	end
+
+	return nil
+end
+
+-- 获取山脉名字
+function MountainData:getMountainName( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getMountainName()
+	end
+
+	return ""
+end
+
+-- 获取指定山脉第一个还在暴动的事件ID
+function MountainData:getFirstRoitId( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getFirstRoitId()
+	end
+
+	return 0
+end
+
+-- 插入事件，目前仅支持镇压事件
+function MountainData:insertEvent( mountainId, eventId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		mountain:insertEvent(eventId)
+	end
+end
+
+-- 设置指定山脉信息
+function MountainData:setMountainDataById( mountainId, mountainData )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		mountain:setMountainData(mountainData)
+	end
+end
+
+-- 获取指定山脉状态
+function MountainData:getMountainStatus( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getMountainStatus()
+	end
+
+	return MountainData.MOUNTAINSTATUS.NONE
+end
+
+-- 获取指定山脉是否已经到达可攻打等级
+function MountainData:getMountainReady( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:IsReady()
+	end
+
+	return false
+end
+
+-- 获取指定山脉结束巡逻的时间
+function MountainData:getMountainEndTime( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getEndTime()
+	end
+
+	return 0
+end
+
+-- 获取指定山脉，至今的事件列表
+function MountainData:getMountainEventsTillNow( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getMountainEventsTillNow()
+	end
+
+	return {}
+end
+
+-- 获取指定山脉下一个事件的发生时间
+function MountainData:getNextEventTime( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getNextEventTime()
+	end
+
+	return {}
+end
+
+-- 获取指定山脉开始巡逻的时间
+function MountainData:getStartTime( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getStartTime()
+	end
+
+	return 0
+end
+
+-- 获取指定山脉巡逻的神将
+function MountainData:getMountainKnightId( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getKnightId()
+	end
+
+	return 0
+end
+
+-- 获取神将掉落
+function MountainData:getKnightDrop( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getKnightDrop()
+	end
+
+	return nil
+end
+
+-- 重置指定山脉的信息，回归成待开采
+function MountainData:resetMountain( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		mountain:reset()
+	end
+end
+
+-- 设置下一山脉可攻打
+function MountainData:setNextCanFight( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		local nextMountain = self._mountainList[mountain:getNextId()]
+		if nextMountain and nextMountain:IsReady() then
+			nextMountain:setCanFight(true)
+		end
+	end
+end
+
+-- 获取山脉对应的名字图片
+function MountainData:getNamePicById(id)
+	return G_Url:getText_system(NameMap[id]),G_Url:getText_system(NameTitle[id])
+end
+
+function MountainData:getMountainBubble( mountainId, index )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getMountainBubble(index)
+	end
+
+	return 0
+end
+
+-- 设置山脉开采方式，本地
+function MountainData:setWayType( wayType, timeType )
+	self._wayType = {way = wayType, time = timeType}
+	storage.save(storage.rolePath(MOUNTAIN_FILE), self._wayType)
+end
+
+-- 获取本地记录的山脉开采方式
+function MountainData:getWayType()
+	self:_initWayType()
+	local index = (self._wayType.way - 1)*3 + self._wayType.time
+	return self._wayType,index
+end
+
+-- 获取山脉是否已经开启
+function MountainData:getMountainIsOpen( mountainId )
+	local mountain = self._mountainList[mountainId]
+	if mountain then
+		return mountain:getIsOpen()
+	end
+
+	return false
+end
+
+-- 获取所有背包武将，剔除主角，桃子和紫色以下，非开采中在前
+function MountainData:getAllKnights()
+	local list = G_Me.teamData:getAllKnightDataList()
+	local knightIds = G_Me.mountainData:getKnightIds()
+	local RetList = {}
+	local onKnights = {}
+	local offKnights = {}
+	local knightInTable = {}
+	for i,knight in ipairs(list) do
+		if knight.cfgData.type == 2 and knight.cfgData.color > 3 then
+			if knightInTable[knight.cfgData.knight_id] ~= true then
+				if knightIds[knight.cfgData.knight_id] then
+					table.insert(onKnights, knight)
+					knightInTable[knight.cfgData.knight_id] = true
+				else
+					table.insert(offKnights, knight)
+					knightInTable[knight.cfgData.knight_id] = true
+				end
+			end
+		end
+	end
+	
+	for i,v in ipairs(offKnights) do
+		table.insert(RetList,v)
+	end
+
+	for i,v in ipairs(onKnights) do
+		table.insert(RetList,v)
+	end
+
+	return RetList
+end
+
+-- 是否可以领取
+function MountainData:canGetReward( ... )
+	for i,mountain in ipairs(self._selfMountainList) do
+		local status = mountain:getMountainStatus()
+		if status == MountainData.MOUNTAINSTATUS.FINISH then
+			return true
+		end
+	end
+
+	return false
+end
+
+-- NONE = 0, -- 无状态
+-- 	LOCK = 1,
+-- 	FIGHT = 2,
+-- 	ADD = 3,
+-- 	COUNTDOWN = 4,
+-- 	ROIT = 5,
+-- 	FINISH = 6,
+-- 	ADDED = 7,
+
+-- 巡逻中的山脉数量
+function MountainData:getUsingMountainCount( ... )
+	local count = 0
+
+	for i,mountain in ipairs(self._selfMountainList) do
+		local status = mountain:getMountainStatus()
+		if status == MountainData.MOUNTAINSTATUS.COUNTDOWN or
+			status == MountainData.MOUNTAINSTATUS.ROIT or
+			status == MountainData.MOUNTAINSTATUS.FINISH then
+			
+			count = count + 1
+		end
+	end
+
+	return count
+end
+
+function MountainData:getEmptyMountainCount( ... )
+	local count = 0
+
+	for i,mountain in ipairs(self._selfMountainList) do
+		local status = mountain:getMountainStatus()
+		if status == MountainData.MOUNTAINSTATUS.ADD then
+			count = count + 1
+		end
+	end
+
+	return count
+end
+
+-- 获取红点
+function MountainData:isShowRedPoint( ... )
+	for i,mountain in ipairs(self._selfMountainList) do
+		local status = mountain:getMountainStatus()
+		if status == MountainData.MOUNTAINSTATUS.FINISH or
+			status == MountainData.MOUNTAINSTATUS.ADD then
+
+			return true
+		end
+	end
+
+	if self:isShowRedPointSkill() then return true end
+
+	return false
+end
+
+--巡山技能红点
+function MountainData:isShowRedPointSkill()
+	-- body
+	--便利所有汕头
+	local mountainId = nil
+	local skillLevel = nil
+	local skillInfo = nil
+	local open =nil
+	for i=1,#self._selfMountainList do 
+		--通过读表得到该山头等级的需要时间然后跟总时间对比
+		mountainId = self._selfMountainList[i]:getMountainId()
+	    skillLevel = self._selfMountainList[i]:getSkillLevel()
+	    open = self._selfMountainList[i]:getIsOpen()
+	    skillInfo = ConfigHelper.get("mountain_skill",mountainId,skillLevel)
+		
+		if self:getTotalPatrolTime() >= skillInfo.time  and  skillLevel < self:getMaxSkillLevel(mountainId)  and  open then
+		 	return true
+	 	end
+	end
+	return false
+end
+function MountainData:hasFinishMountain( ... )
+	for i,mountain in ipairs(self._selfMountainList) do
+		local status = mountain:getMountainStatus()
+		if status == MountainData.MOUNTAINSTATUS.FINISH then
+
+			return true
+		end
+	end
+
+	return false
+end
+
+function MountainData:hasEmptyMountain( ... )
+	for i,mountain in ipairs(self._selfMountainList) do
+		local status = mountain:getMountainStatus()
+		if status == MountainData.MOUNTAINSTATUS.ADD then
+
+			return true
+		end
+	end
+
+	return false
+end
+
+-- 初始化本地数据
+function MountainData:_initWayType()
+	if self._wayType ~= nil then
+		return
+	end
+
+	self._wayType = storage.load(storage.rolePath(MOUNTAIN_FILE))
+	if self._wayType == nil then
+		self._wayType = {way = 1, time = 1}
+	end
+end
+
+function MountainData:getEasyKnights()
+	local list = G_Me.teamData:getAllKnightDataList()
+	local knightIds = G_Me.mountainData:getEasyOnKnights()
+	local RetList = {}
+	local onKnights = {}
+	local offKnights = {}
+	local knightInTable = {}
+	for i,knight in ipairs(list) do
+		if knight.cfgData.type == 2 and knight.cfgData.color > 3 then
+			if knightInTable[knight.cfgData.knight_id] ~= true then
+				if knightIds[knight.cfgData.knight_id] then
+					table.insert(onKnights, knight)
+					knightInTable[knight.cfgData.knight_id] = true
+				else
+					table.insert(offKnights, knight)
+					knightInTable[knight.cfgData.knight_id] = true
+				end
+			end
+		end
+	end
+	
+	for i,v in ipairs(offKnights) do
+		table.insert(RetList,v)
+	end
+
+	for i,v in ipairs(onKnights) do
+		table.insert(RetList,v)
+	end
+
+	return RetList
+end
+
+function MountainData:getEasyOnKnights( ... )
+	local easyList = self:getEasyList()
+	local retList = {}
+	for i,data in ipairs(easyList) do
+		if data.knightId > 0 then
+			--当前保存方案后，手动去选将巡山会打乱巡山方案，故要再加实际山中是否有将或将与方案是否一致才加入
+			local curId = self:getMountainKnightId(i)
+			if curId == 0 or curId == data.knightId then
+				retList[data.knightId] = true
+			end
+		end
+	end
+
+	local knightIds = self:getKnightIds()
+	for id,v in pairs(knightIds) do
+		retList[id] = true
+	end
+
+	return retList
+end
+
+function MountainData:getEasyList( ... )
+	if self._easyData == nil then
+		self._easyData = storage.load(storage.rolePath(MOUNTAIN_EASY_FILE))
+		if self._easyData == nil then
+			self._easyData = {}
+			for i=1,6 do
+				local data = 
+				{
+					knightId = 0,
+					wayType = 1,
+					timeType = 1,
+				}
+				table.insert(self._easyData,data)
+			end
+		end
+	end
+
+	local knightIds = self:getKnightIds()
+
+	for i=1,#self._easyData do
+		local data =  self._easyData[i]
+		if G_Me.teamData:getAllSameKnightNumByKnightID(data.knightId) <= 0 or knightIds[data.knightId] == true then
+			data.knightId = 0
+		end
+	end
+
+	return self._easyData
+end
+
+function MountainData:getEasyDataByIndex( index )
+	local easyList = self:getEasyList()
+
+	return easyList[index]
+end
+
+function MountainData:setEasyDataByIndex( index, knightId, wayType, timeType )
+	assert(type(index) == "number","index type error" .. tostring(index))
+	assert(type(knightId) == "number","knight type error" .. tostring(knightId))
+	assert(type(wayType) == "number","wayType type error" .. tostring(wayType))
+	assert(type(timeType) == "number","timeType type error" .. tostring(timeType))
+
+	local easyList = self:getEasyList()
+
+	if index > 0 and index <= #easyList then
+		easyList[index] = 
+		{
+			knightId = knightId,
+			wayType = wayType,
+			timeType = timeType,
+		}
+	end
+end
+
+--更新保存好的巡山方案
+function MountainData:updateEasyData()
+	local easyList = self:getEasyList()
+	local isSave = false
+	for i=1,6 do
+		local curId = self:getMountainKnightId(i)
+		if curId > 0 then
+			local data = easyList[i]
+			--清理跟保存方案不一样的数据
+			if data and data.knightId ~= curId and data.knightId > 0 then
+				data.knightId = curId
+				isSave = true
+			end
+		end
+	end
+	if isSave then
+		self:saveEasyData()
+	end
+end
+
+function MountainData:saveEasyData( ... )
+	if self._easyData ~= nil then
+		storage.save(storage.rolePath(MOUNTAIN_EASY_FILE), self._easyData)
+	end
+end
+
+function MountainData:defaultSaveData( ... )
+	local saveData = storage.load(storage.rolePath(MOUNTAIN_EASY_FILE))
+	if saveData == nil then
+		self:saveEasyData()
+	end
+end
+
+function MountainData:getEasyCost( ... )
+	local spirit = 0
+	local gold = 0
+
+	local easyList = self:getEasyList()
+	local costInfo = self:getCostInfo()
+
+	for i,data in ipairs(easyList) do
+		local curId = self:getMountainKnightId(i)
+		--当前保存方案后，手动去选将巡山会打乱巡山方案，增加正在巡山中判断
+		if data.knightId > 0 and curId == 0 then
+			local cost = costInfo[data.wayType]
+			if cost.costType == 1 then
+				spirit = spirit + cost.costValue[data.timeType]
+			else
+				gold = gold + cost.costValue[data.timeType]
+			end
+		end
+	end
+
+	return spirit, gold
+end
+
+function MountainData:getCostInfo( ... )
+	if self._costInfo == nil then
+		local parameter_info = require("app.cfg.parameter_info")
+
+		local costType = parameter_info.get(144).content
+		local costValue = parameter_info.get(145).content
+
+		costType = string.split(costType, "|")
+		costValue = string.split(costValue, "|")
+
+		local typeList = {}
+		for i,typeStr in ipairs(costType) do
+			local typeCfg = string.split(typeStr, ":")
+			typeList[tonumber(typeCfg[1])] = tonumber(typeCfg[2])
+		end
+
+		local valueList = {}
+		for i,valueStr in ipairs(costValue) do
+			local valueCfg = string.split(valueStr, ":")
+			local index = tonumber(valueCfg[1])
+			valueList[index] = {}
+			for j=2,#valueCfg do
+				table.insert(valueList[index], tonumber(valueCfg[j]))
+			end
+		end
+
+		self._costInfo = {}
+		for i=1,#typeList do
+			self._costInfo[i] = {}
+			self._costInfo[i].costType = typeList[i]
+			self._costInfo[i].costValue = {}
+			for j=1,#valueList do
+				table.insert(self._costInfo[i].costValue, valueList[j][i])
+			end
+		end
+	end
+
+	return self._costInfo
+end
+
+function MountainData:getKnightUidByBaseId( baseId )
+	local list = G_Me.teamData:getAllKnightDataList()
+
+	for i,knight in ipairs(list) do
+		if knight.cfgData.knight_id == baseId then
+			return knight.serverData.id
+		end
+	end
+
+	return nil
+end
+
+----------------2.9.5巡山升级相关-----------------
+function MountainData:updateSkillData(mountainId,level)
+
+	for i = 1, #self._selfMountainList do
+		if self._selfMountainList[i]:getMountainId()==mountainId then
+
+			self._selfMountainList[i]:setSkillLevel(level)
+		end
+	end
+end
+
+function MountainData:getMaxSkillLevel(id)
+	-- body
+	local info = require ("app.cfg.mountain_skill")
+	local count = 0
+	local length = info.getLength()
+
+	for i = 1,length do
+    	local infoId = info.indexOf(i).id
+    	if infoId == id and info.indexOf(i).skill_lv ~= 0 then
+    		count = count + 1 	
+    	end
+	end
+	return count 
+end
+
+function MountainData:getSelfMountainList()
+	-- body
+	return self._selfMountainList
+end
+
+--可能是自己或好友的山
+function MountainData:getMountainLevel(mountainId)
+	-- body
+	if self._mountainList[mountainId] then
+		return self._mountainList[mountainId]:getSkillLevel() or 0
+	end
+	return 0
+end
+--该山头是否含有双倍
+function MountainData:isMountainDouble(mountainId)
+	-- body
+	if self._selfMountainList[mountainId] then
+        local events = self._selfMountainList[mountainId]:getEvents() or {}
+        for i = 1,#events do
+   	 		if events[i].is_double == 1 then
+   	 			return true
+   	 		end
+   	    end
+	end
+	return false
+end
+
+function MountainData:setTotalPatrolTimeByEach()
+	local time = 0
+	for i = 1, #self._selfMountainList do
+		time = time + self._selfMountainList[i]:getTotalPatrolTime()
+	end
+	self:setTotalPatrolTime(time)
+end
+
+function MountainData:getTotalPatrolTime()
+	-- body
+    return math.floor((self._totalPatrolTime/3600)*10)*0.1  
+end
+
+function MountainData:setTotalPatrolTime(value)
+	-- body
+	self._totalPatrolTime = value 
+end
+----------------2.9.5巡山升级相关-----------------
+
+return MountainData

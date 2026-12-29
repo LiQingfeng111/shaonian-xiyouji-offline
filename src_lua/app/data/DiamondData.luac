@@ -1,0 +1,1851 @@
+
+--[===========[
+    DiamondData
+    宝石模块数据处理 
+]===========]
+
+
+
+local DiamondData = class("DiamondData")
+local DiamondCommon = require("app.scenes.diamond.DiamondCommon")
+
+function DiamondData:ctor()
+
+	-- 初始化数据
+	self:clear()
+	-- 测试数据
+	--S2C_GemGetInfo
+	-- local gems = {
+	-- 	{id = 1,num = 3},
+	-- 	{id = 4,num = 2},
+	-- 	{id = 31,num = 5},
+	-- 	{id = 12,num = 2},
+	-- 	{id = 8,num = 3},
+	-- 	{id = 7,num = 2},
+	-- 	{id = 28,num = 2},
+	-- }
+	-- self:addDiamonds(gems)
+	-- --S2C_GemGetInteam
+	-- local gem_inteams = {
+	-- 	{t = 1, id = 1001, pos = 1, gem_id = 12},
+	-- 	{t = 1, id = 1001, pos = 2, gem_id = 8},
+	-- 	{t = 1, id = 1001, pos = 4, gem_id = 1},
+	-- }
+	-- self:revDiamondsInteams(gem_inteams)
+end
+
+function DiamondData:clear()
+	-- 宝石数据只有一个id和num字段，分别表示宝石的id和数量。宝石是消耗的道具
+	-- 由于id是不重复的所以可以直接用id作为键来访问
+	self._diamondData = {}--key的形式
+	self._diamondList = {}-- list形式，可排序，同引用
+	self._diamondInteamInfo = {}  
+	self._diamondPosInfo = {}  --id ->pos
+	self._diamondWingInfo = {} --id ->wingId
+
+	self._bookInfoDataList = {}
+	self._diamondMasterList = nil --宝石大师配置
+	self._curRefinNum = 0
+	self._refinCfgLevelList = nil --增加配置缓存表level + color
+
+	
+	self._refinChooseList = {["1_1"] = true,["2_1"] = true,["2_2"] = true,["3_2"] = true,["3_3"] = true} --宝石炼化默认品质选择list,要记录，默认全选
+	
+	self._bigAssociateData = nil --宝石缘分缓存（key:大标签+小标签,value:cfg,激活情况)
+	self._associateTabInfo = nil --宝石缘分tabInfo缓存
+	self._associateAttrList = nil --宝石缘分属性缓存
+	self._associateList = nil --按id缓存缘分
+	self._associateLockInfo  = {} --缘分锁数据
+end
+----------------------宝石 增 删 改 ,增删需要通知list，改不用，因为引用相同
+function DiamondData:updateDiamonds(Diamonds)
+	local insert = Diamonds.insert or {}
+	if #insert > 0 then
+		self:addDiamonds(insert)
+	end
+	local update = Diamonds.update or {}
+	if #update > 0 then
+		self:updateDiamond(update)
+	end
+	local delete = Diamonds.delete or {}
+	if #delete > 0 then
+		self:removeDiamonds(delete)
+	end
+
+end
+--[===========[
+    更新宝石数量信息,服务端更新信息
+]===========]
+function DiamondData:updateDiamond(Diamonds)
+	assert(type(Diamonds) == "table", "The Diamonds must be table !")
+	for i=1, #Diamonds do
+		local Diamond = Diamonds[i]
+		local id = Diamond.id
+		if(self._diamondData["key_"..tostring(id)] ~= nil)then
+			self._diamondData["key_"..tostring(id)].num = Diamond.num or self._diamondData["key_"..tostring(id)].num 	
+		end
+	end
+	self:setDiamondList()
+end
+--[===========[
+    删除多个宝石
+]===========]
+function DiamondData:removeDiamonds(Diamonds)
+	assert(type(Diamonds) == "table", "The Diamonds must be table !")
+	for i=1, #Diamonds do
+		local DiamondId = Diamonds[i]
+		self._diamondData["key_"..tostring(DiamondId)] = nil
+	end
+	self:setDiamondList()
+end
+
+--[===========[
+	get/set当前炼化选择数目
+]===========]
+function DiamondData:getCurRefinNum()
+	return self._curRefinNum
+end
+function DiamondData:setCurRefinNum(num)
+	 self._curRefinNum = num or 0
+end
+--得到槽位信息，先更新槽位结构，再根据槽位结构更新宝石信息
+--pos 槽位： 神翼id,宝石id,槽位
+function DiamondData:revDiamondsInteams(gem_inteams)
+	assert(type(gem_inteams) == "table", "The gem_inteams must be table !")
+	local diamonds = {}
+	for i=1, #gem_inteams do
+		local gem_inteam = gem_inteams[i]
+		assert(gem_inteam, "Could not find the Diamond info with id: "..tostring(gem_inteam.gem_id))
+		if not self._diamondInteamInfo["posKey_"..tostring(gem_inteam.pos)] then
+			self._diamondInteamInfo["posKey_"..tostring(gem_inteam.pos)] = {}
+		end
+
+		self._diamondInteamInfo["posKey_"..tostring(gem_inteam.pos)].wingId = gem_inteam.id
+		self._diamondInteamInfo["posKey_"..tostring(gem_inteam.pos)].diamondId = gem_inteam.gem_id
+		self._diamondInteamInfo["posKey_"..tostring(gem_inteam.pos)].pos = gem_inteam.pos
+		--没有镶嵌的去掉
+		if gem_inteam.gem_id == 0 then
+			self._diamondInteamInfo["posKey_"..tostring(gem_inteam.pos)] = nil
+		end
+	end
+	self:updateDiamondsPosInfo()
+end
+--宝石槽位信息 _DiamondPosInfo
+function DiamondData:updateDiamondsPosInfo()
+	self._diamondPosInfo = {}
+	self._diamondWingInfo = {}
+	for k,v in pairs(self._diamondInteamInfo) do
+		if v.diamondId ~= 0 then
+			self._diamondPosInfo[v.diamondId] = v.pos
+			self._diamondWingInfo[v.diamondId] = v.wingId
+			
+		end
+	end
+	for k,v in pairs(self._diamondData) do
+		v.pos = self._diamondPosInfo[v.id] or 0
+		v.wingId = self._diamondWingInfo[v.id] or 0
+	end
+	--只能分两次遍历，pos全部确认之后，才知道有没有同type在pos上
+
+	for k,v in pairs(self._diamondData) do
+		v.sameInteam = self:hasSameTypeInteam(v.id) 
+	end
+end
+function DiamondData:getPosInfo()
+	return self._diamondInteamInfo or {}
+end
+function DiamondData:getPosNum()
+	local num = 0
+	for k,v in pairs(self._diamondInteamInfo) do
+		if v.pos > 0 and v.diamondId > 0 then
+			num = num + 1
+		end
+	end
+	return num 
+end
+function DiamondData:getDiamondData()
+	return self._diamondData or {}
+end
+function DiamondData:getDiamondsPosById(id)
+	id = id or 0
+	return self._diamondPosInfo[id] or 0
+end
+function DiamondData:getDiamondByWingId( wingId )
+	local retList = {}
+	for id,wing in pairs(self._diamondWingInfo) do
+		if wing == wingId then
+			local pos = self:getDiamondsPosById(id)
+			retList[pos] = id
+		end
+	end
+
+	return retList
+end
+--[===========[
+    添加宝石
+	主要供服务器发来的数据进行使用
+    参数
+    Diamonds为服务器数据
+]===========]
+function DiamondData:addDiamonds(Diamonds)
+	assert(type(Diamonds) == "table", "The Diamonds must be table !")
+
+	for i=1, #Diamonds do
+		local Diamond = Diamonds[i]
+		local Diamond_info = require "app.cfg.wing_gem_info"
+		local DiamondInfo = Diamond_info.get(Diamond.id)
+		assert(DiamondInfo, "Could not find the Diamond info with id: "..tostring(Diamond.id))
+		if not self._diamondData["key_"..tostring(Diamond.id)] then
+			self._diamondData["key_"..tostring(Diamond.id)] = {}
+		end
+		local diamondData = self._diamondData["key_"..tostring(Diamond.id)]
+		diamondData.id=Diamond.id
+		diamondData.num=Diamond.num
+		diamondData.cfgData = DiamondInfo
+		diamondData.pos =  self._diamondPosInfo[Diamond.id] or 0 --diamondData.pos or 0
+		diamondData.wingId =self._diamondWingInfo[Diamond.id] or 0 
+	end
+	self:setDiamondList()
+	--拥有宝石
+	self:_updateOwnDiamonds(Diamonds)
+end
+function DiamondData:setDiamondList()
+
+	self._diamondList = {}
+	for k, v in pairs(self._diamondData) do
+		v.sameInteam = self:hasSameTypeInteam(v.id) 
+		table.insert(self._diamondList,v)
+	end
+end
+function DiamondData:getDiamondList()
+	return self._diamondList or {}
+end
+
+
+--[===========[
+    获取一个宝石
+]===========]
+function DiamondData:getDiamond(id)
+	return self._diamondData["key_"..tostring(id)]
+end
+function DiamondData:getDiamondNum(id)
+	if self._diamondData["key_"..tostring(id)] then
+		return self._diamondData["key_"..tostring(id)].num or 0
+	end
+	return 0
+end
+
+--[===========[
+     合成，获取当前type的下一品质,最高品质返回nil
+     --3.3.0 增加了金色宝石
+     增加了新的字段is_compose判断能不能合成
+]===========]
+function DiamondData:getNextColorData(id)
+	local data = self:getDiamond(id)
+	if not data then return nil end
+	if data.cfgData.is_compose == 0 then return nil end
+	local desColor = tonumber(data.cfgData.color) + 1
+	local desType = tonumber(data.cfgData.type)
+	local Diamond_info = require "app.cfg.wing_gem_info"
+	for k = 1 ,Diamond_info.getLength() do
+		local v = Diamond_info.indexOf(k)
+		if tonumber(v.color) == desColor and v.type == desType then
+			return v
+		end
+	end
+	return nil
+end
+--[===========[
+    通过宝石id获取宝石所在的神翼信息
+]===========]
+function DiamondData:getWingInfoByDiamondId(diamondId)
+	local diamondData = self:getDiamond(diamondId)
+	if diamondData and diamondData.pos >0 then
+		return self:getWingInfoByWingId(diamondData.wingId)
+	end
+	return nil
+end
+--[===========[
+    获得神翼信息
+]===========]
+function DiamondData:getWingInfoByWingId(wingId)
+	local wingData = require "app.cfg.wing_info"
+	return wingData.get(wingId)
+end
+
+--[===========[
+    根据id判断是否有同类镶嵌
+]===========]
+function DiamondData:hasSameTypeInteam(diamondId)
+	local diamondInfo = self:getDiamond(diamondId)
+
+	if not diamondInfo then return false end
+
+	for k, v in pairs(self._diamondData) do
+		if v.cfgData.type == diamondInfo.cfgData.type and v.pos > 0 then
+			
+			return true
+		end
+	end
+	return false
+end
+function DiamondData:delIdIntable(id,t)
+	for i=#t,1,-1 do
+		local v = t[i]
+		if id == v then
+			table.remove(t,i)
+			return true 
+		end
+	end
+	return false
+end
+function DiamondData:ifRefinCondition(data)
+	local list = self:getRefinList()
+	if data then
+		local key = data.cfgData.color .. "_" .. (data.cfgData.level % 100)
+		if list[key] then
+			return true
+		end
+	end
+	return false
+end
+--[===========[
+    炼化列表自动添加3个最低同品宝石
+    1.不足3个的如何处理？
+    =》{4,4,4} id列表
+]===========]
+function DiamondData:autoGetRefinDiamond()
+	local list = {}
+	-- 拆分 todo单独列为一个初始方法
+	--todo 优先选择同id数据
+	for k,v in pairs(self._diamondData) do
+		local num = v.num
+		if v.pos >0 then num = v.num - 1 end
+		for i = num,1,-1 do
+			if   v.cfgData.is_recycle == 1 then--未穿戴，能炼化；已穿戴，数量已减1
+
+				if self:ifRefinCondition(v) then --在品质选择列表中
+					table.insert(list,{id = v.id,color = v.cfgData.color,
+						initial_color = v.cfgData.initial_color})
+				end
+			end
+		end
+	end
+	
+	--color排序
+	table.sort(list,function(a,b)
+		if a.color ~= b.color then return a.color < b.color end
+		if a.initial_color ~= b.initial_color then return a.initial_color < b.initial_color end
+		return a.id < b.id
+	end)
+	local num = 0
+	local oldColor = 0
+	local resultT = {}
+	for k,v in ipairs(list) do
+		if v.color ~= oldColor then
+			num = 0
+			oldColor = v.color
+			resultT = {}
+			num = num + 1
+			resultT[num] = v.id
+		else
+			num = num + 1
+			resultT[num] = v.id
+		end
+ 		if num == 3 then
+			break 
+		end
+	end
+	return resultT
+end
+--[===========[
+    获取炼化选择列表
+    1.除去已镶嵌的
+    2.不堆叠
+    3.因为两个cell可以同diamondId ,新增一个refinId作为key	
+    4.未选中的Color全都不要，一个都没有选中的时候全部显示
+    5.同color 的时候，同id优先
+    6.is_recycle属性为0 的不可以被炼化
+]===========]
+function DiamondData:getDiamondRefinList(diamondIds)
+	local num = #diamondIds
+	local diamondId = #diamondIds > 0 and diamondIds[1] or 0
+	local diamondInfo = self:getDiamond(diamondId)
+	local choosedColor
+	if not diamondInfo then 
+		choosedColor = 0
+	else
+		choosedColor = diamondInfo.cfgData.color or 0
+	end
+
+	local list = {}
+	local refinIndex = 1
+	if choosedColor == 0 or num == 0 then
+		for k, v in pairs(self._diamondData) do
+			if (v.pos == 0 or (v.pos >0 and v.num > 1)) and v.cfgData.is_recycle == 1 then
+				local subNum = v.num
+				if v.pos > 0 then subNum = v.num - 1 end
+				for i=1,subNum do
+					list[#list+1] = {}
+					list[#list].refinIndex = refinIndex
+					list[#list].num= 1
+					list[#list].id = v.id
+					list[#list].cfgData = v.cfgData
+					list[#list].wingId = v.wingId or 0
+					list[#list].checked = false
+					list[#list].sameInteam = v.sameInteam --self:hasSameTypeInteam(v.id)
+					refinIndex = refinIndex + 1
+				end
+			end
+		end
+	elseif choosedColor > 0 then
+		for k, v in pairs(self._diamondData) do
+
+			if  (v.pos == 0 or (v.pos >0 and v.num > 1)) and v.cfgData.color == choosedColor and v.cfgData.is_recycle == 1 then --列出同color的
+				local subNum = v.num
+				if v.pos > 0 then subNum = v.num - 1 end
+				for i=1,subNum do
+					list[#list+1] = {}
+					list[#list].refinIndex = refinIndex
+					list[#list].num= 1
+					list[#list].id = v.id
+					list[#list].cfgData = clone(v.cfgData)
+					list[#list].wingId = v.wingId or 0
+					list[#list].checked = false
+					list[#list].sameInteam = v.sameInteam
+					if num > 0 and  self:delIdIntable(v.cfgData.id,diamondIds) then --id相同的，选出最多num个check
+						list[#list].checked = true
+						num = num - 1
+					end
+					
+					refinIndex = refinIndex + 1
+				end
+			end
+		end
+	end
+	-- 排序按照color从小到大，
+	--优先已勾选的
+	table.sort(list, function(a, b)
+		local a1 = a.checked and 1 or 0
+		local b1 = b.checked and 1 or 0
+		if a1 ~= b1 then return a1 > b1 end
+		if a.cfgData.color ~= b.cfgData.color then return a.cfgData.color < b.cfgData.color end
+		if a.cfgData.initial_color ~= b.cfgData.initial_color then return a.cfgData.initial_color < b.cfgData.initial_color end
+		return a.id < b.id
+	end)
+	return list
+end
+--[===========[
+    获取合成选择列表
+    1.过滤掉已穿戴的，列表中数目会减1		
+	2.同类（type）已镶嵌置顶
+	3. color从高到低排序
+	4.按钮显示选择
+]===========]
+function DiamondData:getDiamondComposeChooseList()
+	local list = {}
+	for k, v in pairs(self._diamondData) do
+		local t = {} --不能直接使用diamondData数据，污染
+		t.cfgData = v.cfgData
+		t.id = v.id
+		t.pos = v.pos  --不需要神翼信息
+		t.sameInteam = v.sameInteam --self:hasSameTypeInteam(t.id) 
+		if t.pos > 0 then --过滤掉已镶嵌宝石
+			t.num = v.num - 1 --一个id的宝石只能镶嵌到一个槽
+			if t.num >0 then --过滤掉-1后为0的
+				list[#list+1] = t
+			end
+		else
+			t.num = v.num
+			list[#list+1] = t
+		end
+	end
+	-- 排序按照id从大到小
+	table.sort(list, function(a, b)
+		--合成列表置
+		-- local a1 = a.sameInteam and 1 or 0
+		-- local b1 = b.sameInteam and 1 or 0
+		-- if a1 ~= b1 then return a1 > b1 end
+		if a.cfgData.color ~= b.cfgData.color then
+			return a.cfgData.color > b.cfgData.color
+		elseif a.cfgData.intensify_level ~= b.cfgData.intensify_level then
+			return a.cfgData.intensify_level > b.cfgData.intensify_level
+		end
+		--if a.cfgData.initial_color ~= b.cfgData.initial_color then return a.cfgData.initial_color > b.cfgData.initial_color end
+		return a.cfgData.initial_color > b.cfgData.initial_color
+	end)
+
+	return list
+end
+--[===========[
+    获取背包宝石列表
+    1.优先排序已镶嵌的宝石			
+	2.优先按当前品质从高到低排序			
+	3.同品质中，初始品质高的排在上面	 --初始字段取消，这个规则暂时不要		
+
+]===========]
+function DiamondData:getDiamondBagList()
+	local list = {}
+	for k, v in pairs(self._diamondData) do
+		list[#list+1] = v
+	end
+	-- 排序按照品质从大到小
+	table.sort(list, function(a, b)
+		local a1 = a.pos > 0 and 1 or 0
+		local b1 = b.pos > 0 and 1 or 0
+		if a1 ~= b1 then
+			return a1 > b1
+		end 
+		if a.cfgData.color ~= b.cfgData.color then
+			return a.cfgData.color > b.cfgData.color
+		elseif a.cfgData.intensify_level ~= b.cfgData.intensify_level then
+			return a.cfgData.intensify_level > b.cfgData.intensify_level
+		end
+		--if a.cfgData.initial_color ~= b.cfgData.initial_color then return a.cfgData.initial_color > b.cfgData.initial_color end
+		return a.cfgData.initial_color > b.cfgData.initial_color
+	end)
+
+	
+	return list
+end
+
+--===============================镶嵌列表
+--镶嵌列表排序
+--1.品质从高到低color
+--2.同类type已镶嵌的置底
+--3.已镶嵌的宝石置顶
+--[===========[
+    获取带额外信息的列表，用于镶嵌列表
+]===========]
+--排序
+function DiamondData:sortDiamondSetList(list)
+	table.sort(list, function(a, b)
+		local a1 = a.pos > 0 and 1 or 0
+		local b1 = b.pos > 0 and 1 or 0
+		if a1 ~= b1 then
+			return a1 > b1
+		end 
+		a1 = a.sameInteam and 1 or 0
+		b1 = b.sameInteam and 1 or 0
+		if a1 ~= b1 then
+			return a1 < b1
+		end
+		if a.cfgData.color ~= b.cfgData.color then
+			return a.cfgData.color > b.cfgData.color
+		elseif a.cfgData.intensify_level ~= b.cfgData.intensify_level then
+			return a.cfgData.intensify_level > b.cfgData.intensify_level
+		end
+		return a.cfgData.initial_color > b.cfgData.initial_color
+	end)
+	return list
+end
+--完整，所有宝石,已排序
+--从 data获取的list，需要计算额外信息
+function DiamondData:getDiamondSetList(exId)
+	local list = {}
+	exId = exId or 0
+	local exData = self:getDiamond(exId)
+
+	for k, v in pairs(self._diamondData) do
+		local cv = clone(v)
+		if cv.pos > 0 then --已镶嵌的不算同类镶嵌
+			cv.sameInteam = false --self:hasSameTypeInteam(v.id) 
+		end
+		--更换列表，自己本身和本身同type都可以镶嵌，且不显示同类镶嵌
+		if exData and exData.cfgData.type == cv.cfgData.type then
+			cv.sameInteam = false
+		end
+		table.insert(list,cv)
+	end
+	return self:sortDiamondSetList(list)
+end
+--隐藏已镶嵌list
+function DiamondData:hideSet(list)
+	for i=#list,1,-1 do
+		local v = list[i]
+		if v.pos ~= 0 then
+			table.remove(list,i)
+		end
+	end
+	return list
+end
+function DiamondData:_colorIntable(t,color)
+	for i,w in pairs(t) do
+		if w == color then
+			return true
+		end
+	end
+	return false
+end
+--只显示某些品质
+function DiamondData:hideColor(list,colorList)
+	colorList = colorList or {}
+	for i=#list,1,-1 do
+		local v = list[i]
+		if not self:_colorIntable(colorList,v.cfgData.color) then
+			table.remove(list,i)
+		end 
+	end
+	return list
+end
+function DiamondData:hideExid(list,exId)
+	for i=#list,1,-1 do
+		local v = list[i]
+		if v.id == exId then
+			table.remove(list,i)
+			break
+		end
+	end
+	return list
+end
+-------------------------宝石大师
+function DiamondData:openMasterNum()
+	local target_info = require("app.cfg.wing_gem_team_target")
+	local targetNum = 0
+	if target_info.getLength() > 0 then
+		targetNum = target_info.get(1).wear_num
+	end
+	return targetNum
+end
+--获取宝石大师data
+function DiamondData:getGemMasterData( ... )
+	if self._diamondMasterData== nil then
+		self._diamondMasterData = {}
+
+		local target_info = require("app.cfg.wing_gem_team_target")
+		local loopCount = target_info.getLength()
+
+		for i=1,loopCount do
+			local targetInfo = target_info.indexOf(i)
+			self._diamondMasterData[targetInfo.value] = targetInfo
+		end
+	end
+
+	return self._diamondMasterData
+end
+--获取宝石大师列表
+function DiamondData:getGemMasterList( ... )
+	if self._diamondMasterList == nil then
+		self._diamondMasterList = {}
+
+		local target_info = require("app.cfg.wing_gem_team_target")
+		local loopCount = target_info.getLength()
+
+
+		for i=1,loopCount do
+			local targetInfo = target_info.indexOf(i)
+			table.insert(self._diamondMasterList, targetInfo)
+		end
+	end
+
+	return self._diamondMasterList
+end
+
+--某个品质或以上的上阵宝石数目
+function DiamondData:getNumOfUpColor( color)
+	local list  = self:getDiamondList()
+	local num = 0
+	for k,v in ipairs(list) do
+		if tonumber(v.cfgData.color) >= tonumber(color) and v.pos > 0 then
+			num = num + 1
+		end
+	end
+	return num
+end
+function DiamondData:getMasterAttrsDescription( id, getAttrNumOnly)
+
+    local attrs = {}
+
+    getAttrNumOnly = getAttrNumOnly or false
+
+	local target_info = require("app.cfg.wing_gem_team_target")
+    local targetRecord = target_info.get( id)
+
+
+
+    --没有配置该等级对应的属性加成
+    if not targetRecord then
+    	return attrs
+    end
+
+    local attribute_info = require("app.cfg.attribute_info")
+
+    local type_suffix = "："   --类型后缀 
+
+    --target_info 配置最多四项附加属性
+	for i = 1, 4 do
+	
+		if targetRecord["att_type_"..i] > 0 then
+			if not getAttrNumOnly then
+	        	local description = attribute_info.get(targetRecord["att_type_"..i])
+	        	if description then  
+		            local add_value = targetRecord["att_value_"..i] 
+		            local add_type = description["type"]
+		            local isSpecial = description["id"] == 25  --初始怒气特殊处理 +
+		            local value_suffix = ""
+
+		            --免疫属性
+		            if add_type == 3 then
+		            	add_value = 0
+		            --百分比
+		            elseif add_type == 2 then
+		            	add_value = add_value/10
+		            	value_suffix = "%"
+		            else
+		            	add_value = tonumber(add_value)		 
+		            end
+
+		            --special用于特殊字体颜色显示
+		            table.insert(attrs, {
+		            	type = description.cn_name,
+		            	type_suffix = type_suffix,		            	
+		            	value = add_value,
+		            	--val_type = add_type,
+		            	value_suffix = value_suffix,
+		            	isSpecial = isSpecial
+		            } )
+	        	end
+	        else
+	        	table.insert(attrs, {type_id = targetRecord["att_type_"..i] })
+	        end
+        end
+    end
+
+    return attrs
+end
+-------------------------宝石大师
+-------------------------宝石图鉴
+--图鉴数据
+-- --策划增加initial_color字段，这个字段来分类，每一个作为一个cell
+-- --每个color选出第一行作为icon
+-- --3.3.0 数据可能是散列的
+-- --先排序再执行原本的算法
+-- function DiamondData:getOneOftypes( list )
+-- 	local resultList = {}
+-- 	local rType = 0
+-- 	table.sort(list,function ( a,b )
+-- 		if a.type ~= b.type then
+-- 			return a.type < b.type
+-- 		elseif a.gem_star ~= b.gem_star then
+-- 			return a.gem_star < b.gem_star		
+-- 		elseif a.id ~= b.id then
+-- 			return a.id < b.id
+-- 		end
+-- 	end)
+-- 	for i = 1,#list do
+-- 		if list[i].type ~= rType then
+-- 			resultList[#resultList + 1] = list[i]
+-- 			rType = list[i].type
+-- 		end
+-- 	end
+-- 	return resultList
+-- end
+function DiamondData:getBookDataList()
+
+	if #self._bookInfoDataList > 0 then 
+		return self._bookInfoDataList 
+	end
+	self._bookInfoDataList = {}
+
+	local colorList 	= {}
+	local cfg 			= require("app.cfg.wing_gem_info")
+	local loopCount 	= cfg.getLength()
+	for i = 1,loopCount do
+		local cfgInfo = cfg.indexOf(i)
+		if cfgInfo.is_show > 0 then
+			if colorList[cfgInfo.color] == nil then
+				colorList[cfgInfo.color] = {}
+			end
+			local dataList = colorList[cfgInfo.color]
+			dataList[#dataList + 1] = cfgInfo
+		end
+	end
+	self._bookInfoDataList = colorList
+	return self._bookInfoDataList
+end
+---------------------红点相关
+function DiamondData:ifDiamondCanLevelUpById(id)
+	local data = self:getDiamond(id)
+	if data and data.num >2 and self:getNextColorData(id) then 
+		return true
+	else
+		return false
+	end
+	return false
+end
+function DiamondData:isShowDiamondRed()
+	return self:ifDiamondCanRefin() or self:isDiamondCanCompose()
+end
+--炼化按钮红点
+function DiamondData:ifDiamondCanRefin()
+	local list = self:getDiamondList()
+	table.sort(list,function(a,b)
+		return a.cfgData.color < b.cfgData.color
+	end)
+	for k,v in ipairs(list) do
+		if  v.pos == 0 and v.cfgData.is_recycle == 1 then--未穿戴，能炼化
+			if v.num >= 3 then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+--合成红点
+function DiamondData:isDiamondCanCompose()
+	local data = self:getBatchForPreview()
+	if data and #data >0 then return true end
+	return false
+end
+--空槽能否装
+function DiamondData:ifDiamondCanSet(wingId)
+	if wingId == 0 then return false end
+	local wingData = G_Me.wingData:getWingDataById(wingId)
+	if not wingData then return false end
+	local num = 0
+	for k,v in pairs(self._diamondInteamInfo) do
+		if v.pos > 0 then num = num + 1 end
+	end
+	--满槽
+	if num >= wingData.cfgData.gem_number then return false end
+
+	--有空槽
+	--自己不在阵上，没有同类在阵上
+	for k,v in pairs(self:getDiamondData()) do
+		if v.pos == 0 and not v.sameInteam then --没有同类就没有自己,出去上阵的宝石
+
+			return true
+		end
+	end
+	return false
+end
+--能否更换
+function DiamondData:ifDiamondCanChange(diamondId)
+	--不管有没有空槽，只要没有同类就可以换，品质比更换的这个宝石更高
+	local data = self:getDiamond(diamondId)
+	if not data then return false end
+	for k,v in pairs(self:getDiamondData()) do
+		if not DiamondCommon.isWingColorLimit(v.cfgData.id) then
+			if v.pos == 0 and not v.sameInteam  and v.cfgData.color > data.cfgData.color then --没有同类在阵，品质更高
+				return true
+			end
+			--跟自己同type的一定可以换
+			if data then
+				if v.pos == 0 and data.cfgData.type == v.cfgData.type and v.cfgData.color > data.cfgData.color then 
+					return true 
+				end
+			end
+		end
+	end
+	return false
+end
+----------------合成
+function DiamondData:_getNextCfgColorData(id)
+	local Diamond_info = require "app.cfg.wing_gem_info"
+	local cfg = Diamond_info.get(id)
+	local desColor = cfg.color + 1
+	local desType = cfg.type
+	for k = 1 ,Diamond_info.getLength() do
+		local v = Diamond_info.indexOf(k)
+		if tonumber(v.color) == desColor and v.type == desType then
+			return v
+		end
+	end
+	return nil
+end
+--某个
+function DiamondData:getFirstAndLastColor(id)
+	local Diamond_info = require "app.cfg.wing_gem_info"
+	local cfg = Diamond_info.get(id)
+	local maxcolor = 1
+	local mincolor = 10
+	local desType = cfg.type
+	
+	for k = 1 ,Diamond_info.getLength() do
+		local v = Diamond_info.indexOf(k)
+		if v.color < mincolor and v.type == cfg.type  then
+			mincolor = v.color
+		end
+		if v.color > maxcolor and v.type == cfg.type then
+			maxcolor = v.color
+		end
+	end
+	return mincolor,maxcolor
+end
+------------------------------------批量合成 --cost
+--1.获得list
+function DiamondData:getCostByid(id)
+	local cost = 0
+	local Diamond_info = require "app.cfg.wing_gem_info"
+	local dInfo = Diamond_info.get(id)
+	if dInfo then
+		cost = Diamond_info.get(id).compose_silver
+	end
+	return cost
+end
+function DiamondData:_getDaimondBatchList()
+	local list = {}
+	for k, v in pairs(self._diamondData) do
+		--上阵的不算,不能合成的不算
+		if v.cfgData.is_compose == 1 then
+			if v.pos > 0 then
+				local item = {}
+				item.id = v.id
+				item.type = v.cfgData.type
+				item.color = v.cfgData.color
+				item.num = v.num - 1
+				item.cost = self:getCostByid(v.id)
+				if item.num > 0 then
+					table.insert(list,item)
+				end
+			end
+			if v.pos == 0 then
+				local item = {}
+				item.id = v.id
+				item.type = v.cfgData.type
+				item.color = v.cfgData.color
+				item.num = v.num
+				item.cost = self:getCostByid(v.id)
+				table.insert(list,item)
+			end
+		end
+	end
+	table.sort(list,function (a,b)
+		return a.id < b.id
+	end)
+	return list
+end
+function DiamondData:batchRemoveFromList(list,k)
+	for i = #list,-1,1 do
+		if k == i then 
+			table.remove(list,i)
+		end
+	end
+end
+function DiamondData:_mergeList(list,line)
+	local ret = 0
+	for k,v in ipairs(list) do
+		if line.id == v.id then
+			v.num = v.num + line.num
+			ret = 1
+		end
+	end
+	if ret == 0 then
+		table.insert(list,line)
+	end
+end
+function DiamondData:_getBatchResult(list1,list2)
+	local resultList = {}
+	for k,v in ipairs(list2) do
+		local ret = 0 
+		for i,w in ipairs(list1) do
+			if v.id == w.id  and v.color ~= 1 then
+				if  v.num > w.num then
+					local t = {}
+					t.id = v.id
+					t.color = v.color
+					t.type = v.type
+					t.num = v.num - w.num
+					table.insert(resultList,t)
+				end
+				ret = 1
+			end
+		end
+		--没找到
+		if ret == 0 and v.color ~= 1 then
+			local t ={}
+			t.id = v.id
+			t.color = v.color
+			t.type = v.type
+			t.num = v.num
+			table.insert(resultList,t)
+		end
+	end
+	return resultList
+end
+function DiamondData:_isMaxColorOfId(id )
+	local Diamond_info = require "app.cfg.wing_gem_info"
+	local cfg = Diamond_info.get(id)
+	local desColor = cfg.color + 1
+	local desType = cfg.type
+	for k = 1 ,Diamond_info.getLength() do
+		local v = Diamond_info.indexOf(k)
+		if tonumber(v.color) == desColor and v.type == desType then
+			return false
+		end
+	end
+	return true
+end
+function DiamondData:_composeDiamondOnce(list )
+	local list1 = {}--未合并
+	local list2 = {} --合并
+	local cost = 0
+	for k,v in ipairs(list) do
+		local nextComposeId = require("app.scenes.diamond.DiamondCommon").getNextComposeId(v.id)
+
+		if nextComposeId ~= 0 and self:_getNextCfgColorData(v.id) then
+			local dataNext = {}
+			local dataCur = {}
+			if v.num % 3 ~= 0 then
+				dataCur.type = v.type
+				dataCur.id = v.id
+				dataCur.num = v.num %3
+				dataCur.color = v.color
+				table.insert(list1,dataCur)
+				self:_mergeList(list2,dataCur)
+			end
+			if v.num > 2 then
+				dataNext.num = math.floor(v.num /3)
+				dataNext.type = v.type
+				dataNext.id = nextComposeId
+				dataNext.color = v.color + 1
+				cost = cost + math.floor(v.num /3) * 3 * self:getCostByid(v.id)
+				table.insert(list1,dataNext)
+				self:_mergeList(list2,dataNext)
+			end
+		elseif nextComposeId == 0 or self:_isMaxColorOfId(v.id) then
+			local dataCur = {}
+			dataCur.type = v.type
+			dataCur.id = v.id
+			dataCur.num = v.num 
+			dataCur.color = v.color
+			table.insert(list1,dataCur)
+			self:_mergeList(list2,dataCur)
+		end
+	end
+	return list1,list2,cost 
+end
+
+
+-->>Function
+--	Destription:	计算批量合成
+function DiamondData:doBatchCompose()
+	local cost = 0
+	local resultList = {}
+	local dataList = self:_getDaimondBatchList()
+	local list1,list2,cost1 = self:_composeDiamondOnce(dataList)
+	local list3,list4,cost2 = self:_composeDiamondOnce(list2)
+	local list5,list6,cost3 = self:_composeDiamondOnce(list4)
+	cost = cost1 + cost2 + cost3
+	resultList = self:_getBatchResult(dataList,list6) 
+	return resultList,cost
+end
+
+function DiamondData:getBatchForPreview()
+	local TypeConverter = require("app.common.TypeConverter")
+	local resultList = {}
+	local cost = 0
+	resultList,cost = self:doBatchCompose()
+	for k,v in ipairs(resultList) do
+		v.type = TypeConverter.TYPE_DIAMOND
+		v.value = v.id
+	end
+	return resultList,cost
+end
+----------------炼化优化，添加自动炼化，自动炼化品质选择
+--存品质(自动炼化)
+function DiamondData:getRefinList()
+	return self._refinChooseList
+end
+function DiamondData:setRefinList(list)
+	self._refinChooseList = {}
+	for k,v in pairs(list) do
+		self._refinChooseList[k] = v
+	end
+end
+
+--缓存type+level hash (合成)
+function DiamondData:getLevelList()
+	if self._refinCfgLevelList then return self._refinCfgLevelList end
+	local Diamond_info = require "app.cfg.wing_gem_info"
+	self._refinCfgLevelList = {}
+	for k = 1 ,Diamond_info.getLength() do
+		local v = Diamond_info.indexOf(k)
+		local key = v.type .. "_" .. (v.level % 100) --"1_1"
+		self._refinCfgLevelList[key] = v
+	end
+	return self._refinCfgLevelList
+end
+--获取id对应的各level的data
+function DiamondData:getDatasOfLevels(id)
+	local data = self:getDiamond(id)
+	local list = self:getLevelList()
+	if not data then return nil end
+	local key1 = data.cfgData.type .. "_" .. 1
+	local key2 = data.cfgData.type .. "_" .. 2
+	local key3 = data.cfgData.type .. "_" .. 3
+	local key4 = data.cfgData.type .. "_" .. 4
+	return list[key1],list[key2],list[key3],list[key4]
+end
+--获取快速合成的银币和宝石消耗。
+--写到data里，因为红点也需要用
+--方案二，优先消耗穿戴的和合成路径上的宝石，暂时保留，防止策划改回来
+function DiamondData:getQuickComposeCost(id)
+	local cost = 0
+	local consumStr = ""
+	local data = self:getDiamond(id)
+	if not data then return false,cost,consumStr end
+
+	local Diamond_info = require "app.cfg.wing_gem_info"
+    local costCur = Diamond_info.get(id).compose_silver
+    --5.25方案，快速合成条件为，一定要消耗穿戴的这个宝石，才能合成
+    local lv1Data,lv2Data,lv3Data,lv4Data = self:getDatasOfLevels(data.id)
+    if data.cfgData.level % 100 == 1 then
+    	--1.穿戴的小于3，直接不能合
+    	local strPre = ""
+        if data.num < 3 then 
+        	return false,cost,consumStr
+        else --先合一次
+        	cost = costCur * 3
+        	consumStr = G_lang.get("lang_diamond_quickStr1",{num = 3,name = lv1Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv1Data.color,true))})
+        	consumStr = consumStr ..  G_lang.get("lang_diamond_quickStr2",{name = lv2Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv2Data.color,true))})
+        end
+        local nextData = self:getDiamond(lv2Data.id)
+        --可以合一次
+        if nextData then
+        	local preNum =math.floor(data.num / 3)
+        	local conStrTmp = consumStr
+        	local costTmp = cost
+        	if nextData.num >=2 then
+        		--初级+中级，直接合一个高级
+        		consumStr = G_lang.get("lang_diamond_quickStr1",{num = 3,name = lv1Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv1Data.color,true))})
+        		consumStr = consumStr .. G_lang.get("lang_diamond_quickStr1",{num = 2,name = lv2Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv2Data.color,true))})
+        		consumStr = consumStr ..  G_lang.get("lang_diamond_quickStr2",{name = lv3Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv3Data.color,true))})
+        		cost = cost + 3*nextData.cfgData.compose_silver
+        	elseif preNum + nextData.num >= 3 then
+        		--额外消耗初级宝石,合成一次高级宝石
+        		consumStr = G_lang.get("lang_diamond_quickStr1",{num = (3 - nextData.num)*3,name = lv1Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv1Data.color,true))})
+
+        		consumStr = nextData.num >0 and  consumStr .. G_lang.get("lang_diamond_quickStr1",{num = nextData.num,name = lv2Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv2Data.color,true))}) or consumStr
+        		consumStr = consumStr ..  G_lang.get("lang_diamond_quickStr2",{name = lv3Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv3Data.color,true))})
+        		cost =   3*(3 - nextData.num) * costCur + 3*lv2Data.compose_silver
+        	else
+        		--三个初级合中级.不足以合成高级，合成一次中级宝石，利用步骤1的结果
+        		--consumStr = consumStr ..  G_lang.get("lang_diamond_quickStr2",{name = lv2Data.name})
+        	end
+        	--不满足合高级的银币，只能取消
+        	local isEnough = cost <= G_Me.userData.money
+    		if not isEnough then
+    			consumStr = conStrTmp
+    			cost = costTmp
+        	end
+        else
+        	if data.num >= 27 and data.cfgData.color > 6 then
+				--大于等于27个合成幻金
+	        	consumStr = G_lang.get("lang_diamond_quickStr1",{num = 27,name = lv1Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv1Data.color,true))})
+	        	consumStr = consumStr ..  G_lang.get("lang_diamond_quickStr2",{name = lv4Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv4Data.color,true))})
+	        	cost = 27*costCur + lv3Data.compose_silver * 3 + lv2Data.compose_silver * 9
+        	elseif data.num >= 9 then
+        		--9个初级合高级
+	        	consumStr = G_lang.get("lang_diamond_quickStr1",{num = 9,name = lv1Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv1Data.color,true))})
+	        	consumStr = consumStr ..  G_lang.get("lang_diamond_quickStr2",{name = lv3Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv3Data.color,true))})
+	        	cost = 9*costCur + lv2Data.compose_silver *3
+        	else
+	        	--三个初级合中级
+            	cost = costCur * 3
+	        	consumStr = G_lang.get("lang_diamond_quickStr1",{num = 3,name = lv1Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv1Data.color,true))})
+	        	consumStr = consumStr ..  G_lang.get("lang_diamond_quickStr2",{name = lv2Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv2Data.color,true))})
+	        end
+        end
+        return true,cost,consumStr
+    end
+    if data.cfgData.level % 100 == 2 then
+        if data.num >= 9 and data.cfgData.color > 6 then
+			--5.中级宝石，num >= 9 ,直接合一个幻金
+            cost = costCur * 9 + lv3Data.compose_silver *3
+            consumStr =  G_lang.get("lang_diamond_quickStr1",{num = 9,name = data.cfgData.name,color = G_Colors.colorToNumber(G_Colors.getColor(data.cfgData.color,true))})
+            consumStr =  consumStr .. G_lang.get("lang_diamond_quickStr2",{name = lv4Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv4Data.color,true))})
+            return true,cost,consumStr
+		elseif data.num >= 3 then
+			--5.中级宝石，num >= 3 ,直接合一个高级
+            cost = costCur * 3
+            consumStr =  G_lang.get("lang_diamond_quickStr1",{num = 3,name = data.cfgData.name,color = G_Colors.colorToNumber(G_Colors.getColor(data.cfgData.color,true))})
+            consumStr =  consumStr .. G_lang.get("lang_diamond_quickStr2",{name = lv3Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv3Data.color,true))})
+            return true,cost,consumStr
+        else
+            --6.中级宝石，num < 3 ，加上初级宝石数量
+            local curNum = data.num
+            local desNum = (3 - curNum)*3
+            local preData = self:getDiamond(data.id-1)
+
+            --满足
+            if preData and preData.num >= desNum then
+                cost = costCur* 3 + desNum*preData.cfgData.compose_silver
+                consumStr =  G_lang.get("lang_diamond_quickStr1",{num = desNum,name = preData.cfgData.name,color = G_Colors.colorToNumber(G_Colors.getColor(preData.cfgData.color,true))})
+                consumStr =  consumStr .. G_lang.get("lang_diamond_quickStr1",{num = curNum,name = data.cfgData.name,color = G_Colors.colorToNumber(G_Colors.getColor(data.cfgData.color,true))})
+                consumStr =  consumStr .. G_lang.get("lang_diamond_quickStr2",{name = lv3Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv3Data.color,true))})
+                return true,cost,consumStr
+            else
+                return false,cost,consumStr
+            end
+        end
+    end
+    if data.cfgData.level % 100 == 3 then
+        --5.赤金宝石，num >= 3 ,直接合一个幻金
+        if data.num >= 3 and data.cfgData.color > 6 then
+            cost = costCur * 3
+            consumStr =  G_lang.get("lang_diamond_quickStr1",{num = 3,name = data.cfgData.name,color = G_Colors.colorToNumber(G_Colors.getColor(data.cfgData.color,true))})
+            consumStr =  consumStr .. G_lang.get("lang_diamond_quickStr2",{name = lv4Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv4Data.color,true))})
+            return true,cost,consumStr
+        else
+            --6.中级宝石，num < 3 ，加上初级宝石数量
+            local curNum = data.num
+            local desNum = (3 - curNum)*3
+            local preData = self:getDiamond(data.id-1)
+
+            --满足
+            if preData and preData.num >= desNum then
+                cost = costCur* 9 + desNum*preData.cfgData.compose_silver
+                consumStr =  G_lang.get("lang_diamond_quickStr1",{num = desNum,name = preData.cfgData.name,color = G_Colors.colorToNumber(G_Colors.getColor(preData.cfgData.color,true))})
+                consumStr =  consumStr .. G_lang.get("lang_diamond_quickStr1",{num = curNum,name = data.cfgData.name,color = G_Colors.colorToNumber(G_Colors.getColor(data.cfgData.color,true))})
+                consumStr =  consumStr .. G_lang.get("lang_diamond_quickStr2",{name = lv3Data.name,color = G_Colors.colorToNumber(G_Colors.getColor(lv3Data.color,true))})
+                return true,cost,consumStr
+            else
+                return false,cost,consumStr
+            end
+        end
+    end
+    return false,cost,consumStr
+end
+
+----------------------------------------------------------宝石缘分
+--更新宝石拥有
+function DiamondData:_updateOwnDiamonds(diamonds)
+	assert(type(diamonds) == "table", "The Diamonds must be table !")
+	if not self._ownList then self._ownList = {} end
+	for i = 1,#diamonds do
+		self._ownList[diamonds[i].id] = true
+	end
+	self:_updateAssociateLockInfo()
+end
+--添加宝石拥有
+function DiamondData:addOwnDiamonds(diamonds)
+	assert(type(diamonds) == "table", "The Diamonds must be table !")
+	self._ownList = {}
+	for i = 1,#diamonds do
+		self._ownList[diamonds[i]] =  true
+	end
+	self:_updateAssociateLockInfo()
+end
+--是否拥有过
+function DiamondData:isOwnDiamond(diamond)
+	if not self._ownList then self._ownList = {} end
+	return checkbool(self._ownList[diamond])
+end
+
+-----宝石锁信息
+function DiamondData:_getAssociateLockInfo()
+	return self._associateLockInfo
+end
+
+function DiamondData:_updateAssociateLockInfo()
+	self._associateLockInfo = {}
+	local tabInfos = self:getAssociateTabInfoList()
+	local cfgDatas = self:_getBigAssociateData()
+	for j =1,#tabInfos do
+		local bigIndex = tabInfos[j].tabTag
+		local highRet = false
+		for i = DiamondCommon.DIAMOND_SMALLTAB_NUM,1,-1 do
+			local key = bigIndex .. "_" .. i
+			local cfgData = cfgDatas[key] or {}
+			local isLock = true
+			--标签锁
+			if cfgData and #cfgData > 0 then
+				if self:isOwnDiamond(cfgData[1].require_gemid) or highRet == true then
+					isLock = false
+				end
+				if self:isOwnDiamond(cfgData[1].require_gemid) then
+					highRet = true
+				end
+			end
+			--cell锁等于标签锁
+			for j =1, #cfgData do
+				local associateItem = cfgData[j]
+				self._associateLockInfo[associateItem.id] = isLock
+			end
+		end
+	end
+end
+
+--添加已激活宝石缘分
+function DiamondData:addAssociates(associates)
+	self._activeList = {}
+	for i = 1,#associates do
+		self._activeList[associates[i]] =  true
+	end
+end
+
+--是否激活
+function DiamondData:isActiveDiamond(associateId)
+	if not self._activeList then self._activeList = {} end
+	return checkbool(self._activeList[associateId])
+end
+
+--更新宝石激活
+function DiamondData:updateAssociates(associateId)
+	if not self._activeList then self._activeList = {} end
+	self._activeList[associateId] =  true
+end
+
+--获得激活数量
+function DiamondData:getAssociateActiveNum(list)
+	list = list or {}
+	local num = 0
+	for i=1,#list do
+		if self:isActiveDiamond(list[i].id) then
+			num = num + 1
+		end
+	end
+	return num
+end
+--------------------------------缓存数据
+--获取缘分列表，按ID 缓存
+function DiamondData:getAssociateList( )
+    -- body
+    self:_initAssociateList()
+    return self._associateList
+end
+
+function DiamondData:_initAssociateList()
+    -- body
+    if self._associateList ~= nil then return end
+
+    self._associateList = {}
+
+    local wing_gem_association = require("app.cfg.wing_gem_association")
+    local len = wing_gem_association.getLength()
+    for i=1, len do
+        local associate = wing_gem_association.indexOf(i)
+        self._associateList[i] = associate
+    end
+
+end
+--获取和缓存大标签缘分数据
+function DiamondData:_getBigAssociateData()
+	if self._bigAssociateData then return self._bigAssociateData end
+	self:_initBigAssociateCfg()
+	return self._bigAssociateData
+end
+--初始化配置
+function DiamondData:_initBigAssociateCfg()
+	self._bigAssociateData = {}
+	-- 遍历表
+	local wing_gemInfo = require("app.cfg.wing_gem_info")
+	local associateList = self:getAssociateList()
+	local tabType = 0
+	for i=1,#associateList do
+		local associateInfo = associateList[i]
+		local item = associateInfo
+		--item.isActive = checkbool(self._activeList[associateInfo.id])
+		local key = associateInfo.require_type .. "_" .. associateInfo.gemcolor_tab
+		if not self._bigAssociateData[key] then
+			self._bigAssociateData[key] = {}
+		end
+		table.insert(self._bigAssociateData[key],item)
+	end
+end
+--缓存缘分tabInfo
+function DiamondData:getAssociateTabInfoList()
+	if self._associateTabInfo then return self._associateTabInfo end
+	self:_initTabInfoCfg()
+	return self._associateTabInfo
+end
+function DiamondData:_initTabInfoCfg()
+	self._associateTabInfo = {}
+    local associateData = {}
+    -- 遍历表
+    local wing_gemInfo = require("app.cfg.wing_gem_info")
+    local associateList = self:getAssociateList()
+    for i=1,#associateList do
+        local associateInfo = associateList[i]
+        local gemInfo = wing_gemInfo.get(associateInfo.require_gemid)
+            local tabInfo = {} 
+            tabInfo.gemInfo = wing_gemInfo.get(associateInfo.require_gemid)
+            tabInfo.tabName = associateInfo.gemid_tab
+            tabInfo.tabColor = 4 --固定紫色
+            tabInfo.tabTag = associateInfo.require_type
+            tabInfo.icon = gemInfo.res_id
+        if not associateData[associateInfo.require_type] then
+            table.insert(self._associateTabInfo,tabInfo)
+            associateData[associateInfo.require_type] = true
+        end
+    end
+    return self._associateTabInfo
+end
+
+
+
+--获取大标签缘分列表
+function DiamondData:getBigAssociateLists(bigIndex)
+	local cfgDatas = self:_getBigAssociateData()
+	
+	local list = {}
+	local highRet = false
+	for i = DiamondCommon.DIAMOND_SMALLTAB_NUM,1,-1 do
+		local key = bigIndex .. "_" .. i
+		local cfgData = cfgDatas[key] or {}
+		local items = {}
+		items.name = DiamondCommon.getSmallTabName(i)
+		items.isLock = true
+		if cfgData and #cfgData > 0 then
+			if self:isOwnDiamond(cfgData[1].require_gemid) or highRet == true then
+				items.isLock = false
+			end
+			if self:isOwnDiamond(cfgData[1].require_gemid) then
+				highRet = true
+			end
+			items.needDiamond = cfgData[1].require_gemid
+			items.isShow = cfgData[1].is_show > 0
+		end
+		items.needDiamond = items.needDiamond or 1
+		for j =1, #cfgData do
+			local associateItem = cfgData[j]
+			local item = {}
+			item.name = associateItem.name
+			item.isActive = checkbool(self._activeList[associateItem.id])
+			item.id = associateItem.id
+			item.cfgData = associateItem
+			-- if j==1 then
+			-- 	item.isActive = true
+			-- end
+			items[#items + 1] = item
+		end
+		
+
+		list[i] = items
+	end
+	return list
+end
+--获取整个大标签的缘分数量和名字信息
+function DiamondData:getBigAssociateList()
+	local tabData = self:getAssociateTabInfoList()
+	local associateData = self:_getBigAssociateData()
+	local bigAssociateList = {}
+	for i =1,#tabData do
+		local bigIndex = tabData[i].tabTag
+		bigAssociateList[i] = {}
+		bigAssociateList[i].count = 0
+		bigAssociateList[i].name = tabData[i].tabName
+		for j = 1,DiamondCommon.DIAMOND_SMALLTAB_NUM do
+			local key = bigIndex .. "_" .. j
+			local cfgData = associateData[key] or {}
+			for w =1,#cfgData do
+				if self:isActiveDiamond(cfgData[w].id) then
+					table.insert(bigAssociateList[i],cfgData[w])
+				end
+				bigAssociateList[i].count = bigAssociateList[i].count + 1
+			end
+		end
+	end
+	return bigAssociateList
+end
+--缘分属性
+function DiamondData:getAssociateHandbookAttrList()
+	if not self._associateAttrList then
+		self:_initAssociateAttrList()
+	end
+	return self._associateAttrList
+end
+function DiamondData:_initAssociateAttrList()
+	self._associateAttrList = {}
+	local gem_associateCfg = require("app.cfg.wing_gem_association")
+	local loopCount = gem_associateCfg.getLength()
+	for i=1,loopCount do
+		local associateInfo = gem_associateCfg.indexOf(i)
+		local index = 1
+	    --最多4条
+	    local attrItems = {}
+		while gem_associateCfg.hasKey("active_attr_type" .. index) do
+			local attrInfo = associateInfo["active_attr_type"  .. index]
+			local strType,strValue = GlobalFunc.getAttrDesc(associateInfo["active_attr_type"  .. index],associateInfo["active_attr_value"  .. index])
+		    attrItems[index] = {}
+		    attrItems[index].title = strType
+		    attrItems[index].value = strValue
+		    index = index + 1
+		end
+		self._associateAttrList[associateInfo.id] = attrItems
+	end
+end
+--获取宝石缘分材料
+function DiamondData:getHandbookMaterials(data)
+    if not data then return {} end
+
+    local associatesCfg = require("app.cfg.wing_gem_association")
+
+    local matList = {}
+    local index = 1
+    while associatesCfg.hasKey("cost_type" .. index) do
+        if data["cost_type" .. index] > 0 then
+            table.insert(matList, {
+				type = data["cost_type" .. index], value = data["cost_value" .. index], size = data["cost_size" .. index]
+			})
+        end
+        index = index + 1
+    end
+    return matList
+end
+
+------------------------------------------------红点
+--缘分红点相关
+--可用宝石，在阵上的不算
+function DiamondData:isAvailableDiamond(type, value, size)
+	local TypeConverter = require("app.common.TypeConverter")
+	if type <= 0 then
+		return true
+	elseif type == TypeConverter.TYPE_DIAMOND then
+		local diamond = self._diamondData["key_"..tostring(value)]
+		if diamond then
+			local extraDiamondNum = diamond.num
+			if diamond.pos > 0 then
+				extraDiamondNum = extraDiamondNum - 1
+			end
+			if extraDiamondNum >= size then
+				return true
+			end
+		end
+	else
+		if G_Responder.getNumByTypeAndValue(type, value) >= size then
+			return true
+		end
+	end
+	return false
+end
+
+--单个cell红点
+function DiamondData:isOneAssociateAvailable(associateData)
+	local lockInfos = self:_getAssociateLockInfo()
+	local isLock = checkbool(lockInfos[associateData.id])
+	local associatesCfg = require("app.cfg.wing_gem_association")
+	--已激活
+	if self:isActiveDiamond(associateData.id) then
+		return false
+	end
+
+	--未解锁
+	if isLock then
+		return false
+	end
+	local index = 1
+
+	while associatesCfg.hasKey("cost_type" .. index) do
+		local costType = associateData["cost_type" .. index]
+
+		if not self:isAvailableDiamond(associateData["cost_type" .. index], associateData["cost_value" .. index], associateData["cost_size" .. index]) then
+			return false
+		end
+
+		index = index + 1
+	end
+	return true
+end
+function DiamondData:isPageAssociateAvailable(pageIndex)
+
+	local cfgDatas = self:_getBigAssociateData()
+	for i = 1,DiamondCommon.DIAMOND_SMALLTAB_NUM do
+		local key = pageIndex .. "_" .. i
+		local cfgData = cfgDatas[key] or {}
+
+		for j = 1,#cfgData do
+			if self:isOneAssociateAvailable(cfgData[j]) then
+				return true
+			end
+		end
+		
+	end
+
+	return false
+end
+
+-->>Function
+--	Destription:	返回相应TAB的type类型
+function DiamondData:isAssociateAvailable()
+	local gem_associateCfg = require("app.cfg.wing_gem_association")
+	local loopCount = gem_associateCfg.getLength()
+	for i=1,loopCount do
+		local associateInfo = gem_associateCfg.indexOf(i)
+		if self:isOneAssociateAvailable(associateInfo) then
+			return associateInfo.require_type
+		end
+	end
+
+	return 0
+end
+function DiamondData:isPageLock(pageIndex)
+
+	local cfgDatas = self:_getBigAssociateData()
+	for i = 1,DiamondCommon.DIAMOND_SMALLTAB_NUM do
+		local key = pageIndex .. "_" .. i
+		local cfgData = cfgDatas[key] or {}
+
+		for j = 1,#cfgData do
+			if not checkbool(self._associateLockInfo[cfgData[j].id]) then
+				return false
+			end
+		end
+		
+	end
+
+	return true
+end
+------------------------------------------------红点
+--缘分属性
+--返回一条属性的名字，属性type,属性总和
+function DiamondData:getAttributeValueById(attributeId)
+    local associatesCfg = require("app.cfg.wing_gem_association")
+    local loopCount = associatesCfg.getLength()
+    local AttributeTable = require("app.cfg.attribute_info")
+    local data = AttributeTable.get(attributeId)
+    local total = 0
+    for i=1,loopCount do
+        local associateInfo = associatesCfg.indexOf(i)
+        local index = 1
+        if self:isActiveDiamond(associateInfo.id) then
+            while associatesCfg.hasKey("active_attr_type" .. index) do
+                local attributeType = associateInfo["active_attr_type" .. index]
+                if tonumber(attributeType) == tonumber(attributeId) then
+                    total = total + tonumber(associateInfo["active_attr_value" .. index])
+                end
+                index = index + 1
+            end
+        end
+    end
+    return data.cn_name,data.type, total
+end
+--获取需要显示的属性type列表
+function DiamondData:_getAllAttributeList(list)
+	list = list or {}
+    local attributeList = {}
+    local showedTypes = {}
+    local associatesCfg = require("app.cfg.wing_gem_association")
+    local loopCount = #list
+    for i=1,loopCount do
+        local associateInfo = list[i]
+        local index = 1
+        while associatesCfg.hasKey("active_attr_type" .. index) do
+            local attributeType = associateInfo["active_attr_type" .. index]
+            if attributeType > 0 and showedTypes[attributeType] == nil then
+                showedTypes[attributeType] = true
+                attributeList[#attributeList + 1] = attributeType
+            end
+            index = index + 1
+        end
+    end
+    return attributeList
+end
+--返回某个属性值所有属性总和 
+function DiamondData:_getTotalAtrr(attributeId,list)
+    local associatesCfg = require("app.cfg.wing_gem_association")
+    local AttributeTable = require("app.cfg.attribute_info")
+    local data = AttributeTable.get(attributeId)
+    local total = 0
+    for i=1,#list do
+        local associateInfo = list[i]
+        local index = 1
+        if self:isActiveDiamond(associateInfo.id) then
+            while associatesCfg.hasKey("active_attr_type" .. index) do
+                local attributeType = associateInfo["active_attr_type" .. index]
+                if tonumber(attributeType) == tonumber(attributeId) then
+                    total = total + tonumber(associateInfo["active_attr_value" .. index])
+                end
+                index = index + 1
+            end
+        end
+    end
+    return data.cn_name,data.type, total
+end
+--获取指定list的属性集合
+function DiamondData:getAttributeByList(list)
+	local attr = {}
+    list = list or {}
+	local attributeList = self:_getAllAttributeList(list)
+	local AttributeInfo = require "app.cfg.attribute_info"
+    ---先将所有的属性根据攻防血的顺序进行排序
+    table.sort(attributeList, function (a, b)
+        local aInfo = AttributeInfo.get(a)
+        local bInfo = AttributeInfo.get(b)
+
+        if aInfo.order == 0 then
+            return false
+        end
+
+        if bInfo.order == 0 then
+            return true
+        end
+
+        if aInfo.order ~= bInfo.order then
+            return aInfo.order < bInfo.order
+        end
+    end)
+    
+    for i = 1, #attributeList do
+        local propertyName, attributeType, propertyValue = self:_getTotalAtrr(attributeList[i],list)
+        if attributeType == 2 then --千分比的属性
+	        propertyValue = propertyValue / 10
+	        propertyValue = tostring(propertyValue) .. "%"
+	    end
+        if attr[i] == nil then attr[i] = {} end
+
+        attr[i].title = propertyName
+        attr[i].value = propertyValue
+    end
+
+    return attr
+end
+--返回一条缘分的属性集合，用于播放特效
+function DiamondData:getOneAssociateAttrList(associateInfo,star)
+	star = star or 0
+   	if not associateInfo then return {} end
+    if star < 0 then return {} end
+
+    local associatesCfg = require("app.cfg.wing_gem_association")
+    local attrList = {}
+    local index = 1
+    
+    while associatesCfg.hasKey("active_attr_type" .. index) do
+        local attrType = associateInfo["active_attr_type" .. index]
+        local attrValue = associateInfo["active_attr_value" .. index]
+        if attrType > 0 then
+            local attrInfo = require("app.common.ConfigHelper").get("attribute_info",attrType)
+            table.insert(attrList, {id=attrType, value=attrValue, type=attrInfo.type, order = attrInfo.order})
+        end
+        index = index + 1
+    end
+    return attrList
+end
+
+function DiamondData:getMasterLevel()
+	local masterList = self:getGemMasterList()
+	local masterLevel = 0
+	for i = 1, #masterList do
+        local materCfg = masterList[i]
+        local cn =  self:getNumOfUpColor(materCfg.value)
+        if cn >= materCfg.wear_num then
+            masterLevel = (materCfg.level % 100)
+        end
+    end
+    return masterLevel
+end
+
+--根据id获取合成到最高品阶还需要的最低级宝石数量
+--返回值为宝石的最高品质，需要的数量
+function DiamondData:getNeedNumToBestById(id)
+	local DiamondConst = require("app.const.DiamondConst")
+	local gemConfig = G_ConfigHelper.get("wing_gem_info",id)
+	local wing_gem_info = require "app.cfg.wing_gem_info"
+	local gemIds = {}
+	local maxColorString = ""
+	local maxColor = 0
+	local minColor = G_Colors.RED_GOLD_ID
+	local maxColorId = id
+	for i = 1, wing_gem_info.getLength() do
+		local info = wing_gem_info.indexOf(i)
+		if gemConfig.type == info.type and (info.level % 100) <= DiamondConst.MAX_GEM_COMPOSE_LEVEL then
+			gemIds[#gemIds + 1] = {
+				id = info.id,
+				color = info.color
+			}
+			if info.color > maxColor then
+				maxColor = info.color
+				maxColorId = info.id
+			end
+			if info.color < minColor then
+				minColor = info.color
+			end
+			if #gemIds >= DiamondConst.MAX_GEM_COMPOSE_LEVEL then
+				maxColorString = G_lang.get("common_color_desc_" .. maxColor)
+				break
+			end
+		end
+	end
+	--计算超过普通紫色品质的宝石的数量，如果有，直接返回，不再计算
+	local maxConfig = require("app.cfg.wing_gem_info").get(maxColorId)
+	while maxColorId > 0 and maxConfig ~= nil do
+		local gemInfo = self._diamondData["key_"..tostring(maxColorId)]
+		if gemInfo and gemInfo.num > 0 then
+			return maxColorString, 0
+		end
+		maxColorId = maxConfig.next_id
+		maxConfig = require("app.cfg.wing_gem_info").get(maxColorId)
+	end
+	local possesMatGemNum = 0		--拥有的等价最低级宝石数量，高级的数量自动转化为对应的低级宝石数量
+	for i = 1, #gemIds do
+		local gemInfo = self._diamondData["key_"..tostring(gemIds[i].id)]
+		if type(gemInfo) == "table" then
+			local num = gemInfo.num * math.pow(DiamondConst.COMPOSE_NEED_NUM, gemIds[i].color - minColor)
+			possesMatGemNum = possesMatGemNum + num
+		end
+	end
+	local maxNum = math.pow(DiamondConst.COMPOSE_NEED_NUM, DiamondConst.MAX_GEM_COMPOSE_LEVEL - 1)
+	local needNum = maxNum - possesMatGemNum
+	return maxColorString, needNum < 0 and 0 or needNum
+end
+
+function DiamondData:isHaveRebornGem()
+	for i = 1, #self._diamondList do
+		local diamond = self._diamondList[i]
+		local diamondCfg = diamond.cfgData
+		if diamondCfg.initial_id > 0 then
+			return true
+		end
+	end
+	return false
+end
+
+function DiamondData:getGemListCanReborn()
+	local rList = {}
+	for i = 1, #self._diamondList do
+		local diamond = self._diamondList[i]
+		local diamondCfg = diamond.cfgData
+		if diamondCfg.initial_id > 0 then
+			local rNum = checknumber(diamond.wingId) > 0 and diamond.num - 1 or diamond.num
+			for j = 1, rNum do
+				rList[#rList + 1] = {id = diamond.id, cfgData = diamondCfg}
+			end
+		end
+	end
+	return rList
+end
+
+---------------------------------------宝石强化-----------------------------------
+--[===========[
+    获取强化选择列表
+    1.过滤掉已穿戴的，列表中数目会减1		
+	2.同类（type）已镶嵌置顶
+	3. color从高到低排序
+	4.按钮显示选择
+]===========]
+function DiamondData:getDiamondEnhanceChooseList()
+	local list = {}
+	for k, v in pairs(self._diamondData) do
+		--过滤掉不可强化的宝石和精炼
+		if DiamondCommon.canEnhance(v.id) or DiamondCommon.canRefined(v.id) then
+			local t = {} --不能直接使用diamondData数据，污染
+			t.cfgData = v.cfgData
+			t.id = v.id
+			t.pos = v.pos
+			t.wingId = v.wingId
+			t.sameInteam = v.sameInteam --self:hasSameTypeInteam(t.id)    是否有同类镶嵌
+			t.num = v.num
+			list[#list+1] = t
+		end
+	end
+	-- 排序按照id从大到小
+	table.sort(list, function(a, b)
+		--合成列表置
+		-- local a1 = a.sameInteam and 1 or 0
+		-- local b1 = b.sameInteam and 1 or 0
+		-- if a1 ~= b1 then return a1 > b1 end
+		if a.cfgData.color ~= b.cfgData.color then --品质
+			return a.cfgData.color > b.cfgData.color
+		elseif a.cfgData.intensify_level ~= b.cfgData.intensify_level then
+			return a.cfgData.intensify_level > b.cfgData.intensify_level
+		end
+		--if a.cfgData.initial_color ~= b.cfgData.initial_color then return a.cfgData.initial_color > b.cfgData.initial_color end
+		return a.cfgData.initial_color > b.cfgData.initial_color
+	end)
+
+	return list
+end
+
+return DiamondData

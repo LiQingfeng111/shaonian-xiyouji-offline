@@ -1,0 +1,198 @@
+
+--==============
+---存储和更新月卡数据
+---=============
+local BaseData = require "app.data.BaseData"
+local MonthCardData = class("MonthCardData", BaseData)
+local MonthCardUnit = require "app.data.MonthCardUnit"
+
+local RechargeInfo = require "app.cfg.recharge_info"
+
+MonthCardData.TYEP_MONTH_CARD = 1 ---月卡充值类型
+
+function MonthCardData:ctor()
+	MonthCardData.super.ctor(self)
+	self._monthCardList = nil ---包含MonthCardUnit的列表
+	self._serverDatas = {}
+    self._inited = false
+end
+
+---设置初始化数据
+function MonthCardData:init()
+    if not self._inited then
+        self:_initData()
+        local ConfigHelper = require "app.common.ConfigHelper"
+        local currentAppId = G_PlatformProxy:getAppId()
+		for i = 1, #self._serverDatas do
+			local data = self._serverDatas[i]
+			local dataInfo = ConfigHelper.get("recharge_info", data.id)
+			for j = 1, #self._monthCardList do
+				local monthCardUnit = self._monthCardList[j]
+				local infoId = data.id
+				local infoEx = nil
+				-- 有个别渠道需要做商品id兼容，因为修改过商品id，可能以前买的商品不是用的现在商品的id
+				local targetAppId = {"2241", "2297","2155"}  --朋友玩、360长尾、中国移动
+				for i=1, #targetAppId do
+					if currentAppId == targetAppId[i] then
+						infoEx = ConfigHelper.match("recharge_info", function(info)
+							return info.appid == tonumber(targetAppId[i]) and info.name == dataInfo.name
+						end)
+						if infoEx then
+							break
+						end
+					end
+				end
+				if monthCardUnit:getId() == data.id then
+					monthCardUnit:setServerData(data)
+					break
+				elseif infoEx and infoEx.name == monthCardUnit:getInfo().name then
+					monthCardUnit:setServerData(data)
+					monthCardUnit:setInfo(dataInfo)
+					break
+				elseif dataInfo.name == monthCardUnit:getInfo().name then
+					monthCardUnit:setServerData(data)
+					monthCardUnit:setInfo(dataInfo)
+					break
+				end
+			end
+		end
+		self:reset()
+        self._inited = true
+    end
+end
+
+---=====================
+---设置月卡的服务器数据
+----
+function MonthCardData:setMonthCardServerData(datas)
+	self._serverDatas = datas
+	self._inited = false
+
+	self:init()
+end
+
+----设置购买商品成功（如果商品是月卡则更新本地状态）
+function MonthCardData:setBuyProductSuccess(datas)
+	self:init()
+
+	--正常充值给了商品id，使用代金券的情况下只给了价钱
+	local productId = rawget(datas,"product_id") or 0
+	local price = rawget(datas,"gold") or 0
+
+	for i = 1, #self._monthCardList do
+		local monthCardUnit = self._monthCardList[i]
+		local info  = monthCardUnit:getInfo()
+		if info.product_id == productId or tonumber(info.price) == price then
+			monthCardUnit:setBeenBought()
+			break
+		end
+	end
+end
+
+---将月卡设置为已领取
+function MonthCardData:setMonthCardGetAward(id)
+	local monthCardUnit = self:getMonthCardUnitById(id)
+	if monthCardUnit then
+		monthCardUnit:setGetAward()
+	end
+end
+
+--=================
+--获取所有的月卡数据列表
+--=================
+function MonthCardData:getMonthCardList()
+	return self._monthCardList
+end
+
+--是否拥有月卡/永久卡
+function MonthCardData:hasMothCardByType(cardType)
+	if self._monthCardList == nil then return false end
+	for i = 1, #self._monthCardList do
+		if cardType == i then
+			local monthCardUnit = self._monthCardList[i]
+			return monthCardUnit:hasBeenBought()
+		end
+	end
+	return false
+end
+
+---根据月卡ID获取当前月卡数据
+function MonthCardData:getMonthCardUnitById(id)
+	for i = 1, #self._monthCardList do
+		local monthCardUnit = self._monthCardList[i]
+		if monthCardUnit:getId() == id then
+			return monthCardUnit
+		end
+	end
+
+	return nil
+end
+
+function MonthCardData:resetData()
+	for i = 1, #self._monthCardList do
+		local monthCardUnit = self._monthCardList[i]
+		monthCardUnit:reset()
+	end
+
+	self:reset()
+end
+
+--==========
+--是否有月卡未领取
+function MonthCardData:hasRedPoint()
+	if not self._monthCardList then
+        return false
+    end
+
+	for i = 1, #self._monthCardList do
+		local monthCardUnit = self._monthCardList[i]
+		if monthCardUnit:hasBeenBought() and monthCardUnit:hasGoldReward() then
+			return true
+		end
+	end
+
+	return false
+end
+
+function MonthCardData:_initData()
+	self._monthCardList = {}
+	local count = RechargeInfo:getLength()
+	local currentAppId = G_PlatformProxy:getAppId()
+
+	local packageName = G_NativeProxy.getPackageName()
+    -- 区分具体商品项的
+    local shopInfos = {}
+
+	for i = 1, count do
+		local rechargeInfo = RechargeInfo.indexOf(i)
+
+		if rechargeInfo.card_type == MonthCardData.TYEP_MONTH_CARD and tostring(rechargeInfo.appid) == currentAppId then
+
+			-- 联通商品id特殊处理
+            if currentAppId == "2156" and rechargeInfo.package ~= "0" then
+                rechargeInfo.product_id = string.format("%s|%s", tostring(rechargeInfo.package), tostring(rechargeInfo.product_id))
+            end
+
+			local monthCardUnit = MonthCardUnit.new()
+			monthCardUnit:setInfo(rechargeInfo)
+
+			-- 通过名字和价格做key，这样不太容易重合
+			local key = string.format("%s | %s", tostring(rechargeInfo.name), tostring(rechargeInfo.price))
+
+			-- 根据复合参数做区分
+            if not shopInfos[key] then
+                shopInfos[key] = monthCardUnit
+                self._monthCardList[#self._monthCardList + 1] = monthCardUnit
+            else
+                -- 这一档已经有了，那么要区分下了，是不是当前包名匹配的
+                if packageName and rechargeInfo.package ~= "0" and rechargeInfo.package == packageName then
+                    -- 匹配的话，更新info
+                    local unit = shopInfos[key]
+                    unit:setInfo(rechargeInfo)
+                end
+            end
+		end
+	end
+end
+
+return MonthCardData

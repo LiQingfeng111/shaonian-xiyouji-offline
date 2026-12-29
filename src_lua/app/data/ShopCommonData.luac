@@ -1,0 +1,190 @@
+--
+-- Author: lyChen
+-- Date: 2015-10-27 15:41:29
+--
+--[[
+	通用商店数据入口（包括固定商店、随机商店）
+]]
+local ShopCommonData=class("ShopCommonData")
+local FixedShopConfigConst = require "app.const.FixedShopConfigConst"
+
+function ShopCommonData:ctor( ... )
+	-- body
+	self._fixedData = require("app.data.ShopCommonFixedData").new()
+	self._randomData = require("app.data.ShopCommonRandomData").new()
+	self._shopRequestTimeHash = {
+		-- ["key_"..tostring(shop_id)] = true
+	}
+	self._hasReciveShopData = false
+end
+
+function ShopCommonData:getShopLastRequestTime( shopId )
+	-- body
+	return self._shopRequestTimeHash["key_"..tostring(shopId)]
+end
+
+--获取固定商店数据
+function ShopCommonData:getFixedShopData( ... )
+	-- body
+	return self._fixedData
+end
+
+--获取随机商店数据
+function ShopCommonData:getRandomShopData( ... )
+	-- body
+	return self._randomData
+end
+
+--读取指定shop_id 的shop_info 配表数据
+function ShopCommonData:_getShopInfo( shopId )
+	-- body
+	local shopInfo = require("app.cfg.shop_info").get(shopId)
+	assert(shopInfo,"shop_info can't find id = "..tostring(shopid))
+	return shopInfo,shopInfo.shop_type == 0
+end
+
+--商店数据推送、拉取后组织本地商店数据
+function ShopCommonData:setShopData(buffValue)
+	-- body
+	-- required uint32 shop_id = 1;
+	-- required uint32 ret = 2;
+	-- optional FixedShopInfo fixed_shop = 3;   //如果商店是固定商店，则返回此
+	-- optional RandomShopInfo random_shop = 4; //如果商店是随机商店，则返回此
+	if(buffValue == nil or type(buffValue) ~= "table")then return end
+	local shopId = buffValue.shop_id
+	local shopInfo,isFixed = self:_getShopInfo(shopId)
+	local fixedShop = rawget(buffValue,"fixed_shop") or {}
+	local randomShop = rawget(buffValue,"random_shop") or {}
+	--商店类型(0固定商店 1随机商店 ) 
+	self._shopRequestTimeHash["key_"..tostring(shopId)] = G_ServerTime:getTime()
+	if(shopInfo.shop_type == 0)then
+		self._fixedData:setShopData(shopId,fixedShop)
+		self._hasReciveShopData = true
+	else
+		self._randomData:setShopData(shopId,randomShop)
+	end
+end
+
+---是否已经获取了商城的数据
+function ShopCommonData:hasReciveFixedShopData()
+	return self._hasReciveShopData
+end
+
+--获取指定shop_id、页签的物品列表数据
+function ShopCommonData:getShopData( shopId,tab )
+	-- body
+	local shopInfo,isFixed = self:_getShopInfo(shopId)
+	local list = {}
+	if isFixed then
+		list = self._fixedData:getGoodsDataList(shopId, tab or 1)
+	else
+		list = self._randomData:getGoodsDataList(shopId, tab or 1)
+	end
+	return list
+end
+
+--[[
+	进入指定商店必须先调用请求商店数据接口，这里会判断指定的商店数据是否已经拉取过，如果有
+	抛出事件，之后再手动调用getShopData接口读取指定数据
+]]
+function ShopCommonData:requestShopData( shopId )
+	-- body
+	local shopInfo,isFixed = self:_getShopInfo(shopId)
+	local isCreated = false
+	local nowTime = G_ServerTime:getTime()
+	local lastTime = self:getShopLastRequestTime(shopId) or (nowTime - 1)
+	local isExpired = G_ServerTime:isTimeExpired(lastTime,0)
+
+	if(isFixed)then
+		isCreated = self._fixedData:isShopCreated(shopId)
+	else
+		isCreated = self._randomData:isShopCreated(shopId)
+		isExpired = self:isShopRefreshExpired(shopInfo) or isExpired
+	end
+
+	if(isCreated == false or isExpired == true)then
+		G_HandlersManager.shopCommonHandler:sendGetShopInfo(shopId)
+	else
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SHOP_INFO_NTF,nil,false)
+	end
+end
+
+--判断商店的自定义刷新时间是否过期
+function ShopCommonData:isShopRefreshExpired( shopInfo )
+	-- body
+	local nowTime = G_ServerTime:getTime()
+	local lastTime = self:getShopLastRequestTime(shopInfo.shop_id) or nowTime
+	local isExpired = false
+	local targetTime = nowTime
+	if shopInfo.auto_refresh_time > 0 then
+		local step = shopInfo.auto_refresh_time
+		targetTime = G_ServerTime:getAutoRefreshTargetStamp(step,lastTime)
+	else
+		local secList = require("app.scenes.shopCommon.ShopUtils").getFixRefreshSecList(shopInfo)
+		targetTime = G_ServerTime:getNextFixRefreshStamp(secList,lastTime)
+	end
+
+	print(targetTime,"=================",nowTime)
+	if nowTime >= targetTime then
+		isExpired = true
+	end	
+
+	return isExpired
+end
+
+--收到商店数据刷新通知 
+function ShopCommonData:setAfterRefreshShop( buffValue )
+	-- body
+end
+
+--收到商店物品购买成功通知
+function ShopCommonData:setAfterBuyShopGoods( buffValue )
+	-- body
+	-- required uint32 shop_id = 1;   //购买商品所属商店
+	-- required uint32 goods_id = 2;  //购买商品id
+	-- required uint32 buy_count = 3; //购买数量
+	-- required uint32 ret = 4;
+	if(buffValue == nil or type(buffValue) ~= "table")then return end
+	local shopId = buffValue.shop_id
+	local goodsId = buffValue.goods_id
+	local buyCount = buffValue.buy_count
+	local shopInfo,isFixed = self:_getShopInfo(shopId)
+	if(isFixed)then
+		self._fixedData:updateGoodsData(shopId,goodsId,buyCount)
+	else
+		self._randomData:updateGoodsData(shopId,goodsId,buyCount)
+	end
+end
+
+--获取指定商店的指定物品已购买次数
+function ShopCommonData:getGoodsBuyCount( shopId,goodsId )
+	-- body
+	local shopInfo,isFixed = self:_getShopInfo(shopId)
+	local goodsData = nil
+	if(isFixed)then
+		goodsData = self._fixedData:getGoodsData(shopId,goodsId)
+	else
+		goodsData = self._randomData:getGoodsData(shopId,goodsId)
+	end
+	if(goodsData == nil)then return 0 end
+	return goodsData.buyCount
+end
+
+--判断商店是否有红点 TODO
+function ShopCommonData:isRedDotShow( shopId )
+	-- body
+end
+
+function ShopCommonData:setRandomFastChoice( shopId, params )
+	self._randomData:setRandomFastChoice( shopId, params )
+end
+
+function ShopCommonData:getRandomFastChoice( shopId )
+	return self._randomData:getRandomFastChoice(shopId)
+end
+
+function ShopCommonData:getRandomFastChoiceNum( shopId, type, value )
+	return self._randomData:getRandomFastChoiceNum(shopId, type, value)
+end
+
+return ShopCommonData

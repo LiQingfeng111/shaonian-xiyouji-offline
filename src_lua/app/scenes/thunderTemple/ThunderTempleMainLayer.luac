@@ -1,0 +1,643 @@
+--
+-- Author: Wangqiang
+-- Date: 2017-10-17 18:14:39
+--
+local ThunderTempleMainLayer = class("ThunderTempleMainLayer",function()
+	return cc.Layer:create()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local ThunderTempleHelper = require("app.scenes.thunderTemple.ThunderTempleHelper")
+
+function ThunderTempleMainLayer:ctor( ... )
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._middlePanel = nil
+	self._knightNode = nil
+	self._nextTimer = nil
+	self._sessionTimer = nil
+
+	self._state = 1 -- 报名，战斗，展示
+	self._cSession = 0 --战斗小阶段
+	self._sSession = 0
+	self._curType = 1 --比赛类型  1预赛   2决赛
+end
+
+function ThunderTempleMainLayer:onEnter( ... )
+	--主协议
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_THUNDER_GET_INFO,self._onGetInfo,self)
+	--状态更新
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_THUNDER_UPDAE_STATE_INFO,self._onGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_THUNDER_LINEUP,self._lineUp,self) --布阵
+	--预赛战斗更新
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_THUNDER_UPDAE_PRE_BATTLE_INFO,self._onGetInfo,self)
+	--阵容更新
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_THUNDER_KNIGHT_UPDATE,self._synSuc,self)
+	--玩家面板信息更新
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_THUNDER_UDERDATA_UPDATE,self._updateWarInfo,self)
+	--决赛主协议,上届入口用
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_THUNDER_GET_FINAL_INFO,self._onGetLastFinal,self)
+	self:_initUI()
+
+	--测试数据：
+	-- local testData = require("app.scenes.thunderTemple.allTestData")
+	G_HandlersManager.thunderTempleHandler:sendGetThunderTempleInfo()
+	 --G_HandlersManager.thunderTempleHandler:sendGetThunderTempleInfo(testData[1])
+end
+
+function ThunderTempleMainLayer:onExit( ... )
+	-- body
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self:_removeTimer()
+	self:_removeSessionTimer()
+	self._knightNode = nil
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+function ThunderTempleMainLayer:_removeTimer()
+	if self._nextTimer then
+        GlobalFunc.removeTimer(self._nextTimer)
+        self._nextTimer = nil
+    end
+end
+function ThunderTempleMainLayer:_removeSessionTimer()
+	if self._sessionTimer then
+        GlobalFunc.removeTimer(self._sessionTimer)
+        self._sessionTimer = nil
+    end
+end
+
+--UI界面初始化
+function ThunderTempleMainLayer:_initUI( ... )
+	-- body
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ThunderTempleMainLayer","thunderTemple"))
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	self:addChild(self._csbNode)
+
+	--顶部标题、帮助返回按钮
+	local topInfoNode = self._csbNode:getSubNodeByName("Node_bg_top")
+	local topNode = require("app.scenes.thunderTemple.ThunderTempleTopInfoNode").new()
+	topNode:updateNode("txt_sys_title_thunder_temple01")
+	topInfoNode:addChild(topNode)
+
+	--决赛历史
+	self._nodelastFinal = self._csbNode:getSubNodeByName("ProjectNode_test")
+	UpdateNodeHelper.updateUIBigButton(self._nodelastFinal,
+	{
+		texture = G_Url:getUI_icon("main_lv2_zhanbao"),
+		callback = handler(self, self._onLastFinalClick),
+		text = G_lang.get("lang_thundertemple_pre_final_name"),
+		redPoint = false
+	})
+	self._nodelastFinal:setVisible(G_Me.thunderTempleData:getMyday() ~= 0)
+	-- 排名
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onRankClick),
+		text = G_lang.get("common_title_rank"),
+		redPoint = false
+	})
+
+	-- 决赛录像
+	-- self._nodeFinal = self._csbNode:getSubNodeByName("ProjectNode_pre_final")
+	-- UpdateNodeHelper.updateUIBigButton(self._nodeFinal,
+	-- {
+	-- 	texture = G_Url:getUI_icon("icon_lv1_rank"),
+	-- 	callback = handler(self, self._onRankClick),
+	-- 	text = G_lang.get("lang_thundertemple_pre_final_name"),
+	-- 	redPoint = false
+	-- })
+
+	self._signStateImg = self._csbNode:getSubNodeByName("Image_sign_state")
+	self._signStateImg:setVisible(false)
+	-- 商店
+	local nodeshop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(nodeshop,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_shop"),
+		callback = handler(self, self._onShopClick),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").THUNDER_SHOP),
+		redPoint = false
+	})
+
+	-- 布阵
+	self._nodeLine = self._csbNode:getSubNodeByName("ProjectNode_lineUp")
+	self._nodeLine:setVisible(false)
+	UpdateNodeHelper.updateUIBigButton(self._nodeLine,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_buzhen"),
+		callback = handler(self, self._onLineUpClick),
+		text = G_lang.get("lang_thunderTemple_icon_line_name"),
+		redPoint = false,
+	})
+
+	self._middlePanel = self._csbNode:getSubNodeByName("Panel_middle")
+
+	--设置描边
+	self._leftTopInfo = self._csbNode:getSubNodeByName("Panel_left_top")
+	self._leftTopInfo:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	local stagePanel = self._middlePanel:getSubNodeByName("Panel_stage_0")
+	stagePanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+
+	self._csbNode:updateLabel("Text_team_tip",	{ outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_time_str",	{ outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_time_value",	{ outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Image_sign_state",	{ outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_time_value_2",	{ text = "",outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+
+	--报名按钮
+	self._signBtn = self._middlePanel:getSubNodeByName("ProjectNode_to_sign")
+	UpdateButtonHelper.updateBigButton(self._signBtn,{
+    	state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("lang_thunderTemple_btn_to_sign"),
+		callback = handler(self, self._onGotoBtn),
+		visible = false
+	})
+
+
+	--保存
+	self._saveButton = self._csbNode:getSubNodeByName("Button_save")
+	UpdateButtonHelper.updateNormalButton(self._saveButton,
+        {
+            desc = G_lang.get("lang_thunderTemple_btn_to_save"),
+            state = UpdateButtonHelper.STATE_NORMAL,
+            callback = handler(self, self._onSaveClick),
+            visible = false
+        }
+    )
+    self._saveTip = self._csbNode:getSubNodeByName("Text_team_tip")
+    self._saveTip:setVisible(false)
+
+	self:_updateKnightNode()
+
+	--等待
+	self:_addSceneEffect()
+
+end
+function ThunderTempleMainLayer:_onSaveClick()
+	local parameter_info = require("app.cfg.parameter_info")
+	local synCd = tonumber(parameter_info.get(1329).content)
+	if self._state == 2 then --战斗时间
+		--战斗期间不可以布阵
+		G_Popup.tip(G_lang.get("lang_thunder_cannot_syn_lineup"))
+	else --10秒CD
+		local diff = G_ServerTime:getTime() - G_Me.thunderTempleData:getLastSynTime()
+		if diff < synCd then
+			G_Popup.tip(G_lang.get("lang_thundertemple_syn_countdown",{sec= synCd -diff}))
+			return
+		else
+			G_Me.thunderTempleData:setLastSynTime()
+			G_HandlersManager.thunderTempleHandler:sendThunderTempleUpdateKnightData()
+		end
+	end
+end
+-- 场景特效
+function ThunderTempleMainLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local nodeBgEffect = self._csbNode:getSubNodeByName("Node_bg_effect")
+		local bgEffect = require("app.effect.EffectNode").new("effect_leiyinsi_bg")
+		bgEffect:play()
+		bgEffect:setPosition(display.cx, display.cy)
+		nodeBgEffect:addChild(bgEffect)
+	end
+end
+
+function ThunderTempleMainLayer:_updateKnightNode( ... )
+	-- body
+	local nodeKnight = self._csbNode:getSubNodeByName("Node_knight")
+	nodeKnight:removeAllChildren(true)
+
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+	local data = {
+		uid = G_Me.userData.id,
+		name = G_Me.userData.name,
+		power = G_Me.userData.power,
+		level = G_Me.userData.level,
+		title = G_Me.userData.titleLevel,
+		dress_id = G_Me.userData.dressId,
+		avatar = G_Me.userData.avatar,
+		base_id = knightData.serverData.knightId,
+		vip = G_Me.vipData:getVipLevel(),
+		rank_lv = knightData.serverData.knightRank,
+		wing_id = G_Me.userData.wingId,
+	}
+	self._knightNode = require("app.scenes.thunderTemple.ThunderTempleKnightNode").new()
+	self._knightNode:updateNode(data)
+	nodeKnight:addChild(self._knightNode)
+end
+
+--刷新界面
+function ThunderTempleMainLayer:_updateView( )
+	--下面时间信息
+	self:_updateTimeInfo()
+	--更新中间面板
+	self:_updateWarInfo()
+	--
+	self:_updateLeftTopInfo()
+end
+--更新下面时间信息
+function ThunderTempleMainLayer:_updateTimeInfo()
+	self:_removeTimer()
+	local parameter_info = require("app.cfg.parameter_info")
+	local signTime = tonumber(parameter_info.get(1320).content) +  G_ServerTime:getTimestampByHMS(0)
+	local now = ThunderTempleHelper.getTestNow()
+	local hour,min = G_ServerTime:getCurrentHHMMSS(signTime)
+	local signStr =  string.format("%02d:%02d",hour,min)
+
+	self._csbNode:updateLabel("Text_time_str",{visible = true})
+	self._csbNode:updateLabel("Text_time_value",{visible = true})
+
+	--没报名的玩家始终显示报名时间
+	if not G_Me.thunderTempleData:getHasEnroll()  then
+		self:_removeTimer()
+		self._csbNode:updateLabel("Text_time_str",G_lang.get("lang_thunderTemple_sign_time_str"))
+		self._csbNode:updateLabel("Text_time_value",G_lang.get("lang_thundertemple_sign_time_value",{ time=signStr}))
+	else
+		if self._state == 1 then -- 报名时间
+			self:_addTimeStrToStartWar()
+		elseif self._state == 2 then -- 战斗时间
+			--距离下一个session的时间
+			local timeStr = G_Me.thunderTempleData:getTimeByTypeAndSession(self._curType,self._cSession + 1)
+			-- dump(self._cSession)
+			if self._cSession == 6 then
+				--距离明天开战的时间
+				self:_addTimeStrToStartWar()
+			elseif timeStr and timeStr > 0 then
+				--距离下一场的时间
+				self:_addTimeStrToNextSession(timeStr)
+			else
+				self._csbNode:updateLabel("Text_time_str",{visible = false})
+				self._csbNode:updateLabel("Text_time_value",{visible = false})
+			end
+		elseif self._state == 3 then -- 展示时间
+			self:_addTimeStrToStartWar()
+		end
+	end
+
+	--决赛显示距离下场时间
+	if G_Me.thunderTempleData:getMyday() == 0 then
+		self:_updateBottomInfo()
+	end
+end
+function ThunderTempleMainLayer:_updateBottomInfo()
+	--下面时间跟报名无关，显示8，半，决
+	self._csbNode:updateLabel("Text_time_str",{visible = false})
+	self._csbNode:updateLabel("Text_time_value",{visible = false})
+	local cSession = ThunderTempleHelper.getFinalCurSession()
+	--展示阶段时间消失
+	if self._state == 3 then return end
+
+	if cSession <= 0  then
+		--距离8强赛
+		self._csbNode:updateLabel("Text_time_str",{
+			text = G_lang.get("lang_thundertemple_finalmain_bottom_str1"),
+			visible = true,
+		})
+		self:_addBottomTimer(1)
+	elseif  cSession < 3 then
+		--8强
+		self._csbNode:updateLabel("Text_time_value_2",{
+			text = G_lang.get("lang_thundertemple_finalmain_bottom_fight_str1"),
+			visible = true,
+		})
+	elseif cSession == 3 then
+		--距离半决赛
+		self._csbNode:updateLabel("Text_time_str",{
+			text = G_lang.get("lang_thundertemple_finalmain_bottom_str2"),
+			visible = true,
+		})
+		self:_addBottomTimer(4)
+	elseif cSession < 6 then
+		--半
+		self._csbNode:updateLabel("Text_time_value_2",{
+			text = G_lang.get("lang_thundertemple_finalmain_bottom_fight_str2"),
+			visible = true,
+		})
+	elseif cSession == 6 then
+		--距离决
+		self._csbNode:updateLabel("Text_time_str",{
+			text = G_lang.get("lang_thundertemple_finalmain_bottom_str3"),
+			visible = true,
+		})
+		self:_addBottomTimer(7)
+	elseif cSession < 9 then
+		--决
+		self._csbNode:updateLabel("Text_time_value_2",{
+			text = G_lang.get("lang_thundertemple_finalmain_bottom_fight_str3"),
+			visible = true,
+		})
+	elseif self._cSession >= 9 then
+		--结束，不显示东西
+	end
+
+end
+-----------------决赛时间倒计时
+function ThunderTempleMainLayer:_addBottomTimer(session)
+	self._nextBottomTimeStr = G_Me.thunderTempleData:getTimeByTypeAndSession(2,session)
+	self:_removeTimer()
+	local leftSeconds = ThunderTempleHelper.getTestLeft(self._nextBottomTimeStr)
+
+	if leftSeconds > 0 then
+		self._csbNode:updateLabel("Text_time_value",{
+			text = ThunderTempleHelper.getTestLeftString(self._nextBottomTimeStr),
+			visible = true
+		})
+		self._nextTimer = GlobalFunc.addTimer(1, handler(self, self._updateBottomTime))
+	else
+		self._csbNode:updateLabel("Text_time_str",{visible = false})
+		self._csbNode:updateLabel("Text_time_value",{visible = false})
+	end
+end
+function ThunderTempleMainLayer:_updateBottomTime()
+	local leftSeconds = ThunderTempleHelper.getTestLeft(self._nextBottomTimeStr)
+	if leftSeconds > 0 then
+		self._csbNode:updateLabel("Text_time_value",{
+			text = ThunderTempleHelper.getTestLeftString(self._nextBottomTimeStr),
+			visible = true
+		})
+	else
+		self._csbNode:updateLabel("Text_time_str",{visible = false})
+		self._csbNode:updateLabel("Text_time_value",{visible = false})
+	end
+
+end
+
+function ThunderTempleMainLayer:_updateWarInfo()
+	local parameter_info = require("app.cfg.parameter_info")
+	local signTime = tonumber(parameter_info.get(1320).content) +  G_ServerTime:getTimestampByHMS(0)
+	local now = ThunderTempleHelper.getTestNow()
+	--总
+	local win,lose = G_Me.thunderTempleData:getTotalWinLose()
+	local winLoseStr = G_lang.get("lang_thunderTemple_win_lose__str",{win=win,lose=lose})
+	self._csbNode:updateLabel("Text_info_value1",winLoseStr)
+	--积分排名
+	self._csbNode:updateLabel("Text_info_value2",G_Me.thunderTempleData:getMyScore())
+	self._csbNode:updateLabel("Text_info_value3",G_Me.thunderTempleData:getMyRank())
+	--今日
+	win,lose = G_Me.thunderTempleData:getNowWinLose()
+	winLoseStr = G_lang.get("lang_thunderTemple_win_lose__str",{win=win,lose=lose})
+	self._csbNode:updateLabel("Text_info_value3_0",winLoseStr)
+
+	local str = G_lang.get("lang_thunderTemple_btn_to_sign")
+
+	--已报名
+	if G_Me.thunderTempleData:getHasEnroll() then
+		if self._curType == 1 then
+			str = G_lang.get("lang_thunderTemple_btn_today_match_look")
+		elseif self._curType == 2 then
+			str = G_lang.get("lang_thunderTemple_btn_final_match_look")
+		end
+		--战斗中
+		if self._state == 2 then
+			str = G_lang.get("lang_thundertemple_is_doing_match")
+		end
+		--保存信息
+		self._saveTip:setVisible(true)
+		self._saveButton:setVisible(true)
+		UpdateButtonHelper.updateBigButton(self._signBtn,{
+	    	state = UpdateButtonHelper.STATE_ATTENTION,
+			desc = str,
+			callback = handler(self, self._onGotoBtn),
+			visible = true,
+			redPoint = G_Me.thunderTempleData:isHaveAwardInYesterday()
+		})
+		self._signStateImg:setVisible(false)
+		self._nodeLine:setVisible(true)
+
+	else --未报名
+		local visible = true
+		--测试数据
+		--if self._state == 1 and now - signTime > 0 then visible = false end
+		--if self._state == 1 and now - signTime > 0 then visible = false end
+		--状态2,3,周日不能报名
+		print(G_Me.thunderTempleData:isInSignstate())
+		if self._state == 2 or self._state == 3 or self._day == 0  then visible = false end
+		if not  G_Me.thunderTempleData:isInSignstate() then visible = false end
+
+		UpdateButtonHelper.updateBigButton(self._signBtn,{
+			state = UpdateButtonHelper.STATE_ATTENTION,
+			desc = str,
+			callback = handler(self, self._onGotoBtn),
+			visible = visible
+		})
+		self._signStateImg:setVisible(not visible)
+		self._nodeLine:setVisible(false)
+	end
+	--周日任何人都可以进决赛看
+	if  self._curType == 2 then
+		--战斗中
+		if self._state == 2 then
+			str = G_lang.get("lang_thundertemple_is_doing_match")
+		else
+			str = G_lang.get("lang_thunderTemple_btn_final_match_look")
+		end
+		UpdateButtonHelper.updateBigButton(self._signBtn,{
+			state = UpdateButtonHelper.STATE_ATTENTION,
+			desc = str,
+			callback = handler(self, self._onGotoBtn),
+			visible = true,
+			redPoint = G_Me.thunderTempleData:isHaveAwardInYesterday()
+		})
+		self._signStateImg:setVisible(false)
+		self._nodeLine:setVisible(false)
+
+		--周日屏蔽今日战绩
+		self._csbNode:getSubNodeByName("Text_info_title3_0"):setString(G_lang.get("lang_thundertemple_final_main_intrduce_str"))
+		self._csbNode:getSubNodeByName("Text_info_value3_0"):setVisible(false)
+	else
+		self._csbNode:getSubNodeByName("Text_info_title3_0"):setVisible(true)
+		self._csbNode:getSubNodeByName("Text_info_value3_0"):setVisible(true)
+	end
+end
+
+function ThunderTempleMainLayer:_onLineUpClick()
+	if self._state == 2 then --战斗时间
+		--战斗期间不可以布阵
+		G_Popup.tip(G_lang.get("lang_thunder_cannot_lineup"))
+	else
+		G_ModuleDirector:pushModule(nil, function()
+			return require("app.scenes.thunderTemple.ThunderTempleLineUpPreScene").new()
+		end)
+	end
+
+end
+--去报名
+function ThunderTempleMainLayer:_onGotoBtn()
+	---预赛
+	if self._curType == 1  then
+		if self._state == 1 and not G_Me.thunderTempleData:getHasEnroll() then --预赛报名时间，跳阵容界面
+			 G_ModuleDirector:pushModule(nil, function()
+				return require("app.scenes.thunderTemple.ThunderTempleLineUpPreScene").new()
+			end)
+		else --其他时间跳今日赛程
+			G_ModuleDirector:pushModule(nil, function()
+				return require("app.scenes.thunderTemple.ThunderTempleRecordPreScene").new()
+			end)
+		end
+	else--决赛，跳决赛
+		G_ModuleDirector:pushModule(nil, function()
+			return require("app.scenes.thunderTemple.ThunderTempleFinalMainScene").new()
+		end)
+	end
+end
+
+
+--------------赛季结束时间
+function ThunderTempleMainLayer:_updateLeftTopInfo()
+	self._endTimeStr = ThunderTempleHelper.getSessionTimerStr()
+
+	self:_removeSessionTimer()
+	local leftSeconds = ThunderTempleHelper.getTestLeft(self._endTimeStr)
+	if leftSeconds > 0 then
+		self._sessionTimer = GlobalFunc.addTimer(1, handler(self, self._updateSessionEndTime))
+	end
+
+	self:_updateSessionEndTime()
+end
+
+function ThunderTempleMainLayer:_updateSessionEndTime()
+	local leftSeconds = ThunderTempleHelper.getTestLeft(self._endTimeStr)
+	if leftSeconds > 0 then
+		self._csbNode:updateLabel("Text_info1_num",G_ServerTime:getLeftDHMSFormat(self._endTimeStr))
+	else
+		self._csbNode:updateLabel("Text_info1_num","")
+		self:_removeSessionTimer()
+	end
+
+end
+--------------赛季结束时间
+--------------距离开战时间
+----下一场开战时间
+function ThunderTempleMainLayer:_addTimeStrToNextSession(timeStr)
+	self:_removeTimer()
+	self._csbNode:updateLabel("Text_time_str",G_lang.get("lang_thunderTemple_start_next_time_str"))
+	self._sessionTimeStr = timeStr
+	local leftSeconds = ThunderTempleHelper.getTestLeft(self._sessionTimeStr)
+	if leftSeconds > 0 then
+		self._nextTimer = GlobalFunc.addTimer(1, handler(self, self._updateSessionStartTime))
+	end
+
+	self:_updateSessionStartTime()
+end
+function ThunderTempleMainLayer:_updateSessionStartTime()
+	local leftSeconds = ThunderTempleHelper.getTestLeft(self._sessionTimeStr)
+
+	if leftSeconds > 0 then
+		self._csbNode:updateLabel("Text_time_value",ThunderTempleHelper.getTestLeftString(self._sessionTimeStr))
+	else
+		self._csbNode:updateLabel("Text_time_value","")
+		self:_removeTimer()
+	end
+
+end
+----------------------------下一轮开始时间
+----------------------------战斗准备时间，距离战斗开始30分钟，或者距离明天开战的时间
+function ThunderTempleMainLayer:_updateStartWarTime()
+
+	local leftSeconds = ThunderTempleHelper.getTestLeft(self._netxStartTime)
+	if leftSeconds > 0 then
+		self._csbNode:updateLabel("Text_time_value",ThunderTempleHelper.getTestLeftString(self._netxStartTime))
+	else
+		self._csbNode:updateLabel("Text_time_value","")
+		self:_removeTimer()
+	end
+
+end
+function ThunderTempleMainLayer:_addTimeStrToStartWar()
+	self:_removeTimer()
+	--周六的展示阶段，显示距离决赛
+	if G_Me.thunderTempleData:getMyday() == 6 and self._state == 3 then
+		self._csbNode:updateLabel("Text_time_str",G_lang.get("lang_thundertemple_finalmain_bottom_str3"))
+	else
+		self._csbNode:updateLabel("Text_time_str",G_lang.get("lang_thunderTemple_start_war_time_str"))
+	end
+
+	self._netxStartTime= ThunderTempleHelper.getStartTime()
+	local leftSeconds = ThunderTempleHelper.getTestLeft(self._netxStartTime)
+	-- dump(self._netxStartTime)
+	if leftSeconds > 0 then
+		self._nextTimer = GlobalFunc.addTimer(1, handler(self, self._updateStartWarTime))
+	end
+
+	self:_updateStartWarTime()
+end
+----------------------------下一轮开始时间
+
+-----------------------按钮事件-----------------------------
+--
+function ThunderTempleMainLayer:_onShopClick( ... )
+	local ShopConst = require("app.const.ShopConst")
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_THUNDER_SHOP, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.THUNDER_SHOP)
+	end)
+end
+
+--
+function ThunderTempleMainLayer:_onLastFinalClick()
+	--测试数据
+	-- G_ModuleDirector:pushModule(nil, function()
+	-- 		return require("app.scenes.thunderTemple.ThunderTempleFinaHistoryScene").new()
+	-- 	end)
+	G_HandlersManager.thunderTempleHandler:sendGetThunderTempleGetFinalBattle()
+
+	--G_HandlersManager.thunderTempleHandler:sendTest()
+end
+
+function ThunderTempleMainLayer:_onGetLastFinal()
+	local finalMatchs = G_Me.thunderTempleData:getFinalMatches()
+	if finalMatchs and #finalMatchs >0 then
+		G_ModuleDirector:pushModule(nil, function()
+			return require("app.scenes.thunderTemple.ThunderTempleFinaHistoryScene").new()
+		end)
+	else
+		G_Popup.tip(G_lang.get("lang_thundertemple_pre_final_tips_1"))
+	end
+end
+function ThunderTempleMainLayer:_onRankClick()
+	-- G_ModuleDirector:pushModule(G_FunctionConst.FUNC_GODSTRIVE_FINAL, function()
+ --            return require("app.scenes.godStrive.GodStriveFinalMainScene").new()
+ --        end)
+	-- G_HandlersManager.thunderTempleHandler:sendTest()
+	--  G_ModuleDirector:pushModule(nil, function()
+	-- 	return require("app.scenes.thunderTemple.ThunderTempleLineUpFinalScene").new()
+	-- end)
+	--测试数据
+	-- local testReport = require("app.scenes.thunderTemple.battleReport1")
+	-- G_ModuleDirector:pushModuleWithAni(nil, function()
+	-- 	self._battleScene = require("app.scenes.thunderTemple.ThunderTempleBattleScene").new(testReport,2)
+	-- 	return self._battleScene
+	-- end)
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.thunderTemple.ThunderTempleRankPopup").new()
+	end)
+end
+
+-----------------------网络回调-----------------------------
+function ThunderTempleMainLayer:_lineUp( )
+	G_Popup.tip(G_lang.get("lang_thunderTemple_linup_ok_str"))
+	self:_onGetInfo()
+end
+function ThunderTempleMainLayer:_synSuc( )
+	G_Popup.tip(G_lang.get("lang_thundertemple_maincity_syn_text"))
+	self:_onGetInfo()
+end
+-- 接收信息刷新界面
+function ThunderTempleMainLayer:_onGetInfo( ... )
+	self._state = G_Me.thunderTempleData:getState() or 1
+	self._cSession = ThunderTempleHelper.getPreCurSession()
+	self._sSession = G_Me.thunderTempleData:getMySession()
+	self._curType = G_Me.thunderTempleData:getMyType() or 1
+	self._day = G_Me.thunderTempleData:getMyday()
+	self:_updateView()
+end
+
+
+return ThunderTempleMainLayer

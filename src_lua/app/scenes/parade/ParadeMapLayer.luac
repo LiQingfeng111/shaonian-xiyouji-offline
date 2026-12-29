@@ -1,0 +1,1300 @@
+--[====================[
+
+	巡游天地地图界面
+
+]====================]
+
+local ParadeMapLayer = class("ParadeMapLayer",function()
+	return cc.Layer:create()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local EffectNode = require("app.effect.EffectNode")
+local EffectMovingNode = require("app.effect.EffectMovingNode")
+local SceneEffectHelper = require("app.common.SceneEffectHelper")
+local ParadeData = require("app.data.ParadeData")
+local ParadeConst = require("app.const.ParadeConst")
+local SchedulerHelper = require("app.common.SchedulerHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local ResTypeConst = require("app.const.ResTypeConst")
+local UpdateUIHelper = require("app.common.UpdateUIHelper")
+
+local EFFECT_SPEED = 5   --特效播放速率
+ParadeMapLayer.ONE_KEY_ACTION_TAG = 99
+
+function ParadeMapLayer:ctor()
+
+	self:setNodeEventEnabled(true)
+	self._mapInfo = nil
+
+	self._csbNode = nil
+	self._countNode = nil		 --巡游次数节点
+	self._paradeNode = nil		--巡游按钮节点
+	self._bgImage = nil		   --背景图片
+	self._bgImageScale = {}	   --背景图片当前缩放系数
+
+	self._bgMovingNode = nil	  --背景特效
+	self._roleMovingNode = nil	--主角特效
+	self._eventMovingNode = nil   --奇遇出现特效
+	self._isPlaying = false	   --是否正在播放特效
+
+	self._isOneKeyParade = false
+	self._isOneKeyRunIng = false
+	self._oneKeyAwards = {}
+
+	self._getEventEffect = nil		 -- 飘资源特效
+
+	self._curEvent = nil		  --当前奇遇事件{id, eventType, baseId, awards}
+
+	--5.1.0 魂卡拓展
+	self._advanceNode = nil		  --高级巡游节点
+	self._btnAdvance = nil		  --高级巡游
+	self._btnParade = nil 		  --巡游按钮
+	self._isSenior = false
+	self._fastLineNode = nil		  --加速线
+	self._goEffect = nil
+
+	self._countTimes = {}
+	self._countSchedules = {}
+	self._effectScaleY = 1			--特效在Y轴上的缩放
+end
+
+function ParadeMapLayer:_initData()
+	self._mapInfo = G_Me.paradeData:getMaxMapInfo()
+	self._isPlaying = false
+
+	self._isOneKeyParade = G_Responder.funcIsOpened(G_FunctionConst.FUNC_ONE_KEY_PARADE)
+
+	if self._mapInfo then
+		--当前没有记录奇遇事件
+		if self._curEvent == nil then
+			local lastEventId = G_Me.paradeData:getLastEventId()
+			if lastEventId >= 0 then
+				self._curEvent = G_Me.paradeData:getValidEventById(lastEventId, self._mapInfo.id)
+			end
+		end
+	end
+end
+
+function ParadeMapLayer:onEnter()
+	self:_addCutScenes()
+
+	self:_initData()
+
+	self:_initUI()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PARADE_COUNT_RECOVER, self._onRecoverCount, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PARADE_SENIOR_COUNT_RECOVER, self._onRecoverSeniorCount, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PARADE_EXECUTE_ONCE, self._onExecuteParade, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PARADE_EVENT_REMOVE_DELAY, self._onExecuteEvent, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PARADE_EVENT_POPUP, self._onPopupEvent, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PARADE_GETRECHARGE_INFO, self._updateRechargeRedpoint, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PARADE_GETRECHARGE_AWARD, self._updateRechargeRedpoint, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVNET_USE_ITEM_SUCCESS, self._onRecoverCount,self) --使用成功的事件监听
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PARADE_ONE_KEY_CONTINUE, self._continueOneKeyParade,self) --
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PARADE_GET_INFO,self._updateView,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_BUY_COUNT, self._onRecoverSeniorCount, self)
+
+	if G_Me.paradeData:needRequestData() then
+		G_HandlersManager.paradeHandler:sendGetInfo()
+	else
+		self:_updateView()
+	end
+
+end
+
+function ParadeMapLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+
+	G_widgets:getTopBar():resumeWidget(true)
+
+	self:_removeEventEffect()
+	self:_removeGetEffect()
+	self:_removeTimer()
+
+	if self._goEffect ~= nil then
+		self._goEffect:removeFromParent()
+		self._goEffect = nil
+	end
+
+	if self._fastLineNode ~= nil then
+		self._fastLineNode:removeFromParent()
+		self._fastLineNode = nil
+	end
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+--UI界面初始化
+function ParadeMapLayer:_initUI()
+	-- body
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ParadeMapLayer","parade"))
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	self:addChild(self._csbNode)
+
+	self._effectScaleY = UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {
+		imgUrl = self._mapInfo and self._mapInfo.resouce1..".jpg" or "bg_thirtyThree01",
+		alignType = display.CENTER,
+		tagName = "Image_bg",
+		isFullPath = self._mapInfo ~= nil
+	})
+	self._bgImage = self._csbNode:getSubNodeByName("Image_bg")
+	self._bgImageScale[1] = self._bgImage:getScaleX()
+	self._bgImageScale[2] = self._bgImage:getScaleY()
+	self:_addBgEffect()
+
+	--背景图片
+	if self._mapInfo then
+		if self._mapInfo.resouce2 ~= "" then
+			self._csbNode:getSubNodeByName("Image_bg_inner"):loadTexture(G_Url:getUIUrl("parade",self._mapInfo.resouce2))
+		else
+			self._csbNode:getSubNodeByName("Image_bg_inner"):setVisible(false)
+		end
+	end
+	--标题
+	self._csbNode:updateImageView("Image_title", {
+		texture = G_Url:getText_system("txt_sys_title_parade00"),
+	})
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_parade00",false)--5.8.0优化，使用代码创建-巡游天地
+	self._csbNode:getSubNodeByName("Image_bg_title"):setVisible(false)
+
+	-- 返回
+	local btnBack = self._csbNode:getSubNodeByName("ProjectNode_back")
+	btnBack:updateButton("Button_back", {
+		callback = handler(self, self._onBackClick),
+	})
+
+	-- 帮助
+	local btnHelp = self._csbNode:getSubNodeByName("ProjectNode_help")
+	btnHelp:updateButton("Button_help", {
+		callback = handler(self, self._onHelpClick),
+	})
+
+	-- 图鉴
+	local nodeHandbook = self._csbNode:getSubNodeByName("ProjectNode_handbook")
+	UpdateNodeHelper.updateUIBigButton(nodeHandbook,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_parade_tj"),
+		callback = handler(self, self._onHandbookClick),
+		text = G_lang.get("lang_parade_btn_handbook"),
+		redPoint = false
+	})
+
+	-- 奇遇事件
+	local nodeEvent = self._csbNode:getSubNodeByName("ProjectNode_event")
+	UpdateNodeHelper.updateUIBigButton(nodeEvent,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_parade_qy"),
+		callback = handler(self, self._onEventClick),
+		text = G_lang.get("lang_parade_btn_event"),
+		redPoint = false
+	})
+
+	-- 巡游充值
+	local nodeRecharge = self._csbNode:getSubNodeByName("ProjectNode_recharge")
+	UpdateNodeHelper.updateUIBigButton(nodeRecharge,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_parade_cz"),
+		callback = handler(self, self._onRechargeClick),
+		text = G_lang.get("lang_parade_btn_recharge"),
+		redPoint = false
+	})
+
+	-- 巡游预览
+	local nodePreview = self._csbNode:getSubNodeByName("ProjectNode_preview")
+	UpdateNodeHelper.updateUIBigButton(nodePreview,
+	{
+		texture = G_Url:getUI_icon("icon_view01"),
+		callback = handler(self, self._onPreviewClick),
+		text = G_lang.get("lang_parade_preview"),
+		redPoint = false
+	})
+
+	self:_initBtn()
+	self:_initTopInfo()
+
+	self:_addRoleEffect()
+
+	self:_initTimeCount()
+end
+
+function ParadeMapLayer:_initBtn( )
+	--巡游按钮
+	self._paradeNode = self._csbNode:getSubNodeByName("Node_parade")
+	self._paradeNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._btnParade = self._paradeNode:getSubNodeByName("ProjectNode_parade")
+	UpdateButtonHelper.updateBigButton(self._btnParade,{
+		desc = self._isOneKeyParade and G_lang.get("lang_parade_btn_onekey_parade") or G_lang.get("lang_parade_btn_parade"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = handler(self, self._onParadeClick),
+	})
+
+	--高级巡游
+	self._advanceNode = self._csbNode:getSubNodeByName("Node_advance_parade")
+	self._advanceNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._btnAdvance = self._advanceNode:getSubNodeByName("ProjectNode_advance_parade")
+	UpdateButtonHelper.updateBigButton(self._btnAdvance,{
+		desc = G_lang.get("lang_parade_btn_advance_parade"),
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		callback = handler(self, self._onAdvanceClick),
+	})
+
+	--高级巡游购买次数
+	self._csbNode:updateButton("Button_add_count", handler(self, self._buySeniorCount))
+end
+
+function ParadeMapLayer:_initTopInfo()
+	--巡游次数
+	local countParentNode = self._csbNode:getSubNodeByName("Node_count")
+	countParentNode:updateLabel("Text_score", G_Me.userData:getUserRes(ResTypeConst.KNIGHT_CARD_BOOK_SCORE) .. G_lang.get("lang_parade_preview_map_name", {name = self._mapInfo.name}))
+	countParentNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	local nodeProduce = countParentNode:getSubNodeByName("Node_produce")
+	for i = 1, ParadeConst.PARADE_MAX_AWARD do
+		local awardType = self._mapInfo["type" .. i] or 0
+		if awardType ~= 0 then
+			local cParam = {
+				type = awardType,
+				value = self._mapInfo["value" .. i],
+			}
+			cParam = require("app.common.TypeConverter").convert(cParam)
+			local resImage = display.newSprite(cParam.icon_mini)
+			local resSize = resImage:getContentSize()
+			resImage:setScale(36 / resSize.width, 36 / resSize.height)
+
+			nodeProduce:addChild(resImage)
+			resImage:setPositionX(40 * (i - 1))
+		end
+	end
+end
+
+function ParadeMapLayer:_initTimeCount()
+	--巡游次数回复数据
+	local countRecoverUnit = G_RecoverManager:getRecoverUnit(4)
+	self._countTimes[ParadeConst.NORMAL_PARADE] =  countRecoverUnit:isRunning() and countRecoverUnit:getRemainCount() or 0
+
+	--高级巡游
+	local countSeniorRecoverUnit = G_RecoverManager:getRecoverUnit(5)
+	self._countTimes[ParadeConst.SENIOR_PARADE] =  countSeniorRecoverUnit:isRunning() and countSeniorRecoverUnit:getRemainCount() or 0
+	self._advanceNode:getSubNodeByName("Node_guarantee"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+
+	--ipad
+	if GlobalFunc.isIpadPx() then
+		self._advanceNode:setPositionY(200)
+		self._paradeNode:setPositionY(200)
+	end
+	self:_updateCountInfo(self._paradeNode, ParadeConst.NORMAL_PARADE)
+	self:_updateCountInfo(self._advanceNode, ParadeConst.SENIOR_PARADE)
+end
+
+function ParadeMapLayer:_addCutScenes()
+	local lastId = G_Me.userBehaviorData:getParadeLastMapId()
+	local maxId = G_Me.paradeData:getMaxMapInfo().id or 0
+	if lastId == maxId then
+		return
+	end
+	G_Me.userBehaviorData:setParadeLastMapId(maxId)
+
+	local LoadingCloud = require("app.scenes.common.LoadingCloud")
+	local loading = LoadingCloud.new()
+	-- 云层要被加到通知节点当中
+	cc.Director:getInstance():getNotificationNode():addChild(loading)
+
+	loading:showLoading(
+		-- showfunc
+		nil,
+		-- finishfunc
+		function()
+			-- 下一帧移除
+			loading:runAction(cc.RemoveSelf:create())
+		end
+	)
+end
+
+--刷新界面
+function ParadeMapLayer:_updateView( )
+	-- body
+	self:_updateCountInfo(self._paradeNode, ParadeConst.NORMAL_PARADE)
+	self:_updateCountInfo(self._advanceNode, ParadeConst.SENIOR_PARADE)
+	self:_updateRechargeRedpoint()
+	self:_updateEventRedpoint()
+	self:_updateHandbookRedpoint()
+
+	if self._curEvent then
+		self:_addEventEffect(true, true)
+
+		local event = self._curEvent
+		--重新取下，有可能在被执行掉了
+		self._curEvent = G_Me.paradeData:getValidEventById(self._curEvent.id, self._mapInfo.id)
+		if event and not self._curEvent then
+			self:_addEventRemoveEffect(event)
+			G_Me.paradeData:resetLastEvent()
+		end
+	end
+
+end
+
+-- function ParadeMapLayer:_updateCountInfo( withAni )
+
+-- 	-- self._countNode:updateCountInfo(checkbool(withAni))
+
+-- 	-- local leftTimesLabel = self._csbNode:getSubNodeByName("Text_left_times")
+-- 	-- if withAni then
+-- 	-- 	leftTimesLabel:updateTxtValue(G_Me.userData.paradeCount)
+-- 	-- else
+-- 	-- 	leftTimesLabel:setString(G_Me.userData.paradeCount)
+-- 	-- end
+-- end
+
+
+function ParadeMapLayer:_updateRechargeRedpoint( )
+	-- body
+	local nodeRecharge = self._csbNode:getSubNodeByName("ProjectNode_recharge")
+	UpdateNodeHelper.updateUIBigButton(nodeRecharge,
+	{
+		redPoint = G_Me.paradeData:hasRechargeRed()
+	})
+
+	local hasRechargeRoundEffect = G_Me.paradeData:hasRechargeRoundEffect()
+	self:_addRoundEffect(nodeRecharge,hasRechargeRoundEffect)
+end
+
+function ParadeMapLayer:_updateEventRedpoint( )
+	-- body
+	local nodeEvent = self._csbNode:getSubNodeByName("ProjectNode_event")
+	UpdateNodeHelper.updateUIBigButton(nodeEvent,
+	{
+		redPoint = G_Me.paradeData:hasUnfinishedEvent()
+	})
+
+	self:_addRoundEffect(nodeEvent,G_Me.paradeData:hasEventRoundEffect())
+end
+
+function ParadeMapLayer:_addRoundEffect(node,isAdd)
+	local effect = node:getChildByName("RoundEffect")
+	if isAdd and effect == nil then
+		effect = require("app.effect.EffectNode").new("effect_lingjiang_b")
+		effect:setName("RoundEffect")
+		effect:setScale(1.2)
+		node:addChild(effect)
+		effect:play()
+	elseif not isAdd and effect then
+		effect:removeFromParent()
+	end
+end
+
+function ParadeMapLayer:_updateHandbookRedpoint( )
+	-- body
+	local nodeHandbook = self._csbNode:getSubNodeByName("ProjectNode_handbook")
+	UpdateNodeHelper.updateUIBigButton(nodeHandbook,
+	{
+		redPoint = G_Me.knightCardData:isAnyHandbookEnableActive()
+	})
+end
+
+
+--添加角色特效
+function ParadeMapLayer:_addRoleEffect( ... )
+	local effectRootNode = self._csbNode:getSubNodeByName("Node_role_effect")
+
+	-- 动画事件，主要是针对一些特效更换的
+	local function effectEventHandler(event)
+		if event == "finish" then
+			self:_addEventEffect(true, false)
+		end
+	end
+
+	local movingNode = EffectMovingNode.new("moving_xunyou_ren", function(effect)
+		if effect == "r1" then
+			local node = display.newNode()
+			local knightData = G_Me.teamData:getKnightDataByPos(1)
+			local resId = knightData.cfgRankData.res_id
+			local dressInfo = require("app.common.DressResHelper").getMainDressRes()
+			local avatar = G_Me.userData.avatar
+
+			local wingStyle = G_Me.wingData:isGoldWingGuardPosFull(G_Me.userData.wingId)
+			local knightSpine = require("app.common.KnightImg").new(dressInfo and dressInfo.resId or resId,
+				false, false, avatar ~= 0, avatar, checkbool(dressInfo),G_Me.userData.wingId,wingStyle)
+			knightSpine:setScale(0.8)
+			knightSpine:showFabao(true, true)
+			-- knightSpine:showShaddow(true,0.6)
+			local rate = display.height/display.width
+			if rate > 1.7 then
+				knightSpine:setPositionY(50)
+			elseif rate < 1.5 then
+				knightSpine:setPositionY(-50)
+			end
+			node:addChild(knightSpine)
+
+			-- local testNode = EffectNode.new("effect_xunyou_bg")
+			-- node:addChild(testNode)
+			-- testNode:play()
+
+			return node
+		end
+
+	end, effectEventHandler)
+
+	effectRootNode:addChild(movingNode)
+	movingNode:setDouble(EFFECT_SPEED)
+
+	self._roleMovingNode = movingNode
+
+end
+
+--添加背景特效
+function ParadeMapLayer:_addBgEffect( ... )
+
+	if not self._mapInfo then return end
+
+	-- 特效根节点
+	local effectRootNode = self._csbNode:getSubNodeByName("Node_bg_effect")
+
+	-- 静态特效 可有可无
+	if G_GameSetting:isEffectEnabled() then
+		if self._mapInfo.resouce3 ~= '' then
+			local effectNode = EffectNode.new(self._mapInfo.resouce3)
+			self._csbNode:addChild(effectNode)
+			effectNode:setLocalZOrder(self._bgImage:getLocalZOrder())
+			effectNode:setAnchorPoint(cc.p(0.5,0.5))
+			effectNode:play()
+			effectNode:center()
+			if self._mapInfo.id == 6 then
+				effectNode:setScaleY(self._effectScaleY)
+			end
+		end
+	end
+
+	-- 参照物
+	local movingNode = EffectMovingNode.new(self._mapInfo.resouce4, function(effect)
+		if string.match(effect, "t%d+") then
+			local node = ccui.ImageView:create(G_Url:getUIUrl("parade",self._mapInfo.resouce5))
+			return node
+		end
+
+	end)
+
+	if self._mapInfo.speedline ~= "" then
+		local fastLineNode = EffectNode.new("effect_moving_suduxian")
+		fastLineNode:setDouble(EFFECT_SPEED)
+		fastLineNode:setPosition(display.width, display.cy)
+		fastLineNode:setVisible(false)
+		effectRootNode:addChild(fastLineNode)
+		self._fastLineNode = fastLineNode
+	end
+
+	effectRootNode:addChild(movingNode)
+	-- movingNode:play()
+	-- movingNode:pause()
+	movingNode:center()
+	movingNode:setDouble(EFFECT_SPEED)
+	self._bgMovingNode = movingNode
+
+	if self._mapInfo.resouce7 ~= "" then
+		local goEffect = EffectNode.new(self._mapInfo.resouce7)
+		goEffect:setDouble(EFFECT_SPEED)
+		goEffect:setPosition(display.cx, display.cy)
+		goEffect:setVisible(false)
+		effectRootNode:addChild(goEffect)
+		self._goEffect = goEffect
+	else
+		self._goEffect = nil
+	end
+
+end
+
+
+function ParadeMapLayer:_playFloatAction( node,scale )
+
+	scale = scale or 1
+	--添加呼吸效果
+	local action1 = cc.ScaleTo:create(scale*0.9,scale*0.97)
+	local action2 = cc.ScaleTo:create(scale*0.9,scale*1)
+	local seq1 = cc.Sequence:create(action1,action2)
+	--浮动效果
+	local floatAction1 = cc.MoveBy:create(1, cc.p(0, -3))
+	local floatAction2 = cc.MoveBy:create(1, cc.p(0, 3))
+	local seq2 = cc.Sequence:create(floatAction1,floatAction2)
+	node:runAction(cc.RepeatForever:create(cc.Spawn:create(seq1,seq2)))
+
+end
+
+--添加奇遇事件特效
+--isAdd =true是出现奇遇，=false是消失特效
+--isAuto是否自动展示
+--eventObject 传入要做表现特效的奇遇事件
+function ParadeMapLayer:_addEventEffect(isAdd, isAuto, eventObject )
+
+	self:_removeEventEffect()
+
+	local effectRootNode = self._csbNode:getSubNodeByName("Node_event_effect")
+
+	eventObject = eventObject or self._curEvent
+
+	if not eventObject then return end
+
+	--出现或者消失特效
+	local movingName = isAdd and "moving_xunyou_chestshow" or "moving_xunyou_chestout"
+	--对应4种奇遇类型
+	local eventNameList = {"txt_sys_login_04","txt_sys_login_02","txt_sys_login_05","txt_sys_login_03","txt_sys_login_06","txt_sys_login_08","txt_sys_login_07"}
+
+	local movingNode = EffectMovingNode.new(movingName,
+		function(effect)
+			if effect == "object" then
+				local node = display.newNode()
+				--根据奇遇类型，展示不同特效
+				if eventObject.eventType == ParadeData.EVENT_TYPE_KNIGHT then
+					--背景光特效
+					local lightEffectNode = EffectNode.new("effect_xunyou_bg")
+					node:addChild(lightEffectNode)
+					lightEffectNode:setScale(0.4)
+					lightEffectNode:setPositionY(0)
+					lightEffectNode:play()
+
+					local monsterId = eventObject.baseId
+					local monsterCfg = require("app.common.ConfigHelper").get("parade_monster_info", monsterId)
+				   	local monsterAni = require("app.common.KnightImg").new(monsterCfg.resources)
+					monsterAni:setScale(0.9)
+					if monsterCfg.quality > 3 and monsterCfg.quality < 8 then
+						local bgImageRes = {"bg_parade_05a","bg_parade_05b","bg_parade_05c","bg_parade_05d"}
+						local bgImage = ccui.ImageView:create(G_Url:getUIUrl("parade",bgImageRes[monsterCfg.quality-3]))
+						node:addChild(bgImage)
+					end
+
+					local size = monsterAni:getContentSize()
+					local layout = ccui.Layout:create()
+					layout:setAnchorPoint(cc.p(0.5,0.5))
+					layout:setTouchEnabled(true)
+					layout:addChild(monsterAni)
+					layout:setContentSize(size)
+					node:addChild(layout)
+					monsterAni:setPosition(size.width/2,size.height/2-80)
+					if eventObject.awards ~= nil then
+						if self._isOneKeyRunIng and not isAdd then
+							G_Popup.awardTips(eventObject.awards)
+						end
+					end
+				--礼包商人
+				elseif eventObject.eventType == ParadeData.EVENT_TYPE_PACKAGE then
+					local needPlayAutio = (isAdd and not isAuto)
+					if needPlayAutio then
+						G_AudioManager:playSoundById(9159)
+					end
+					local buildingImage = ccui.ImageView:create(G_Url:getUIUrl("parade","bg_parade_03"))
+					node:addChild(buildingImage)
+					buildingImage:setTouchEnabled(isAdd)
+					buildingImage:addTouchEventListenerEx(handler(self, self._onClickEffect))
+					buildingImage:setPositionY(10)
+
+					self:_playFloatAction(buildingImage)
+					--2.9.0商人也会获得奖励
+					if eventObject.awards ~= nil and isAdd == true then
+						if not self._isOneKeyParade or (self._isOneKeyParade and self._isOneKeyRunIng) or self._isSenior then
+							G_Popup.awardTips(eventObject.awards)
+						end
+					end
+				elseif eventObject.eventType == ParadeData.EVENT_TYPE_GOLDBOY or
+						eventObject.eventType == ParadeData.EVENT_TYPE_CARDCHANGE or
+						eventObject.eventType == ParadeData.EVENT_TYPE_SIMPLERECHARGE then
+						--3.8.0新增的 招财，置换，直购
+
+						local url = nil
+						if eventObject.eventType == ParadeData.EVENT_TYPE_GOLDBOY then
+							url = "icon_activity_parade03"
+						elseif eventObject.eventType == ParadeData.EVENT_TYPE_CARDCHANGE then
+							url = "icon_activity_parade05"
+						elseif eventObject.eventType == ParadeData.EVENT_TYPE_SIMPLERECHARGE then
+							url = "icon_activity_parade04"
+						end
+						local needPlayAutio = (isAdd and not isAuto)
+						if needPlayAutio then
+							G_AudioManager:playSoundById(9159)
+						end
+						local buildingImage = ccui.ImageView:create(G_Url:getUI_icon(url))
+						node:addChild(buildingImage)
+						buildingImage:setTouchEnabled(isAdd)
+						buildingImage:addTouchEventListenerEx(handler(self, self._onClickEffect))
+						buildingImage:setPositionY(10)
+						buildingImage:setScale(1.5)
+
+						self:_playFloatAction(buildingImage,1.5)
+					   	if eventObject.awards ~= nil and isAdd == true then
+							if not self._isOneKeyParade or (self._isOneKeyParade and self._isOneKeyRunIng) or self._isSenior then
+								G_Popup.awardTips(eventObject.awards)
+							end
+						end
+				else
+					local eventEffectName = nil
+					local touchEnabled = true
+					local scale = 1
+					local needPlayAutio = (isAdd and not isAuto)
+					local effectHandler = nil
+
+					--普通奖励
+					if eventObject.eventType == ParadeData.EVENT_TYPE_AWARD then
+						eventEffectName = "effect_jct_bxx_2"
+						touchEnabled = false
+						scale = 0.6
+						if needPlayAutio then
+							G_AudioManager:playSoundById(9041)
+						end
+
+						effectHandler = function(event,frame,node)
+							if(event == "open")then
+								if needPlayAutio then
+									G_AudioManager:playSoundById(9042)
+								end
+								--隐藏底部云和名字图片
+								if self._eventMovingNode then
+									self._eventMovingNode:getChildByName("cloud"):setVisible(false)
+									self._eventMovingNode:getChildByName("object"):getChildByName("eventNameImage"):setVisible(false)
+								end
+
+								--宝箱炸开才飘奖励
+								if eventObject.awards ~= nil then
+									if not self._isOneKeyParade or (self._isOneKeyParade and self._isOneKeyRunIng) or self._isSenior then
+										G_Popup.awardTips(eventObject.awards)
+									end
+									--提前解锁
+									if not self._isOneKeyRunIng or self._isSenior then
+										uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_PARADE_EVENT_POPUP, nil, false)
+									end
+								end
+
+							end
+						end
+					--转盘
+					elseif eventObject.eventType == ParadeData.EVENT_TYPE_BAGUA then
+
+						eventEffectName = "effect_xunyou_gossip"
+						if needPlayAutio then
+							G_AudioManager:playSoundById(9159)
+						end
+
+						--2.9.0转盘也会获得奖励
+						if eventObject.awards ~= nil and isAdd == true then
+							if not self._isOneKeyParade or (self._isOneKeyParade and self._isOneKeyRunIng) or self._isSenior then
+								G_Popup.awardTips(eventObject.awards)
+							end
+						end
+					end
+
+					if eventEffectName ~= nil then
+						local effectNode = require("app.effect.EffectNode").new(eventEffectName,effectHandler)
+						effectNode:setAutoRelease(true)
+						effectNode:play()
+						effectNode:setScale(scale)
+						local size = cc.size(200,200)  --设置触摸区域
+						local layout = ccui.Layout:create()
+						layout:setAnchorPoint(cc.p(0.5,0.5))
+						layout:setTouchEnabled(touchEnabled)
+						layout:addChild(effectNode)
+						layout:setContentSize(size)
+						if isAdd then
+							layout:addTouchEventListenerEx(handler(self, self._onClickEffect))
+						end
+
+						node:addChild(layout)
+						effectNode:setPosition(100,90)
+					end
+				end
+
+				local nameImage = ccui.ImageView:create(G_Url:getText_system(eventNameList[eventObject.eventType]))
+				node:addChild(nameImage)
+				nameImage:setName("eventNameImage")
+				nameImage:setPositionY(-110)
+
+				return node
+			elseif effect == "cloud" then
+				local node = display.newNode()
+				local cloudImage = ccui.ImageView:create(G_Url:getUIUrl("parade",self._mapInfo.resouce6))
+				self:_playFloatAction(cloudImage)
+				node:addChild(cloudImage)
+
+				return node
+			end
+		end,
+		function( event )
+			if event == "finish" then
+				--自动展示就不需要弹框了，让玩家手动点击
+				if isAuto then return end
+
+				if isAdd then
+					self:_popEventAction(true)
+				else
+					if self._eventMovingNode then
+						self._eventMovingNode:setVisible(false)
+					end
+				end
+			end
+		end
+	)
+
+	effectRootNode:addChild(movingNode)
+	movingNode:setDouble(isAdd and EFFECT_SPEED or 1)
+	if GlobalFunc.isIpadPx() then
+		movingNode:setPositionY(-30)
+	end
+
+	--自动展示后面帧数
+	local gotoLast = (isAuto and isAdd)
+	movingNode:gotoAndPlay(gotoLast and 90 or 0)
+
+	self._eventMovingNode = movingNode
+end
+
+
+--删除奇遇事件特效
+function ParadeMapLayer:_removeEventEffect()
+	if self._goEffect ~= nil then
+		self._goEffect:setVisible(false)
+		self._goEffect:stop()
+	end
+	if self._fastLineNode ~= nil then
+		self._fastLineNode:setVisible(false)
+		self._fastLineNode:stop()
+	end
+
+	if self._eventMovingNode ~= nil then
+		self._eventMovingNode:removeFromParent()
+		self._eventMovingNode = nil
+	end
+end
+
+--添加奇遇消失特效
+function ParadeMapLayer:_addEventRemoveEffect(event)
+	self:_addEventEffect(false, false, event)
+end
+
+--删除增加奇遇特效（飘资源）
+function ParadeMapLayer:_removeGetEffect()
+	if self._getEventEffect ~= nil then
+		self._getEventEffect:removeFromParent()
+		self._getEventEffect = nil
+	end
+end
+
+
+--点击特效回调
+function ParadeMapLayer:_onClickEffect(widget, event)
+
+	if self._isPlaying or self._isOneKeyRunIng then return end
+
+	if event == cc.EventCode.BEGAN then
+		return true
+	elseif event == cc.EventCode.MOVED then
+
+	elseif event == cc.EventCode.ENDED or event == cc.EventCode.CANCELLED then
+		local moveOffset = widget:getTouchEndPosition().x - widget:getTouchBeganPosition().x
+		if(math.abs(moveOffset) < 15) then
+			self:_popEventAction()
+		end
+	end
+end
+
+
+--弹出奇遇事件 isAuto是否自动弹框
+function ParadeMapLayer:_popEventAction( isAuto )
+
+	if not self._curEvent then return end
+
+	local function onEffectFinish( eventName )
+
+		if not isAuto then return end  --手动点击弹出的不需要抛出事件
+
+		-- 弹框打开完毕
+		if eventName == G_Popup.EVENT_POPUP_FINISH then
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_PARADE_EVENT_POPUP, nil, false)
+		end
+	end
+
+	if self._isOneKeyParade and not self._isSenior then
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_PARADE_ONE_KEY_CONTINUE, nil, false,self._curEvent.eventType)
+	else
+		require("app.scenes.parade.ParadeEventFactroy").popEvent(self._curEvent,onEffectFinish)
+	end
+end
+
+--执行巡游特效
+function ParadeMapLayer:_startExecuteEffect( )
+
+	if not self._curEvent then return end
+
+	self._isPlaying = true
+	self._roleMovingNode:replay()
+	self._bgMovingNode:replay()
+	if self._goEffect ~= nil then
+		self._goEffect:play()
+		self._goEffect:setVisible(true)
+	end
+	if self._isSenior and self._fastLineNode ~= nil then
+		self._fastLineNode:play()
+		self._fastLineNode:setVisible(true)
+	end
+
+	G_AudioManager:playSoundById(9158)  --飞行音效
+
+	--背景做个简单放大效果
+	if self._mapInfo.id ~= 6 then
+		local stepScale = 0.012
+		local totalTime = 2.6
+		local action1 = cc.ScaleTo:create(totalTime,self._bgImageScale[1]+stepScale,self._bgImageScale[2]+stepScale)
+		local action2 = cc.CallFunc:create(function ( ... )
+			self._bgImageScale[1] = self._bgImage:getScaleX()
+			self._bgImageScale[2] = self._bgImage:getScaleY()
+		end)
+		local seq = cc.Sequence:create(action1,action2)
+		self._bgImage:runAction(seq)
+	end
+
+end
+
+--解锁巡游
+function ParadeMapLayer:_stopExecuteEffect( )
+	self._isPlaying = false
+	self._isSenior = false
+	G_widgets:getTopBar():resumeWidget(true)
+	--清空当前奇遇事件
+	if self._curEvent and self._curEvent.eventType == ParadeData.EVENT_TYPE_AWARD then
+		self._curEvent = nil
+	end
+end
+
+--播放一个缓存奇遇事件特效
+function ParadeMapLayer:_playGetEventEffect( )
+
+	self:_addEventRemoveEffect()
+
+	self:_removeGetEffect()
+
+	local startNode = self._csbNode:getSubNodeByName("Node_event_effect")
+	local endNode = self._csbNode:getSubNodeByName("ProjectNode_event")
+
+	self._getEventEffect = SceneEffectHelper.getNewResEffectByNode(startNode, endNode, nil, function ( ... )
+			--奇遇按钮动作
+			local action1 = cc.ScaleTo:create(0.2,1.25)
+			local action2 = cc.ScaleTo:create(0.2,1)
+			local seq = cc.Sequence:create(action1,cc.DelayTime:create(0.1),action2)
+			endNode:runAction(seq)
+			self:_updateEventRedpoint()
+		end)
+	self:addChild(self._getEventEffect)
+
+end
+
+
+-----------------------按钮事件-----------------------------
+
+function ParadeMapLayer:_onHelpClick( ... )
+	if self._isPlaying or self._isOneKeyRunIng then return end
+	G_Popup.newHelpPopup(nil, G_lang.get("lang_parade_help_content"))
+end
+
+function ParadeMapLayer:_onBackClick( ... )
+	if self._isPlaying or self._isOneKeyRunIng then return end
+	G_ModuleDirector:popModule()
+end
+
+function ParadeMapLayer:_onRechargeClick()
+	-- body
+	if self._isPlaying or self._isOneKeyRunIng then return end
+
+	G_Me.paradeData:setRechargeRed(false)
+	self:_updateRechargeRedpoint()
+
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.parade.ParadeRechargePop").new()
+	end)
+end
+
+function ParadeMapLayer:_onEventClick()
+	-- body
+	if self._isPlaying or self._isOneKeyRunIng then return end
+
+	local eventList = G_Me.paradeData:getEventList()
+	if #eventList == 0 then
+		G_Popup.tip(G_lang.get("lang_parade_event_no_more"))
+		return
+	end
+
+	G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.parade.ParadeEventScene").new()
+	end)
+end
+
+function ParadeMapLayer:_onHandbookClick()
+	-- body
+	if self._isPlaying or self._isOneKeyRunIng then return end
+
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_KNIGHT_CARD_HANDBOOK, function()
+		return require("app.scenes.knightCard.KnightCardHandBookMainScene").new()
+	end)
+end
+
+--巡游预览
+function ParadeMapLayer:_onPreviewClick()
+	G_Popup.newPopup(function()
+		return require("app.scenes.parade.ParadePreviewPop").new()
+	end)
+end
+
+--点击巡游
+function ParadeMapLayer:_onParadeClick()
+	if self._isSenior then
+		return
+	end
+
+	local function sendExecuteParade( ... )
+		G_widgets:getTopBar():pauseWidget(true)
+		G_HandlersManager.paradeHandler:sendExecute(self._mapInfo.id)
+	end
+
+	--没有次数了
+	if G_Me.userData.paradeCount <= 0 then
+		local ItemConst = require("app.const.ItemConst")
+		local ownNum = G_Me.propsData:getPropItemNum(ItemConst.PARADE_LING_ID)
+		--使用巡游令
+		if ownNum > 0 then
+			G_Popup.buySingleConfirm(ItemConst.PARADE_LING_ID)
+		else
+			G_Popup.tip(G_lang.get("lang_parade_count_no_more"))
+		end
+	else
+		if self._isOneKeyParade then
+			self._isOneKeyRunIng = not self._isOneKeyRunIng
+			local btnDesc = self._isOneKeyRunIng and G_lang.get("lang_parade_btn_stop_parade") or G_lang.get("lang_parade_btn_onekey_parade")
+			UpdateButtonHelper.updateBigButton(self._btnParade,{
+				desc = btnDesc
+			})
+			if not self._isOneKeyRunIng then
+				local action = self._csbNode:getActionByTag(ParadeMapLayer.ONE_KEY_ACTION_TAG)
+				if action then
+					self._csbNode:stopAction(action)
+				end
+				self:_showOneKeyAwards()
+				return
+			end
+		end
+
+		if not self._mapInfo then return end
+		if self._isPlaying then return end
+
+		if self._curEvent ~= nil then
+			if self._curEvent.eventType <= ParadeData.EVENT_TYPE_KNIGHT then
+				self:_addEventRemoveEffect()
+				sendExecuteParade()
+			else
+				self:_playGetEventEffect()
+				sendExecuteParade()
+			end
+		else
+			sendExecuteParade()
+		end
+	end
+end
+
+--点击高级巡游
+function ParadeMapLayer:_onAdvanceClick()
+	local function sendExecuteParade()
+		G_widgets:getTopBar():pauseWidget(true)
+		G_HandlersManager.paradeHandler:sendExecute(self._mapInfo.id, ParadeConst.SENIOR_PARADE)
+	end
+
+	--没有次数了
+	local buyCount = G_Me.paradeData:getSeniorBuyCount()
+	local currentCount = G_Me.userData.seniorParadeCount + (buyCount and buyCount.left_count or 0)
+	if currentCount <= 0 then
+		self:_buySeniorCount()
+	else
+		if not self._mapInfo then return end
+		if self._isPlaying then return end
+		self._isSenior = true
+
+		if self._curEvent ~= nil then
+			if self._curEvent.eventType <= ParadeData.EVENT_TYPE_KNIGHT then
+				self:_addEventRemoveEffect()
+				sendExecuteParade()
+			else
+				self:_playGetEventEffect()
+				sendExecuteParade()
+			end
+		else
+			sendExecuteParade()
+		end
+	end
+end
+
+function ParadeMapLayer:_buySeniorCount()
+
+	local function onBuyChange(count)
+		return G_Me.paradeData:getSeniorBuyCost(count)
+	end
+
+	local function onSureClick(count)
+		if count <= 0 then
+			G_Popup.tip(G_lang.get("common_txt_no_more_buy_count"))
+			return
+		end
+		G_HandlersManager.commonHandler:sendBuyCommonCount(G_VipConst.FUNC_TYPE_SENIOR_PARADE_BUY, count)
+	end
+
+	local function notEnoughFunc( csbNode )
+		require("app.common.ConfirmAlert").createConfirmText(nil,G_lang.get("lang_shop_dailySale_goto_charge"),function()
+			G_ModuleDirector:pushModule(nil, function()
+				return require("app.scenes.shopCommon.ShopCommonScene").new(require("app.const.ShopConst").DISCOUNT_SHOP, 3)
+			end)
+		end)
+		csbNode:removeFromParent(true)
+	end
+
+	require("app.common.ConfirmAlert").createCommonBuyCountMultiOtherRes(G_lang.get("common_title_buy_count"),
+		G_Me.paradeData:getSeniorLeftBuyCount(), onBuyChange, onSureClick, notEnoughFunc, nil,
+		{resType = TypeConverter.TYPE_NEW_RES,resValue = ResTypeConst.DAILY_SALE_DISCOUNT_ID})
+end
+
+-----------------------网络回调-----------------------------
+
+--执行巡游返回
+function ParadeMapLayer:_onExecuteParade( data )
+
+	if type(data) ~= "table" then return end
+
+	local eventId = rawget(data, "event_id") or 0
+	local eventType = rawget(data, "type") or 0
+	local baseId = rawget(data, "base_id") or 0
+	local awards = rawget(data, "awards") or nil
+	local battleReport = rawget(data,"battle") or nil	--战报 仅用于神将类型
+
+	-- 普通奖励类型的奇遇 和 神将类型奇遇eventId可能为0
+	 if eventType > 0 then
+		self._curEvent = {
+			id 				= eventId,
+			eventType 		= eventType,
+			baseId 			= baseId,
+			awards 			= awards,
+			battleReport	= battleReport
+		}
+
+		if data.parade_type == ParadeConst.NORMAL_PARADE then
+			self:_updateCountInfo(self._paradeNode, ParadeConst.NORMAL_PARADE, true)
+		elseif data.parade_type == ParadeConst.SENIOR_PARADE then
+			self:_updateCountInfo(self._advanceNode, ParadeConst.SENIOR_PARADE, true)
+		end
+		self:_startExecuteEffect()
+	end
+
+	if self._isOneKeyParade and not self._isSenior then
+		self:_addOneKeyAwards(awards)
+	end
+	if self._isOneKeyRunIng then
+		if eventType <= 0 then
+			if awards and #awards > 0 then
+				G_Popup.awardTips(awards)
+			end
+			self:_continueOneKeyParade()
+		end
+	end
+end
+
+function ParadeMapLayer:_addOneKeyAwards(awards)
+	awards = awards or {}
+	local oneKeyAwards = self._oneKeyAwards
+	for i = 1,#awards do
+		local award = awards[i]
+		oneKeyAwards[#oneKeyAwards + 1] ={
+			type = award.type,
+			value = award.value,
+			size = award.size
+		}
+	end
+end
+
+function ParadeMapLayer:_showOneKeyAwards()
+	self._isOneKeyRunIng = false
+	self._isPlaying = false
+	local oneKeyAwards = self._oneKeyAwards
+	if #oneKeyAwards > 0 then
+		oneKeyAwards = GlobalFunc.combineSameItems(oneKeyAwards)
+		G_Popup.awardSummary(oneKeyAwards,G_lang.get("lang_parade_one_key_award_text"),nil,nil,nil,#oneKeyAwards > 5)
+		self._oneKeyAwards = {}
+	end
+end
+
+function ParadeMapLayer:_continueOneKeyParade(eventType)
+	local playCall = function()
+		if eventType == ParadeData.EVENT_TYPE_PACKAGE
+			or eventType == ParadeData.EVENT_TYPE_BAGUA
+			or eventType == ParadeData.EVENT_TYPE_GOLDBOY
+			or eventType == ParadeData.EVENT_TYPE_CARDCHANGE
+			or eventType == ParadeData.EVENT_TYPE_SIMPLERECHARGE then
+			self:_playGetEventEffect()
+		elseif eventType == ParadeData.EVENT_TYPE_KNIGHT then
+			self:_addEventRemoveEffect()
+		end
+	end
+
+	if self._isOneKeyParade then
+		G_widgets:getTopBar():resumeWidget(true)
+		local delayAction = cc.DelayTime:create(0.5)
+		local callFunc = cc.CallFunc:create(function()
+			playCall()
+			if self._isOneKeyRunIng then
+				if G_Me.userData.paradeCount <= 0 then
+					UpdateButtonHelper.updateBigButton(self._btnParade,{
+						desc = G_lang.get("lang_parade_btn_onekey_parade")
+					})
+					self:_showOneKeyAwards()
+				else
+					G_widgets:getTopBar():resumeWidget(false)
+					G_HandlersManager.paradeHandler:sendExecute(self._mapInfo.id)
+				end
+			end
+		end)
+		local seq = cc.Sequence:create(delayAction,callFunc)
+		seq:setTag(ParadeMapLayer.ONE_KEY_ACTION_TAG)
+		self._csbNode:runAction(seq)
+	end
+end
+
+--执行巡游事件返回
+function ParadeMapLayer:_onExecuteEvent( data )
+	--移除事件特效
+	local event = self._curEvent
+
+	if event ~= nil then
+		--删除缓存奇遇数据
+		G_Me.paradeData:removeOneEvent(event.id)
+		self:_addEventRemoveEffect(event)
+	end
+	self:_updateEventRedpoint()
+	--清空当前奇遇事件
+	self._curEvent = nil
+end
+
+--弹出奇遇框
+function ParadeMapLayer:_onPopupEvent( data )
+	--self:_continueOneKeyParade()
+	self:_stopExecuteEffect()
+end
+
+--玩家信息变化
+function ParadeMapLayer:_onRecoverCount( data )
+	--恢复次数
+	-- self:_updateCountInfo(true)
+	self:_updateCountInfo(self._paradeNode, ParadeConst.NORMAL_PARADE, true)
+end
+
+function ParadeMapLayer:_onRecoverSeniorCount( data )
+	self:_updateCountInfo(self._advanceNode, ParadeConst.SENIOR_PARADE, true)
+end
+
+--更新巡游次数
+function ParadeMapLayer:_updateCountInfo(node, key, withAni)
+	-- body
+	if self._countSchedules[key] ~= nil then
+		SchedulerHelper.cancelCountdown(self._countSchedules[key])
+		self._countSchedules[key] = nil
+	end
+
+	local currentCount = self:_updateCountTimes(key)
+
+	node:updateLabel("Text_recover_time", G_lang.get("lang_parade_recover_time", {time = G_ServerTime:fromatHHMMSS(self._countTimes[key])}))
+
+	local countLabel = node:getSubNodeByName("Text_left_times")
+	if withAni then
+		countLabel:updateTxtValue(currentCount)
+	else
+		countLabel:setString(currentCount)
+	end
+
+	if key == ParadeConst.SENIOR_PARADE then
+		local leftTimes = G_Me.paradeData:getGuarantee(self._mapInfo.id) - 1
+		local textTitle1 = node:getSubNodeByName("Text_guarantee_title1")
+		local textTitle2 = node:getSubNodeByName("Text_guarantee_title2")
+		local textTimes = node:getSubNodeByName("Text_guarantee_times")
+		local textAward = node:getSubNodeByName("Text_guarantee_award")
+		textTimes:setString(leftTimes)
+		-- local color = self._mapInfo.id >= 5 and G_Colors.RED_GOLD_ID or (self._mapInfo.id >= 4 and G_Colors.PURPLE_GOLD_ID or G_Colors.RED_ID)
+		-- if self._mapInfo.id == 6 then
+		-- 	color = G_Colors.COLD_GOLD_ID
+		-- end
+		local color = ParadeConst.PARADE_KNIGHT_CARD_MAX_COLOR[self._mapInfo.id]
+		node:updateLabel("Text_guarantee_award", {
+			text = G_lang.get("lang_knight_card_color",{color = G_lang.get("common_color_desc_" .. color)}),
+			color = G_Colors.getColor(color),
+		})
+		textTimes:setVisible(leftTimes > 0)
+		textTitle2:setVisible(leftTimes > 0)
+		textTitle1:setPositionX(leftTimes > 0 and -125 or -115)
+
+		if leftTimes > 0 then
+			textTitle1:setString(G_lang.get("lang_parade_guarantee_left_title"))
+			UpdateUIHelper.setAutoInterval(0, textTitle1, textTimes, textTitle2, textAward)
+		else
+			textTitle1:setString(G_lang.get("lang_parade_guarantee_next_title"))
+			UpdateUIHelper.setAutoInterval(0, textTitle1, textAward)
+		end
+	end
+
+	if self._countTimes[key] ~= 0 then
+		self._countSchedules[key] = SchedulerHelper.newCountdown(self._countTimes[key], 1,
+			function ()
+				self._countTimes[key] = self._countTimes[key] - 1
+				node:updateLabel("Text_recover_time", G_lang.get("lang_parade_recover_time", {time = G_ServerTime:fromatHHMMSS(self._countTimes[key])}))
+			end,
+			function ()
+				SchedulerHelper.cancelCountdown(self._countSchedules[key])
+				self._countSchedules[key] = nil
+				---检查是否有还需要计时
+				self:_updateCountInfo(node, key)
+			end,
+		nil)
+	end
+
+end
+
+function ParadeMapLayer:_updateCountTimes( key )
+	local basicFigureId
+	local currentCount
+	local senioBuyCount = 0
+	if key == ParadeConst.NORMAL_PARADE then
+		basicFigureId = 12
+		currentCount = G_Me.userData.paradeCount
+	elseif key == ParadeConst.SENIOR_PARADE then
+		basicFigureId = 16
+		local buyCount = G_Me.paradeData:getSeniorBuyCount()
+		senioBuyCount = buyCount and buyCount.left_count or 0
+		currentCount = G_Me.userData.seniorParadeCount
+	else
+		return
+	end
+
+	local figureInfo = require("app.cfg.basic_figure_info").get(basicFigureId)   --巡游次数
+	local needRecoverCount = figureInfo.time_limit - currentCount
+	needRecoverCount = needRecoverCount >= 0 and needRecoverCount or 0
+	if needRecoverCount > 0 then
+		if self._countTimes[key] == 0 then
+			self._countTimes[key] = figureInfo.unit_time
+		end
+	else
+		self._countTimes[key] = 0
+	end
+
+	return key == ParadeConst.SENIOR_PARADE and (currentCount + senioBuyCount) or currentCount
+end
+
+function ParadeMapLayer:_removeTimer()
+	for key, scheduler in pairs(self._countSchedules) do
+		if scheduler ~= nil then
+			SchedulerHelper.cancelCountdown(scheduler)
+			scheduler = nil
+		end
+	end
+end
+
+
+return ParadeMapLayer

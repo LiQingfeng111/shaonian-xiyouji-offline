@@ -1,0 +1,656 @@
+--[[
+    [6.1.0]-四时折桂
+    by:蓝翼柯
+    date:2022.2.23
+]]
+
+
+local SeasonTowerData = class("SeasonTowerData",require("app.data.BaseData"))
+local SeasonTowerConst = require("app.scenes.seasonTower.SeasonTowerConst")
+
+function SeasonTowerData:ctor()
+    SeasonTowerData.super.ctor(self)
+    self._curStageId = 0
+    self._equipTalentBySlot = {}--上阵的 天赋
+    self._travelLevel = 0--游历等级
+    self._travelCount = 0--已经游历的次数
+    self._firstPassInfo = {}--首通信息
+    self._firstPassCount = 0
+    self._maxTravelCount = 0
+    self._maxStageCount = 0
+    self._maxBattleCount = 0
+    self._monstBuff = 0
+    self._stageIndex = {}
+    self._stageData = {}
+
+    self._awardTime = 0
+
+    self._battleCount = 0
+    self._allTalent = {}--所有天赋
+    self._preTalent = {}--同名天赋集合
+    self._typeTalent = {}
+
+    self._travelStageId = {
+        [1] = 1,--一开始默认第一级
+    }
+
+    self._showSimpleDesc = true
+    self._chooseTalents = {}
+
+    --一键四时折桂
+    self._oneKeyState = false      --一键挑战结束
+    self._isCrossDay = false       --是否是一键挑战时的跨天更新
+end
+
+function SeasonTowerData:setFlushData(flushData)
+    self:reset()
+
+    self._curStageId = rawget(flushData, "cur_stage_id") or 0
+    self._travelLevel = rawget(flushData, "travel_level") or 0
+    self._travelCount = rawget(flushData, "travel_count") or 0
+    self._battleCount = rawget(flushData, "challenge_count") or 0
+    self._monstBuff = rawget(flushData,"monster_buff_id") or 0
+    self._chooseTalents = rawget(flushData, "choose_skills") or {}
+
+    local firstPassRed = rawget(flushData, "can_firstpass_award") or false
+    if firstPassRed then
+        --有可领取，说明这个值最小为1
+        self._firstPassCount = 1
+    end
+
+    self:setEquipTalent(rawget(flushData, "equipped_skills") or {})
+
+    local talents = rawget(flushData, "skills") or {}
+    self:setServerTalents(talents)
+
+    --BaseData数据
+    self._startTime = rawget(flushData,"start_time") or 0
+    self._endTime = rawget(flushData,"end_time") or 0
+
+    self._awardTime = rawget(flushData,"award_time") or 0
+
+    self:initStageData()
+end
+
+function SeasonTowerData:initTalentData()
+    self._preTalent = {}
+    self._allTalent = {}
+    self._typeTalent = {}
+
+    local season_tower_buff_info = require("app.cfg.season_tower_buff_info")
+
+    local length = season_tower_buff_info.getLength()
+    for i = 1, length do
+        local cfg = season_tower_buff_info.indexOf(i)
+        local id = cfg.id
+        local preTalentId = cfg.pre_talent_id
+        local talentLevel = cfg.degree
+        local talentType = cfg.type
+        local talentbuffId = cfg.talentid
+        local nextId = cfg.next_talent_id
+        local buffCfg = G_ConfigHelper.tryGet("battle_front_trigger",talentbuffId) or {}
+        --缓存所有技能
+        self._allTalent[id] = {
+            talentType = talentType,
+            talentLevel = talentLevel,
+            talentNum = 0,
+            preTalentId = cfg.pre_talent_id,
+            buffId = talentbuffId,
+            desc = cfg.des or "",
+            simpleDesc = buffCfg.desc or "",
+            nextId = nextId,
+            talentId = id,
+            talentIcon = buffCfg.icon or "",
+            talentName = buffCfg.name or ""
+        }
+
+        --同名天赋缓存，同类天赋缓存
+        if preTalentId == id then
+            self._preTalent[id] = {
+                [talentLevel] = {
+                    talentId = id,
+                    talentNum = 0,
+                    nextId = nextId,
+                }
+            }
+
+            if self._typeTalent[talentType] then
+                local length = #self._typeTalent[talentType]
+                self._typeTalent[talentType][length + 1] = id
+            else
+                self._typeTalent[talentType] = {
+                    [1] = id,
+                }
+            end
+        end
+    end
+end
+
+function SeasonTowerData:setFirstPassList(serverData)
+    local list = rawget(serverData, "items") or {}
+    self._firstPassCount = 0
+    self._firstPassInfo = {}
+    for i = 1, #list do
+        local passData = list[i]
+        local isGet = rawget(passData, "is_received") or false
+        --因为要排序，所以不用map存，用数组
+        self._firstPassInfo[#self._firstPassInfo + 1] = {
+            simpleUser = GlobalFunc.parseSimpleUser(rawget(passData, "simple_user") or {}),
+            isGet = isGet,
+            infoId = rawget(passData, "id") or 0,
+        }
+        if not isGet then
+            self._firstPassCount = self._firstPassCount + 1
+        end
+    end
+end
+
+function SeasonTowerData:setFirstPassNotify(serverData)
+    if serverData == nil then
+        return
+    end
+   local isFirstPass = rawget(serverData,"need_update") or false
+   if isFirstPass then
+       self._firstPassCount = 1--说明最少有一个可领奖
+   end
+end
+
+function SeasonTowerData:getFirstPassList()
+    return self._firstPassInfo
+end
+
+function SeasonTowerData:setServerTalents(talents)
+    self:initTalentData()
+
+    for i = 1, #talents do
+        local talentData = talents[i]
+        local talentId = talentData.Key
+        local talentNum = talentData.Value
+        if self._allTalent[talentId] then
+            self._allTalent[talentId]["talentNum"] = talentNum
+
+            local curtTalent = self._allTalent[talentId]
+            local talentLevel = curtTalent.talentLevel
+            local preTalentId = curtTalent.preTalentId
+            if self._preTalent[preTalentId] then
+                self._preTalent[preTalentId][talentLevel] = {
+                    talentId = talentId,
+                    talentNum = talentNum,
+                    nextId = curtTalent.nextId,
+                }
+            end
+        end
+    end
+end
+
+--天赋操作更新
+function SeasonTowerData:setTalentOperate(serverData)
+    local opType = rawget(serverData, "op") or 0
+    if opType == 1 or opType == 2 or opType == 4 then
+        self:setEquipTalent(rawget(serverData, "equipped_skills") or {})
+    elseif opType == 3 then
+        local talents = rawget(serverData, "skills") or {}
+        self:setServerTalents(talents)
+        self:setEquipTalent(rawget(serverData, "equipped_skills") or {})
+    end
+end
+
+function SeasonTowerData:setEquipTalent(equipTalent)
+    self._equipTalentBySlot = {}
+    for i = 1, #equipTalent do
+        local skill = equipTalent[i]
+        self._equipTalentBySlot[skill.Key] = skill.Value
+    end
+end
+
+function SeasonTowerData:setTravelSuccess(decodeBuffer)
+    local chooseTalents = rawget(decodeBuffer, "choose_skills") or {}
+    if #chooseTalents > 0 then
+        self._chooseTalents = chooseTalents
+    end
+
+    local dropSkill = rawget(decodeBuffer, "drop_skills") or {}
+    for i = 1, #dropSkill do
+        local talentId = dropSkill[i]
+        if self._allTalent[talentId] then
+            local num = self._allTalent[talentId]["talentNum"]
+            num = num + 1
+            self._allTalent[talentId]["talentNum"] = num
+
+            local curtTalent = self._allTalent[talentId]
+            local talentLevel = curtTalent.talentLevel
+            local preTalentId = curtTalent.preTalentId
+            if self._preTalent[preTalentId] then
+                self._preTalent[preTalentId][talentLevel] = {
+                    talentId = talentId,
+                    talentNum = num,
+                    nextId = curtTalent.nextId,
+                }
+            end
+        end
+    end
+
+
+    self._travelCount = rawget(decodeBuffer, "travel_count") or 0
+end
+
+function SeasonTowerData:setTravelChooseTalent(decodeBuffer)
+    self._chooseTalents = {}
+    if decodeBuffer == nil then
+        return
+    end
+    local talents = rawget(decodeBuffer, "skills")
+    if talents then
+        self:setServerTalents(talents)
+    end
+end
+
+function SeasonTowerData:getTravelChooseTalent()
+    if not self:isOpen() then
+        self._chooseTalents = {}
+    end
+    return self._chooseTalents
+end
+
+function SeasonTowerData:getPreTalentListByType(talentType)
+    local list = {}
+    local myHaveCount = 0--我已拥有的数量
+    if talentType == nil or talentType == 0 then
+        --0 表示获得所有类型技能
+        for k,v in pairs(self._preTalent) do
+            local maxLevel = 0
+            local maxLevelData = nil
+            for level,data in pairs(v) do
+                if maxLevel < level then
+                    maxLevel = level
+                    maxLevelData = data
+                end
+            end
+            if maxLevelData then
+                local talentId = maxLevelData.talentId
+                local talentData = self._allTalent[talentId]
+                list[#list + 1] = talentData
+                if maxLevelData.talentNum > 0 then
+                    myHaveCount = myHaveCount + 1
+                end
+            end
+        end
+    else
+        local typeList = self._typeTalent[talentType] or {}
+        for i = 1,#typeList do
+            local id = typeList[i]
+            local preData = self._preTalent[id]
+
+            local maxLevel = 0
+            local maxLevelData = nil
+            for level,data in pairs(preData) do
+                if maxLevel < level then
+                    maxLevel = level
+                    maxLevelData = data
+                end
+            end
+            if maxLevelData then
+                local talentId = maxLevelData.talentId
+                local talentData = self._allTalent[talentId]
+                list[#list + 1] = talentData
+            end
+        end
+    end
+
+    return list,myHaveCount
+end
+
+--同名天赋里是否有可升级
+function SeasonTowerData:talentTypeHasLvUp(preTalentId)
+    local preData = self._preTalent[preTalentId] or {}
+    for level,data in pairs(preData) do
+        if data.talentNum >= 2 and data.nextId > 0 then
+            return true,data.talentId
+        end
+    end
+    return false,0
+end
+
+--获取已拥有的所有天赋
+function SeasonTowerData:getMyAllTalent()
+    local list = {}
+
+    for k,v in pairs(self._preTalent) do
+        local maxLevel = 1
+        for level,data in pairs(v) do
+            if maxLevel < level then
+                maxLevel = level
+            end
+        end
+        local maxLevelData = v[maxLevel]
+        local talentId = maxLevelData.talentId
+        local talentData = self._allTalent[talentId]
+        local num = talentData.talentNum
+
+        if num > 0 then
+            list[#list + 1] = talentData
+        end
+    end
+    return list
+end
+
+--关卡战斗成功
+function SeasonTowerData:stageBattleSuccess(data)
+    local report = rawget(data, "battle_report") or {}
+    local isWin = rawget(report, "is_win") or false
+    self._battleCount = rawget(data, "challenge_count") or 0
+    if isWin then
+        local stageId = rawget(data, "stage_id") or 0
+        self._curStageId = stageId
+    end
+    self._travelLevel = rawget(data,"travel_level") or 1
+end
+
+--领取首通奖励成功
+function SeasonTowerData:getFirstPassAward(passData)
+    local cfgId = rawget(passData, "id") or 0
+    for k,v in pairs(self._firstPassInfo) do
+        if v.infoId == cfgId then
+            self._firstPassInfo[k]["isGet"] = true
+            self._firstPassCount = self._firstPassCount - 1
+            break
+        end
+    end
+end
+
+--获取活动时间
+function SeasonTowerData:getActiveTime()
+    return self._startTime,self._endTime,self._awardTime
+end
+
+--获取上阵天赋
+function SeasonTowerData:getEquipTalent()
+    return self._equipTalentBySlot
+end
+
+--天赋是否上阵
+function SeasonTowerData:talentIsEquip(talentId)
+    for k,v in pairs(self._equipTalentBySlot) do
+        if v == talentId then
+            return true,k
+        end
+    end
+    return false,0
+end
+
+--根据id获取天赋
+function SeasonTowerData:getTalentDtaById(talentId)
+    return self._allTalent[talentId]
+end
+
+--获取已经游历次数
+function SeasonTowerData:getTravelCount()
+    return self._travelCount,self._maxTravelCount
+end
+
+function SeasonTowerData:initStageData()
+	local info = G_ConfigHelper.tryGet("function_cost_info", SeasonTowerConst.SEASON_TOWER_TRAVEL_COUNT)
+	local travelCount = info and info.init_count or 0
+    self._maxTravelCount = travelCount
+    info = G_ConfigHelper.tryGet("function_cost_info", SeasonTowerConst.SEASON_TOWER_BATTLE_COUNT)
+    local battleCount = info and info.init_count or 0
+    self._maxBattleCount = battleCount
+
+    local curStageId = 1
+    local index = 1
+
+    while curStageId > 0 do
+        if self._stageIndex[curStageId] ~= nil then
+            --到这里说明配错了
+            break
+        end
+
+        local cfg = G_ConfigHelper.get("season_tower_stage_info", curStageId)
+
+        local nextId = cfg.next_stage
+        self._stageData[index] = {
+            stageId = curStageId,
+            isNode = cfg.if_node,
+            nextId = nextId,
+            cfg = cfg,
+        }
+
+        self._stageIndex[curStageId] = index--其实配表就是从1开始。所以没特殊情况的话curStageId和index相等
+
+        local travelLeve = cfg.travel_level
+        if travelLeve > 0 then
+            self._travelStageId[#self._travelStageId + 1] = index
+        end
+
+        curStageId = nextId
+        index = index + 1
+    end
+end
+
+function SeasonTowerData:getStageIndex()
+    if #self._stageData <= 0 then
+        self:initStageData()
+    end
+    local maxStageCount = #self._stageData
+    local curStageIndex = self._stageIndex[self._curStageId] or 0
+
+    return curStageIndex,maxStageCount
+end
+
+function SeasonTowerData:getStageDataByIndex(stageIndex)
+    if #self._stageData <= 0 then
+        self:initStageData()
+    end
+    local stageData = self._stageData[stageIndex] or {}
+
+    return stageData
+end
+
+function SeasonTowerData:getStageIndexById(stageId)
+    if #self._stageData <= 0 then
+        self:initStageData()
+    end
+    local stageIndex = self._stageIndex[stageId] or 0
+    return stageIndex
+end
+
+function SeasonTowerData:getBattleSuccessCount()
+    return self._battleCount,self._maxBattleCount
+end
+
+function SeasonTowerData:hasBattleSuccessCount()
+    return self._battleCount < self._maxBattleCount
+end
+
+function SeasonTowerData:getCurMonsterBuff()
+    local curBuffId = self._monstBuff
+    local buffData = G_ConfigHelper.tryGet("season_tower_debuff_info", curBuffId) or {}
+    return buffData.description or G_lang.get("lang_season_tower_none_debuff_desc")
+end
+
+function SeasonTowerData:getCurTravelLevel()
+    return self._travelLevel or 1
+end
+
+function SeasonTowerData:getNextTravelLevelStage(travelLevel)
+    local nextLevel = travelLevel + 1
+    local nextIndex = self._travelStageId[nextLevel]
+    if nextIndex ~= nil then
+        return nextIndex
+    else
+        return 0
+    end
+end
+
+function SeasonTowerData:getCanUpgradeTalent(selectUpgradeId)
+    local list = {}
+    local idByIndex = {}
+    if selectUpgradeId and selectUpgradeId > 0 then
+        local hasSelect = false
+        for k,v in pairs(self._allTalent) do
+            local num = v.talentNum
+            local nextId = v.nextId
+            if num >= 2 and nextId > 0 then
+                if k == selectUpgradeId then
+                    hasSelect = true
+                end
+                list[#list + 1] = v
+                idByIndex[v.talentId] = #list
+            end
+        end
+        if not hasSelect then
+            local selectTalent = self._allTalent[selectUpgradeId]
+            if selectTalent then
+                list[#list + 1] = selectTalent
+                idByIndex[selectTalent.talentId] = #list
+            end
+        end
+    else
+        for k,v in pairs(self._allTalent) do
+            local num = v.talentNum
+            local nextId = v.nextId
+            if num >= 2 and nextId > 0 then
+                list[#list + 1] = v
+                idByIndex[v.talentId] = #list
+            end
+        end
+    end
+
+    return list,idByIndex
+end
+
+function SeasonTowerData:isOpen()
+    local isopen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SEASON_TOWER)
+    if not isopen then
+        --未开启
+        return false,-1
+    end
+
+	local serverTime = G_ServerTime:getTime()
+	if serverTime >= self._startTime and serverTime < self._endTime then
+		--活动开启
+		return true,self._endTime
+	elseif serverTime > self._endTime then
+		--服务器时间有误
+		return false,-1
+	else
+		--活动未开启，即结算中
+		return false,self._startTime
+	end
+end
+
+--红点
+function SeasonTowerData:hasRedPoint()
+    if not self:isOpen() then
+        return false
+    end
+
+    if self:hasRedPointInTravel() then
+        return true
+    end
+
+    if #self._chooseTalents > 0 then
+        return true
+    end
+
+    --可挑战
+    local curStageIndex,maxCount = self:getStageIndex()
+    if self._battleCount < self._maxBattleCount and curStageIndex < maxCount then
+        return true
+    end
+
+    --有可上阵天赋
+    if self:hasRedPointEquipTalent() then
+        return true
+    end
+
+    --有可升级
+    if self:hasRedPointInUpgrade() then
+        return true
+    end
+end
+
+--是否可游历
+function SeasonTowerData:hasRedPointInTravel()
+    if not self:isOpen() then
+        return false
+    end
+    local curTravel,maxTravel = self:getTravelCount()
+    if curTravel < maxTravel then
+        return true
+    end
+    return false
+end
+
+--有可上阵天赋
+function SeasonTowerData:hasRedPointEquipTalent()
+    if not self:isOpen() then
+        return false
+    end
+    local equipNum = table.nums(self._equipTalentBySlot)
+    if equipNum < SeasonTowerConst.EQUIP_TALENT_COUNT then
+        local _,count = self:getPreTalentListByType()
+        --可装备的数量高于当前装备数量
+        if count > equipNum then
+            return true
+        end
+    end
+    return false
+end
+
+--是否有可升级技能
+function SeasonTowerData:hasRedPointInUpgrade()
+    if not self:isOpen() then
+        return false
+    end
+    local upgradeList = self:getCanUpgradeTalent()
+    return #upgradeList > 0
+end
+
+--是否有可领取首通奖励
+function SeasonTowerData:hasRedPointInFirstPassAward()
+    if not self:isOpen() then
+        return false
+    end
+    return self._firstPassCount > 0
+end
+
+function SeasonTowerData:setShowSimpleDesc(visible)
+    self._showSimpleDesc = visible
+end
+
+function SeasonTowerData:getShowSimpleDesc()
+    return self._showSimpleDesc
+end
+
+--获取一键四时折桂的状态
+function SeasonTowerData:getOneKey()
+    return self._oneKeyEnd
+end
+
+--设置一键四时折桂的状态
+function SeasonTowerData:setOneKey(state)
+    self._oneKeyEnd = state
+end
+
+--四时折桂是否没有挑战次数
+function SeasonTowerData:getTimefinish()
+	return self._battleCount == self._maxBattleCount
+end
+
+function SeasonTowerData:getIsCrossDay()
+    return self._isCrossDay
+end
+
+--设置一键四时折桂是否是跨天了
+function SeasonTowerData:setIsCrossDay(cross)
+    self._isCrossDay = cross
+end
+
+--获取四时折桂剩余挑战次数
+function SeasonTowerData:getHaveTime()
+    local curCount,maxCount = self:getBattleSuccessCount()
+    return maxCount - curCount
+end
+
+return SeasonTowerData

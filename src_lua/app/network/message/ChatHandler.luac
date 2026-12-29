@@ -1,0 +1,204 @@
+
+
+--=============
+--聊天消息处理
+
+local ChatHandler = class("ChatHandler", require("app.network.message.HandlerBase"))
+local ChatUnit = require "app.data.ChatUnit"
+
+function ChatHandler:initHandler()
+    uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_ChatRequest, self._recvChatRequestBack,self)
+	uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_Chat, self._recvNewChat, self)
+    uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_SystemMessage, self._recvNewSystemMsg, self)
+    uf_messageDispatcher:bindMsg(NetMsg_ID.ID_S2C_ChatGetAward, self._recvChatGetAward, self)
+end
+
+---===========
+--接收
+
+function ChatHandler:_recvChatRequestBack(msgId, msg, len)
+	self:_decodeMsg(msgId, msg, len, "cs.S2C_ChatRequest", function (decodeBuffer)
+        if decodeBuffer.type ~= require ("app.const.ChatConst").CHAT_MSG_TYPE_PAT then
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAT_SEND_SUCCESS, nil, false, decodeBuffer)
+
+            -- GM命令发送成功后，主动请求对应活动信息
+            local content = decodeBuffer.content or ""
+            if content == "仙域副本次数" then
+                -- 仙域副本
+                G_HandlersManager.nightmareHandler:sendGetNightmareInfo()
+            elseif content == "仙界副本次数" then
+                -- 仙界副本
+                G_HandlersManager.fairyLandHandler:sendFairyLand()
+            elseif content == "抽免单次数" then
+                -- 抽免单活动
+                G_HandlersManager.drawFreeOrderHandler:sendDrawFreeOrderGetInfo()
+            end
+        end
+    end)
+end
+
+function ChatHandler:_recvNewChat(msgId, msg, len)
+	self:_decodeMsg(msgId, msg, len, "cs.S2C_Chat", function (decodeBuffer)
+        local ChatConst = require ("app.const.ChatConst")
+        local newMsg
+        if decodeBuffer.type == ChatConst.CHAT_MSG_TYPE_PAT then
+            newMsg = G_Me.chatData:onAddNewPatMsg(decodeBuffer)
+            if newMsg then
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAT_PAT_RECEIVED, nil, false, newMsg)
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RED_POINT_UPDATE_CHART, nil, false)
+            end
+        else
+            newMsg = G_Me.chatData:onAddNewMessage(decodeBuffer)
+            if newMsg then
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAT_GET_MESSAGE, nil, false, newMsg)
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RED_POINT_UPDATE_CHART, nil, false)
+            end
+        end
+
+        local awardId = rawget(decodeBuffer,"award_id")
+        if awardId then
+            if decodeBuffer.sender_id == G_Me.userData.id then
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAT_AWARD, nil, false,awardId)
+            end
+        end
+    end)
+end
+
+function ChatHandler:_recvNewSystemMsg( msgId, msg, len )
+    self:_decodeMsg(msgId, msg, len, "cs.S2C_SystemMessage", function (decodeBuffer)
+        local newMsg = G_Me.chatData:onAddNewSystemMsg(decodeBuffer)
+        if newMsg then
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAT_GET_MESSAGE, nil, false, newMsg)
+        end
+    end)
+end
+
+--4.5.0新年祝福语奖励
+function ChatHandler:_recvChatGetAward(msgId, msg, len)
+    self:_decodeMsg(msgId, msg, len, "cs.S2C_ChatGetAward", function (decodeBuffer)
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAT_GOT_AWARD, nil, false,decodeBuffer)
+    end)
+end
+
+
+---========================
+---发送
+
+--发送信息
+function ChatHandler:sendChat(channel ,content , reciver, type)
+    if self:checkContentIsGMSend(content) == nil and G_Me.chatData:isGMOrderInTime() then
+        G_Popup.tip(G_lang.get("lang_gm_order_special_1"))
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_OPEN_GM_REWARDS_SHOP, nil, false)
+    elseif self:checkContentCanSend(content) or self:checkContentIsGMSend(content) then
+        local data = {
+            channel = channel,
+            content = content,
+            reciver = reciver,
+            type = type or 0,
+        }
+        print(data.content)
+        local msgBuffer = protobuf.encode("cs.C2S_ChatRequest", data)
+        self:sendMsg(NetMsg_ID.ID_C2S_ChatRequest, msgBuffer)
+    
+    else
+        G_Popup.tip(G_lang.get("lang_text_speaking_limit"))
+    end
+end
+
+function ChatHandler:checkContentIsGMSend(content)
+    local ChatConst = require ("app.const.ChatConst")
+    if content == ChatConst.CHAT_GM_SPECIAL then
+        local storage = require "app.storage.storage"
+        local stage = 1
+        storage.save(storage.rolePath("specialGMChat"),stage)
+        return
+    end
+    local ConfigHelper = require("app.common.ConfigHelper")
+	local chatCfg = G_ConfigHelper.match("gm_order_info", function ( cfgInfo )
+		return cfgInfo.contents == content
+	end) or {}
+
+    local gmOrderIndex = G_Me.chatData:getGMOrderIndex()
+    local info = {}
+    local id = {}
+    local nums = {}
+    for i = 1,#gmOrderIndex do
+        id[i] = gmOrderIndex[i].Key
+        nums[i] = gmOrderIndex[i].Value
+    end
+    for i = 1,#info do
+        if nums[i] == 0 and id[i] == chatCfg.id then
+            G_Popup.tip(G_lang.get("lang_gm_order_not_allow"))
+            return false
+        end
+    end
+    if #chatCfg > 0 and G_Me.chatData:isGMOrderInTime() == true then
+        return true
+    elseif #chatCfg > 0 and G_Me.chatData:isGMOrderInTime() == false then
+        G_Popup.tip(G_lang.get("lang_gm_order_not_open"))
+        return false
+    else
+        return false
+    end
+end
+
+--新增一个检查是否是一个小时内发送过的内容
+function ChatHandler:checkContentCanSend(content)
+    local curtime = ufhelper:getTickCount()
+    local storage = require "app.storage.storage"
+    local localData = storage.load(storage.rolePath("userChatlist"))
+    local chatList = localData or {}
+    local newChatList = {{content = content,time = curtime}}
+    local nofind = true
+    for i = 1,#chatList do
+        local temptime = (curtime - chatList[i].time) / 1000
+        if chatList[i].content == content then
+            if temptime < tonumber(G_ConfigHelper.getParameterValue("chat_system_interval3")) then
+                newChatList[1].time = chatList[i].time
+                nofind = false
+            else
+                chatList[i].time = curtime
+            end
+        else
+            if temptime < tonumber(G_ConfigHelper.getParameterValue("chat_system_interval3")) then
+                newChatList[#newChatList + 1] = {
+                    content = chatList[i].content,
+                    time = chatList[i].time
+                }
+            end
+        end
+    end
+    storage.save(storage.rolePath("userChatlist"),newChatList)
+    return nofind
+end
+
+--4.5.0领取新年祝福语奖励
+function ChatHandler:sendChatGetAward(awardId)
+    local data = {
+        id = awardId
+    }
+    local msgBuffer = protobuf.encode("cs.C2S_ChatGetAward", data)
+    self:sendMsg(NetMsg_ID.ID_C2S_ChatGetAward, msgBuffer)
+end
+
+function ChatHandler:_decodeMsg(msgId,msg,len, decodeId, handler)
+    local decodeBuffer = self:_decodeBuf(decodeId, msg, len)
+    local function checkRet(data)     --判断协议里面是否有ret属性
+        for k, _ in pairs(data) do
+            if k == "ret" then
+                return true
+            end
+        end
+        return false
+    end
+
+     if type(decodeBuffer) ~= "table" or (checkRet(decodeBuffer) and decodeBuffer.ret ~= 1 or false) then 
+        return 
+    end
+
+    handler(decodeBuffer)
+end
+
+
+
+return ChatHandler

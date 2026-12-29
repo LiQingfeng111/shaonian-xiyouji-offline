@@ -1,0 +1,1222 @@
+
+-- GuideManager.lua
+
+--[======================[
+
+	新手引导的管理类
+
+	旨在负责管理新手引导的步数，以及引导的事件处理
+
+]======================]
+
+local guideInfo = require "app.cfg.guide_info"
+
+local GuideTipLayer = import(".GuideTipLayer")
+local GuideStepHelper = import(".GuideStepHelper")
+
+local storage = require "app.storage.storage"
+local ConfigHelper = require "app.common.ConfigHelper"
+
+local GuideManager = class("GuideManager")
+
+GuideManager.LAST_GUIDE_STEP = 9013   --最后一个引导id
+GuideManager.SKIP_NEW = 1 --为1时表示需要直升5级的跳过新手引导
+-- GuideManager.skip = false
+function GuideManager:ctor()
+
+	-- 新手引导是否开启。这里以后会读取配置文件来判断是否开启
+	self:setGuideEnabled(true)
+
+	-- 当前步数，从服务器获取
+	self._curGuideStep = nil
+
+	-- 新手引导执行流程集合（是通过GuideStepHelper获取到的）
+	self._curGuides = nil
+
+	-- 新手引导执行流程索引（流程执行顺序的索引，表示现在执行到第几个了）
+	self._nextGuideStep = nil
+
+	-- 是否是暂时停止
+	self._isPause = nil
+
+	-- 搜索出来所有的有条件限制的步数，这些属于中间可能出现的步数
+	local infos = {ConfigHelper.match("guide_info", function(info)
+		-- 这里只登记主节点，现在设计的是逢100为主节点
+		return info.lv_min ~= 0 and info.lv_max ~= 0 and info.id % 100 == 0
+	end)}
+
+	-- 然后保存起来
+	self._optionGuideInfos = infos
+
+	-- 开场动画是否正在进行
+	self._isPlayingOpening = false
+
+	-- 是否有效，主要是针对是否绕过引导直接进行玩法导致玩法数据发生变化，引导是否依然还有效的标记位
+	-- 这个现在无用了
+	self._isGuideInvalid = true
+
+	-- 是否屏蔽step事件，特殊情况下用
+	self._notProcessStep = false
+
+end
+
+function GuideManager:clear()
+
+	if self._curGuides then
+		self._curGuides:destroy()
+	end
+
+	self._curGuides = nil
+	self._curGuideStep = nil
+	self._nextGuideStep = nil
+
+	self._isPause = nil
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self:_resetTipLayer(true)
+
+	self._isPlayingOpening = false
+	self._openingSteps = nil
+
+	G_MovingHint:setEnabled(true)
+	G_CommonRedEnvelope:setEnabled(true)
+	G_Me.wealthPackageData:setEnabled(true)
+
+end
+
+--[=========================[
+
+	重置新手引导，主要是针对步数的，如果换一个账号可能步数不同了
+
+]=========================]
+
+function GuideManager:reset()
+
+	if self._curGuides then
+		self._curGuides:destroy()
+	end
+
+	-- 清空原来的数据
+	self._curGuides = nil
+	self._curGuideStep = nil
+	self._nextGuideStep = nil
+
+	self._isPause = nil
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self:_unbindProtoMsg()
+
+	self:setGuideEnabled(true)
+
+	-- 监听网络事件
+
+	if self._guideEnabled then
+
+		local localData = storage.load(storage.rolePath("sendGuideId"))
+		local localGuideId = localData and localData.curGuideId or nil
+
+		local guideId = G_Me.userData.guideId
+		if not guideId then
+			return
+		end
+
+		-- 如果本地有存储上一次发送的引导节点，并且比服务器的大，说明之前有引导节点没有发送成功。应该采用本地节点
+		-- 这里不考虑数据被篡改的问题
+		if localGuideId and localGuideId > G_Me.userData.guideId then
+			guideId = localGuideId
+		end
+
+		local curStep = nil
+
+		if guideId == 0 then
+			-- 找出当前要继续的步数
+			local info = guideInfo.indexOf(1)
+			curStep = info.id
+		else
+			-- 找出当前要继续的步数
+			local info = guideInfo.get(guideId)
+			buglyPrint("Could not find the guide info with id: " .. guideId, 3, "GuideManager")
+
+			-- 如果数据此时不合法，则直接结束此次引导
+			if not info then
+				curStep = GuideStepHelper.STEP_PAUSE
+			elseif not self:_isGuideReady(info) then
+				G_HandlersManager.guideHandler:sendUpdateGuideId(info.end_step)
+				curStep = GuideStepHelper.STEP_PAUSE
+			else
+				if info.jump_step ~= 0 then
+					curStep = info.jump_step
+				else
+					curStep = info.next_step
+				end
+			end
+		end
+
+		-- 如果当前的步骤不是主步骤，则直接认为引导错误，跳出引导
+		-- 主步骤的判断标准是100的整数倍
+		-- if curStep % 100 ~= 0 then
+		-- 	self:_finish()
+		-- 	G_Popup.tip("错误新手引导id："..tostring(curStep))
+		-- 	return
+		-- end
+
+		self._curGuideStep = curStep
+
+		-- 是否暂停
+		self._isPause = self._curGuideStep == GuideStepHelper.STEP_PAUSE
+
+		-- 重置新手引导层
+		self:_resetTipLayer()
+
+		-- 监听网络消息
+
+		-- 场景切换
+		-- uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHANGE_SCENE, handler(self, self._onChangeScene), self)
+		-- 入场动画结束
+		-- 这里可能有各种各样的事件，但是都是表示入场动画结束
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_STAGE_SCORLL_OVER, handler(self, self._onGuideStep), self)
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_ISLAND_SCORLL_OVER, handler(self, self._onGuideStep), self)
+
+		-- 点击事件授权（针对一些模块的表现效果需要使用点击事件的）
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUIDE_TOUCH_AUTH_BEGIN, handler(self, self._onAuthTouchBegin), self)
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUIDE_TOUCH_AUTH_END, handler(self, self._onAuthTouchEnd), self)
+
+		-- 新手引导递进消息
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUIDE_STEP, handler(self, self._onGuideStep), self)
+
+		-- 新手引导获得奖励事件
+		-- uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUIDE_AWARD, handler(self, self._onGuideAward), self)
+		-- 新手引导升级事件
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_USER_LEVELUP, handler(self, self._onGuideLevelUp), self)
+		-- 新增战斗引导事件，即战斗后触发的引导
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUIDE_BATTLE_START, handler(self, self._onGuideBattle), self)
+
+		-- 新手引导升级事件引导开始事件
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUIDE_START, handler(self, self._onGuideStart), self)
+
+		-- 开启引导弹幕和红包弹幕
+		G_MovingHint:setEnabled(false)
+		G_CommonRedEnvelope:setEnabled(false)
+		G_Me.wealthPackageData:setEnabled(false)
+
+	end
+
+end
+
+--[=========================[
+
+	是否开启新手引导
+
+]=========================]
+
+function GuideManager:setGuideEnabled(bool, ignoreConfig)
+
+	self._guideEnabled = checkbool(bool)
+
+	if CONFIG_GUIDE_ENABLE ~= nil and ignoreConfig ~= true then
+		self._guideEnabled = CONFIG_GUIDE_ENABLE
+	end
+
+	if G_Me.userData.guideId == GuideManager.LAST_GUIDE_STEP then
+		self._guideEnabled = false
+	end
+
+end
+function GuideManager:isGuideEnabled()
+
+	return self._guideEnabled
+
+end
+
+--[=========================[
+
+	是否有引导
+
+	@param callback 如果没有引导会调用此回调
+
+]=========================]
+
+function GuideManager:hasGuide(callback)
+
+	-- 新手引导的具体执行函数
+	local function onGuideCallback()
+
+		-- 新手引导被关闭了，则返回
+		if not self._guideEnabled or self._isPause then
+			-- 清理界面
+			if not self._isPause then
+				self:_finish()
+			else
+				self:_pause()
+			end
+			if callback then
+				callback()
+			end
+			return
+		end
+
+		local info = guideInfo.get(self._curGuideStep)
+
+		if not info then
+			-- 新手引导结束
+			self:_finish()
+			if callback then
+				callback()
+			end
+			return
+		else
+			-- 没有默认取第一个步骤的id
+			self._curGuideStep = info.id
+		end
+
+		self:_resetTipLayer()
+
+		-- 执行新手引导
+		self:_onGuideStep()
+
+	end
+
+	-- 如果还在开场动画之中
+	if self._isPlayingOpening then
+
+		self:_resetTipLayer(true)
+		-- 继续下一步开场引导
+		self._openingSteps.nextStep(onGuideCallback)
+	else
+		-- 否则就开始新手引导
+		onGuideCallback()
+	end
+
+end
+
+function GuideManager:curStep()
+	return self._curGuideStep
+end
+
+--[=========================[
+
+	是否有开场引导
+	开场动画东西不多，直接认为是引导的一部分好了
+
+	@param callback 如果没有引导会调用此回调
+
+]=========================]
+
+function GuideManager:hasOpeningGuide(onFinishCallback)
+
+	if self._isPlayingOpening then return end
+
+	self._isPlayingOpening = true
+
+	-- 开场是固定流程
+	local steps = {
+
+		-- 全屏旁白
+		function(callback)
+			G_ModuleDirector:popToRootAndReplaceModule(nil, function()
+				return require("app.scenes.guide.GuideOpeningScene").new(G_lang.get("lang_opening_words"), callback)
+			end)
+		end,
+
+		-- 开场战斗
+		function(callback)
+
+			local BattleLayer = require "app.scenes.battle.BattleLayer"
+
+			local function eventHandler(battleLayer, event)
+				if event == BattleLayer.BATTLE_ENTER_FINISH then
+					G_Responder.hasGuideStory(101,
+						function()
+							battleLayer:pauseBattle()
+						end,
+						function()
+							battleLayer:resumeBattle()
+						end
+					)
+				elseif event == BattleLayer.BATTLE_FINISH then
+					-- G_Responder.hasGuideStory(102, nil,
+						-- function()
+							if callback then
+								callback()
+							end
+						-- end
+					-- )
+				end
+			end
+
+			local LoadingCloud = require "app.scenes.common.LoadingCloud"
+			local loading = LoadingCloud.new()
+			-- 云层要被加到通知节点当中
+			cc.Director:getInstance():getNotificationNode():addChild(loading)
+
+			loading:showLoading(
+				-- showfunc
+				function()
+					G_ModuleDirector:replaceModule(nil, function()
+						-- 开场战斗
+						return require("app.scenes.battle.BattleScene").new({
+							msg = require("app.scenes.guide.opening_battle_report"),
+							battleBg = "battle/background/sc020011@range_640x1136@noshadow.jpg",
+							showUI = CONFIG_BATTLE_DEBUG and CONFIG_BATTLE_DEBUG or false,
+							double = 2
+						}, eventHandler)
+					end)
+				end,
+				-- finishfunc
+				function()
+					-- 下一帧移除
+					loading:runAction(cc.RemoveSelf:create())
+				end
+			)
+
+		end,
+
+		-- 开场动画
+		function(callback)
+			G_ModuleDirector:replaceModule(nil, function()
+				return require("app.scenes.guide.GuideAnimationScene").new(function()
+					if callback then
+						callback()
+					end
+				end)
+			end)
+		end,
+
+		-- 等待创角
+		function(callback)
+
+			local LoadingCloud = require "app.scenes.common.LoadingCloud"
+			local loading = LoadingCloud.new()
+			-- 云层要被加到通知节点当中
+			cc.Director:getInstance():getNotificationNode():addChild(loading)
+
+			loading:showLoading(
+				-- showfunc
+				function()
+					if onFinishCallback then
+						onFinishCallback()
+					elseif callback then
+						callback()
+					end
+				end,
+				-- finishfunc
+				function()
+					-- 下一帧移除
+					loading:runAction(cc.RemoveSelf:create())
+				end
+			)
+
+		end,
+
+		-- 创角后的旁白
+		function(callback)
+
+			local function finish()
+
+				self._isPlayingOpening = false
+
+				local LoadingCloud = require "app.scenes.common.LoadingCloud"
+				local loading = LoadingCloud.new()
+				-- 云层要被加到通知节点当中
+				cc.Director:getInstance():getNotificationNode():addChild(loading)
+
+				loading:showLoading(
+					-- showfunc
+					function()
+						if callback then
+							callback()
+						end
+					end,
+					-- finishfunc
+					function()
+						-- 下一帧移除
+						loading:runAction(cc.RemoveSelf:create())
+					end
+				)
+
+			end
+
+			-- 创角后切换场景的过渡效果
+			local layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+			cc.Director:getInstance():getRunningScene():addToPopupLayer(layerColor)
+
+			layerColor:runAction(cc.Sequence:create(
+				cc.FadeIn:create(0.45),
+				cc.CallFunc:create(function()
+					G_ModuleDirector:popToRootAndReplaceModule(nil, function()
+						return require("app.scenes.guide.GuideOpeningScene").new(G_lang.get("lang_game_start_words"), finish)
+					end)
+				end)
+			))
+
+		end
+	}
+
+	local index = 1
+	local onGuideCallback = nil
+
+	local function nextStep(callback)
+
+		-- 来自引导内部的流程转接
+		onGuideCallback = onGuideCallback or callback
+
+		-- 加个锁，防止连续点击
+		local lock = false
+		local function nextHandler()
+
+			if lock then return end
+			lock = true
+
+			-- 开场结束了
+			if index > #steps then
+				-- 开场引导结束后的回调
+				if onGuideCallback then
+					onGuideCallback()
+				end
+				return
+			end
+
+			nextStep()
+		end
+
+		local stepProc = steps[index]
+		index = index + 1
+
+		if stepProc then
+			stepProc(nextHandler)
+		end
+
+	end
+
+	nextStep()
+
+	-- 保存一下开场的步数和当前步长
+	self._openingSteps = steps
+	-- 将nextStep方法保存在步数之中
+	steps.nextStep = nextStep
+
+end
+
+--[=========================[
+
+	是否正在进行引导
+
+	@return bool
+
+]=========================]
+
+function GuideManager:isRunning()
+
+	return checkbool(self._curGuides) or checkbool(self._curGuideStep) or checkbool(self._nextGuideStep)
+
+end
+
+-- 授权点击事件
+
+function GuideManager:_onAuthTouchBegin(_, param)
+
+	if not self._guideEnabled then return end
+	if self._isPause then return end
+
+	local rect = type(param) == "table" and param or cc.rect(0, 0, display.width, display.height)
+
+	self._guideTipLayer:pushAuthTouchRect(rect)
+
+	if type(param) == "boolean" then
+		self._notProcessStep = param
+	end
+
+end
+
+-- 授权点击事件完成
+
+function GuideManager:_onAuthTouchEnd()
+
+	if not self._guideEnabled then return end
+	if self._isPause then return end
+
+	self._guideTipLayer:popAuthTouchRect()
+
+	self._notProcessStep = false
+
+end
+
+-- 执行新手流程
+
+function GuideManager:_onGuideStep(_, params)
+
+	if not self._guideEnabled then return end
+	if self._isPause then return end
+
+	-- 屏蔽step事件之后直接返回
+	if self._notProcessStep then
+		return
+	end
+
+	-- 先从当前新手引导步数中取出流程的数据
+	local curGuides = self._curGuides or GuideStepHelper.getGuideByStep(self._curGuideStep)
+
+	-- 保存引导步骤集合
+	self._curGuides = curGuides
+	-- 获得引导流程句柄
+	self._nextGuideStep = self._nextGuideStep or curGuides:next()
+
+	local function nextStep()
+
+		local valid = true
+
+		if self._nextHandler then
+			self._nextHandler:setIsValid(false)
+		end
+
+		self._nextHandler = {
+			isValid = function()
+				return valid
+			end,
+			setIsValid = function(v)
+				if v ~= nil then
+					valid = v
+				end
+			end,
+			nextStep = function(stop)
+				if valid then
+					valid = false
+					if stop then
+						-- 发送终止节点
+						G_HandlersManager.guideHandler:sendUpdateGuideId(curGuides:getGuideInfo().end_step)
+						-- 停止当前流程
+						self:_pause()
+						-- 销毁当前流程
+						curGuides:destroy()
+					else
+						nextStep()
+					end
+				end
+			end
+		}
+
+		if not self._guideEnabled then return end
+
+		-- 执行，如果有
+		local stepProc = checkbool(self._nextGuideStep) and self._nextGuideStep() or nil
+		if stepProc then
+			-- 隐藏聊天框
+			local ChatFloatingHelper = require "app.common.ChatFloatingHelper"
+    		ChatFloatingHelper.setFloatingVisible(false)
+
+			-- 每执行一次流程，先将引导层的触摸区域重置，避免击穿，然后清理提醒的手指，再处理流程
+			if not self._guideTipLayer then
+				self:_resetTipLayer(false)
+			end
+
+			if self._guideTipLayer and self._guideEnabled then
+				self._guideTipLayer:clearTip()
+				self._guideTipLayer:setTouchRect(cc.rect(0, 0, 0, 0))
+				stepProc(self._nextHandler.nextStep, self._guideTipLayer, params)
+			end
+
+		else
+			-- 当前引导执行结束要清空缓存
+			self._curGuides = nil
+			self._nextGuideStep = nil
+			-- 下一步引导
+			self._curGuideStep = curGuides:getGuideInfo().next_step
+
+			if self._curGuideStep == GuideStepHelper.STEP_PAUSE then
+				self:_pause()
+			elseif not guideInfo.get(self._curGuideStep) then
+				self:_finish()
+			else
+				self:_onGuideStep()
+			end
+
+			-- 销毁当前引导流程
+			curGuides:destroy()
+
+			-- 恢复聊天框
+			local ChatFloatingHelper = require "app.common.ChatFloatingHelper"
+    		ChatFloatingHelper.setFloatingVisible(true)
+
+		end
+
+	end
+
+	nextStep()
+
+end
+
+-- 当前这个引导的条件是否满足
+
+-- @param info 新手引导的数据（guide_info）
+-- @param param 附加参数
+
+function GuideManager:_isMatch(info, param)
+
+	local curInfo = info
+	local curLevel = G_Me.userData.level
+
+	-- 不在等级范围内的则不满足
+	if curLevel < curInfo.lv_min or curLevel > curInfo.lv_max then return false end
+
+	-- 有单独条件判断的要写出来
+
+	-- 装备强化
+	if curInfo.id == 1300 then
+		-- 获取1号阵位装备的穿戴情况
+		local data = G_Me.teamData:getPosResourcesByFlag(1, 1)
+		-- 找到穿的装备
+		local index = "slot_1"
+		assert(data[index] and data[index] ~= 0, "Invalid slot_1: ", tostring(data[index]))
+		-- 找到装备的信息
+		local equipInfo = G_Me.equipData:getEquipInfoByID(data[index])
+		assert(equipInfo, "Could not find the equipInfo with id: "..tostring(data[index]))
+
+		-- 装备等级要小于10 和 银币大于1500
+		return equipInfo.serverData.level < 10 and G_Me.userData.money >= 1500
+
+	-- 装备升品
+	elseif curInfo.id == 1400 then
+
+		local data = G_Me.teamData:getPosResourcesByFlag(1, 1)
+
+		local index = "slot_1"
+		assert(data[index] and data[index] ~= 0, "Invalid slot_1: ", tostring(data[index]))
+		-- 找到装备的信息
+		local equipInfo = G_Me.equipData:getEquipInfoByID(data[index])
+		assert(equipInfo, "Could not find the equipInfo with id: "..tostring(data[index]))
+
+		-- 战斗触发就是要求战斗赢了就可以
+		local battleReport = param.battleReport
+		local battleId = param.battleId
+		local isFirstTime = param.isFirstTime
+		local battleIsWin = battleReport and battleReport.is_win
+
+		if equipInfo.serverData.level >= 10 and -- 装备等级要等于10
+			equipInfo.cfgData.color == 1 and 	-- 白色品质
+			-- G_Me.propsData:getPropItemNum(401) > 0 and -- 并且有卷轴(401)
+			-- G_Me.userData.money >= 5000 and 	-- 银两大于5000
+			battleId == 100203 and 				-- 必须是某个关卡
+			isFirstTime and 					-- 必须是第一次
+			battleIsWin then 					-- 战斗要赢
+
+			return true
+		end
+
+		return false
+
+	-- 要判断是否有雷公碎片51441
+	elseif curInfo.id == 1500 then
+
+		local battleReport = param.battleReport
+		local battleId = param.battleId
+		local isFirstTime = param.isFirstTime
+		local battleIsWin = battleReport and battleReport.is_win
+
+		if G_Me.fragmentData:getFragNumByID(51441) >= 40 and
+			battleId == 100206 and
+			isFirstTime and
+			battleIsWin then
+
+			return true
+		end
+
+		return false
+
+	--目前只判断当前玩家等级是否是9级，超过后就不走这个流程了
+	elseif curInfo.id == 1600 then
+		if param ~= nil then
+			local battleReport = param.battleReport
+			local battleId = param.battleId
+			local isFirstTime = param.isFirstTime
+			local battleIsWin = battleReport and battleReport.is_win
+
+			if G_Me.userData.level == 9 and
+				battleId == 100303 and
+				isFirstTime and
+				battleIsWin then
+
+				return true
+			end
+		end
+
+		return false
+
+
+	-- 引导炼化台要求有武将七仙女（1304）并且是空闲的（未上阵）
+	elseif curInfo.id == 1900 then
+
+		-- 根据knightId获取未上阵的武将的数量
+		local num = G_Me.teamData:getSameKnightNumByKnightID(1304)
+		if num > 0 then
+			return true
+		end
+
+		return false
+
+	-- 夺宝要保证碎片要有
+	elseif curInfo.id == 2100 then
+
+		local totalMatch = true
+
+		local fragments = {
+			[10301] = false,
+			[10302] = true,
+			[10303] = true
+		}
+
+		for id, cond in pairs(fragments) do
+			-- 判断当前是否有指定的碎片
+			local match = cond == checkbool(G_Me.treasureFragmentData:getFragmentByID(id))
+			totalMatch = totalMatch and match
+			if not totalMatch then
+				break
+			end
+		end
+
+		return totalMatch
+
+	end
+
+	-- 过了前面条件的就是满足了
+	return true
+
+end
+
+-- 匹配当前新手引导的步数
+
+-- @param touchType 触发类型
+-- @return 返回找到的匹配的引导数据，没有则返回nil
+
+function GuideManager:_onGuideMatch(touchType, param)
+
+	if not self._guideEnabled then return end
+	if not self._isPause then return end
+
+	local curLevel = G_Me.userData.level
+	local curInfo = nil
+
+	-- 检索符合当前条件的新手引导数据，这里检索出来的应该是某一步骤的一系列的步数，而不应该包含中断
+	for i=1, #self._optionGuideInfos do
+
+		local info = self._optionGuideInfos[i]
+		-- 查找最匹配的新手引导步数
+		if info.touch_type == touchType and self:_isMatch(info, param) then
+			curInfo = info
+			break
+		end
+	end
+
+	return curInfo
+
+end
+
+-- 引导是否准备好开始了
+
+-- @param info guide_info的数据
+
+function GuideManager:_isGuideReady(info)
+
+	local curInfo = info
+	local curLevel = G_Me.userData.level
+
+	if curInfo.touch_type == 0 then return true end
+
+	-- 不在等级范围内的则不满足
+	if curLevel < curInfo.lv_min or curLevel > curInfo.lv_max then return false end
+
+	-- 有单独条件判断的要写出来
+
+	-- 装备升品
+	if curInfo.id == 1400 then
+
+		local data = G_Me.teamData:getPosResourcesByFlag(1, 1)
+
+		local index = "slot_1"
+		assert(data[index] and data[index] ~= 0, "Invalid slot_1: ", tostring(data[index]))
+		-- 找到装备的信息
+		local equipInfo = G_Me.equipData:getEquipInfoByID(data[index])
+		assert(equipInfo, "Could not find the equipInfo with id: "..tostring(data[index]))
+
+		if equipInfo.serverData.level >= 10 and -- 装备等级要等于10
+			equipInfo.cfgData.color == 1 then 	-- 白色品质
+
+			return true
+		end
+
+		return false
+
+	-- 要判断是否有雷公碎片51441
+	elseif curInfo.id == 1500 then
+
+		if G_Me.fragmentData:getFragNumByID(51441) >= 40 then
+			return true
+		end
+
+		return false
+
+	elseif curInfo.id == 1600 then
+
+		if G_Me.userData.level == 9 then
+			return true
+		end
+
+		return false
+
+	-- 西游真经
+	elseif curInfo.id == 2000 then
+
+		if G_Me.userBibleData:hasEnoughItemsMain() then
+			return true
+		end
+
+		return false
+
+	-- 九重天
+	elseif curInfo.id == 2400 then
+
+		local data = G_Me.thirtyThreeData
+
+		if data:getNowLayer() == 0 and
+			data:getCommonCount().left_count > 0 and
+			(not data:isShopBuyOpen() or (data:isShopBuyOpen() and data:hasShopBuyed())) then
+			return true
+		end
+
+		return false
+
+	-- 日常副本
+	elseif curInfo.id == 2600 then
+
+		if G_Me.dailyDungeonData:isEntered() then
+			return true
+		end
+
+		return false
+
+	-- 仙界副本
+	elseif curInfo.id == 2800 then
+
+		local unit = G_Me.fairyLandData:getStageDataByStageId(300101)
+		if unit and not unit:isClear() and G_Me.userData.vit >= 10 then
+			return true
+		end
+
+		return false
+
+	-- 巡山，巡山是进入到界面才请求数据，所以这里放过
+	elseif curInfo.id == 5000 then
+
+		return true
+
+	-- 天命
+	elseif curInfo.id == 6000 then
+
+		-- 取主角数据
+		local knightData = G_Me.teamData:getKnightDataByPos(1)
+		if knightData.serverData and knightData.serverData.destinyExp == 0 and knightData.serverData.destinyLevel == 0 then
+			return true
+		end
+
+		return false
+
+	-- 法宝抽卡（觉醒宝箱）
+	elseif curInfo.id == 7000 then
+
+		if G_Me.instrumentMaterialData:getRemainCount() > 0 then
+			return true
+		end
+
+		return false
+
+	-- 仙灵
+	elseif curInfo.id == 8000 then
+
+		local resData = G_Me.teamData:getPosResourcesByFlag(1, 6) or {}
+		local soulId = resData["slot_1"] or 0
+
+		-- 有免费高级招募并且没有穿戴过装备的
+		if G_Me.soulData:hasFreeGold() and soulId == 0 then
+			return true
+		end
+
+		return false
+
+	-- 家园
+	elseif curInfo.id == 9000 then
+
+		-- 必须没建造过的
+		return not checkbool(G_Me.homelandData:getMyMainBuilding())
+
+	-- 其余的和触发判断的条件一直，直接走触发判断
+	else
+
+		return self:_isMatch(info)
+
+	end
+
+end
+
+-- 新手引导升级事件
+
+function GuideManager:_onGuideLevelUp()
+
+	if not self._guideEnabled then return end
+	if not self._isPause then return end
+
+	-- 如果没有升级则返回
+	if not G_Me.userData:isLevelUp() then return end
+
+	-- 查找当前升级的匹配的引导数据
+	local curInfo = self:_onGuideMatch(2)
+
+	-- 找不到就返回
+	if not curInfo then return end
+
+	-- 这里不能直接开始新手引导，要等待升级界面
+	-- 但是要先登记
+	if curInfo.id ~= self._curGuideStep then
+		G_HandlersManager.guideHandler:sendUpdateGuideId(curInfo.id)
+		storage.save(storage.rolePath("sendGuideId"), {curGuideId = curInfo.id})
+
+		self._curGuideStep = curInfo.id
+
+		G_MovingHint:setEnabled(false)
+		G_CommonRedEnvelope:setEnabled(false)
+		G_Me.wealthPackageData:setEnabled(false)
+
+		self._isGuideInvalid = true
+
+		-- 绑定协议发送，避免跳过引导直接玩某个模块导致引导重复
+		-- self:_bindProtoMsg(curInfo.id)
+
+	end
+
+end
+
+-- 战斗触发引导事件
+
+function GuideManager:_onGuideBattle(_, params)
+
+	if not self._guideEnabled then return end
+	if not self._isPause then return end
+
+	-- 查找当前匹配的引导数据
+	local curInfo = self:_onGuideMatch(3, params)
+
+	-- 找不到就返回
+	if not curInfo then return end
+
+	-- 这里不能直接开始新手引导，要等待结算界面
+	-- 但是要先登记
+	if curInfo.id ~= self._curGuideStep then
+
+		G_HandlersManager.guideHandler:sendUpdateGuideId(curInfo.id)
+		storage.save(storage.rolePath("sendGuideId"), {curGuideId = curInfo.id})
+
+		self._curGuideStep = curInfo.id
+
+		G_MovingHint:setEnabled(false)
+		G_CommonRedEnvelope:setEnabled(false)
+		G_Me.wealthPackageData:setEnabled(false)
+
+		self._isGuideInvalid = true
+
+		-- 绑定协议发送，避免跳过引导直接玩某个模块导致引导重复
+		-- self:_bindProtoMsg(curInfo.id)
+
+	end
+
+end
+
+-- 新手引导升级事件相关引导开始事件
+
+function GuideManager:_onGuideStart(...)
+
+	if not self._guideEnabled then return end
+	if not self._isPause then return end
+
+	if not self._curGuideStep then return end
+
+	-- 解绑协议
+	self:_unbindProtoMsg()
+
+	-- 如果玩法已经不合法了，则直接返回
+	if not self._isGuideInvalid then
+		return
+	end
+
+	local info = require("app.cfg.guide_info").get(self._curGuideStep)
+	assert(info, "Could not find the guide info with id: "..tostring(self._curGuideStep))
+
+	-- 如果数据此时不合法，则直接结束此次引导
+	if not self:_isGuideReady(info) then
+		G_HandlersManager.guideHandler:sendUpdateGuideId(info.end_step)
+		self._curGuideStep = nil
+		return
+	end
+
+	self._isPause = false
+
+	-- 重置引导层
+	self:_resetTipLayer()
+
+	-- 然后开始新手引导
+	self:_onGuideStep(...)
+
+end
+
+-- 新手引导完成
+
+function GuideManager:_finish()
+
+	self:clear()
+
+end
+
+-- 新手引导暂停
+
+function GuideManager:_pause()
+
+	self:_resetTipLayer(true)
+
+	self._isPause = true
+
+	self._curGuideStep = nil
+
+	self._curGuides = nil
+	self._nextGuideStep = nil
+
+	G_MovingHint:setEnabled(true)
+	G_CommonRedEnvelope:setEnabled(true)
+	G_Me.wealthPackageData:setEnabled(true)
+
+end
+
+-- 重置屏蔽层
+
+function GuideManager:_resetTipLayer(cleanup)
+
+	if not self._guideTipLayer and self._guideEnabled then
+		self._guideTipLayer = GuideTipLayer.new()
+		self._guideTipLayer:retain()
+		uf_notifyLayer:addChild(self._guideTipLayer, cc.Scene.NOTIFY_LEVEL_GUIDE)
+		self._guideTipLayer:setName("GuideTipLayer")
+	end
+
+	-- if self._guideTipLayer:getParent() then
+	-- 	self._guideTipLayer:removeFromParent(cleanup == nil and true or checkbool(cleanup))
+	-- end
+
+	if not cleanup then
+		-- local runningScene = display.getRunningScene()
+		-- runningScene:addToTopLayer(self._guideTipLayer)
+		-- self._guideTipLayer:setName("GuideTipLayer")
+	elseif self._guideTipLayer then
+
+		self._guideTipLayer:removeFromParent()
+		-- 自定义清理方法
+		self._guideTipLayer:destroy()
+
+		self._guideTipLayer:release()
+		self._guideTipLayer = nil
+	end
+
+end
+
+-- 绑定协议的发送，主要针对玩法已经玩了但是不是从引导走的情况
+function GuideManager:_bindProtoMsg(guideId)
+
+	local GuideInfo = require("app.cfg.guide_info")
+
+	local info = GuideInfo.get(guideId)
+	assert(info, "Could not find the guide info with id: "..tostring(guideId))
+
+	local nextInfo = info
+	repeat
+		info = nextInfo
+		if info.jump_step == 0 then
+			nextInfo = GuideInfo.get(info.next_step)
+		else
+			break
+		end
+	until not nextInfo
+
+	local msgId = nil
+
+	-- 根据不同的引导id确认不同的协议id
+	if guideId == 2400 then
+		msgId = NetMsg_ID.ID_C2S_EnterLayer
+	elseif guideId == 2600 then
+		msgId = NetMsg_ID.ID_C2S_ExecuteDailyDungeon
+	elseif guideId == 2800 then
+		msgId = NetMsg_ID.ID_C2S_FairylandExecuteStage
+	elseif guideId == 4000 then
+		msgId = NetMsg_ID.ID_C2S_ExeInstrumentDrop
+	elseif guideId == 5000 then
+		msgId = NetMsg_ID.ID_C2S_AttackNewCity
+	end
+
+	if not msgId then return end
+
+	self:_unbindProtoMsg()
+
+	local NetworkManager = require "app.network.NetworkManager"
+	local oldSend = NetworkManager.sendMsg
+
+	self._oldSendFunc = oldSend
+	self._oldNetwork = NetworkManager
+
+	-- 将发送出去的消息二次打包，只针对新手引导涉及到的引导步骤，其他消息照旧
+	NetworkManager.sendMsg = function(manager, id, buff)
+		-- 必须是绑定的消息才打包引导id，因为这里面可能会混入其他的协议，比如心跳，同步时间之类的
+		if msgId == id then
+			local msgBuffer = protobuf.encode("cs.C2S_GeneralGuide", {
+				guideid = info.id,
+				sub_msgid = id,
+				sub_msg = buff
+			})
+			oldSend(manager, NetMsg_ID.ID_C2S_GeneralGuide, msgBuffer)
+			-- 最后要把方法赋值回去
+			NetworkManager.sendMsg = oldSend
+			-- 解绑
+			self:_unbindProtoMsg()
+			-- 走到这里之后引导就变得不合法了
+			self._isGuideInvalid = false
+		else
+			oldSend(manager, id, buff)
+		end
+	end
+
+end
+
+-- 解绑协议
+function GuideManager:_unbindProtoMsg()
+
+	local NetworkManager = require "app.network.NetworkManager"
+
+	if self._oldNetwork and
+		self._oldSendFunc and
+		self._oldNetwork == NetworkManager then
+		NetworkManager.sendMsg = self._oldSendFunc
+	end
+
+	self._oldSendFunc = nil
+	self._oldNetwork = nil
+
+end
+
+-->>Function
+--	Destription:	引导至竞技场中
+function GuideManager:isInArean( ... )
+
+	if G_Me.userData.guideId >= 1700 and G_Me.userData.guideId<1800 then
+		return true
+	end
+
+	return false
+
+end
+
+return GuideManager

@@ -1,0 +1,631 @@
+--[[
+    梦魇试炼玩法主界面
+    au:秦武建
+    date:2022/10/25
+    ver:6.5.0
+]]
+local NightmareTrialMainLayer=class("NightmareTrialMainLayer",function()
+	return display.newLayer("NightmareTrialMainLayer")
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local NightmareTrialConst = require("app.const.NightmareTrialConst")
+local TypeConverter = require("app.common.TypeConverter")
+local NightmareTrialBuffCell = require("app.scenes.nightmareTrial.NightmareTrialBuffCell")
+local NightmareTrialPotionCell = require("app.scenes.nightmareTrial.NightmareTrialPotionCell")
+local NightmareTrialShopBtnCell = require("app.scenes.nightmareTrial.NightmareTrialShopBtnCell")
+local NightmareTrialHelper = require("app.scenes.nightmareTrial.NightmareTrialHelper")
+
+function NightmareTrialMainLayer:ctor()
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._intervalTime = 0 				--时间更新间隔 1秒更新一次
+	self._arBuffs = {}					--buff的图标列表
+	self._arPotions = {}				--药水列表
+	self._arHeros = {}					--神将列表
+	self._arShopBtn = {}				--商店按钮列表
+	self._nChooseHero = 0 				--选择的神将
+	self._battleResultLayer = nil		--战斗层
+	self._shopPopShow = false           --商店入口弹窗
+	self._isOpen = G_Me.nightmareTrialData:isAtOpen()
+	G_Me.nightmareTrialData:setChooseHero(0)
+	self._spShop = nil 
+	self._teamCount = 0
+end
+
+function NightmareTrialMainLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NIGHTMARE_TRIAL_GET_INFO,self._onGetServerData,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NIGHTMARE_TRIAL_ATTACK,self._onRecvAttack,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NIGHTMARE_TRIAL_USE_ITEM,self._onRecvUseItem,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NIGHTMARE_TRIAL_TOKEN_GET_AWARD,self._onGetTokenAward,self)
+	self._nChooseHero = G_Me.nightmareTrialData:getChooseHero()
+	
+	G_HandlersManager.nightmareTrialHandler:sendNightmareTrialGetInfo()
+	self:scheduleUpdateWithPriorityLua(handler(self,self.onUpdate), 0)
+	self:_initUI()
+end
+
+--UI界面初始化
+function NightmareTrialMainLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("NightmareTrialMainLayer", "nightmareTrial"))
+    self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	-- 背景图片添加点击事件
+	local imgBg = self._csbNode:getSubNodeByName("Image_bg_all")
+	imgBg:addTouchEventListenerEx({
+		resultObj = self,
+		addScale = 0,
+    	callback = function()
+    		if not self._shopPopShow then return end 
+			self._shopPopShow = false 
+			self._csbNode:getSubNodeByName("Panel_shopPop"):setVisible(false)
+    	end
+    })
+
+	-- 初始化队伍中的神将
+	self:_initHeros()
+	self:_initButtons()
+	-- 初始化文本颜色
+	self:_initTextColor()	
+	self:_initShopButtons()
+	self:_initBuffIcons()
+	self:_updatePotions()
+	self:_setLevelImg()
+	self:updateMonster()
+	self:_updateNoOpenUI()
+	self:_updateHeroChoose()
+	NightmareTrialHelper._adaptationNodePosY(self._csbNode:getSubNodeByName("Node_Buff"))
+	NightmareTrialHelper._adaptationNodePosY(self._csbNode:getSubNodeByName("Node_Heros"),"+")
+end
+
+-- 初始化按钮
+function NightmareTrialMainLayer:_initButtons()
+	--添加帮助和返回按钮
+	UpdateNodeHelper.addHelpAndBackNode(self._csbNode,
+        function()
+			local subTitles = {}
+			local contents = {}
+			for i = 1, 2 do
+				subTitles[#subTitles + 1] = G_lang.get("nightmare_trial_help_sub" .. i)
+				contents[#contents + 1] = G_lang.get("nightmare_trial_help_content" .. i)
+			end 
+			G_Popup.newHelpPopupWithSubTitle(nil, subTitles, contents)
+        end,
+        function()
+            G_ModuleDirector:popModule()
+        end)
+
+	local jumpBtn = self._csbNode:getSubNodeByName("ProjectNode_Jump")
+	UpdateButtonHelper.updateNormalButton(jumpBtn,
+	{
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("nightmare_trial_jump"),
+		callback = handler(self, self._onFightClicked),
+		visible = false
+	})
+
+	--战斗按钮
+	local btnFight = self._csbNode:getSubNodeByName("ProjectNode_Fight")
+	UpdateButtonHelper.updateBigButton(btnFight,{
+    	state = UpdateButtonHelper.STATE_ATTENTION, -- 按钮的状态，状态分为四种，详情见上方。默认是正常状态，可选
+		desc = G_lang.get("mission_challenge_word"), -- 按钮上的文字描述 string类型
+		redPoint = false,	-- 是否显示红点
+		callback = handler(self,self._onFightClicked)
+	})
+
+	--查看阵容
+	 UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_Team"), {
+        texture = G_Url:getUI_icon("icon_lv1_buzhen"),
+        text = G_lang.get("nightmare_trial_team_see"),
+        callback = handler(self,self._showMonsterTeam)
+    })
+	--梦魇战令按钮
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_token"), {
+		texture = G_Url:getUI_icon("icon_activity_fund_03"),
+		text = G_lang.get("nightmare_trial_token_name"),
+		callback = handler(self,self._onTokenClicked),
+		redPoint = G_Me.nightmareTrialData:isCanGetAward(),
+		visible = G_Me.nightmareTrialData:getTokenIsOpen()
+	})
+	-- 流浪商人
+	local btnShop = self._csbNode:getSubNodeByName("Button_shop")
+	btnShop:addClickEventListenerEx(function(sender)
+		self:_onShopClick()
+	end)
+end
+
+-- 刷新玩法没开放时的ui界面
+function NightmareTrialMainLayer:_updateNoOpenUI()
+	if self._teamCount < NightmareTrialConst.TEAM_HERO_COUNT then 
+		self._csbNode:updateLabel("Text_Tip", {
+			text = G_lang.get("nightmare_trial_team_not_full"),
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+		self._csbNode:getSubNodeByName("ProjectNode_Fight"):setVisible(false)
+		return
+	end
+	if self._isOpen then return end 
+	self._csbNode:updateLabel("Text_Tip", {
+		text = G_lang.get("nightmare_trial_no_open_tip"),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+	
+	self._csbNode:getSubNodeByName("ProjectNode_Fight"):setVisible(false)
+end
+
+-- 初始化文本颜色
+function NightmareTrialMainLayer:_initTextColor()
+	--当前拥有
+	self._csbNode:updateLabel("Text_HavePotion", {
+		color = G_Colors.COLOR_SCENE_TIP,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+        fontSize = 20
+	})
+
+	--提示文字
+	self._csbNode:updateLabel("Text_Tip", {
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+        fontSize = 20
+	})
+	self._csbNode:updateLabel("Text_shop_title", {
+		text = G_lang.get("nightmare_trial_shop_name"),
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        fontSize = 20
+	})
+end
+
+-- 初始化神将
+function NightmareTrialMainLayer:_initHeros()
+	local panelMid = self._csbNode:getSubNodeByName("Node_Heros")
+	for i=1,NightmareTrialConst.TEAM_HERO_COUNT do
+		local knightData = G_Me.teamData:getKnightDataByPos(i)
+		if knightData ~= nil then 
+			self._teamCount = self._teamCount + 1
+		end
+	end
+	for i=1,self._teamCount do
+		local param = {index = i, callback = handler(self,self._onHeroClicked),team = self._teamCount}
+		local heroItem = require("app.scenes.nightmareTrial.NightmareTrialHeroListCell").new(param)
+		heroItem:setPosition(NightmareTrialConst.HERO_POS[i].x,NightmareTrialConst.HERO_POS[i].y)
+		panelMid:addChild(heroItem,NightmareTrialConst.HERO_ZINDEX[i])
+		table.insert(self._arHeros,heroItem)
+	end
+end
+
+-- 初始化商店按钮
+function NightmareTrialMainLayer:_initShopButtons()
+	local shopBg = self._csbNode:getSubNodeByName("Image_shopBg")
+	local shopLv = G_Me.nightmareTrialData:getShopLevel()
+	for i=1,NightmareTrialConst.SHOP_ENTRANCE_COUNT do
+		local shopConf = G_ConfigHelper.get("shop_info",NightmareTrialConst.SHOP_TYPE[i])
+		local param = {index = i,callback = handler(self, self._onShopEntranceClick),name = shopConf.shop_name,isOpen = (i <= shopLv)}
+		local btnShop = NightmareTrialShopBtnCell.new(param)
+		btnShop:setPosition(NightmareTrialConst.SHOP_ENTRANCE_POS[i])
+		shopBg:addChild(btnShop)
+		table.insert(self._arShopBtn,btnShop)
+	end
+end
+
+-- 点击选择神将
+function NightmareTrialMainLayer:_onHeroClicked(sender,index)
+	if (not self._isOpen) or self._teamCount < NightmareTrialConst.TEAM_HERO_COUNT then return end 
+	self._nChooseHero = index
+	G_Me.nightmareTrialData:setChooseHero(index)
+	self:_updateHeroChoose()
+end
+
+-- 刷新英雄出战标记
+function NightmareTrialMainLayer:_updateHeroChoose()
+	for i=1,#self._arHeros do
+		self._arHeros[i]:setFightVisible(i == self._nChooseHero)
+	end
+end
+
+-- 初始化buff
+function NightmareTrialMainLayer:_initBuffIcons()
+	if #self._arBuffs > 0 then 
+		return 
+	end
+	--固定buff
+	local nodeBuff = self._csbNode:getSubNodeByName("Node_Buff")
+	local arposx = {cc.p(200,150),cc.p(320,130),cc.p(440,150)}
+	local arBuffConf = G_Me.nightmareTrialData:getBuffConfListByType(NightmareTrialConst.BUFF_TYPE_FIX)
+	if not arBuffConf then return end 
+	for i=1,#arBuffConf do
+		local param = {texture = G_Url:getIcon_talent(arBuffConf[i].picture),scale = 0.68,name = arBuffConf[i].name,
+		color = arBuffConf[i].color,callback = self._onBuffClicked,conf = arBuffConf[i],index = i,pos = self}
+		local buffItem = NightmareTrialBuffCell.new(param)
+		buffItem:setPosition(arposx[i].x, arposx[i].y -(display.height - NightmareTrialConst.DESIGN_HEIGHT) / 4)
+		nodeBuff:addChild(buffItem)
+		table.insert(self._arBuffs,buffItem)
+	end
+
+	if #self._arPotions > 0 then 
+		return 
+	end
+	--药水
+	local nodePotion = self._csbNode:getSubNodeByName("Panel_Potion")
+	local arPotionConf = G_Me.nightmareTrialData:getBuffConfListByType(NightmareTrialConst.BUFF_TYPE_POTION)
+	if not arPotionConf then return end 
+	for i=1,#arPotionConf do
+		local param = {texture = G_Url:getIcon_item(arPotionConf[i].picture),scale = 0.67,name = arPotionConf[i].name,index = i,
+		color = arPotionConf[i].color,callback = self._onPotionClicked,conf = arPotionConf[i],pos = self}
+		local potionItem = NightmareTrialPotionCell.new(param)
+		potionItem:setPosition(47, 30+(i-1)*82)
+		nodePotion:addChild(potionItem)
+		table.insert(self._arPotions,potionItem)
+	end
+end
+
+-- 刷新药水
+function NightmareTrialMainLayer:_updatePotions()
+	local potionList = G_Me.nightmareTrialData:getPotionList()
+	for i=1,#self._arPotions do
+		local potionNum = #potionList >= i and potionList[i].have_count or 0
+		self._arPotions[i]:setCount(potionNum)
+	end
+	
+	local buffList = G_Me.nightmareTrialData:getBuffList()
+	for i=1,#self._arBuffs do
+		local buffNum = 0
+		for j=1,#buffList do
+			if buffList[j].model_id - 3 == i then 
+				buffNum = buffList[j].buff_count
+				break
+			end
+		end
+		local conf =  G_ConfigHelper.get("nightmaretrial_buff_info",i+3)
+		self._arBuffs[i]:setName(buffNum .. "/" .. (conf.max_use))
+	end
+end
+
+-- 点击buff
+function NightmareTrialMainLayer:_onBuffClicked(data)
+	if not data.pos._isOpen or data.pos._teamCount < NightmareTrialConst.TEAM_HERO_COUNT then 
+		return
+	end
+	G_Popup.newPopup(
+		function ()
+			local pop = require("app.scenes.nightmareTrial.NightmareTrialBuffInfoPopup").new(data)
+			pop:setPosition(display.width / 2 ,display.height / 2 + 160)
+			return pop 
+		end,true,0.1,false)
+end
+
+-- 点击药水
+function NightmareTrialMainLayer:_onPotionClicked(data)
+	if not data.pos._isOpen or data.pos._teamCount < NightmareTrialConst.TEAM_HERO_COUNT then 
+		return
+	end
+	G_Popup.newPopup(
+		function ()
+			local pop = require("app.scenes.nightmareTrial.NightmareTrialPotionInfoPopup").new(data)
+			pop:setPosition(display.width / 2 ,display.height / 2)
+			return pop 
+		end,nil,nil,true)
+end
+
+-- 点击战斗按钮
+function NightmareTrialMainLayer:_onFightClicked()
+	local conf = G_Me.nightmareTrialData:getLevelInfo()
+	if self._nChooseHero <= 0 and conf.type ~= 2 then 
+		G_Popup.langTip("nightmare_trial_choose_hero_tip")
+		return 
+	end
+	G_HandlersManager.nightmareTrialHandler:sendNightmareTrialAttack(self._nChooseHero,conf.type == 2 and 1 or 0)
+end
+
+-- 点击商店
+function NightmareTrialMainLayer:_onShopClick()
+	if not self._isOpen or self._teamCount < NightmareTrialConst.TEAM_HERO_COUNT then 
+		return
+	end
+	G_Me.nightmareTrialData:setShopRedDot(0)
+	self._csbNode:getSubNodeByName("Image_red_dot_shop"):setVisible(false)
+	self._shopPopShow = not self._shopPopShow
+	local panelShop = self._csbNode:getSubNodeByName("Panel_shopPop")
+	panelShop:setVisible(self._shopPopShow)
+	local shopLv = G_Me.nightmareTrialData:getShopLevel()
+	for i=1,#self._arShopBtn do
+		self._arShopBtn[i]:updateStatus(i <= shopLv)
+	end
+end
+
+-- 商店入口点击
+function NightmareTrialMainLayer:_onShopEntranceClick(data)
+	if not data.isOpen then 
+		G_Popup.langTip("nightmare_trial_shop_no_open")
+		return 
+	end
+	G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(NightmareTrialConst.SHOP_TYPE[data.index])
+	end)
+end
+
+-- update,跑时间
+function NightmareTrialMainLayer:onUpdate(dt)
+	if self._intervalTime > 1 then
+		self:_updateTimeInfo()
+		self._intervalTime = 0
+	end
+	self._intervalTime = self._intervalTime + dt
+end
+
+-- 点击阵容查看
+function NightmareTrialMainLayer:_showMonsterTeam()
+	if ( not self._isOpen or self._teamCount < NightmareTrialConst.TEAM_HERO_COUNT) then 
+		return
+	end
+	local conf = G_Me.nightmareTrialData:getLevelInfo()
+	if conf.type == 2 then 
+		G_Popup.langTip("nightmare_trial_level_is_shop")
+		return 
+	end
+	G_Popup.newPopup(
+		function ()
+			local pop = require("app.scenes.nightmareTrial.NightmareTrialMonsterTeamPopup").new()
+			pop:setPosition(display.width / 2 ,display.height / 2)
+			return pop 
+		end,nil,nil,true)
+end
+
+-- 刷新boss信息
+function NightmareTrialMainLayer:updateMonster()
+	local conf = G_ConfigHelper.get("nightmaretrial_info", G_Me.nightmareTrialData:getLevelId())
+	local nodeKnight = self._csbNode:getSubNodeByName("Node_Monster")
+	local isShowName = false
+	if conf.type == 1 then 
+		local knightImg = UpdateNodeHelper.updateCommonSpineImg(nodeKnight, {
+			spineType = TypeConverter.TYPE_KNIGHT,
+			spineId = conf.person,
+			posY = 20,
+		})
+		isShowName = true
+	elseif conf.type == 2 then 
+		self:_showShopImg()
+	end
+	self._csbNode:updateLabel("Text_monsterName",{
+		text = conf.name,
+		-- outlineColor = G_Colors.COLOR_POPUP_ADD_PROPERTY,
+		outlineSize = 2,
+		visible = isShowName
+	})
+end
+
+-- 更新时间
+function NightmareTrialMainLayer:_updateTimeInfo()
+	local isActivity = G_Me.nightmareTrialData:isAtOpen()
+	if self._isOpen ~= isActivity then 
+		self._isOpen = isActivity
+		self._csbNode:updateLabel("Text_Tip", {
+			text = G_lang.get(self._isOpen and "nightmare_trial_choose_hero_tip" or "nightmare_trial_no_open_tip"),
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+		-- 清理神将选择
+		self._nChooseHero = 0
+		self:_updateHeroChoose()
+		-- 如果是结束，刷新界面
+		self:_updateNoOpenUI()
+		self._csbNode:getSubNodeByName("Panel_shopPop"):setVisible(false)--关闭商店弹窗
+		-- 这里延迟1秒去请求数据，不然可能拉不到神将次数的分配数据
+		self:runAction(cc.Sequence:create(cc.DelayTime:create(1),cc.CallFunc:create(function ()
+			G_HandlersManager.nightmareTrialHandler:sendNightmareTrialGetInfo()
+		end)))
+	end
+	if self._isOpen then 
+		local endTime = G_Me.nightmareTrialData:getEndTime()
+		local timeText = isActivity and G_ServerTime:getLeftDHMSFormat(endTime) or "0"
+		self._csbNode:updateLabel("Text_time_end", {
+			text= G_lang.get("common_count_down")
+		})
+		self._csbNode:updateLabel("Text_time_end_info", timeText)
+		self._csbNode:getSubNodeByName("Text_time_end"):setPositionX(10)
+		self._csbNode:getSubNodeByName("Text_time_end_info"):setPositionX(90)
+	else 
+		self._csbNode:updateLabel("Text_time_end", {
+			text= G_lang.get("nightmare_trial_next_open_time")
+		})
+		self._csbNode:getSubNodeByName("Text_time_end"):setPositionX(0)
+		self._csbNode:getSubNodeByName("Text_time_end_info"):setPositionX(95)
+		local openTime = G_Me.nightmareTrialData:getStartTime()
+		local timeText = G_ServerTime:getDateYMDHFormat(openTime)
+		self._csbNode:updateLabel("Text_time_end_info", timeText)
+	end
+end
+
+-- 刷新界面ui（战斗胜利后调用）
+function NightmareTrialMainLayer:_updateUI()
+	self:_updatePotions()
+	self:_setLevelImg()
+	self:updateMonster()
+	self:_updateHeros()
+	self:_updateFightBtn()
+
+	-- 设置商店红点
+	self:_setShopRedDot()
+	if G_Me.nightmareTrialData:isMaxLevel() then 
+		self._csbNode:updateLabel("Text_Tip", {
+			text = G_lang.get("nightmare_trial_passed_the_levels"),
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	end
+	--梦魇战令按钮
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_token"), {
+		redPoint = G_Me.nightmareTrialData:isCanGetAward(),
+		visible = G_Me.nightmareTrialData:getTokenIsOpen()
+	})
+end
+
+-- 刷新战斗按钮的显示
+function NightmareTrialMainLayer:_updateFightBtn()
+	if not self._isOpen then return end 
+	local conf = G_Me.nightmareTrialData:getLevelInfo()
+	local isFullTeam = self._teamCount >= NightmareTrialConst.TEAM_HERO_COUNT
+	local isMaxLevel = G_Me.nightmareTrialData:isMaxLevel()
+	self._csbNode:getSubNodeByName("ProjectNode_Jump"):setVisible(conf.type == 2 and isMaxLevel == false and isFullTeam)
+	self._csbNode:getSubNodeByName("ProjectNode_Fight"):setVisible(conf.type ~= 2 and isMaxLevel == false and isFullTeam)
+end
+
+-- 刷新神将战斗次数
+function NightmareTrialMainLayer:_updateHeros()
+	for i=1,#self._arHeros do
+		self._arHeros[i]:updateCount(self._isOpen)
+	end
+end
+
+-- 设置关卡数字
+function NightmareTrialMainLayer:_setLevelImg()
+	local arUrl = NightmareTrialHelper.getUrl(G_Me.nightmareTrialData:getLevelId())
+	self._csbNode:updateImageView("Image_lv_no1", {
+		texture = arUrl[1]
+	})
+	NightmareTrialHelper.playLevelWordAnim(self._csbNode:getSubNodeByName("Image_lv_no1"),0.2)
+	local img2 = self._csbNode:getSubNodeByName("Image_lv_no2")
+	img2:setVisible(#arUrl == 2)
+	if #arUrl == 2 then 
+		self._csbNode:updateImageView("Image_lv_no2", {
+			texture = arUrl[2]
+		})
+		NightmareTrialHelper.playLevelWordAnim(self._csbNode:getSubNodeByName("Image_lv_no2"),0.2)
+	end
+end
+
+--当拉取成功后
+function NightmareTrialMainLayer:_onGetServerData(data)
+	self._isOpen = G_Me.nightmareTrialData:isAtOpen()
+	self:_updateUI()
+end
+
+-- 战斗获取成功后播放战报
+function NightmareTrialMainLayer:_onRecvAttack(data)
+	if not data then return end
+	local battleReport = rawget(data, "battle_report") or nil
+	if not battleReport then 
+		G_Popup.langTip("nightmare_trial_jump_tip")
+		self:_updateUI()
+		return 
+	end
+	if self._battleResultLayer ~= nil then
+        self._battleResultLayer:removeFromParent()
+        self._battleResultLayer = nil
+        return
+    end
+	
+	local content = G_lang.get("lang_sanctuary_battle_moster_successed")
+	local time = tonumber(G_ConfigHelper.getParameterValue("nightmare_trial_attack_times")) or 5
+	
+	local isSkipScene = G_Me.userBehaviorData:getLocalCommonCheck("nightmare_trial_battle_skip_setting")
+	if not isSkipScene then
+		--有战报进入战斗
+		if battleReport then
+			G_ModuleDirector:pushModuleWithAni(nil, function()
+				return require("app.scenes.nightmareTrial.NightmareTrialBattleScene").new(data,content,time)
+			end)
+		end
+	end
+	self:_updateFightBtn()
+end
+
+-- 刷新药水
+function NightmareTrialMainLayer:_onRecvUseItem()
+	self:_updatePotions()
+end
+
+-- 显示商店图片
+function NightmareTrialMainLayer:_showShopImg()
+	if self._spShop then return end 
+	local nodeShop = self._csbNode:getSubNodeByName("Node_Monster")
+	nodeShop:removeAllChildren(true)
+	self._spShop = cc.Sprite:create(G_Url:getUIUrl("spooky","spooky_02"))
+	self._spShop:setAnchorPoint(cc.p(0.5,0.5))
+	self._spShop:setPositionY(120)
+	nodeShop:addChild(self._spShop)
+	
+	--创建一个触摸区域
+	local layout = ccui.Layout:create()
+	layout:setTouchEnabled(true)
+	local width,height = 200,200
+	layout:setAnchorPoint(cc.p(0.5,0.5))
+	layout:pos(160,90)
+	layout:setContentSize(cc.size(width,height))
+	layout:addTouchEventListenerEx(function(sender, eventType)
+		if eventType == ccui.TouchEventType.ended then
+			local moveOffsetX = math.abs(sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x)
+			local moveOffsetY = math.abs(sender:getTouchEndPosition().y - sender:getTouchBeganPosition().y)
+			if moveOffsetY >10 or moveOffsetX >10 then
+				return
+			else
+				self:_onShopClick()
+			end
+		end
+	end)
+	self._spShop:addChild(layout)
+end
+
+-- 设置商店红点
+function NightmareTrialMainLayer:_setShopRedDot()
+	self._csbNode:getSubNodeByName("Image_red_dot_shop"):setVisible(G_Me.nightmareTrialData:isShopRedDot())
+end
+
+-- 点击梦境战令弹窗
+function NightmareTrialMainLayer:_onTokenClicked()
+	G_Popup.newPopup(
+		function ()
+			local pop = require("app.scenes.nightmareTrial.NightmareTrialTokenMainPopup").new()
+			pop:setAnchorPoint(cc.p(0.5,0.5))
+			pop:setPosition(display.width / 2 ,display.height / 2)
+			return pop 
+		end,nil,nil,true)
+
+end
+
+-- 梦境战令的红点显示问题
+function NightmareTrialMainLayer:_onGetTokenAward()
+	--梦魇战令按钮
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_token"), {
+		redPoint = G_Me.nightmareTrialData:isCanGetAward(),
+		visible = G_Me.nightmareTrialData:getTokenIsOpen()
+	})
+end
+
+function NightmareTrialMainLayer:onExit( ... )
+	uf_eventManager:removeListenerWithTarget(self)
+
+	if self._arBuffs and #self._arBuffs > 0 then 
+		for i=#self._arBuffs,1,-1 do
+			self._arBuffs[i]:removeFromParent(true)
+		end
+	end 
+	if self._arPotions and #self._arPotions > 0 then 
+		for i=#self._arPotions,1,-1 do
+			self._arPotions[i]:removeFromParent(true)
+		end
+	end 
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._arPotions = {}
+	self._arBuffs = {}					--buff的图标列表
+	self._arHeros = {}					--神将列表
+	self._nChooseHero = 0				--选择的神将
+	self._battleResultLayer = nil		--战斗层
+	self._shopPopShow = false           --商店入口弹窗
+	self._arShopBtn = {}				--商店按钮列表	
+	self._spShop = nil 
+	self._teamCount = 0
+end
+
+return NightmareTrialMainLayer

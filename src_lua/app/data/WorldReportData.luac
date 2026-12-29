@@ -1,0 +1,272 @@
+--[[
+	三界战报数据类
+	shuihuo
+	4.6.0
+]]
+
+local WorldReportData = class("WorldReportData",require("app.data.BaseData"))
+
+function WorldReportData:ctor()
+	WorldReportData.super.ctor(self)
+	self._exIsShow = false
+    self._reportData = {} --key-map存储tp对应的信息集合
+    self._worshipData = {} --key-map存储tp对应的膜拜信息
+    self._worshipValue = {} --自己的膜拜值
+    self._rewardIds = {} --已经领取的膜拜奖励id
+end
+
+function WorldReportData:initData(data)
+	self:reset()
+	self._exIsShow = false
+	local reportDatas = rawget(data,"data") or {}
+	local worshipData = rawget(data,"worship_data") or {}
+
+	self._worshipData = {}
+	for i=1,#worshipData do
+		self:updateWorshipData(worshipData[i])
+	end
+
+	self._reportData = {}
+	for i=1,#reportDatas do
+		self:updateReportData(reportDatas[i])
+	end
+end
+
+--更新自己膜拜信息
+function WorldReportData:updateWorshipData(worshipData)
+	local tp = worshipData.tp
+	local dataInfo = {
+		rank = rawget(worshipData,"rank") or 0,  --排名
+		num = rawget(worshipData,"num") or 0,  --膜拜次数
+	}
+	self._worshipData[tp] = dataInfo
+end
+
+--更新战报信息
+function WorldReportData:updateReportData(reportData)
+	local tp = reportData.tp
+	self:updateWorshipIds(rawget(reportData,"reward_ids"))
+	local dataInfo = {
+		tp = tp,  --战报类型
+		beginTime = rawget(reportData,"begin_time") or 0,
+		endTime = rawget(reportData,"end_time") or 0,
+		userData = {}
+	}
+	self._reportData[tp] = dataInfo
+ 	
+ 	--更新用户信息
+	local userDatas = rawget(reportData,"user_data") or {}
+	for i=1,#userDatas do
+		self:updateReportUserData(userDatas[i])
+	end
+
+	--膜拜数据没有话给上默认值
+	if self._worshipData[tp] == nil then
+		--当前值option字段，初始没值服务不会下发，需要初始化值
+		self._worshipData[tp] = {rank = 0, num = 0}
+	end
+end
+
+--更新膜拜奖励信息
+function WorldReportData:updateWorshipIds(rewardIds)
+	rewardIds = rewardIds or {}
+	for i=1,#rewardIds do
+		self._rewardIds[rewardIds[i]] = true
+	end
+end
+
+--更新战报用户信息
+function WorldReportData:updateReportUserData(userData)
+	local tp = userData.tp
+	local uData = {
+		tp = tp,
+		rank = rawget(userData,"rank") or 0,
+		worship = rawget(userData,"worship") or 0,
+		simpleUser = rawget(userData,"simple_user") or {},
+		isSelf = false,
+	}
+	--若空值则直接赋值上
+	if not self._reportData[tp] then
+		self._reportData[tp] = {}
+	end
+	if not self._reportData[tp].userData then
+		self._reportData[tp].userData = {}
+	end
+	--获取出是否有自己的膜拜值
+	if G_Me.userData.id == uData.simpleUser.uid then
+		self._worshipValue[tp] = uData.worship
+		uData.isSelf = true
+	end
+	self._reportData[tp].userData[uData.rank] = uData
+end
+
+--通知更新战报信息
+function WorldReportData:updateWorldReportInfoNtf(decodeBuffer)
+	local reportData = rawget(decodeBuffer,"data")
+	if reportData then
+		local tp = reportData.tp
+		--有新战报增加，重新设置标识
+		if self._reportData[tp] == nil then
+			G_Me.userBehaviorData:setDayTipSetting("world_report_new_info",0)
+		end
+		self:updateReportData(reportData)
+	end
+end
+
+--通知更新膜拜值信息
+function WorldReportData:updateWorshipInfoNtf(decodeBuffer)
+	local userDatas = rawget(decodeBuffer,"user_data") or {}
+	for i=1,#userDatas do
+		self:updateReportUserData(userDatas[i])
+	end
+end
+
+--获取战报列表
+function WorldReportData:getReportDataList()
+	local reportDataList = {}
+	for tp,data in pairs(self._reportData) do
+		if self:isReportOpen(tp) then
+	    	reportDataList[#reportDataList+1] = data
+	    end
+    end
+    return reportDataList
+end
+
+--获取自己膜拜值
+function WorldReportData:getWorshipByType(tp)
+	return self._worshipValue[tp] or 0
+end
+
+--获取膜拜可领奖的ids
+function WorldReportData:getCanGetAwardIdsByType(tp)
+	local ids = {}
+	local wValue = self:getWorshipByType(tp)
+	if wValue > 0 then
+		local infos = require("app.cfg.worship_bonus_reward_info")
+	    local len = infos.getLength()
+	    for i=1,len do
+	        local worshipInfo = infos.indexOf(i)
+	        local worshipId = worshipInfo.id
+	        if worshipInfo.report_type == tp and self:canGetWorshipAward(tp,worshipId) then
+	        	ids[#ids+1] = worshipId
+	        end
+	    end
+	end
+	return ids
+end
+
+--对应战报的id能否领取奖励
+function WorldReportData:canGetWorshipAward(tp,worshipId)
+	local wValue = self:getWorshipByType(tp)
+	local needValue = G_ConfigHelper.get("worship_bonus_reward_info",worshipId).worship_value
+	return not self:hasGetWorshipAward(worshipId) and wValue >= needValue
+end
+
+--是否领取过膜拜奖励
+function WorldReportData:hasGetWorshipAward(worshipId)
+	return self._rewardIds[worshipId] == true
+end
+
+--是否自己在战报中
+function WorldReportData:hasMeInReport(tp)
+	if self._reportData[tp] then
+		local userData = self._reportData[tp].userData or {}
+		for k,v in pairs(userData) do
+			if v.isSelf then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+--对应战报是否开启中
+function WorldReportData:isReportOpen(tp)
+	local dataInfo = self._reportData[tp] or {}
+	local beginTime = dataInfo.beginTime or 0
+	local endTime = dataInfo.endTime or 0
+	local nowTime = G_ServerTime:getTime()
+	return nowTime >= beginTime and nowTime <= endTime
+end
+
+--入口红点
+function WorldReportData:hasRedPointer()
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_WORLD_REPORT) then
+        return false
+    end
+    if self:hasServerRedpoint() then return true end
+
+    --判断是否膜拜值达到或者膜拜次数未使用,或有红包未发
+    for tp,data in pairs(self._reportData) do
+    	if self:hasRedPointerByReport(tp) or self:canSendHongBao(tp) then
+    		return true
+    	end
+    end
+	return false
+end
+
+--单个战报是否有红点
+function WorldReportData:hasRedPointerByReport(tp)
+	local hasRed = false
+	if self:isReportOpen(tp) then
+		hasRed = self:hasWorshiptNum(tp)
+		hasRed = hasRed or #self:getCanGetAwardIdsByType(tp) > 0
+	end
+	return hasRed
+end
+
+--是否有膜拜次数
+function WorldReportData:hasWorshiptNum(tp)
+	--膜拜只有一次，有和无关系
+	return self._worshipData[tp] and self._worshipData[tp].num < 1
+end
+
+--是否膜拜过当前排行玩家
+function WorldReportData:hasWorshiptCurRank(tp, rank)
+	local curData = self._worshipData[tp]
+	if curData and curData.num > 0 and curData.rank == rank then
+		return true
+	end
+	return false
+end
+
+--是否可发红包--(接口预留，需要调用三界红包数据接口判断)
+function WorldReportData:canSendHongBao(tp)
+	return self:hasMeInReport(tp) and G_Me.gloryBonusData:getCanSendBonusUnitByType(tp)
+end
+
+--PlayInfoBaseData推送过来，是否显示入口
+function WorldReportData:setExIsShow(exData)
+	self._exIsShow = exData == 1
+end
+
+--入口显示
+function WorldReportData:isShow()
+
+	local isNotAppStoreVer = G_Setting.get("appstore_version") ~= "1"
+	if not isNotAppStoreVer then
+		return false
+	end
+	
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_WORLD_REPORT) then
+        return false
+    end
+    if self._exIsShow then
+    	return true
+    end
+	for tp,data in pairs(self._reportData) do
+    	if self:isReportOpen(tp) then
+    		return true
+    	end
+    end
+	return false
+end
+
+function WorldReportData:isShowEffect()
+	if self:isShow() then
+		return G_Me.userBehaviorData:getDayTipSetting("world_report_new_info")
+	end
+end
+
+
+return WorldReportData

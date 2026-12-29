@@ -1,0 +1,2144 @@
+
+--[[
+	法术数据类
+]]
+local MagicData = class("MagicData")
+local MagicConst = require("app.const.MagicConst")
+local ConfigHelper = require("app.common.ConfigHelper")
+local TypeConverter = require("app.common.TypeConverter")
+
+
+function MagicData:ctor()
+
+	--阵位神将穿戴的法术关系表
+	self._posWearMap= {
+		[1] = 0,
+		[2] = 0,
+		[3] = 0,
+		[4] = 0,
+		[5] = 0,
+		[6] = 0,
+		[7] = 0,
+	}
+
+	--3.4.5
+	--阵位辅修法术
+	self._magicMinor = {
+		--[[
+			toMagicId = formMagicId
+		]]
+	}
+	--辅修法术阵位关系
+	self._minorMagicRel = {
+		--[[
+			[formMagicId] = toMagicId
+		]]
+	}
+	--辅修法术阵位关系反向表
+	self._minorMagicRelRecover = {}
+
+	--拥有的法术
+	self._magicMaps = {
+
+	}
+
+	--法术增幅关系表（被穿与穿戴者关系）
+	self._amplifyRel = {
+
+	}
+
+	--法术数量
+	self._magicNum = 0
+
+	--法术奇门信息
+	self._magicSpecials = nil
+	--[[{
+		--[id] = num,
+		--[id = num,
+	} ]]
+	--进阶大节点id
+	self._magicSpecialStage = nil
+	--[[{
+			id,
+			id,
+		}
+	]]
+	--是否请求过法术奇门数据
+	self._recvSpecial = false
+	--当前的大节点
+	self._specialPreId = 0
+
+	self._myRank = 0
+
+	self._maxSpecialLevel = nil
+
+	self._provingGroundMagicData = nil
+end
+
+function MagicData:addProvingGroundMagicData(baseId)
+	self._provingGroundMagicData = self.createEmptyMagicUnit(0,baseId)
+end
+
+function MagicData:deleteProvingGroundMagicData()
+	self._provingGroundMagicData = nil
+end
+
+function MagicData.createEmptyMagicUnit(id,baseId)
+	return {
+		level = 1,
+		exp = 0,
+		rank = 0,
+		id = id,
+		baseId = baseId,
+		amplifyHoles = {}
+	}
+end
+
+function MagicData:_createMagicUnit(data)
+	local magicUnit = self.createEmptyMagicUnit(data.id,data.base_id)
+	self:_updateMagicUnit(magicUnit,data)
+
+	return magicUnit
+end
+
+function MagicData:_createAttrs()
+	local attr = {
+		attack = 0,
+		hp = 0,
+		defense = 0
+	}
+
+	setmetatable(attr,self:_createCalMetatable())
+
+	return attr
+end
+
+function MagicData:_createCalMetatable()
+	if self._attrMetable then
+		return self._attrMetable
+	end
+	local mt = {
+		__add = function(sTa,rTa)
+			for k,v in pairs(sTa) do
+				if type(v) == "number" and type(rTa[k]) == "number" then
+					sTa[k] = v + rTa[k]
+				end
+			end
+
+			return sTa
+		end,
+		__sub = function(sTa,rTa)
+			for k,v in pairs(sTa) do
+				if type(v) == "number" and type(rTa[k]) == "number" then
+					sTa[k] = v - rTa[k]
+				end
+			end
+
+			return sTa
+		end,
+		__mul = function(ta,paras)
+			if type(paras) == "number" then
+				for k,v in pairs(ta) do
+					if type(v) == "number" then
+						ta[k] = math.floor(v * paras)
+					end
+				end
+			end
+			return ta
+		end
+	}
+	self._attrMetable = mt
+
+	return mt
+end
+
+function MagicData:_updateMagicUnit(magicUnit,data)
+	magicUnit.level = data.level
+	magicUnit.rank = data.rank
+	magicUnit.exp = data.exp
+	magicUnit.baseId = data.base_id
+
+	local amplifyHoles = rawget(data,"strong") or {}
+	local selfAmplifyHoles = magicUnit.amplifyHoles
+
+	for pos,value in pairs(selfAmplifyHoles) do
+		self._amplifyRel[value] = nil
+	end
+
+	selfAmplifyHoles = {}
+	for i,value in pairs(amplifyHoles) do
+		local sId = value.Value
+		local pos = value.Key
+
+		if sId and sId > 0 then
+			selfAmplifyHoles[pos] = sId
+			self._amplifyRel[sId] = {
+				id = data.id,
+				pos = pos
+			}
+		end
+	end
+	--3.4.5辅修法术
+	local minorMagicId = rawget(data,"assist_id") or 0
+	local oldMinorMagicId = self._magicMinor[data.id] or 0
+	self._magicMinor[data.id] = minorMagicId > 0 and minorMagicId or nil
+	if oldMinorMagicId > 0 then
+		self._minorMagicRel[oldMinorMagicId] = nil
+		self._minorMagicRelRecover[data.id] = nil
+	end
+	if minorMagicId > 0 then
+		self._minorMagicRel[minorMagicId] = data.id
+		self._minorMagicRelRecover[data.id] = minorMagicId
+	end
+	magicUnit.amplifyHoles = selfAmplifyHoles
+end
+
+--根据法术Id获取Key值
+function MagicData.getMagicMapKey(id)
+	return "magicId_"..id
+end
+
+function MagicData:initData(datas)
+	self._magicMaps = {}
+	self._amplifyRel = {}
+	self._magicNum = 0
+	self:addMagics(datas)
+end
+
+function MagicData:addMagics(datas)
+	assert(type(datas) == "table","datas is invalid")
+	for i = 1,#datas do
+		local data = datas[i]
+		local magicUnit = self:_createMagicUnit(data)
+
+		local key = MagicData.getMagicMapKey(data.id)
+		self._magicMaps[key] = magicUnit
+		self._magicNum = self._magicNum + 1
+	end
+end
+
+function MagicData:updateMagic(datas)
+	assert(type(datas) == "table","datas is invalid")
+	for i = 1,#datas do
+		local data = datas[i]
+		local magicUnit = self:_getMagicUnitById(data.id)
+
+		self:_updateMagicUnit(magicUnit,data)
+	end
+end
+
+function MagicData:delMagic(datas)
+	assert(type(datas) == "table","datas is invalid")
+	for i = 1,#datas do
+		local id = datas[i]
+		local key = MagicData.getMagicMapKey(id)
+
+		if self._magicMaps[key] then
+			self._magicMaps[key] = nil
+			self._magicNum = self._magicNum - 1
+		end
+	end
+end
+
+function MagicData:updatePosWearMap(pos,id)
+	--阵容位置是从1到6
+	local assertPos = type(pos) == "number" and pos >= 1 and pos <= 7
+	assert(assertPos,"pos = "..tostring(pos).." is invalid")
+
+	local assertId = type(id) == "number"
+	assert(assertId,"id = "..tostring(id).." is not number")
+
+	self._posWearMap[pos] = id
+end
+
+function MagicData:_getMagicUnitById(id)
+	--4.2.0胚子试玩
+	if self._provingGroundMagicData then
+		if id == 0 then
+			return self._provingGroundMagicData
+		end
+		-- local pos = self:getPosById(id)
+		-- if pos and pos > 0 then
+		-- 	local equipData = G_Me.provingGroundData:getEquipDataByPos(pos)
+		-- 	if equipData and equipData.type == TypeConverter.TYPE_MAGIC then
+		-- 		return self._provingGroundMagicData
+		-- 	end
+		-- end
+	end
+	local key = MagicData.getMagicMapKey(id)
+	local magicUnit = self._magicMaps[key]
+	assert(magicUnit,"Magic Pack not exist id = "..tostring(id))
+
+	return magicUnit
+end
+
+function MagicData:getMagicUnitById(id)
+	return clone(self:_getMagicUnitById(id))
+end
+
+function MagicData:getMagicNum()
+	return self._magicNum
+end
+
+--法术攻防血的计算公式
+function MagicData.baseAttrFormula(baseValue,developValue,level)
+	local num = (baseValue + level * developValue)
+	return math.floor(num)
+end
+
+
+-->>Function
+--	Destription:	法术属性加成计算
+function MagicData:getMagicAttrsById(id)
+	local magicUnit = self:_getMagicUnitById(id)
+	return self:getMagicAttrs(id,magicUnit.rank,magicUnit.level)
+end
+
+
+-->>Function
+--	Destription:	法术奥秘加成计算
+function MagicData:getMagicSecertAttrs( knightPos )
+
+	local attrs = {}
+
+    --各阵位神将法术奥秘是否激活
+
+    for pos,magicId in pairs(self._posWearMap) do
+        if checknumber(magicId) > 0 then
+    		local baseId = self:_getMagicUnitById(magicId).baseId
+            local magicInfo = G_ConfigHelper.get("magic_info", baseId)
+            if magicInfo.magic_skill_id ~= 0 then
+                local magicSecretInfo = G_ConfigHelper.get("magic_secret_info", magicInfo.magic_skill_id)
+                local valueRate = 0
+                --奥秘类型
+                local secretType = magicSecretInfo.type
+              	-- 每佩戴一本就对佩戴者增加属性的类型
+                if secretType == 2 then
+                    valueRate = self:_calcMagicCount( pos, magicSecretInfo)
+                elseif secretType == 1 then
+                	if G_Me.magicData:isActiveSecretById(magicId) then
+                		valueRate = 1
+                	end
+                else
+                	assert(nil,"MagicSecretInfo's type is = "..tostring(secretType))
+                end
+                -- 3个属性
+                -- 先判断生效范围
+                for i=1, 3 do
+                    local rangeValue = magicSecretInfo["attr_"..i.."_range"]
+                    local typeValue = magicSecretInfo["attr_"..i.."_type"]
+                    local value = valueRate*magicSecretInfo["attr_"..i.."_value"]
+
+                    if typeValue ~= 0 then
+                        -- 自身
+                        if rangeValue == 1 and knightPos == pos then
+                        	attrs[typeValue] = attrs[typeValue] or 0
+                        	attrs[typeValue] = attrs[typeValue] + value
+                        -- 全体
+                        elseif rangeValue == 2 then
+                            attrs[typeValue] = attrs[typeValue] or 0
+                        	attrs[typeValue] = attrs[typeValue] + value
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return attrs
+end
+
+--计算当前阵容中佩戴了几本法术奥秘要求的法术书
+function MagicData:_calcMagicCount(exceptPos,secretInfo)
+
+    local typeList = {}
+
+    local count = 1
+    --奥秘激活最多需要5本法术，这里不考虑数量，设计上认为每种类型只会出现一次
+    for i=1, 5 do
+        local magicType = secretInfo["magic_"..i.."_type"]
+        if magicType > 0 then
+            typeList["type_"..magicType] = true
+        end
+    end
+
+    local addMagicCount = function(magicInfo)
+        if magicInfo then
+            local magicType = magicInfo.type
+            --装备了符合要求的法术
+            if typeList["type_"..magicType] then
+                count = count + 1
+            end
+        end
+    end
+
+    for pos,magicId in pairs(self._posWearMap) do
+        --排除佩戴激活奥秘的将，避免重复计算
+        if pos ~= exceptPos and checknumber(magicId) > 0 then
+        	local baseId = self:_getMagicUnitById(magicId).baseId
+            local magicInfo = G_ConfigHelper.get("magic_info", baseId)
+            addMagicCount(magicInfo)
+        end
+        --阵位辅修法术
+        local minorId = self._magicMinor[magicId]
+        if checknumber(minorId) > 0 then
+        	local baseId = self:_getMagicUnitById(minorId).baseId
+        	addMagicCount(G_ConfigHelper.get("magic_info",baseId))
+        end
+    end
+
+    return count
+end
+
+--法术攻防血计算
+function MagicData:getMagicAttrs(id,rank,level)
+	local magicUnit = self:_getMagicUnitById(id)
+
+	--胚子试玩属性计算
+	local baseId = magicUnit.baseId
+	if self._provingGroundMagicData then
+		local pos = self:getPosById(id)
+		if pos and pos > 0 then
+			local equipData = G_Me.provingGroundData:getEquipDataByPos(pos)
+			if equipData and equipData.type == TypeConverter.TYPE_MAGIC then
+				baseId = equipData.value
+				rank = equipData.star or 0
+			end
+		end
+	end
+	local baseAttr = self:getMagicBaseAttr(baseId,rank,level)
+
+	local amplifyAttrs = self:getAmplifyBaseAttr(id)
+
+	local attr = baseAttr + amplifyAttrs
+	--辅修法术属性
+	local minorAttrs = self:getMinorAttrsById(id)
+	for i = 1,#minorAttrs do
+		local minorAttr = minorAttrs[i]
+		local cfg = G_ConfigHelper.get("attribute_info",minorAttr.attrType)
+		attr[cfg.en_name] = attr[cfg.en_name] + minorAttr.attrValue
+	end
+
+	local pos = self:getWearPosById(id)
+	local knightData = G_Me.teamData:getKnightDataByPos( pos )
+	if knightData then
+		local knightId = knightData.serverData.id
+		--悟道法术加成
+		local wudaoSkillNodeInfos = G_Me.teamData:getWudaoSkillNodesForMagic(knightId)
+		for i=1,#wudaoSkillNodeInfos do
+			local wudaoSkillNodeInfo = wudaoSkillNodeInfos[i]
+			if wudaoSkillNodeInfo and wudaoSkillNodeInfo.skill == 2 then
+				local per = wudaoSkillNodeInfo.skill_size/1000
+				attr["hp"] = math.floor(attr["hp"] + attr["hp"] * per)
+				attr["defense"] = math.floor(attr["defense"] + attr["defense"] * per)
+				attr["attack"] = math.floor(attr["attack"] + attr["attack"] * per)
+			end
+		end
+	end
+	return attr
+end
+
+function MagicData:getMagicBaseAttr(baseId,rank,level)
+	local attrs = self:_createAttrs()
+
+	local magicCfg = ConfigHelper.get("magic_info",baseId)
+	local magicStarCfg = ConfigHelper.get("magic_star_info",magicCfg.star_id,rank)
+
+	local baseValue = magicStarCfg["attack"] or 0
+	local developValue = magicStarCfg["develop_attack"] or 0
+	attrs["attack"] = self.baseAttrFormula(baseValue,developValue,level)
+
+	baseValue = magicStarCfg["hp"] or 0
+	developValue = magicStarCfg["develop_hp"] or 0
+	attrs["hp"] = self.baseAttrFormula(baseValue,developValue,level)
+
+	baseValue = magicStarCfg["defense"] or 0
+	developValue = magicStarCfg["develop_defense"] or 0
+	attrs["defense"] = self.baseAttrFormula(baseValue,developValue,level)
+
+	return attrs
+end
+
+--增幅属性加成
+function MagicData:getAmplifyBaseAttr(id)
+	local magicUnit = self:_getMagicUnitById(id)
+	local attr = self:_createAttrs()
+	for pos,v in pairs(magicUnit.amplifyHoles) do
+		attr = attr + self:getAmplifyBaseAttrByPos(id,pos)
+	end
+
+	return attr
+end
+
+--根据法术id和增幅空位置计算属性
+function MagicData:getAmplifyBaseAttrByPos(id,pos)
+	local magicUnit = self:_getMagicUnitById(id)
+
+	local aId = magicUnit.amplifyHoles[pos]
+
+	return self:getAmplifyBaseAttrByMagicId(aId)
+end
+
+function MagicData:getAmplifyBaseAttrByMagicId(magicId)
+	local paras = self:getAmplifyParas()
+	if magicId and magicId > 0 then
+		local aUnit = self:_getMagicUnitById(magicId)
+		local baseAttr = self:getMagicBaseAttr(aUnit.baseId,aUnit.rank,aUnit.level)
+
+		return baseAttr * paras
+	end
+
+	return self:_createAttrs()
+end
+
+--增幅系数
+function MagicData:getAmplifyParas()
+	return tonumber(ConfigHelper.get("parameter_info",1083).content) / 1000
+end
+
+function MagicData:getAddAttrsByLevel(magicId,rank,sLevel,dLevel)
+	local sAttrs = self:getMagicAttrs(magicId,rank,sLevel)
+	local dAttrs = self:getMagicAttrs(magicId,rank,dLevel)
+
+	local addAttrs = dAttrs - sAttrs
+	return addAttrs
+end
+
+--吃完经验之后的等级和经验
+function MagicData:eatExp(id,addExp)
+	local magicUnit = self:_getMagicUnitById(id)
+	--logWarn(magicUnit.baseId)
+	local magicCfg = self:getMagicCfgByBaseId(magicUnit.baseId)
+	local curLevel = magicUnit.level
+	local curExp = magicUnit.exp
+	local addLevel = 0
+	local magicMaxLevel = require("app.cfg.basic_figure_info").get(19).max_limit
+
+	while addExp > 0 do
+		local eCfg = ConfigHelper.get("magic_lvup_info",magicCfg.lvup_id,curLevel + addLevel + 1)
+		local needExp = eCfg.exp
+		if curExp + addExp >= needExp then
+			addLevel = addLevel + 1
+			--主角未达到最大等级前，神符不能超过主角等级
+			if G_Me.userData.level < G_Me.userData:getMaxLevel() then
+				if curLevel + addLevel <= G_Me.userData.level then
+					addExp = addExp - needExp + curExp
+					curExp = 0
+				else
+					return addLevel - 1,curExp + addExp
+				end
+			--主角达到最大等级后，神兽可以超过主角等级
+			else
+				if curLevel + addLevel <= magicMaxLevel then
+					addExp = addExp - needExp + curExp
+					curExp = 0
+				else
+					return addLevel - 1,curExp + addExp
+				end
+			end
+		else
+			curExp = curExp + addExp
+			addExp = 0
+		end
+	end
+
+	return addLevel,curExp
+end
+
+function MagicData:getNeedExpToMaxLvUp(id)
+	local magicUnit = self:getMagicUnitById(id)
+	local cfg = self:getMagicCfgById(id)
+	local expType = cfg.lvup_id
+
+	local exp = magicUnit.exp
+	local level = magicUnit.level
+	local magicMaxLevel = require("app.cfg.basic_figure_info").get(19).max_limit
+	local limitLevel = G_Me.userData.level < G_Me.userData:getMaxLevel() and G_Me.userData.level or magicMaxLevel
+	
+	local needExp = 0
+	for i = level + 1,limitLevel do
+		local eCfg = ConfigHelper.get("magic_lvup_info",expType,i)
+		needExp = needExp + eCfg.exp
+	end
+
+	return needExp - exp
+end
+
+function MagicData:getLevelItemInfo()
+	local lvItems = {}
+
+	for i = 1,3 do
+		local itemId = MagicConst["MAGIC_LV_ITEM_ID_"..i]
+		lvItems[#lvItems + 1] = {
+			type  = TypeConverter.TYPE_ITEM,
+			value = itemId,
+			size  = G_Me.propsData:getPropItemNum(itemId)
+		}
+	end
+	return lvItems
+end
+
+--升星消耗
+function MagicData:getRankUpCost(baseId,fromRank, toRank)
+	local magicCfg = self:getMagicCfgByBaseId(baseId)
+	local starId = magicCfg.star_id
+
+	local fragmentCost = 0
+	local silverCost = 0
+	local fragmentValue
+
+	for rank = fromRank + 1, toRank do
+		local starInfo = ConfigHelper.get("magic_star_info",starId,rank)
+		fragmentCost = fragmentCost + starInfo.fragment
+		silverCost = silverCost + starInfo.silver
+	end
+
+	local rankCosts = {
+		{
+			type = TypeConverter.TYPE_FRAGMENT,
+			value = magicCfg.fragment_id,
+			size = fragmentCost
+		}
+	}
+
+	return rankCosts,silverCost
+end
+
+function MagicData:getMagicCfgByBaseId(baseId)
+	return ConfigHelper.get("magic_info",baseId)
+end
+
+function MagicData:getMagicCfgById(id)
+	local magicUnit = self:_getMagicUnitById(id)
+
+	return self:getMagicCfgByBaseId(magicUnit.baseId)
+end
+
+function MagicData:getMagicListExclude(excludId,isExcludeOnUse,ortherLimitFunc)
+	local magicMaps = self._magicMaps
+	local magicList = {}
+
+	for k,magicUnit in pairs(magicMaps) do
+		local cfg = self:getMagicCfgByBaseId(magicUnit.baseId)
+		if excludId ~= magicUnit.id then
+			local isAdd = true
+
+			local wearPos = self:getWearPosById(magicUnit.id)
+			local amplifyPos = self:getAmplifyPosById(magicUnit.id)
+
+			if isExcludeOnUse then
+				isAdd = isAdd and (wearPos == 0) and (amplifyPos == 0) and self._minorMagicRel[magicUnit.id] == nil
+			end
+
+			local isLimit = magicUnit.level > 0 or magicUnit.exp > 0
+			if type(ortherLimitFunc) == "function" then
+				isAdd = isAdd and ortherLimitFunc(magicUnit,cfg)
+			end
+
+			if isAdd then
+				local starCfg = ConfigHelper.get("magic_star_info",cfg.star_id,magicUnit.rank)
+				magicList[#magicList + 1] = {
+					magicUnit = clone(magicUnit),
+					color   = cfg.color,
+					name    = cfg.name,
+					wearPos = wearPos,
+					amplifyPos = amplifyPos,
+					energy = starCfg.energy,
+					symActiveNum = self:getActiveSympathyNumById(magicUnit.id),
+					isLimit = isLimit,
+					isMinor = self._minorMagicRel[magicUnit.id] ~= nil,
+					minorEnergy = self:getEnergyOnMiniorById(magicUnit.id) or 0
+				}
+			end
+		end
+	end
+	--logWarn(json.encode(magicList))
+	table.sort(magicList,function(magic1,magic2)
+		if magic1.wearPos > 0 then
+			if magic2.wearPos == 0 then
+				return true
+			else
+				return magic1.wearPos < magic2.wearPos
+			end
+		else
+			if magic2.wearPos > 0 then
+				return false
+			end
+		end
+		if magic1.amplifyPos ~= magic2.amplifyPos then
+			return magic1.amplifyPos > magic2.amplifyPos
+		end
+		if magic1.isMinor ~= magic2.isMinor then
+			return magic1.isMinor
+		end
+
+		return self._sortMagicUnitFunc(magic1,magic2)
+	end)
+
+	return magicList
+end
+
+function MagicData._sortMagicUnitFunc(magic1,magic2)
+	if magic1.color ~= magic2.color then
+		return magic1.color > magic2.color
+	end
+	local magicUnit1 = magic1.magicUnit
+	local magicUnit2 = magic2.magicUnit
+	if magicUnit1.level ~= magicUnit2.level then
+		return magicUnit1.level > magicUnit2.level
+	end
+
+	if magicUnit1.rank ~= magicUnit2.rank then
+		return magicUnit1.rank > magicUnit2.rank
+	end
+
+	if magicUnit1.baseId ~= magicUnit2.baseId then
+		return magicUnit1.baseId < magicUnit2.baseId
+	end
+
+	return magicUnit1.id < magicUnit2.id
+end
+
+
+function MagicData:isSameType(id1,id2)
+	if id1 and id1 > 0 and id2 and id2> 0 then
+		local lMagicUnit = self:_getMagicUnitById(id1)
+		local rMagicUnit = self:_getMagicUnitById(id2)
+
+		local cfg1 = self:getMagicCfgByBaseId(lMagicUnit.baseId)
+		local cfg2 = self:getMagicCfgByBaseId(rMagicUnit.baseId)
+
+		return cfg1.type == cfg2.type
+	end
+	return false
+end
+
+function MagicData:isSameTypeOnWear(id)
+	if id > 0 then
+		for pos,gid in pairs(self._posWearMap) do
+			if gid > 0 then
+				if self:isSameType(id,gid) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+function MagicData:getWearPosById(id)
+	if id > 0 then
+		for pos,gid in pairs(self._posWearMap) do
+			if id == gid then return pos end
+		end
+	end
+	return 0
+end
+
+function MagicData:getAmplifyPosById(id)
+	local data = self._amplifyRel[id]
+	if data then
+		return data.pos
+	end
+	return 0
+end
+
+function MagicData:isOnWear(id)
+	return self:getWearPosById(id) ~= 0
+end
+
+function MagicData:isOnAmplify(id)
+	return self._amplifyRel[id] ~= nil
+end
+
+function MagicData:getPosById(id)
+	for pos,gid in pairs(self._posWearMap) do
+		if id == gid then return pos end
+	end
+
+	return 0
+end
+
+function MagicData:getIdByPos(pos)
+	return self._posWearMap[pos]
+end
+
+function MagicData:getAllSkillDescription(magicBaseId)
+	local descList = {}
+
+	for rank = 0,MagicConst.MAGIC_RANK_NUM do
+		descList[#descList + 1] = ConfigHelper.get("magic_skill_info",magicBaseId,rank).description
+	end
+
+	return descList
+end
+
+function MagicData:getSkillInfoByRank(baseId,rank)
+	local cfg = self:getMagicCfgByBaseId(baseId)
+
+	return {name = cfg.name,level = rank}
+end
+
+function MagicData:getSkillDescByRank(baseId,rank)
+	return ConfigHelper.get("magic_skill_info",baseId,rank).description
+end
+
+
+--获取法术碎片列表
+function MagicData:getMagicFragmentList()
+	local MagicConst = require("app.const.MagicConst")
+	local list = G_Me.fragmentData:getFragListInfoByType(MagicConst.MAGIC_FRAGMENT_TYPE)
+	for i = 1,#list do
+		local frag = list[i]
+		frag.canCompose = frag.num >= frag.cfgData.max_num and not self:getMagicUnitByBaseId(frag.cfgData.fragment_value)
+	end
+	table.sort(list,function(frag1,frag2)
+		--可以合成排前面
+		if frag1.canCompose ~= frag2.canCompose then
+			return frag1.canCompose
+		end
+
+		--品质色
+		if frag1.cfgData.color ~= frag2.cfgData.color then
+			return frag1.cfgData.color > frag2.cfgData.color
+		end
+
+		return frag1.cfgData.id > frag1.cfgData.id
+	end)
+
+	return list
+end
+
+function MagicData:getMagicFragmentListInDecompose(num)
+	local dataList = {}
+
+	local list = G_Me.fragmentData:getFragListInfoByType(MagicConst.MAGIC_FRAGMENT_TYPE)
+	for i = 1,#list do
+		local frag = list[i]
+		local magicUnit = self:getMagicUnitByBaseId(frag.cfgData.fragment_value)
+		if magicUnit and magicUnit.rank == MagicConst.MAGIC_RANK_NUM then
+			dataList[#dataList + 1] = frag
+		end
+		if num and num <= #dataList then
+			break
+		end
+	end
+
+	return dataList
+end
+
+--法术升级银两消耗与经验的比例
+function MagicData:getLvUpSilverCostRate()
+	return tonumber(ConfigHelper.get("parameter_info",1084).content) / 1000
+end
+
+--判断法术是否有下一个等级
+function MagicData:isHasNextLevel(baseId,level)
+	return self:getLvUpNeedExp(baseId,level) ~= nil
+end
+
+function MagicData:getLvUpNeedExp(baseId,level)
+	local cfg = self:getMagicCfgByBaseId(baseId)
+	local expId = cfg.lvup_id
+	local expInfo = require("app.cfg.magic_lvup_info").get(expId,level)
+
+	if expInfo then
+		return expInfo.exp
+	end
+
+	return nil
+end
+
+--
+function MagicData:hasRedPointLevelUp(id)
+	local magicUnit = self:_getMagicUnitById(id)
+
+	--神兽阵位法术不显示红点
+	if self:isOnPetPos(id) then
+		return false
+	end
+
+	--增幅中的法术不能强化
+	if self:isOnAmplify(id) then
+		return false
+	end
+
+	--辅修的法术不能强化
+	if self:isOnMinor(id) then
+		return false
+	end
+
+	--是否已经满级
+	if magicUnit.level >= G_Me.userData.level then
+		return false
+	end
+
+	local needExp = self:getLvUpNeedExp(magicUnit.baseId,magicUnit.level + 1)
+	assert(needExp,"magicBaseId = "..magicUnit.baseId.." and level = "..magicUnit.level.." not exist magic_lvup_info")
+	local curExp = magicUnit.exp
+	local costExp = needExp - curExp
+
+	local silveCost = self:getLvUpSilverCostRate() * costExp
+	--是否有足够银两
+	--[[if silveCost > G_Me.userData.money then
+		return false
+	end]]
+
+	--是否有足够的升级道具
+	if not self:isHaveTotalItemExp(costExp) then
+		return false
+	end
+
+	return true
+end
+
+function MagicData:isHaveTotalItemExp(costExp)
+	local exp = costExp
+
+	for i = 1,3 do
+		local itemId = MagicConst["MAGIC_LV_ITEM_ID_"..i]
+		local itemValue = ConfigHelper.get("item_info",itemId).item_value
+		local num = G_Me.propsData:getPropItemNum(itemId)
+		--logWarn("num:"..num..(exp / itemValue))
+		if exp / itemValue < num then
+			return true
+		else
+			exp = exp - itemValue * num
+		end
+	end
+
+	return false
+end
+
+function MagicData:hasRedPointRankUp(id)
+	local magicUnit = self:_getMagicUnitById(id)
+
+	if magicUnit.rank >= MagicConst.MAGIC_RANK_NUM then
+		return false
+	end
+
+	local itemCosts,silver = self:getRankUpCost(magicUnit.baseId,magicUnit.rank,magicUnit.rank + 1)
+	if silver > G_Me.userData.money then
+		return false
+	end
+
+	for i = 1,#itemCosts do
+		local itemCost = itemCosts[i]
+		local num = G_Responder.getNumByTypeAndValue(itemCost.type,itemCost.value)
+		if num < itemCost.size then
+			return false
+		end
+	end
+
+	return true
+end
+
+-->>Function
+--	Destription:	判断法术能否被增幅的红点
+function MagicData:hasRedPointAmplifyUp(id)
+	if self:isOnPetPos(id) then return false end
+	if self:isOnMinor(id) then return false end
+
+	local magicCfg = self:getMagicCfgById(id)
+
+	if magicCfg.color >= MagicConst.MAGIC_RED_ENUM and self:isHaveMagicToAmplify(id) then
+		for pos = 1,MagicConst.MAGIC_AMPLIFY_HOLE_NUM do
+			if self:hasRedPointAmplifyByIdAndPos(id,pos) then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+function MagicData:isHaveNotUseMagic()
+	for k,magicUnit in pairs(self._magicMaps) do
+		if not self:isUse(magicUnit.id) then
+			return true
+		end
+	end
+
+	return false
+end
+
+function MagicData:isUse(id)
+	return self:isOnWear(id) or self:isOnAmplify(id) or self:isOnMinor(id)
+end
+
+-->>Function
+--	Destription:	判断法术能否增幅
+function MagicData:hasRedPointAmplifyByIdAndPos(id,pos)
+
+	if self:isOnPetPos(id) then return false end
+	if self:isOnMinor(id) then return false end
+
+	local magicUnit = self:_getMagicUnitById(id)
+
+	local amplifyHoles = magicUnit.amplifyHoles
+	local mId = amplifyHoles[pos]
+	if self:getAmplifyLimitByPos(pos) <= magicUnit.level and
+		mId == nil and self:isHaveMagicToAmplify(id)
+	then
+		return true
+	end
+
+	return false
+end
+
+--法术包裹主城红点
+function MagicData:hasRedPointInPack()
+	return self:hasRedPointInFragmentPack() or self:hasRedPointInMagicPack()
+end
+
+--法术包裹法术页签红点
+function MagicData:hasRedPointInMagicPack()
+	for key,magicUnit in pairs(self._magicMaps) do
+		if self:hasRedPointRankUp(magicUnit.id) then
+			return true
+		end
+	end
+
+	return false
+end
+
+--法术包裹碎片页签红点
+function MagicData:hasRedPointInFragmentPack()
+	local MagicConst = require("app.const.MagicConst")
+	local list = G_Me.fragmentData:getFragListInfoByType(MagicConst.MAGIC_FRAGMENT_TYPE)
+	for i = 1,#list do
+		local frag = list[i]
+		local canCompose = frag.num >= frag.cfgData.max_num and not self:getMagicUnitByBaseId(frag.cfgData.fragment_value)
+		if canCompose then
+			return true
+		end
+	end
+
+	return false
+end
+
+function MagicData:hasRedPointInDecompose()
+	local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_MAGIC)
+	if isOpen then
+		local frags = self:getMagicFragmentListInDecompose(5)
+		return #frags >= 1
+	end
+
+	return false
+end
+
+function MagicData:getMagicUnitByBaseId(baseId)
+	if type(baseId) == "number" and baseId > 0 then
+		for keyId,magicUnit in pairs(self._magicMaps) do
+			if magicUnit.baseId == baseId then return magicUnit end
+		end
+	end
+
+	return nil
+end
+
+-- 根据BASEID获取所有法术
+function MagicData:getAllMagicUnitByBaseId(baseId)
+	local list = {}
+	if type(baseId) == "number" and baseId > 0 then
+		for keyId,magicUnit in pairs(self._magicMaps) do
+			if magicUnit.baseId == baseId then
+				list[#list + 1] = magicUnit
+			end
+		end
+	end
+
+	return list
+end
+
+
+function MagicData:getLeveUpRecycle(id)
+	local magicUnit = self:_getMagicUnitById(id)
+	local expCost = 0
+
+	local baseId = magicUnit.baseId
+	for i = 1,magicUnit.level do
+		expCost = expCost + self:getLvUpNeedExp(baseId,i)
+	end
+	expCost = expCost + magicUnit.exp
+
+	local silverCost = expCost * self:getLvUpSilverCostRate()
+
+	return expCost,silverCost
+end
+
+function MagicData:getMagicSympathyList(baseId)
+	local cfg = self:getMagicCfgByBaseId(baseId)
+	local index = 1
+	local sympathyList = {}
+
+	local MagicInfo = require("app.cfg.magic_info")
+	while MagicInfo.hasKey("ass_"..index.."_id") do
+		local assId = cfg["ass_"..index.."_id"]
+		if assId > 0 then
+			sympathyList[#sympathyList + 1] = self:getSympathyUnitByAssId(assId)
+		end
+		index = index + 1
+	end
+	return sympathyList
+end
+
+--是否有这些类型的法术
+function MagicData:isHaveThisMagics(magicBaseIds)
+	assert(type(magicBaseIds) == "table","magicIds is not table")
+	for k,magicBaseId in pairs(magicBaseIds) do
+		if self:getMagicUnitByBaseId(magicBaseId) == nil then
+			return false
+		end
+	end
+
+	return true
+end
+
+--获取所有激活的共鸣id
+function MagicData:getAllActiveSympathyByPos(pos)
+	local magicId = self._posWearMap[pos]
+	local assActiveIds = {}
+
+	if magicId and magicId > 0 then
+		local magicUnit = self:_getMagicUnitById(magicId)
+		local allAssIds = self:getMagicSympathyList(magicUnit.baseId)
+		for i = 1,#allAssIds do
+			if self:isHaveThisMagics(allAssIds[i].needMagicBaseIds) then
+				assActiveIds[#assActiveIds + 1] = allAssIds[i].assId
+			end
+		end
+	end
+
+	return assActiveIds
+end
+
+function MagicData:getActiveSympathyNumById(magicId)
+	local num = 0
+
+	if magicId and magicId > 0 then
+		local magicUnit = self:_getMagicUnitById(magicId)
+		local allAssIds = self:getMagicSympathyList(magicUnit.baseId)
+		for i = 1,#allAssIds do
+			if self:isHaveThisMagics(allAssIds[i].needMagicBaseIds) then
+				num = num + 1
+			end
+		end
+	end
+
+	return num
+end
+
+function MagicData:getSympathyUnitByAssId(assId)
+	local assInfo = ConfigHelper.get("magic_association_info",assId)
+	local needMagicBaseIds = {}
+	local addAttrs = {}
+
+	local MagicAssociationInfo = require("app.cfg.magic_association_info")
+	local index = 1
+	while MagicAssociationInfo.hasKey("magic_"..index) do
+		local magicId = tonumber(assInfo["magic_"..index]) or 0
+		if magicId > 0 then
+			needMagicBaseIds[#needMagicBaseIds + 1] = magicId
+		end
+		index = index + 1
+	end
+
+	index = 1
+	while MagicAssociationInfo.hasKey("attr_"..index.."_type") do
+		local attrType  = tonumber(assInfo["attr_"..index.."_type"])
+		local attrValue = tonumber(assInfo["attr_"..index.."_num"])
+		if attrType > 0 and attrValue > 0 then
+			addAttrs[#addAttrs + 1] = {
+				type  = attrType,
+				value = attrValue
+			}
+		end
+		index = index + 1
+	end
+
+	return {
+		assId = assId,
+		needMagicBaseIds = needMagicBaseIds,
+		addAttrs = addAttrs,
+		desc = assInfo.description,
+		attrType = assInfo.type,
+		title = assInfo.title,
+	}
+end
+
+function MagicData:getAmplifyLimitByPos(pos)
+	local cfg = ConfigHelper.find("parameter_info","key","magic_amplitude_"..pos)
+
+	return tonumber(cfg.content)
+end
+
+function MagicData:getWearNum()
+	local num = 0
+
+	for i = 1,7 do
+		if self._posWearMap[i] > 0 then
+			num = num + 1
+		end
+	end
+
+	return num
+end
+
+function MagicData:getWearNumLvLimit(num)
+	return GlobalFunc.getFosterLvLimitByTypeAndValue(9,num)
+end
+
+--根据阵位计算法术红点
+function MagicData:hasRedPointInTeamByPos(pos)
+	if pos == 7 then
+		if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_PET_SECRET) then
+			return false
+		end
+		if G_Me.userData.petId <= 0 then
+			return false
+		end
+	end
+	local num = self:getWearNum()
+	local mid = self._posWearMap[pos]
+	if mid == 0 then
+		local limitLevel,errorTips = self:getWearNumLvLimit(num + 1)
+		if limitLevel > G_Me.userData.level then
+			return false,errorTips
+		end
+	else
+		return self:hasRedPointCultivate(mid) or self:isHaveMagicToWear(mid)
+	end
+
+	return self:isHaveNotUseMagic()
+end
+
+--阵位法术总红点
+function MagicData:hasRedPointInTeam()
+	local num = self:getWearNum()
+	if num < 6 then
+		local limitLevel = self:getWearNumLvLimit(num + 1)
+		if limitLevel <= G_Me.userData.level and self:isHaveNotUseMagic() then
+			return true
+		end
+	end
+
+	for i = 1,7 do
+		local mid = self._posWearMap[i]
+		if mid and mid > 0 then
+			return self:hasRedPointCultivate(mid) or self:isHaveMagicToWear(mid)
+		end
+	end
+
+	return false
+end
+
+function MagicData:hasRedPointCultivate(mid)
+	return self:hasRedPointLevelUp(mid) or
+		   self:hasRedPointAmplifyUp(mid) or
+		   self:hasRedPointRankUp(mid) or
+		   self:hasRedPointMinor(mid)
+end
+
+function MagicData:isHaveMagicToWear(id)
+	local cfg = self:getMagicCfgById(id)
+	for k,magicUnit in pairs(self._magicMaps) do
+		local mCfg = self:getMagicCfgById(magicUnit.id)
+		if mCfg.color > cfg.color and not self:isUse(magicUnit.id) then
+			return true
+		end
+	end
+end
+
+function MagicData:getAmplitudeByMgaicIds(magicType1,magicType2,magicType3)
+	local isEffect = magicType1 and magicType1 > 0
+	isEffect = isEffect and  magicType2 and magicType2 > 0
+	isEffect = isEffect and  magicType3 and magicType3 > 0
+
+
+	if isEffect then
+		local AmplitudeInfo = require("app.cfg.magic_amplitude_info")
+		local len = AmplitudeInfo.getLength()
+		local typeMap = {}
+		typeMap[magicType1] = true
+		typeMap[magicType2] = true
+		typeMap[magicType3] = true
+
+		--logWarn(json.encode(typeMap))
+		for i = 1,len do
+			local info = AmplitudeInfo.indexOf(i)
+			if typeMap[info.type_1] and typeMap[info.type_2] and typeMap[info.type_3] then
+				return info.id
+			end
+		end
+	end
+
+	return nil
+end
+
+function MagicData:getAmplitudeById(id)
+	local magicUnit = self:_getMagicUnitById(id)
+	local amplifyHoles = magicUnit.amplifyHoles
+	local magicId1 = amplifyHoles[1]
+	local magicId2 = amplifyHoles[2]
+	local magicId3 = amplifyHoles[3]
+
+	local isEffect = magicId1 and magicId1 > 0
+	isEffect = isEffect and  magicId2 and magicId2 > 0
+	isEffect = isEffect and  magicId3 and magicId3 > 0
+
+	if isEffect then
+		local cfg1 = self:getMagicCfgById(magicId1)
+		local cfg2 = self:getMagicCfgById(magicId2)
+		local cfg3 = self:getMagicCfgById(magicId3)
+
+		return self:getAmplitudeByMgaicIds(cfg1.type,cfg2.type,cfg3.type)
+	end
+
+	return nil
+end
+
+function MagicData:isAllAmplifyById(id)
+	local magicUnit = self:_getMagicUnitById(id)
+	local amplifyHoles = magicUnit.amplifyHoles
+
+	for pos = 1,3 do
+		local magicId = amplifyHoles[pos]
+		if magicId == nil or magicId <= 0 then
+			return false
+		end
+	end
+
+	return true
+end
+
+function MagicData:getAmplifyHolesEnergyById(id)
+	local magicUnit = self:_getMagicUnitById(id)
+	local amplifyHoles = magicUnit.amplifyHoles
+
+	local energy = 0
+	for pos,magicId in pairs(amplifyHoles) do
+		local aMUnit = self:_getMagicUnitById(magicId)
+		local cfg = self:getMagicCfgByBaseId(aMUnit.baseId)
+		local starCfg = ConfigHelper.get("magic_star_info",cfg.star_id,aMUnit.rank)
+		energy = energy + starCfg.energy
+	end
+
+	return energy
+end
+
+function MagicData.amplifyFormula(energy,para,maxValue,color)
+	local value = 0
+	if color == 6 then
+		value = 150 + energy * para / 1200
+		if value > maxValue then
+			value = maxValue
+		end
+		value = math.floor(value)
+	elseif color >= 7 then
+		value = 250 + energy * para / 1200
+		if value > maxValue then
+			value = maxValue
+		end
+		value = math.floor(value)
+	end
+	return value
+end
+
+function MagicData:getOneNoUseBaseId()
+	local magicInfo = require("app.cfg.magic_info")
+	local len = magicInfo.getLength()
+	for i = len,1,-1 do
+		local cfg = magicInfo.indexOf(i)
+		local magicUnit = self:getMagicUnitByBaseId(cfg.id)
+		if cfg.color < MagicConst.MAGIC_RED_ENUM and (magicUnit == nil or not self:isOnWear(magicUnit.id) ) then
+			return cfg.id
+		end
+	end
+	return nil
+end
+
+function MagicData:isNotCultivate(id)
+	local magicUnit = self:_getMagicUnitById(id)
+
+	local isAmplify = false
+	for pos,v in pairs(magicUnit.amplifyHoles) do
+		if v then
+			isAmplify = true
+			break
+		end
+	end
+
+	return magicUnit.exp == 0 and magicUnit.level == 0 and isAmplify == false
+end
+
+function MagicData:isCanReborn(id)
+	local magicUnit = self:_getMagicUnitById(id)
+
+	return (not self:isNotCultivate(id)) and (not self:isUse(id))
+end
+
+function MagicData:isHaveRebornMagic()
+	for k,magicUnit in pairs(self._magicMaps) do
+		if self:isCanReborn(magicUnit.id) then
+			return true
+		end
+	end
+
+	return false
+end
+
+function MagicData:getMagicRecycle(id)
+	local expCost              = 0
+	local silveCost            = 0
+
+	local expCost,silveCost = self:getLeveUpRecycle(id)
+
+	local amplifyMagicList = self:getMagicAmplifyRecycle(id)
+
+	return {
+		expCost   = expCost,
+		silveCost = silveCost,
+		amplifyMagicList = amplifyMagicList
+	}
+end
+
+function MagicData:getMagicAmplifyRecycle(id)
+	local amplifyList = {}
+	local magicUnit = self:_getMagicUnitById(id)
+
+	local amplifyHoles = magicUnit.amplifyHoles
+	for pos,magicId in pairs(amplifyHoles) do
+		local magicUnit = self:_getMagicUnitById(magicId)
+		amplifyList[#amplifyList + 1] = {
+			type  = TypeConverter.TYPE_MAGIC,
+			value = magicUnit.baseId,
+			size = 1,
+			rankLv = magicUnit.rank
+		}
+	end
+
+	return amplifyList
+end
+
+function MagicData:getRebornMagicList()
+	local list = {}
+
+	for key,magicUnit in pairs(self._magicMaps) do
+		if self:isCanReborn(magicUnit.id) then
+			local cfg = self:getMagicCfgById(magicUnit.id)
+			local starCfg = ConfigHelper.get("magic_star_info",cfg.star_id,magicUnit.rank)
+			local isLimit = magicUnit.level > 0 or magicUnit.exp > 0
+			list[#list + 1] = {
+				magicUnit = clone(magicUnit),
+				color   = cfg.color,
+				name    = cfg.name,
+				energy  = starCfg.energy,
+				isLimit = isLimit
+			}
+		end
+	end
+
+	table.sort(list,function(magic1,magic2)
+		return self._sortMagicUnitFunc(magic1,magic2)
+	end)
+
+	return list
+end
+
+function MagicData:getMagicWearTypes()
+	local wearTypes = {}
+	local haveTypes = {}
+
+	local addWearTypes = function(magicId)
+		if magicId and magicId > 0 then
+			local cfg = self:getMagicCfgById(magicId)
+			if haveTypes[cfg.type] == nil then
+				wearTypes[#wearTypes + 1] = cfg.type
+				haveTypes[cfg.type] = true
+			end
+		end
+	end
+
+	for i = 1,7 do
+		local posMagicId = self._posWearMap[i]
+		--阵位法术
+		addWearTypes(posMagicId)
+		--阵位辅修法术
+		addWearTypes(self._magicMinor[posMagicId])
+	end
+	table.sort(wearTypes,function(t1,t2)
+		return t1 < t2
+	end)
+
+	return wearTypes
+end
+
+function MagicData:getMagicWearTypeMap()
+	local wearTypes = {}
+
+	local addWearTypes = function(magicId)
+		if magicId and magicId > 0 then
+			local cfg = self:getMagicCfgById(magicId)
+			local num = wearTypes[cfg.type] or 0
+			num = num + 1
+			wearTypes[cfg.type] = num
+		end
+	end
+
+	for i = 1,7 do
+		local posMagicId = self._posWearMap[i]
+		addWearTypes(posMagicId)
+		--阵位辅修法术
+		addWearTypes(self._magicMinor[posMagicId])
+	end
+
+	return wearTypes
+end
+
+function MagicData:isActiveSecretById(id)
+	--不上阵无效
+	if not self:isOnWear(id) then
+		return false
+	end
+
+	local condTa = self:getSecretCondtionsById(id)
+	local wearTypes = self:getMagicWearTypeMap()
+
+	if condTa.sType == 1 then
+		local cons = condTa.cons
+		for mType,num in pairs(cons) do
+			local mNum = wearTypes[mType] or 0
+			if mNum < num then
+				return false
+			end
+		end
+		return true
+	else
+		local cons = condTa.cons
+		for mType,num in pairs(cons) do
+			local mNum = wearTypes[mType] or 0
+			if mNum > 0 then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+function MagicData:getSecretCondtionsById(id)
+	local cfg = self:getMagicCfgById(id)
+	local secretCfg = ConfigHelper.get("magic_secret_info",cfg.magic_skill_id)
+
+	local condtions = {}
+	local index = 1
+	local SecretInfo = require("app.cfg.magic_secret_info")
+	while SecretInfo.hasKey("magic_"..index.."_type") do
+		local mType = secretCfg["magic_"..index.."_type"]
+		if mType > 0 then
+			condtions[mType] = secretCfg["magic_"..index.."_num"]
+		end
+		index = index + 1
+	end
+
+	return {
+		sType = secretCfg.type,
+		cons = condtions
+	}
+end
+
+--法术奇门相关接口
+--获取奇门培养进度信息
+function MagicData:getMagicSpecialInfo( ... )
+	self:_initSpecials()
+	return self._magicSpecials
+end
+--获取奇门大节点id
+function MagicData:getMagicSpecialStage( ... )
+	self:_initSpecials()
+	return self._magicSpecialStage
+end
+--设置本服能量排名
+function MagicData:setMyRank(data)
+	local rankType = rawget(data,"rank_type") or 1
+	if rankType == 1 then
+		self._myRank = rawget(data,"user_rank") or 0
+	end
+end
+--主场景法术奇门红点
+function MagicData:hasRedPointInSpecial()
+	self:_initSpecials()
+	local preId = self:getCurrentMiraclePreId()
+	local magicSpecialCfg = self:getMiracleCfgByPreId(preId)
+
+	local availableEnergy = self:getAvailableMagicEnergy()
+	for id,specialInfo in ipairs(magicSpecialCfg) do
+		if specialInfo.type == 1 then
+			local curCount = specialInfo.per_num*self._magicSpecials[specialInfo.id]
+			if curCount < specialInfo.max_num and availableEnergy > specialInfo.energy then
+				return true
+			end
+		elseif specialInfo.type == 2 then
+			local itemNum = G_Responder.getNumByTypeAndValue(specialInfo.item_type,specialInfo.item_value)
+			if availableEnergy > specialInfo.energy and specialInfo.item_size <= itemNum then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+--上阵法术中未增幅完全显示红点
+function MagicData:hasRedPointInAmplify()
+	for i = 1,6 do
+		local key = MagicData.getMagicMapKey(self._posWearMap[i])
+		if self._posWearMap[i] > 0 and self._magicMaps[key] ~= nil then
+			local magicCfg = self:getMagicCfgById(self._posWearMap[i])
+			if magicCfg.color >= MagicConst.MAGIC_RED_ENUM then
+				if self:hasRedPointAmplifyUp(self._posWearMap[i]) then
+					return true
+				end
+			end
+		end
+	end
+
+	return false
+end
+
+--获取加成属性列表
+function MagicData:getMagicSpecialAttrList()
+	self:_initSpecials()
+	--小节点加成属性
+	local normalList = {}
+	--进阶加成属性
+	local advanceList = {}
+	local attrsHash1 = {}
+	local attrsHash2 = {}
+	for id, num in pairs(self._magicSpecials) do
+		if num > 0 then
+			--小节点属性
+			local specialInfo = ConfigHelper.get("magic_special_info",id)
+			local attrType = specialInfo.attr_type
+			local attrValue = specialInfo.per_num*num
+			if attrType > 0 and attrsHash1["id_"..attrType] == nil then
+				attrsHash1["id_"..attrType] = {attrType = attrType, attrValue = attrValue}
+			elseif attrType > 0 then
+				attrsHash1["id_"..attrType].attrValue = attrsHash1["id_"..attrType].attrValue + attrValue
+			end
+			--大节点属性
+			if specialInfo.type == 2 then
+				for i=1,MagicConst.MAGIC_SPECIAL_ATTR_NUM do
+					local tempType = specialInfo["attr_"..i.."_type"]
+					local tempValue = specialInfo["attr_"..i.."_num"]
+
+					if attrsHash2["id_"..tempType] == nil then
+						attrsHash2["id_"..tempType] = {attrType = tempType, attrValue = tempValue}
+					else
+						attrsHash2["id_"..tempType].attrValue = attrsHash2["id_"..tempType].attrValue + tempValue
+					end
+				end
+			end
+		end
+	end
+
+	for k,v in pairs(attrsHash1) do
+		if v.value ~= 0 then
+			normalList[#normalList+1] = v
+		end
+	end
+
+    table.sort(normalList, function (a, b)
+    	return a.attrType < b.attrType
+    end)
+
+    for k,v in pairs(attrsHash2) do
+		if v.value ~= 0 then
+			advanceList[#advanceList+1] = v
+		end
+	end
+
+    table.sort(advanceList, function (a, b)
+    	return a.attrType < b.attrType
+    end)
+
+	return normalList, advanceList
+end
+
+function MagicData:getMyRank()
+	return self._myRank
+end
+--设置已经接收奇门数据
+function MagicData:setReceivedSpecial()
+	self._recvSpecial = true
+end
+--返回是否接收奇门数据
+function MagicData:getRecvSpecial( ... )
+	return self._recvSpecial
+end
+
+--初始化法术奇门信息
+function MagicData:_initSpecials()
+	if self._magicSpecials ~= nil and self._magicSpecialStage ~= nil then return end
+
+	self._magicSpecials = {}
+	self._magicSpecialStage = {}
+	local magicSpecialCfg = require("app.cfg.magic_special_info")
+
+	for i=1,magicSpecialCfg.getLength() do
+		local specialInfo = magicSpecialCfg.indexOf(i)
+		--初始化进阶大节点ids
+		if specialInfo.type == 2 then
+			table.insert(self._magicSpecialStage,specialInfo.id)
+		end
+		self._magicSpecials[specialInfo.id] = 0
+	end
+end
+
+function MagicData:initSpecialData(data)
+	self:_initSpecials()
+	local magicSpecial = rawget(data,"magic_special") or {}
+	for i, mapValue in pairs(magicSpecial) do
+		local key = mapValue.Key--奇门节点id
+		local value = mapValue.Value--奇门节点值
+		self._magicSpecials[key] = value
+	end
+end
+--更新法术奇门信息
+function MagicData:updateSpecialData(data)
+	self:_initSpecials()
+	local magicSpecial = rawget(data,"magic_special") or {}
+	for i, mapValue in pairs(magicSpecial) do
+		local key = mapValue.Key--奇门节点id
+		local value = mapValue.Value--奇门节点值
+		self._magicSpecials[key] = value
+	end
+end
+
+function MagicData:getSpecialValueById(id)
+	self:_initSpecials()
+	--dump(self._magicSpecials)
+	return self._magicSpecials[id]
+end
+
+--获取上阵的能增幅的第一个红色品质以上法术id
+function MagicData:getFirstEquipedRedMagicId()
+	local canAmplifyId = 0
+	local firstAmplifyId = 0
+	local canAmplifyPos = 0
+	local firstAmplifyPos = 0
+	for i = 1,6 do
+		if self._posWearMap[i] > 0 then
+			local magicCfg = self:getMagicCfgById(self._posWearMap[i])
+			if magicCfg.color >= MagicConst.MAGIC_RED_ENUM then
+				if self:hasRedPointAmplifyUp(self._posWearMap[i]) and canAmplifyId == 0 then
+					canAmplifyId = self._posWearMap[i]
+					canAmplifyPos = i
+				end
+				if firstAmplifyId == 0 then
+					firstAmplifyId = self._posWearMap[i]
+					firstAmplifyPos = i
+				end
+			end
+		end
+	end
+
+	if canAmplifyId ~= 0 then
+		return canAmplifyId,canAmplifyPos
+	elseif firstAmplifyId ~= 0 then
+		return firstAmplifyId,firstAmplifyPos
+	end
+
+	return 0,0
+end
+
+--获取已上阵某指定方向的红色品质以上法术id
+--pos 阵位
+--direction 方向
+function MagicData:getTargetEquipedRedMagicId(pos,direction)
+	if direction == 1 then
+		for i = pos-1,1,-1 do
+			if self._posWearMap[i] > 0 then
+				local magicCfg = self:getMagicCfgById(self._posWearMap[i])
+				if magicCfg.color >= MagicConst.MAGIC_RED_ENUM then
+					return self._posWearMap[i], i
+				end
+			end
+		end
+	elseif direction == 2 then
+		for i = pos+1,6 do
+			if self._posWearMap[i] > 0 then
+				local magicCfg = self:getMagicCfgById(self._posWearMap[i])
+				if magicCfg.color >= MagicConst.MAGIC_RED_ENUM then
+					return self._posWearMap[i], i
+				end
+			end
+		end
+	end
+	return 0, 0
+end
+--获取当前所有上阵红色品质以上的法术
+function MagicData:getEquipedRedMagicSecret()
+	local magicList = {}
+	for i = 1,7 do
+		if self._posWearMap[i] > 0 then
+			local magicCfg = self:getMagicCfgById(self._posWearMap[i])
+			if magicCfg.color >= MagicConst.MAGIC_RED_ENUM then
+				local magicInfo = {
+					id = self._posWearMap[i],
+					pos = i
+				}
+				table.insert(magicList,magicInfo)
+			end
+		end
+	end
+	return magicList
+end
+
+--判断当前所有上阵红色品质以上法术中是否存在已激活奥秘的法术
+function MagicData:isEquipedRedMagicActiveSecret()
+	for i = 1,7 do
+		if self._posWearMap[i] > 0 then
+			local magicCfg = self:getMagicCfgById(self._posWearMap[i])
+			if magicCfg.color >= MagicConst.MAGIC_RED_ENUM then
+				if self:isActiveSecretById(self._posWearMap[i]) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+--根据前置大节点id获取当前奇门阶段配置
+function MagicData:getMiracleCfgByPreId(preId)
+	local magicSpecialCfg = require("app.cfg.magic_special_info")
+	local attributeInfo = require("app.cfg.attribute_info")
+
+	local targetMiracleCfg = {}
+	for i=1,magicSpecialCfg.getLength() do
+		local specialInfo = magicSpecialCfg.indexOf(i)
+
+		if specialInfo.pre_id == preId then
+			--local attrInfo = attributeInfo.get(specialInfo.attr_type)
+			table.insert(targetMiracleCfg, specialInfo)
+		end
+	end
+	--dump(targetMiracleCfg)
+	return targetMiracleCfg
+end
+
+function MagicData:getMagicSpecialStageNum()
+	local stageNum = 0
+	local magicSpecialCfg = require("app.cfg.magic_special_info")
+	for i=1,magicSpecialCfg.getLength() do
+		local specialInfo = magicSpecialCfg.indexOf(i)
+		--大节点type为2
+		if specialInfo.type == 2 then
+			break
+		end
+		stageNum = stageNum + 1
+	end
+	return stageNum
+end
+
+function MagicData:getCurrentMiraclePreId()
+	self:_initSpecials()
+	local magicSpecialCfg = require("app.cfg.magic_special_info")
+
+	local specialInfo = nil
+	for i=1,magicSpecialCfg.getLength() do
+		specialInfo = magicSpecialCfg.indexOf(i)
+		--大节点type为2
+		if specialInfo.type == 2 then
+			--未进阶 _magicSpecials[大节点id]为0
+			if self._magicSpecials[specialInfo.id] == 0 then
+				return specialInfo.pre_id
+			end
+		end
+	end
+	--奇门最高返回最高级的前置id
+	return specialInfo.pre_id
+end
+
+function MagicData:getCurrentMiracleLevel()
+	self:_initSpecials()
+	local magicSpecialCfg = require("app.cfg.magic_special_info")
+
+	local level = 0
+	local specialInfo = nil
+	for i=1,magicSpecialCfg.getLength() do
+		specialInfo = magicSpecialCfg.indexOf(i)
+		--大节点type为2
+		if specialInfo.type == 2 then
+			--未进阶 _magicSpecials[大节点id]为0
+			if self._magicSpecials[specialInfo.id] == 0 then
+				return level
+			end
+			level = level + 1
+		end
+	end
+	--进阶达到最高
+	return level
+end
+
+function MagicData:getMaxMiracleLevel()
+	if self._maxSpecialLevel ~= nil then return self._maxSpecialLevel end
+
+	self:_initSpecials()
+	local magicSpecialCfg = require("app.cfg.magic_special_info")
+
+	self._maxSpecialLevel = 0
+	local specialInfo = nil
+	for i=1,magicSpecialCfg.getLength() do
+		specialInfo = magicSpecialCfg.indexOf(i)
+		--大节点type为2
+		if specialInfo.type == 2 then
+			--未进阶 _magicSpecials[大节点id]为0
+			self._maxSpecialLevel = self._maxSpecialLevel + 1
+		end
+	end
+
+	return self._maxSpecialLevel
+end
+--获取当前法术总能量
+function MagicData:getCurrentAllMagicEnergy()
+	local allEnergy = 0
+	for k,v in pairs(self._magicMaps) do
+		local magicUnit = v
+		local magicCfg = self:getMagicCfgByBaseId(magicUnit.baseId)
+		local magicStarCfg = ConfigHelper.get("magic_star_info",magicCfg.star_id,magicUnit.rank)
+		allEnergy = allEnergy + magicStarCfg.energy
+	end
+	return allEnergy
+end
+--获取可用法术能量
+function MagicData:getAvailableMagicEnergy()
+	local allEnergy = self:getCurrentAllMagicEnergy()
+	self:_initSpecials()
+	for k,v in pairs(self._magicSpecials) do
+		local specialId = k
+		local specialInfo = ConfigHelper.get("magic_special_info",specialId)
+		--消耗的法术能量 培养次数*单次消耗的能量
+		local energyUsed = v * specialInfo.energy
+		allEnergy = allEnergy - energyUsed
+	end
+
+	return allEnergy
+end
+
+function MagicData:isOnPetPos(id)
+	return id == G_Me.petData:getMagicId() and id > 0
+end
+
+--法术是否能辅修
+function MagicData:isCanMinor(magicBaseId)
+	local cfg = G_ConfigHelper.get("magic_info",magicBaseId)
+	return cfg.color >= 8
+end
+
+--法术是否在辅修中
+function MagicData:isOnMinor(id)
+	return self._minorMagicRel[id] ~= nil
+end
+
+--法术是否被辅修
+function MagicData:isMinored(id)
+	return self._minorMagicRelRecover[id] ~= nil
+end
+
+--获取阵位法术和Slot的法术id
+function MagicData:getMinorIdById(magicId)
+	local minorMagicId = self._magicMinor[magicId]
+	return minorMagicId and minorMagicId or 0
+end
+
+--获取某阵位法术能量加成
+function MagicData:getEnergyOnMiniorById(magicId)
+	local minorMagicId = self._magicMinor[magicId]
+	local energy = 0
+	if minorMagicId and minorMagicId > 0 then
+		local magicUnit = self:getMagicUnitById(minorMagicId)
+		local magicCfg = self:getMagicCfgById(minorMagicId)
+		local magicStarCfg = G_ConfigHelper.get("magic_star_info",magicCfg.star_id,magicUnit.rank)
+		energy = energy + magicStarCfg.energy
+	end
+	return energy
+end
+
+--法术辅修红点
+function MagicData:hasRedPointMinor(id)
+	if self:isOnMinor(id) or self:isOnAmplify(id) then return false end
+	local magicCfg = self:getMagicCfgById(id)
+	if not self:isCanMinor(magicCfg.id) then return false end
+	local minorMagicId = self._magicMinor[id] or 0
+	local minorMagicUnit = nil
+	if minorMagicId > 0 then
+		if self:hasRedPointRankUp(minorMagicId) then
+			return true
+		end
+		minorMagicUnit = self:getMagicUnitById(minorMagicId)
+	end
+
+	for _,magicUnit in pairs(self._magicMaps) do
+		if not self:isUse(magicUnit.id) and not self:isMinored(magicUnit.id) then
+			local mCfg = self:getMagicCfgById(magicUnit.id)
+			--4.7.6 辅修改为金及以上品质且小于本身品质可作为辅修材料 红点逻辑依然按升星高低判断
+			if mCfg.color < magicCfg.color and mCfg.color >= G_Colors.GOLD_ID then
+				if minorMagicUnit == nil or
+				   minorMagicUnit.rank < magicUnit.rank then
+					return true
+				end
+			end
+		end
+	end
+
+	return false
+end
+
+--获取辅修属性
+function MagicData:getMinorAttrsById(id)
+	local minorMagicId = self._magicMinor[id] or 0
+	local magicStarCfg = nil
+	if minorMagicId > 0 then
+		local magicUnit = self:getMagicUnitById(minorMagicId)
+		local magicCfg = self:getMagicCfgById(minorMagicId)
+		magicStarCfg = G_ConfigHelper.get("magic_star_info",magicCfg.star_id,magicUnit.rank)
+	end
+	local AttributeConst = require("app.const.AttributeConst")
+
+	return {
+		{
+			attrType = AttributeConst.ATTACK,
+			attrValue = magicStarCfg and magicStarCfg.aid_attack or 0
+		},
+		{
+			attrType = AttributeConst.DEFENSE,
+			attrValue = magicStarCfg and magicStarCfg.aid_defense or 0
+		},
+		{
+			attrType = AttributeConst.HP,
+			attrValue = magicStarCfg and magicStarCfg.aid_hp or 0
+		}
+	}
+end
+
+-->>Function
+--	Destription:	是否有法术可以增幅当前法术
+function MagicData:isHaveMagicToAmplify(id)
+	local cfg = self:getMagicCfgById(id)
+
+	-- 判断下这本法术能不能被金色以上增幅
+	local canUseColorMax = false
+
+	if cfg.color >= 9 then
+		canUseColorMax = true
+		local unitTarget = self:getMagicUnitById(id)
+		for _,v in pairs(checktable(unitTarget.amplifyHoles)) do
+			local subCfg = self:getMagicCfgById(v)
+			if subCfg.color == cfg.color - 2 then
+				-- 当前已经有一本金法术了
+				canUseColorMax = false
+				break
+			end
+		end
+	end
+
+	for _,magicUnit in pairs(self._magicMaps) do
+		local mCfg = self:getMagicCfgById(magicUnit.id)
+		if 	self:isCanToAmplifyMagic(mCfg,cfg,canUseColorMax) and not self:isUse(magicUnit.id) then
+			return true
+		end
+	end
+
+	return false
+end
+
+--[[
+	<<--Function--判断法术是否符合用于增幅的法术>>
+	@bagCfg			背包中的法术
+	@magicCfg		被增幅的法术
+	@canUseColorMax	是否已存在最多存在一个的增幅法术品质
+	@return			判断法术是否能够增幅
+]]
+function MagicData:isCanToAmplifyMagic(bagCfg,magicCfg,canUseColorMax)
+	--用于增幅的法术品质不能大于或者等于被增幅法术品质
+	if bagCfg.color < magicCfg.color then
+		--用于增幅的法术品质小于或等于需要判断是否只能使用一本用于增幅的法术品质 则直接通过
+		if bagCfg.color <= MagicConst.MAGIC_RED_ENUM then
+			return true
+		end
+		--如果还没有镶嵌只能存在一本的法术品质
+		if canUseColorMax == true then
+			return true
+		else
+			--如果已经有一本只能镶嵌一个的法术品质
+			if bagCfg.color ~= magicCfg.color - 2 then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+
+--[[
+	<<--Function-->>
+	@baseId			用来增幅的法术
+	@targetId		被增幅的法术，这是流水ID
+	@pos			更换的时候传入，不计入这个位置
+	@return			判断法术是否能够增幅
+]]
+function MagicData:isCanUseToAmplify(baseId,targetId,pos)
+	-- 如果大于金色或者没传目标就直接拒绝
+	if targetId == nil or targetId == 0 then
+		return false
+	end
+	local cfg = G_ConfigHelper.get("magic_info",baseId)
+	local unitTarget = self:getMagicUnitById(targetId)
+	local cfgTarget = G_ConfigHelper.get("magic_info",unitTarget.baseId)
+	-- 金色及以下品质的法术被辅修时，低于当前法术品质都可以
+	if cfgTarget.color <= 7 then
+		return cfg.color < cfgTarget.color
+	end
+	--紫金法术只能被红色及以下法术增幅
+	if cfgTarget.color == 8 then
+		return cfg.color <= 6
+	end
+
+	-- -- 目标品质减2以下直接允许
+	if cfg.color < cfgTarget.color - 2 then
+		return true
+	end
+
+	if cfg.color > cfgTarget.color - 2 then
+		return false
+	end
+
+	-- -- 赤金以下只能由红色以下
+	-- if cfgTarget.color < 9 then
+	-- 	return false
+	-- end
+
+	--　赤金以上最多一本品质
+	local colorLimit = false
+
+	for _pos,id in pairs(checktable(unitTarget.amplifyHoles)) do
+		if pos ~= _pos then
+			local _cfg = self:getMagicCfgById(id)
+			if _cfg.color == cfgTarget.color - 2  then
+				colorLimit = true
+				break
+			end
+		end
+	end
+
+	return not colorLimit
+end
+
+function MagicData:getMagics()
+	return self._magicMaps
+end
+
+return MagicData

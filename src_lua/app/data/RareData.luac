@@ -1,0 +1,475 @@
+--
+-- Author: QYQ
+-- Date: 2017-08-24 15:21:21
+--
+local BaseData = require("app.data.BaseData")
+local RareData = class("RareData", BaseData)
+
+local ResTypeConst = require("app.const.ResTypeConst")
+
+function RareData:ctor( ... )
+	RareData.super.ctor(self)
+	self._fame = 0 -- 声望值（弃用，改为从userdata取）
+	self._visitCount = 0 -- 拜访剩余次数
+	self._recoverFullTime = 0 -- 完全恢复时间
+
+	-- cfg
+	self._levelCfg = nil -- 声望等级配置
+	self._boxCfg = nil -- 宝箱配置
+	self._visitCD = nil -- 拜访CD
+	self._visitMaxCount = nil -- 拜访次数上限
+
+	-- server
+	self._serverBoxData = {} -- 服务器宝箱数据
+	self._serverShopData = {} -- 服务器商店数据
+
+	self._receivedData = false -- 珍宝阁是否接收过数据
+	self._receivedShop = false -- 珍宝商店是否接收过数据
+
+	self._nextWeekExpireTime = self:_calNextExpiredTime() -- 珍宝商店过期时间
+end
+
+-- 设置声望值（弃用）
+function RareData:setFame( fame )
+	self._fame = fame or 0
+end
+
+-- 增加声望值（弃用）
+function RareData:addFame( fame )
+	fame = fame or 0
+	self._fame = self._fame + fame
+end
+
+-- 获取声望值
+function RareData:getFame( ... )
+	return G_Me.userData:getUserRes(ResTypeConst.FAME_ID)
+end
+
+-- 设置服务器宝箱数据
+function RareData:setBoxRewardData( boxData )
+	boxData = boxData or {}
+
+	self._serverBoxData = {}
+	for i,rewardId in ipairs(boxData) do
+		self._serverBoxData[rewardId] = true
+	end
+end
+
+-- 设置获取新宝箱
+function RareData:setBoxRewardId( rewardId )
+	if rewardId ~= nil then
+		self._serverBoxData[rewardId] = true
+	end
+end
+
+-- 设置拜访剩余次数
+function RareData:setVisitCount( count )
+	self._visitCount = count or 0
+end
+
+-- 获取拜访剩余次数
+function RareData:getVisitCount( ... )
+	self:_initCfg()
+
+	local currTime = G_ServerTime:getTime()
+	local fullTime = self._recoverFullTime
+	-- 计算还有多久回满
+	local duration = math.max(0, fullTime - currTime)
+
+	-- 用总次数减去向上取整的剩余时间/CD，计算当前次数
+	self._visitCount = self._visitMaxCount - math.ceil(duration / self._visitCD)
+
+	return self._visitCount
+end
+
+-- 获取拜访次数上限
+function RareData:getMaxVisitCount( ... )
+	self:_initCfg()
+
+	return self._visitMaxCount
+end
+
+-- 设置回复满时间
+function RareData:setRecoverFullTime( time )
+	self._recoverFullTime = time or 0
+end
+
+-- 获取下次回复时间
+function RareData:getNextRecoverTime( ... )
+	local currTime = G_ServerTime:getTime()
+	local fullTime = self._recoverFullTime
+	-- 如果已经回满，返回0表示
+	if currTime >= fullTime then
+		return 0
+	end
+
+	-- 计算剩余时间
+	local duration = math.max(0, fullTime - currTime)
+
+	-- 剩余时间取余+当前时间
+	return duration % self._visitCD + currTime
+end
+
+-- 获取当前声望值对应的等级
+function RareData:getCurrLevel( ... )
+	self:_initCfg()
+
+	-- 初始化一个最高等级
+	local maxLevel = 1
+
+	-- 遍历表数据
+	for i,cfg in ipairs(self._levelCfg) do
+		-- 找到最高的
+		if self:getFame() >= cfg.exp then
+			maxLevel = cfg.level
+		end
+	end
+
+	return maxLevel
+end
+
+-- 获取下一等级
+function RareData:getNextLevel( level )
+	self:_initCfg()
+
+	local curLevel = level
+	-- 存在表内数据，返回等级
+	if self._levelCfg[curLevel + 1] ~= nil then
+		return curLevel + 1
+	end
+
+	return 0
+end
+
+-- 获取上一等级
+function RareData:getLastLevel( level )
+	self:_initCfg()
+
+	local curLevel = level
+	-- 存在表内数据，返回等级
+	if self._levelCfg[curLevel - 1] ~= nil then
+		return curLevel - 1
+	end
+
+	return 0
+end
+
+-- 获取最大等级
+function RareData:getMaxLevel( ... )
+	self:_initCfg()
+
+	-- 即表的长度
+	return #self._levelCfg
+end
+
+-- 获取还有未获取宝箱的等级，用于界面显示
+function RareData:getBoxNotGetLevel( ... )
+	-- 最高为当前等级
+	local currLevel = self:getCurrLevel()
+
+	-- 遍历1-当前等级
+	for i=1,currLevel do
+		-- 获取整个等级段里的宝箱数据
+		local boxList = self:getLevelBoxList(i)
+		for j,box in ipairs(boxList) do
+			-- 可以领没领的
+			if box.isReach and not box.isGet then
+				return i
+			end
+		end
+	end
+
+	return currLevel
+end
+
+-- 获取等级对应配置
+function RareData:getLevelCfg( level )
+	self:_initCfg()
+	
+	return self._levelCfg[level]
+end
+
+-- 获取等级对应最小经验值
+function RareData:getLevelMinExp( level )
+	self:_initCfg()
+
+	-- 当前配置中的配表数据
+	local levelCfg = self._levelCfg[level]
+	if levelCfg ~= nil then
+		return levelCfg.exp
+	end
+
+	return 0
+end
+
+-- 获取等级对应的最大经验值
+function RareData:getLevelMaxExp( level )
+	self:_initCfg()
+
+	-- 下一级配表中的经验
+	local levelCfg = self._levelCfg[level + 1]
+	if levelCfg ~= nil then
+		return levelCfg.exp
+	end
+
+	return 0
+end
+
+-- 获取等级对应的宝箱数据
+function RareData:getLevelBoxList( level )
+	-- 取最大最小经验
+	local minExp = self:getLevelMinExp(level)
+	local maxExp = self:getLevelMaxExp(level)
+
+	local boxList = {}
+	for i,boxCfg in ipairs(self._boxCfg) do
+		-- 符合经验的宝箱，左开右闭，保证箱子都显示在等级末尾，而非开头
+		if boxCfg.exp > minExp and boxCfg.exp <= maxExp then
+			local boxItem = {
+				cfgData = boxCfg,
+				isGet = self._serverBoxData[boxCfg.id] or false,
+				isReach = self:getFame() >= boxCfg.exp,
+			}
+			table.insert(boxList, boxItem)
+		end
+	end
+
+	return boxList
+end
+
+-- 获取所有的宝箱数据
+function RareData:getAllBoxList( ... )
+	-- 还是目前等级到达的箱子数据
+	local minExp = 0
+	local maxExp = self:getLevelMaxExp(self:getCurrLevel())
+
+	local boxList = {}
+	for i,boxCfg in ipairs(self._boxCfg) do
+		-- 符合的箱子
+		if boxCfg.exp > minExp and boxCfg.exp <= maxExp then
+			local boxItem = {
+				cfgData = boxCfg,
+				isGet = self._serverBoxData[boxCfg.id] or false,
+				isReach = self:getFame() >= boxCfg.exp,
+			}
+			table.insert(boxList, boxItem)
+		end
+	end
+
+	return boxList
+end
+
+-- 设置接收到界面数据
+function RareData:setReceiveData( ... )
+	self._receivedData = true
+end
+
+-- 返回是否接收到界面数据
+function RareData:getReceiveData( ... )
+	return self._receivedData
+end
+
+-- 设置接收到商店数据
+function RareData:setReceiveShop( ... )
+	self._receivedShop = true
+end
+
+-- 返回是否接收到商店数据
+function RareData:getReceiveShop( ... )
+	return self._receivedShop
+end
+
+-- 设置商店数据
+function RareData:setShopData( goodList )
+	goodList = goodList or {}
+
+	self._serverShopData = {}
+	for i,good in ipairs(goodList) do
+		-- id,购买次数
+		self._serverShopData[good.Key] = good.Value
+	end
+end
+
+-- 更新商店数据
+function RareData:updateShopData( id, count )
+	if id == nil or count == nil then
+		return
+	end
+
+	-- 之前没有，赋值
+	if self._serverShopData[id] == nil then
+		self._serverShopData[id] = count
+
+	-- 之前有，累加
+	else
+		self._serverShopData[id] = self._serverShopData[id] + count
+	end
+end
+
+-- 获取商店列表
+function RareData:getShopList()
+	local currLevel = self:getCurrLevel()
+	local rareshop_info = require("app.cfg.rareshop_info")
+	local loopCount = rareshop_info.getLength()
+
+	local shopList = {}
+	for i=1,loopCount do
+		local shopCfg = rareshop_info.indexOf(i)
+		-- 判断等级符合
+		if shopCfg.pray_level == currLevel then
+			local shopItem = {
+				cfgData = shopCfg,
+				buyCount = self._serverShopData[shopCfg.shop_item_id] or 0,
+			}
+			if shopCfg.new_ddl ~= "" then
+				local key = "new_rare_shop_look_"..(shopCfg.pray_level.."_"..shopCfg.shop_item_id)
+				local lookTime = G_Me.userBehaviorData:getCommonData(key)
+				if not lookTime then
+					lookTime = G_Me.userBehaviorData:getLocalCommonData(key) or 0
+					G_Me.userBehaviorData:setCommonData(key,lookTime)
+				end
+				local ddlTime = G_ServerTime:getTimeByStr(shopCfg.new_ddl)
+				shopItem.isNewGood = ddlTime > lookTime
+				shopItem.isNewSetting = false
+			end
+
+			table.insert(shopList, shopItem)
+		end
+	end
+
+	return shopList
+end
+
+-- 商店是否过期，周循环
+function RareData:isWeekExpire( ... )
+	local currTime = G_ServerTime:getTime()
+
+	if currTime > self._nextWeekExpireTime then
+		return true
+	end
+
+	return false
+end
+
+-- 重置商店信息
+function RareData:resetWeekData( ... )
+	self._nextWeekExpireTime = self:_calNextExpiredTime()
+
+	self._serverShopData = {}
+end
+
+-- 是否有宝箱可以开
+function RareData:hasBoxCanOpen( ... )
+	local boxList = self:getAllBoxList()
+
+	for i,boxData in ipairs(boxList) do
+		if boxData.isReach and not boxData.isGet then
+			return true
+		end
+	end
+
+	return false
+end
+
+-- 主入口红点
+function RareData:isRareShowRed( ... )
+	if self:getVisitCount() > 0 then
+		return true
+	end
+
+	if self:hasBoxCanOpen() then
+		return true
+	end
+
+	if self:isRareAchievementRed() then
+		return true
+	end
+
+	return false
+end
+
+-- 成就红点
+function RareData:isRareAchievementRed( ... )
+	local achievementList = G_Me.achievementData:getAchievementListData(5)
+
+	for i,achievement in ipairs(achievementList) do
+		if not achievement.serverData.getAward and achievement.serverData.now_value >= achievement.serverData.max_value then
+			return true
+		end
+	end
+
+	return false
+end
+
+-----------------------------------------------------------------------------------------
+
+-- 配置初始化
+function RareData:_initCfg( ... )
+	-- 等级配置
+	if self._levelCfg == nil then
+		self._levelCfg = {}
+
+		local rareshop_pray_level = require("app.cfg.rareshop_pray_level")
+		local loopCount = rareshop_pray_level.getLength()
+		for i=1, loopCount do
+			local cfg = rareshop_pray_level.indexOf(i)
+			self._levelCfg[cfg.level] = cfg
+		end
+	end
+
+	-- 宝箱配置
+	if self._boxCfg == nil then
+		self._boxCfg = {}
+
+		local rareshop_prayexp_reward = require("app.cfg.rareshop_prayexp_reward")
+		local loopCount = rareshop_prayexp_reward.getLength()
+		for i=1, loopCount do
+			local cfg = rareshop_prayexp_reward.indexOf(i)
+			table.insert(self._boxCfg, cfg)
+		end
+	end
+
+	-- 拜访CD
+	if self._visitCD == nil then
+		--{1314,"rareshop_visit_cd","3",},
+		local parameter_info = require("app.cfg.parameter_info")
+		local cfg = parameter_info.get(1314)
+		self._visitCD = tonumber(cfg.content) * 3600
+	end
+
+	-- 拜访上限
+	if self._visitMaxCount == nil then
+		--{1313,"rareshop_visit_times","5",},
+		local parameter_info = require("app.cfg.parameter_info")
+		local cfg = parameter_info.get(1313)
+		self._visitMaxCount = tonumber(cfg.content)
+	end
+end
+
+-- 计算下周过期时间点
+function RareData:_calNextExpiredTime( ... )
+	local daySeconds = 24 * 3600
+	local currTime = G_ServerTime:getTime()
+	local date = G_ServerTime:getDateObject(currTime)
+	local todayPassedSeconds = date.hour*3600 + date.min*60 + date.sec 
+	local todayLeftSeconds = daySeconds - todayPassedSeconds
+	local weekDay = tonumber(os.date("%w",currTime))
+	if weekDay == 0 then
+		weekDay = 7
+	end
+
+	local leftExpiredTime = todayLeftSeconds + (7 - weekDay) * daySeconds
+	return currTime + leftExpiredTime
+end
+
+function RareData:hasRedPointInShop()
+	local ShopConst = require("app.const.ShopConst")
+	for i = 2,5 do
+		if G_Me.shopCommonData:getFixedShopData():isShopTabShowRedPoint(ShopConst.RARE_SHOP,i) then
+			return true
+		end
+	end
+	return false
+end
+
+return RareData

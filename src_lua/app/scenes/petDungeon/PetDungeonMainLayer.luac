@@ -1,0 +1,525 @@
+--[[
+    神兽pve玩法主界面
+    shuihuo
+    4.5.0
+]]
+local PetDungeonMainLayer = class("PetDungeonMainLayer",function()
+	return display.newLayer("PetDungeonMainLayer")
+end)
+
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+local PetDungeonHelper = require("app.scenes.petDungeon.PetDungeonHelper")
+local PetDungeonConst = require("app.const.PetDungeonConst")
+local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+
+function PetDungeonMainLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._lastStageId = 0  --上一次攻打的关卡id
+	self._monsterList = {}   
+	self._monsterParams = {}  
+	self._bgEffect = nil
+	self._isTestFight = false
+end
+
+function PetDungeonMainLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PET_DUNGEON_GET_INFO,self._onGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PET_DUNGEON_SWEEP,self._onSweepInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PET_DUNGEON_CHALLENGE,self._onBattleInfo,self)
+	self:_initUI()
+	--没有缓存过数据或过期
+	if G_Me.petDungeonData:isExpired() or not G_Me.petDungeonData:hasCachedData() then
+		--拉取信息
+		G_HandlersManager.petDungeonHandler:sendPetDungeonGetInfo()
+	else
+		self:_onGetInfo()
+	end
+end
+
+function PetDungeonMainLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._bgEffect = nil
+	self._isTestFight = false
+	self._monsterList = {}
+	self._monsterParams = {}
+end
+
+-->>Function
+--	Destription:	初始化UI
+function PetDungeonMainLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("PetDungeonMainLayer","petDungeon"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_dragon_pillar00",alignType=display.CENTER})
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode, "txt_sys_title_dragon_pillar",false)--5.8.0优化，使用代码创建-蟠龙凌霄
+	UpdateNodeHelper.addHelpAndBackNode(self._csbNode,handler(self,self._onHelpClick))
+
+	--更新顶部文本
+	local nodeAwardInfo = self._csbNode:getSubNodeByName("Node_award")
+	nodeAwardInfo:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:updateLabel("Text_left_num_tag",G_lang.get("common_text_attack_left_num",{num=""}))
+	--商店
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_shop"),{
+		texture = G_Url:getUI_icon("icon_lv1_shop"),
+		callback = handler(self, self._onShopClick),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").PET_DUNGEON_SHOP),
+	})
+	--排行榜
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_rank"),{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onRankClick),
+		text = G_lang.get("common_title_rank"),
+	})
+	--扫荡
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_sweep"),{
+		texture = G_Url:getUI_icon("main_lv2_fierce"),
+		callback = handler(self, self._onSweepClick),
+		text = G_lang.get("common_btn_sweep_single"),
+	})
+	local testFight = self._csbNode:getSubNodeByName("ProjectNode_testFight")
+	local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+	UpdateButtonHelper.updateNormalButton(testFight,{
+		visible = DEBUG_FPS,
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_battle_debug_pve_test"),
+		callback = function()
+			self._isTestFight = true
+			local maxStageId = G_Me.petDungeonData:getMaxStageId()
+			self:_sendBattleMsg(maxStageId + 1)
+		end}
+	)
+
+
+	local monsterType = PetDungeonHelper.getCurTabAroundMonster()
+	local isBoss = monsterType[2] == true --是否boss类型
+	local imgStr = isBoss and "bg_dragon_pillar02" or "bg_dragon_pillar01"
+	self._csbNode:updateImageView("Image_bg_logo1",{
+        ignoreContentAdaptWithSize = false,
+        texture = G_Url:getUI_background(imgStr),
+    })
+	self:_addSceneEffect(isBoss)
+	self:_updateResInfo()
+	self:_showPetPreviewInfo()
+end
+
+-- 场景特效(暂不加入特效关闭)
+function PetDungeonMainLayer:_addSceneEffect(isBoss)
+	if self._bgEffect == nil then
+		local bgEffStr = isBoss and "effect_bg_panlongzhu2" or "effect_bg_panlongzhu1"
+		local bgEffect = require("app.effect.EffectNode").new(bgEffStr)
+		bgEffect:play()
+		self._csbNode:getSubNodeByName("Node_bg_effect"):addChild(bgEffect)
+		self._bgEffect = bgEffect
+	end
+end
+
+--显示当前层预览奖励
+function PetDungeonMainLayer:_showPetPreviewInfo()
+	local previewInfo = PetDungeonHelper.getPetPreviewInfo()
+	local nodeAward = self._csbNode:getSubNodeByName("Node_award")
+	nodeAward:setVisible(previewInfo ~= nil)
+	if previewInfo == nil then 
+		return
+	end
+	local isItem = previewInfo.isItem
+	nodeAward:getSubNodeByName("ProjectNode_item"):setVisible(isItem)
+	nodeAward:getSubNodeByName("Image_pet_kuang"):setVisible(not isItem)
+	if isItem then
+		if previewInfo.awards then
+			local nodeItem = nodeAward:getSubNodeByName("ProjectNode_item")
+			UpdateNodeHelper.updateCommonIconItemNode(nodeItem,previewInfo.awards)
+			self:_playIconEffect(nodeItem,"effect_purplegold_suit_two","PreviewEffect1")
+		else
+			nodeAward:hide()
+		end
+	else
+		nodeAward:updateImageView("Image_pet_icon",{
+            ignoreContentAdaptWithSize = false,
+            texture = previewInfo.icon,
+        })
+        local petIcon = nodeAward:getSubNodeByName("Image_pet_icon")
+        self:_playIconEffect(petIcon,"effect_purplegold_cjicon_1","PreviewEffect2")
+	end
+	nodeAward:updateLabel("Text_item_name",previewInfo.tipName)
+	nodeAward:updateLabel("Text_stage_need",previewInfo.tipDesc)
+end
+
+--增加流光效果
+function PetDungeonMainLayer:_playIconEffect(node, effectStr, name)
+	local effectNode = node:getChildByName(name)
+	if effectNode == nil then
+		local nodeSize = node:getContentSize()
+		effectNode = require("app.effect.EffectNode").new(effectStr)
+		effectNode:play()
+		effectNode:setDouble(2)
+		effectNode:setPosition(nodeSize.width/2,nodeSize.height/2)
+		effectNode:setName(name)
+		node:addChild(effectNode)
+	end
+end
+
+--播放背景滚动效果（调用处确保self._lastStageId>0 and 进入下一关）
+function PetDungeonMainLayer:_playBgEffect()
+	local maxLen = require("app.cfg.pet_dungeon_info").getLength()
+	local stageId = G_Me.petDungeonData:getMaxStageId()
+	local hasPlay = false
+	if stageId < maxLen and self._lastStageId > 0 then
+		local curStageId = stageId + 1
+		local tab1 = G_ConfigHelper.get("pet_dungeon_info",curStageId).tab
+		local tab2 =G_ConfigHelper.get("pet_dungeon_info",self._lastStageId).tab
+		if tab1 ~= tab2 then  --换页签了需要滚动背景
+			if self._bgEffect ~= nil then 
+				self._bgEffect:hide()
+			end
+			local height = self._csbNode:getSubNodeByName("Image_bg_logo1"):getContentSize().height
+			local monsterType = PetDungeonHelper.getCurTabAroundMonster()
+			local action1 = cc.MoveTo:create(0.8,cc.p(0,-height))
+			local action2 = cc.Sequence:create(
+				cc.MoveTo:create(0.8,cc.p(0,0)),
+				cc.DelayTime:create(0.1),
+				cc.CallFunc:create(function()  
+					self:_updateKnightInfo()
+					if self._bgEffect ~= nil then 
+						self._bgEffect:show()
+					end
+				end)
+			)
+			local actionList = {action1,action2}
+			local posList = {0,height}
+			for i=1,#actionList do
+				local imgStr = monsterType[i] == true and "bg_dragon_pillar02" or "bg_dragon_pillar01"
+				self._csbNode:updateImageView("Image_bg_logo"..i,{
+		            ignoreContentAdaptWithSize = false,
+		            texture = G_Url:getUI_background(imgStr),
+		        })
+		        local imgNode = self._csbNode:getSubNodeByName("Image_bg_logo"..i)
+		        imgNode:pos(0,posList[i])
+		        imgNode:runAction(actionList[i])
+			end
+			hasPlay = true
+		end
+	end
+	if not hasPlay then
+		self:_updateKnightInfo()
+	end
+end
+
+function PetDungeonMainLayer:_updateResInfo()
+	local resNode = self._csbNode:getSubNodeByName("ProjectNode_res1")
+	local TypeConverter = require("app.common.TypeConverter")
+	local itemId = require("app.const.ResTypeConst").PET_DUNGEON_RES
+	local resType = TypeConverter.TYPE_NEW_RES
+	local size = G_Responder.getNumByTypeAndValue(resType,itemId)
+	UpdateNodeHelper.updateCommonSysResNode3(resNode,resType,itemId,size,true)
+end
+
+-- 更新挑战次数
+function PetDungeonMainLayer:_updateChallengeCount()
+	local leftCount = G_Me.petDungeonData:getChallengeNumber()
+	self._csbNode:updateLabel("Text_left_num", leftCount)
+end
+
+-- 更新中间列表信息
+function PetDungeonMainLayer:_updateKnightInfo()
+	local monsterList = PetDungeonHelper.getMonsterListByPageIndex()
+	self._monsterList = {}
+	-- 更新每个对手
+	for i=1,PetDungeonConst.TAB_KNIGHT_NUM do
+		local knightNode = self:getSubNodeByName("Node_knight"..i)
+		knightNode:removeAllChildren()
+		local knightData = nil
+		if #monsterList == 1 then
+			--只有一个怪时，更新到第二个位置
+			if i == 2 then
+				knightData = monsterList[1]
+			end
+		else
+			if monsterList[i] then
+				knightData = monsterList[i]
+			end
+		end
+		if knightData then
+			local knight = require("app.scenes.petDungeon.PetDungeonKnightNode").new(handler(self, self._onKnightClick))
+			self._monsterList[i] = knight
+			knight:setKnightData(knightData)
+			knightNode:addChild(knight)
+			knight:setPositionY(knightData.isBoss and 120 or 0)
+		end
+	end
+end
+
+-->>Function
+--	Destription:	点击对手
+function PetDungeonMainLayer:_onKnightClick(data)
+	if data == nil then return end
+	local id = data.id
+	if not self:_sendMsgCheck(id) then
+		return
+	end
+	G_Popup.newPopup(function()
+        return require("app.scenes.petDungeon.PetDungeonBattlePop").new(data,handler(self, self._sendBattleMsg))
+    end)
+end
+
+-->>Function
+--	Destription:	扫荡
+function PetDungeonMainLayer:_onSweepClick()
+	local maxStageId = G_Me.petDungeonData:getMaxStageId()
+	if maxStageId < 1 then
+		G_Popup.langTip("lang_pet_dungeon_no_stage")
+		return
+	end
+	if self:_sendMsgCheck() then
+		local leftCount = G_Me.petDungeonData:getChallengeNumber()
+		local monsterData = PetDungeonHelper.getMonsterInfoById(maxStageId)
+		local params = {
+			title = G_lang.get("common_btn_sweep_single"),
+			quickValue = monsterData.stageName,
+			awards = monsterData.awards,
+			scale = 0.8,
+			callback = function (count)
+				G_Popup.newPopup(function()
+					return require("app.scenes.common.CommonOneKeyPop").new({
+						id 			= maxStageId,
+						count 		= count,
+						eventName 	= G_EVENTMSGID.EVENT_PET_DUNGEON_SWEEP,
+						title = G_lang.get("common_btn_sweep_single"),
+					},function()
+						self:_sendSweepMsg()
+					end)
+				end)
+			end
+		}
+		G_Popup.newPopup(function()
+			return require("app.scenes.common.CommonOneKeyCountNode").new(leftCount,leftCount,params)
+		end)
+	end
+end
+
+-->>Function
+--	Destription:	商店
+function PetDungeonMainLayer:_onShopClick()
+	local ShopConst = require("app.const.ShopConst")
+	G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.PET_DUNGEON_SHOP)
+	end)
+end
+
+-->>Function
+--	Destription:	排行榜
+function PetDungeonMainLayer:_onRankClick()
+	G_Popup.newPopup(function ()
+		return require("app.scenes.petDungeon.PetDungeonRankPop").new()
+	end)
+end
+
+-->>Function
+--	Destription:	帮助
+function PetDungeonMainLayer:_onHelpClick()
+	local subTitles = {}
+	local contents 	= {}
+	for i = 1,3 do
+		subTitles[i] = G_lang.get("lang_pet_dungeon_help_title"..i)
+		contents[i] = G_lang.get("lang_pet_dungeon_help_content"..i)
+	end
+	G_Popup.newHelpPopupWithSubTitle(nil, subTitles, contents)
+end
+
+--检测布阵数据是否发生变化
+function PetDungeonMainLayer:_checkFormation()
+	local dataList = G_Me.petDungeonData:getFormation()
+	if #dataList == 0 then
+		G_Popup.langTip("lang_pet_dungeon_no_formation")
+ 		G_Popup.newPopup(function()
+	        return require("app.scenes.petDungeon.PetDungeonLineUpPop").new()
+	    end)
+	    return false
+	end
+	table.sort(dataList, function(a, b)
+		return a.index < b.index
+	end)
+	local knightPowList = PetDungeonHelper.getKnightPowList() or {}
+	local maxLen = math.min(#knightPowList,PetDungeonConst.FRONT_ROW_NUM)
+	for i=1,#dataList do
+		local dataUnit = dataList[i]
+		local knightId = dataUnit.knight_id
+		local petId = dataUnit.pet_id
+
+		local hasChange = dataUnit.knight_id == 0
+		if not hasChange then
+			--判断神将id是否在前三
+			local hasfind = false
+			for j=1,maxLen do
+				if knightId == knightPowList[j].id then
+					hasfind = true
+					break
+				end
+			end
+			hasChange = hasChange or not hasfind
+		end
+		--判断神兽id是否还存在
+		hasChange = hasChange or G_Me.petData:getPetUnitById(petId,false) == nil
+	 	if hasChange then
+	 		G_Popup.langTip("lang_pet_dungeon_formation_tip")
+	 		G_Popup.newPopup(function()
+		        return require("app.scenes.petDungeon.PetDungeonLineUpPop").new()
+		    end)
+	 		return false
+	 	end
+	end
+	if #dataList < PetDungeonConst.FRONT_ROW_NUM then
+		G_Popup.langTip("lang_pet_dungeon_no_enough_pet")
+		return
+	end
+	return true
+end
+
+--协议前检测
+function PetDungeonMainLayer:_sendMsgCheck(stageId)
+	if G_Me.petDungeonData:isExpired() then
+		G_Popup.tip(G_lang.get("common_data_expired"))
+		G_Me.petDungeonData:setReset()
+		self:_updateChallengeCount()
+		return false
+    end
+	if G_Me.petDungeonData:getChallengeNumber() <= 0 then
+		G_Popup.langTip("lang_pet_dungeon_no_num")
+		return false
+	end
+	if stageId then
+		local maxStageId = G_Me.petDungeonData:getMaxStageId()
+		if maxStageId >= stageId then
+			G_Popup.langTip("lang_pet_dungeon_has_pass")
+			return false
+		elseif maxStageId + 1 < stageId then
+			G_Popup.langTip("lang_pet_dungeon_not_open")
+			return false
+		end
+	end 
+	return true
+end
+
+--发送扫荡信息
+function PetDungeonMainLayer:_sendSweepMsg()
+	if self:_sendMsgCheck() then
+		G_HandlersManager.petDungeonHandler:sendPetDungeonFastChallenge()
+	end
+end
+
+--发送挑战信息
+function PetDungeonMainLayer:_sendBattleMsg(stageId)
+	local stageInfo = require("app.cfg.pet_dungeon_info").get(stageId)
+	if stageInfo then
+		if self:_sendMsgCheck(stageId) then
+			if self:_checkFormation() then
+				self._lastStageId = stageId
+				self._monsterParams = PetDungeonHelper.getMonsterInfoById(stageId)
+				G_HandlersManager.petDungeonHandler:sendPetDungeonChallenge(stageId)
+			end
+		end
+	end
+end
+
+function PetDungeonMainLayer:_onGetInfo()
+	self:_updateChallengeCount()
+	--是否弹出解锁特权
+	local curStageId = G_Me.petDungeonData:getMaxStageId()
+	if curStageId >= self._lastStageId and self._lastStageId > 0 then
+		local curCfg = G_ConfigHelper.get("pet_dungeon_info",curStageId)
+		local funType = curCfg.reward_function_type
+		if funType > 0 then
+			local params = PetDungeonHelper.getMonsterInfoById(curStageId)
+			G_Popup.newPopupWithTouchEnd(function ()
+			    return require("app.scenes.petDungeon.PetDungeonBreakPop").new(params.unlockDesc),function(event)
+	                if event == G_Popup.EVENT_POPUP_TOUCH_ENDED then
+	                    self:_playBgEffect()
+	                    self._lastStageId = 0
+	                end
+	            end
+		    end,true)
+		else
+			self:_playBgEffect()
+			self._lastStageId = 0
+		end
+	else
+		self:_updateKnightInfo()
+	end
+end
+
+function PetDungeonMainLayer:_onSweepInfo()
+	self:_updateChallengeCount()
+	self:_updateResInfo()
+end
+
+function PetDungeonMainLayer:_onBattleInfo(data)
+	if not data then return end
+	if DEBUG_FPS and self._isTestFight then
+		self:_updateChallengeCount()
+		local maxStageId = G_Me.petDungeonData:getMaxStageId()
+		self:_sendBattleMsg(maxStageId + 1)
+		return
+	end
+	local battleReport = rawget(data, "battle_report") or nil
+    --有战报进入战斗
+	if battleReport then
+		local isSkipBattle = G_Me.userBehaviorData:getLocalCommonCheck("pet_dungeon_skip_setting")
+		if isSkipBattle then
+			--跳过战斗
+			local report = rawget(data,"battle_report") or {}
+			local failList = {}
+			local failStr = G_lang.get("common_battle_summary_fail")
+			local failType = rawget(report, "fail_type")
+			if failType then
+				local ftype = failType.ftype
+				local isPercent = string.find(G_lang.get("lang_pet_dungeon_summary_fail"..ftype), "%%") ~= nil
+				local failValue = isPercent and failType.value/10 or failType.value
+				failStr = G_lang.get("lang_pet_dungeon_summary_fail"..ftype,{value=failValue})
+				failStr = G_lang.get("lang_pet_dungeon_fail_title")..failStr
+				failList[#failList+1] = G_lang.get("lang_pet_dungeon_pass_title")..(self._monsterParams.desc or "")
+			end
+			failList[#failList+1] = failStr
+			local severAward = rawget(data,"awards") or {}
+            local awards = {}
+            for awardIndex = 1,#severAward do
+                local awardData = severAward[awardIndex]
+                awards[#awards + 1] = {
+                    type=awardData.type,
+                    value=awardData.value,
+                    size=awardData.size,
+                    onceVisible = awardIndex == 2 and true or false
+                }
+            end
+			local battleResultLayer  = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_PET_DUNGEON,{
+                isWin       = rawget(report,"is_win"),
+                -- awards      = self._monsterParams.awards or {},
+                awards      = awards,
+                desc        = {{content = G_lang.get("lang_pet_dungeon_summary_tip_win")}},
+                tips        = failList,
+                --battleField = self._battleLayer,
+                report      = report
+            },
+            function(node)
+				node:removeFromParent()
+				self:_updateResInfo()
+				self:_showPetPreviewInfo()
+				G_HandlersManager.petDungeonHandler:sendPetDungeonGetInfo()
+            end)
+			G_Popup.newPopup(function()
+				return battleResultLayer
+			end,nil,0)
+		else
+			G_ModuleDirector:pushModuleWithAni(nil, function()
+				return require("app.scenes.petDungeon.PetDungeonBattleScene").new(data,self._monsterParams)
+			end)
+		end
+    end
+end
+
+
+return PetDungeonMainLayer

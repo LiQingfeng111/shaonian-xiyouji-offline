@@ -1,0 +1,836 @@
+---=========
+---章节数据总的处理类，
+---提供给显示对象的调用接口
+---=========
+
+local BaseData = require "app.data.BaseData"
+local AllChapterData = class("AllChapterData", BaseData)
+local ChapterConfigConst = require("app.const.ChapterConfigConst")
+local storage = require("app.storage.storage")
+local ActivityConst = require("app.const.ActivityConst")
+
+AllChapterData.ENTERED_STAGE_ID_KEY = "entered_stage_id_key"
+
+AllChapterData.INIT_RESET_COUNT = 5 --默认的重置次数
+
+function AllChapterData:ctor()
+	AllChapterData.super.ctor(self)
+
+	self._normalChapterData = require("app.data.NormalChapterData").new()
+
+	self._eliteChapterData = require("app.data.EliteChapterData").new()
+
+	self._needJump2Next = false
+
+	self._lastEnteredStageId = 0
+
+	self._chapterFirstClearAward = nil ---用来缓存第一次通关后的奖励，月光宝盒碎片
+
+	self._chapterFirstEnterAnimPlayCache = {} --缓存玩家第一次进入的关卡数据。
+
+	self._needPropCache = nil --缓存玩家所需的单次扫荡道具
+
+	self._lastChapterRecord = {}
+
+	self._missionIndex = nil
+
+	self._exitIndex = nil
+
+	self._exitStageIndexRecord = {}
+
+	self._exitStageIndexClearLock = false
+
+	self._lastChapterinfo = {id = 0,wave = 1}
+end
+
+function AllChapterData:setExitStageIndexClearLock( bool )
+	-- body
+	self._exitStageIndexClearLock = bool
+end
+
+function AllChapterData:clearExitStageIndex( ... )
+	-- body
+	if self._exitStageIndexClearLock == false then
+		self._exitStageIndexRecord = {}
+	end
+end
+
+function AllChapterData:setExitStageIndex( chapterId,index )
+	-- body
+	self._exitStageIndexRecord["stage_"..tostring(chapterId)] = index
+end
+
+function AllChapterData:getExitStageIndex( chapterId )
+	-- body
+	return self._exitStageIndexRecord["stage_"..tostring(chapterId)] or nil
+end
+
+function AllChapterData:setMissionExitIndex( value )
+	-- body
+	self._missionIndex = value
+end
+
+function AllChapterData:getMissionExitIndex( ... )
+	-- body
+	return self._missionIndex
+end
+
+---12点重置本地信息
+function AllChapterData:setReset()
+	self._normalChapterData:reset()
+	self._eliteChapterData:reset()
+	self:reset()
+end
+
+--获取精英副本章节数据
+function AllChapterData:getEliteChapterData( ... )
+	-- body
+	return self._eliteChapterData
+end
+
+---获取普通章节数据
+function AllChapterData:getNormalChapterData()
+	return self._normalChapterData
+end
+
+----设置从服务器获取的数据
+function AllChapterData:setAllChapterData(decodeBuffer)
+	self._normalChapterData:setServerData(rawget(decodeBuffer,"chapters") or {})
+	self._eliteChapterData:setServerData(rawget(decodeBuffer,"e_chapters") or {})
+	self:reset()
+end
+
+---更新关卡数据
+function AllChapterData:setStageStatus(statusData)
+	assert(type(statusData) == "table", "invalide statusData" .. tostring(statusData))
+
+	local chapterId = self:getChapterIdByStageId(statusData.id)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	local stageId = statusData.id
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		self._normalChapterData:setStageStatus(chapterId,stageId,statusData)
+	else
+		self._eliteChapterData:setStageStatus(chapterId,stageId,statusData)
+	end
+end
+
+----更新章节宝箱的领取状态
+function AllChapterData:setChapterBoxState(decodeBuffer)
+	assert(type(decodeBuffer) == "table", "invalide decodeBuffer" .. tostring(decodeBuffer))
+
+	local chapterId = decodeBuffer.ch_id
+	local chapterType = self:getChapterTypeByID(chapterId)
+
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		if decodeBuffer.box_type == ChapterConfigConst.BOX_COPPER_TYPE then
+			self._normalChapterData:setBrewardStatus(chapterId, ChapterConfigConst.BOX_BEEN_GOT)
+		elseif decodeBuffer.box_type == ChapterConfigConst.BOX_SLIVERE_TYPE then
+			self._normalChapterData:setSrewardStatus(chapterId, ChapterConfigConst.BOX_BEEN_GOT)
+		elseif decodeBuffer.box_type == ChapterConfigConst.BOX_GOLD_TYPE then
+			self._normalChapterData:setGrewardStatus(chapterId, ChapterConfigConst.BOX_BEEN_GOT)
+		end
+	else
+		if decodeBuffer.box_type == ChapterConfigConst.BOX_COPPER_TYPE then
+			self._eliteChapterData:setBrewardStatus(chapterId, ChapterConfigConst.BOX_BEEN_GOT)
+		elseif decodeBuffer.box_type == ChapterConfigConst.BOX_SLIVERE_TYPE then
+			self._eliteChapterData:setSrewardStatus(chapterId, ChapterConfigConst.BOX_BEEN_GOT)
+		elseif decodeBuffer.box_type == ChapterConfigConst.BOX_GOLD_TYPE then
+			self._eliteChapterData:setGrewardStatus(chapterId, ChapterConfigConst.BOX_BEEN_GOT)
+		end
+	end
+end
+
+---更新关卡的宝箱领取状态
+function AllChapterData:setStageReceiveBox(stageId, received)
+	assert(type(stageId) == "number", "invalide stageId" .. tostring(stageId))
+	assert(type(received) == "boolean", "invalide received" .. tostring(received))
+
+	local chapterId = self:getChapterIdByStageId(stageId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		self._normalChapterData:setStageReceiveBox(chapterId, stageId, received)
+	else
+		self._eliteChapterData:setStageReceiveBox(chapterId, stageId, received)
+	end
+end
+
+----根据章节ID来获取当前的章节数据
+function AllChapterData:getChapterDataById(chapterId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		return self._normalChapterData:getChapterDataByID(chapterId)
+	else
+		return self._eliteChapterData:getChapterDataByID(chapterId)
+	end
+end
+
+function AllChapterData:findChapterByOrder(order)
+	return self._eliteChapterData:findChapterByOrder(order)
+end
+
+---获取关卡数据
+function AllChapterData:getStageDataById(stageId)
+	assert(type(stageId) == "number", "invalide stageId" .. tostring(stageId))
+	local chapterId = self:getChapterIdByStageId(stageId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		return self._normalChapterData:getStageDataByCidSid(chapterId, stageId)
+	else
+		return self._eliteChapterData:getStageDataByCidSid(chapterId, stageId)
+	end
+end
+
+---重置关卡
+function AllChapterData:resetStageData(stage_staus)
+	assert(type(stage_staus) == "table", "invalide stage_staus" .. tostring(stage_staus))
+	local stageId = stage_staus.id
+	local chapterId = self:getChapterIdByStageId(stageId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		self._normalChapterData:resetStageData(chapterId, stage_staus)
+	else
+		self._eliteChapterData:resetStageData(chapterId, stage_staus)
+	end
+end
+
+----获取当前类型的章节所有可见的章节数据
+function AllChapterData:getShowChapters(cType)
+	assert(type(cType) == "number", "invalide cType" .. tostring(cType))
+
+	if cType == ChapterConfigConst.NORMAL_CHAPTER then
+		return self._normalChapterData:getShowChaptersData()
+	else
+		return self._eliteChapterData:getShowChaptersData()
+	end
+end
+
+---根据章节ID返回相应的关卡数组
+function AllChapterData:getChapterStagesByID(chapterId)
+	assert(type(chapterId) == "number", "invalide chapterId" .. tostring(chapterId))
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		return self._normalChapterData:getChapterStagesByID(chapterId)
+	else
+		return self._eliteChapterData:getChapterStagesByID(chapterId)
+	end
+end
+
+----缓存战斗前的关卡数据
+function AllChapterData:setRecordStageStatus(stageId)
+	assert(type(stageId) == "number", "invalide stageId" .. tostring(stageId))
+	local chapterId = self:getChapterIdByStageId(stageId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		self._normalChapterData:setRecordStageStatus(chapterId, stageId)
+	else
+		self._eliteChapterData:setRecordStageStatus(chapterId, stageId)
+	end
+end
+
+---获取记录的关卡数据
+function AllChapterData:getRecordStageStatus(chapterId)
+	assert(type(chapterId) == "number", "invalide chapterId" .. tostring(chapterId))
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		return self._normalChapterData:getRecordStageStatus(chapterId)
+	else
+		return self._eliteChapterData:getRecordStageStatus(chapterId)
+	end
+end
+
+---更新还可以执行的次数,减去次数
+function AllChapterData:setStageChallengeNum(statusData)
+	assert(type(statusData) == "table", "invalide statusData" .. tostring(statusData))
+	local stageId = statusData.id
+	local chapterId = self:getChapterIdByStageId(stageId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		self._normalChapterData:setStageChallengeNum(chapterId, stageId, statusData)
+	else
+		self._eliteChapterData:setStageChallengeNum(chapterId, stageId, statusData)
+	end
+end
+
+--设置首杀数据
+function AllChapterData:setFirstDownData(stageId, data)
+	assert(type(stageId) == "number", "invalide stageId" .. tostring(stageId))
+	assert(type(data) == "table", "invalide data" .. tostring(data))
+	local chapterId = self:getChapterIdByStageId(stageId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		self._normalChapterData:setFirstDownData(chapterId, stageId, data)
+	else
+		self._eliteChapterData:setFirstDownData(chapterId, stageId, data)
+	end
+end
+
+--获取首杀数据
+function AllChapterData:getFirstDownDataByStageId(stageId)
+	assert(type(stageId) == "number", "invalide stageId" .. tostring(stageId))
+	local chapterId = self:getChapterIdByStageId(stageId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		return self._normalChapterData:getFirstDownDataByStageId(chapterId, stageId)
+	else
+		return self._eliteChapterData:getFirstDownDataByStageId(chapterId, stageId)
+	end
+end
+
+---获取关卡掉落列表
+function AllChapterData:getDropsOfStage(stageId)
+	assert(type(stageId) == "number", "invalide stageId" .. tostring(stageId))
+	local stageData = require("app.cfg.story_stage_info").get(stageId)
+	assert(stageData,"stageInfo not find of stageId = "..tostring(stageId))
+
+	local drops = {}
+
+	--区分主线和精英副本
+	local chapterId = self:getChapterIdByStageId(stageId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	local funcId = G_FunctionConst.FUNC_MAIN_MISSION
+	if chapterType == ChapterConfigConst.ELITE_CHAPTER then
+		funcId = G_FunctionConst.FUNC_ELITE_MISSION
+	end
+
+	if funcId == G_FunctionConst.FUNC_MAIN_MISSION or funcId == G_FunctionConst.FUNC_ELITE_MISSION then
+		---可配置活动额外掉落的
+		local wealType = funcId == G_FunctionConst.FUNC_MAIN_MISSION and ActivityConst.QUEST_TYPE_WEAL_ADD_AWARD_TYPE_MAIN_CHAPTER
+			or ActivityConst.QUEST_TYPE_WEAL_ADD_AWARD_TYPE_ELITE_CHAPTER
+		local activtyList = G_Me.activityData.custom:getAddAwardByType(wealType)
+		if activtyList then
+			for i = 1, #activtyList do
+				drops[#drops + 1] = activtyList[i]
+			end
+		end
+	end
+
+	--节日活动可能也有额外掉落
+	local hasDrop, activtyList = G_Me.newHolidayActivityData:getAddAwardByFuncId()
+	-- local hasDropNew, activtyListNew = G_Me.holidayActivityData:getAddAwardByFuncId(funcId)
+	if hasDrop then
+		for i = 1, #activtyList do
+			local dropItem = activtyList[i]
+			--精英副本特殊处理 奖励个数要乘消耗体力5的倍数
+			if funcId == G_FunctionConst.FUNC_ELITE_MISSION then
+				dropItem.size = dropItem.size*(math.floor(stageData.cost/5))
+			end
+			drops[#drops + 1] = dropItem
+		end
+	end
+	-- if hasDropNew then
+	-- 	for i = 1, #activtyListNew do
+	-- 		local dropItem = activtyListNew[i]
+	-- 		--精英副本特殊处理 奖励个数要乘消耗体力5的倍数
+	-- 		if funcId == G_FunctionConst.FUNC_ELITE_MISSION then
+	-- 			dropItem.size = dropItem.size*(math.floor(stageData.cost/5))
+	-- 		end
+	-- 		drops[#drops + 1] = dropItem
+	-- 	end
+	-- end
+
+	if G_Me.anniversaryActivityData:isAtOpen() then
+		local award = G_Me.anniversaryActivityData:getWordCardDropAward(funcId)
+		if award ~= nil then
+			drops[#drops + 1] = award
+		end
+	end
+
+	local ceremonyAward = G_Me.ceremonyData:getExtraDropAward(funcId)
+	if ceremonyAward ~= nil then
+		drops[#drops + 1] = ceremonyAward
+	end
+
+
+	--配置掉落数据
+	for i = 1, 10 do ----现在配了10条掉落数据在表内
+		if stageData["item".. tostring(i) .."_type"] ~= 0 then
+			drops[#drops + 1] = {
+				type = stageData["item".. tostring(i) .."_type"],
+				value = stageData["item".. tostring(i) .."_value"],
+				size = stageData["item".. tostring(i) .."_size"],
+			}
+		end
+	end
+
+	local drops = self:sortDrops(drops)
+
+
+	return drops
+end
+
+
+---获取关卡宝箱的数据
+function AllChapterData:getBoxAwardsByStageId(stageId)
+	assert(type(stageId) == "number", "invalide stageId" .. tostring(stageId))
+	local stageData = G_ConfigHelper.get("story_stage_info",stageId)
+    local dropList = GlobalFunc.getDropItems( stageData.box_id )
+    return self:sortDrops(dropList)
+end
+
+function AllChapterData:sortDrops(list)
+
+	--edit by kaka 2017.3.8
+	local MissionUtils = require "app.scenes.mission.MissionUtils"
+    list = MissionUtils.sortAllDropItems(list)
+
+    return list
+end
+
+--获取章节的顺序
+function AllChapterData:getChapterOrderById(chapterId)
+	assert(type(chapterId) == "number", "invalide chapterId" .. tostring(chapterId))
+	local missionData = self:getChapterDataById(chapterId)
+	return missionData:getOrder()
+end
+
+--获取副本过关的经验值产出
+function AllChapterData:getExpOfStage()
+    local baseValue = G_Me.userData:getPveExp()
+
+    return math.floor(baseValue)
+end
+
+--获取副本过关的银币产出
+function AllChapterData:getSilverOfStage()
+    local baseValue = G_Me.userData:getPveMoney()
+
+    return math.floor(baseValue)
+end
+
+---获取章节上次停留的位置
+function AllChapterData:getLastChapterIndexByType(chapterType)
+	assert(type(chapterType) == "number", "invalide chapterType" .. tostring(chapterType))
+	return self._lastChapterRecord[chapterType]
+end
+
+----保存当前章节离开时的位置
+function AllChapterData:setLastChapterIndex(chapterType, index)
+	assert(type(chapterType) == "number", "invalide chapterType" .. tostring(chapterType))
+	assert(type(index) == "number", "invalide index" .. tostring(index))
+
+	self._lastChapterRecord[chapterType] = index
+end
+
+----根据章节类型获取该类型章节的总星数
+function AllChapterData:getTotalStarByChapterType(chapterType)
+	assert(type(chapterType) == "number", "invalide chapterType" .. tostring(chapterType))
+	local numTotalStars = 0
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		numTotalStars = self._normalChapterData:getChaptersTotalStars()
+	else
+		numTotalStars = self._eliteChapterData:getChaptersTotalStars()
+	end
+	return numTotalStars
+end
+
+---关卡是否通关
+function AllChapterData:isStageOpen(stageId)
+	assert(type(stageId) == "number", "invalide stageId" .. tostring(stageId))
+	--buglyPrint("AllChapterData:isStageOpen "..tostring(stageId), 3, "stageId")
+	local chapterId = self:getChapterIdByStageId(stageId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	local stages = {}
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		stages = self._normalChapterData:getChapterStagesByID(chapterId)
+	else
+		stages = self._eliteChapterData:getChapterStagesByID(chapterId)
+	end
+
+	local isOpened = false
+	for i = 1, #stages do
+		if stageId == stages[i]:getId() and stages[i]:isFinished() then
+			isOpened = true
+			break
+		end
+	end
+
+	return isOpened
+end
+
+---根据章节类型获取当前的章节数据列表
+function AllChapterData:getchapterDataListByType(chapterType)
+	local dataList = nil
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		dataList = self._normalChapterData:getChapterDataList()
+	else
+		dataList = self._eliteChapterData:getChapterDataList()
+	end
+	return dataList
+end
+
+-----获取之前的一个章节ID
+function AllChapterData:getPreChapterDataById(chapterId, chapterType)
+	assert(type(chapterId) == "number", "invalide chapterId" .. tostring(chapterId))
+	assert(type(chapterType) == "number", "invalide chapterType" .. tostring(chapterType))
+	local preChapterData
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		preChapterData = self._normalChapterData:getPrevChapterData(chapterId)
+	else
+		preChapterData = self._eliteChapterData:getPrevChapterData(chapterId)
+	end
+
+	return preChapterData
+end
+
+---第一个主线关卡是否通关
+function AllChapterData:isFirstNormalChapterPassed()
+	local firstNormalChapterId = self._normalChapterData:getFirstChapterID()
+	return self._normalChapterData:isChapterPassed(firstNormalChapterId)
+end
+
+----主线关卡通关之后，默认跳转到章节选择界面。
+----在此处标记跳转到下一个岛屿
+function AllChapterData:setNeedToJump2Next()
+	self._needJump2Next = true
+end
+
+----获取是否要跳转到下一个岛屿
+function AllChapterData:getNeedToJump2Next()
+	return self._needJump2Next
+end
+
+---清除需要跳转到下一个岛屿的设置
+function AllChapterData:clearNeedJump2Next()
+	self._needJump2Next = false
+end
+
+---缓存首次通关奖励
+function AllChapterData:setChapterFirstClearAward(awards)
+	self._chapterFirstClearAward = awards
+end
+
+--获取首次通关奖励
+function AllChapterData:getChapterFirstClearAward()
+	local temp = self._chapterFirstClearAward
+	self._chapterFirstClearAward = nil
+	return temp
+end
+
+----设置章节已经进入过
+---@chapterId 章节ID
+function AllChapterData:setChapterHasEnter(chapterId)
+	assert(type(chapterId) == "number", "invalide chapterId" .. tostring(chapterId))
+	local chapterInfo = require("app.cfg.story_chapter").get(chapterId)
+	if chapterInfo.type == ChapterConfigConst.NORMAL_CHAPTER then
+		self._normalChapterData:setChapterHasEnter(chapterId)
+	else
+		self._eliteChapterData:setChapterHasEnter(chapterId)
+	end
+end
+
+---更新关卡的玩家首杀数据
+function AllChapterData:updateStageFirstDownPlayerName(stageId, playerName)
+	assert(type(stageId) == "number", "invalide stageId" .. tostring(stageId))
+	assert(type(playerName) == "string", "invalide playerName" .. tostring(playerName))
+
+	local stageData = self:getStageDataById(stageId)
+	if stageData ~= nil then
+		stageData:setFirstDownPlayerName(playerName)
+	end
+end
+
+----当前的章节的开场动画是否播放过。
+function AllChapterData:getChapterFirstEnterAnimPlayed(chapterId)
+	local isAnimPlayed = self._chapterFirstEnterAnimPlayCache[chapterId]
+	return isAnimPlayed ~= nil
+end
+
+----缓存当前进入开场动画的数据
+function AllChapterData:setChapterFirstEnterAnimPlayed(chapterId)
+	self._chapterFirstEnterAnimPlayCache[chapterId] = true
+end
+
+---缓存玩家所需的扫荡道具
+---结构{type, value , needNum}
+function AllChapterData:setNeedPropCache(value)
+	self._needPropCache = value
+end
+
+---获取玩家所需的扫荡道具
+function AllChapterData:getNeedPropCache()
+	return self._needPropCache
+end
+
+function AllChapterData:clearNeedPropCache()
+	self._needPropCache = nil
+end
+
+--设置离开关卡场景时的下标位置。
+function AllChapterData:setExitIndex(value)
+	self._exitIndex = value
+end
+
+function AllChapterData:getExitIndex()
+	return self._exitIndex
+end
+
+function AllChapterData:clearExitIndex()
+	self._exitIndex = nil
+end
+
+---普通关卡是否有红点
+function AllChapterData:isNormalChapterHasRedPoint()
+	local normalChapterList = self._normalChapterData:getChapterDataList()
+	for i=1, #normalChapterList do
+		local normalChapter = normalChapterList[i]
+		if normalChapter:hasRedPoint() then
+			return true
+		end
+	end
+
+	return false
+end
+
+---精英关卡是否有红点
+function AllChapterData:isEliteChapterHasRedPoint()
+	local chapterList = self._eliteChapterData:getChapterDataList()
+	for i=1, #chapterList do
+		local chapter = chapterList[i]
+		if chapter:hasRedPoint() then
+			return true
+		end
+	end
+
+	return false
+end
+
+---根据关卡ID获取相应的章节ID和类型
+function AllChapterData:getChapterIdByStageId(stageId)
+	assert(type(stageId) == "number", "invalide stageId" .. tostring(stageId))
+	local stageInfo=require("app.cfg.story_stage_info").get(stageId)
+	assert(stageInfo,"stageInfo not find of stageId = "..tostring(stageId))
+	return stageInfo.chapter_id
+end
+
+---===========================
+---根据关卡ID返回这个关卡是否进入过。
+---此状态和玩家账号绑定
+---===========================
+function AllChapterData:getStageHasEnteredById(stageId)
+	if self._lastEnteredStageId == 0 then
+		local userPath = storage.rolePath(AllChapterData.ENTERED_STAGE_ID_KEY)
+		local saveData = tonumber(storage.load(userPath))
+		self._lastEnteredStageId = saveData == nil and 0 or saveData
+	end
+	return self._lastEnteredStageId >= stageId
+end
+
+--===================================
+--将关卡设置为已经进入过，此状态和玩家账号绑定
+--===================================
+function AllChapterData:setStageHasEnterdById(stageId)
+	--此处只保存最后一个进入的关卡ID，
+	local userPath = storage.rolePath(AllChapterData.ENTERED_STAGE_ID_KEY)
+	storage.save(userPath, stageId)
+	self._lastEnteredStageId = stageId
+end
+
+--
+function AllChapterData:getChapterTypeByID( chapterId )
+	-- body
+	local chapterInfo = require("app.cfg.story_chapter").get(chapterId)
+	assert(chapterInfo,"story_chapter can't find id = "..tostring(chapterId))
+	return chapterInfo.type
+end
+
+--可扫荡次数
+function AllChapterData:getExcuteCountByTypeValue( itemType,itemValue )
+	-- body
+	local _,_,excuteCount = self:getStagesByTypeValueResetCount(itemType,itemValue,self.INIT_RESET_COUNT)
+	return excuteCount
+end
+
+--获取扫荡设置的信息
+function AllChapterData:getStagesByTypeValueResetCount( itemType,itemValue,count,tempStageList )
+	-- body
+	local excuteCount = 0
+	local mainFuncId = 10101
+	local needResetGold = 0
+	local Math = math
+	local list = {}
+
+	local stageList = tempStageList or self:getStagesByTypeValue(itemType,itemValue)
+	for i=1,#stageList do
+		local stageData = stageList[i]
+		local star = stageData:getStar()
+		local challengeNum = stageData:getCfgInfo().challenge_num
+		local leaveExcuteCount = Math.max(challengeNum - stageData:getExcuteCount(),0)
+		local resetCount = stageData:getResetCount()
+		-- AllChapterData.INIT_RESET_COUNT 这里策划要求最多5次
+		local leaveResetCount = self.INIT_RESET_COUNT - resetCount
+
+		local hasAddList = false
+		if leaveExcuteCount > 0 then
+			list[#list + 1] = stageData
+			excuteCount = excuteCount + leaveExcuteCount
+			hasAddList = true
+		end
+
+		if leaveResetCount > 0 then
+			if type(count) == "number" and count > 0 then
+				local realCount = Math.min(count,leaveResetCount)
+				realCount = Math.max(0,realCount)
+				excuteCount = excuteCount + count * challengeNum
+				-- if resetCount < count then
+				-- 	if hasAddList == false then
+				-- 		list[#list + 1] = stageData
+				-- 	end
+
+				-- 	for i=resetCount,count do
+				-- 		local costGold = G_Me.vipData:getVipBuyTimeCost(mainFuncId, resetCount + (i-1))
+				-- 		needResetGold = needResetGold + costGold
+				-- 	end
+				-- end
+
+				if hasAddList == false then
+					list[#list + 1] = stageData
+				end
+
+				local realCount = Math.min(count,leaveResetCount)
+				for i=1,realCount do
+					local costGold = G_Me.vipData:getVipBuyTimeCost(mainFuncId, resetCount + (i-1))
+					needResetGold = needResetGold + costGold
+				end
+
+			end
+		end
+
+	end
+
+
+	return list,needResetGold,excuteCount
+end
+
+--根据itemType,itemValue 筛选出副本关卡
+function AllChapterData:getStagesByTypeValue( itemType,itemValue )
+	-- body
+	local list = {}
+	local story_stage_info = require("app.cfg.story_stage_info")
+	local len = story_stage_info.getLength()
+	for i=len,1,-1 do
+		local info = story_stage_info.indexOf(i)
+		local index = 1
+		while story_stage_info.hasKey("item"..tostring(index).."_type") do
+			if info["item"..tostring(index).."_type"] == itemType and info["item"..tostring(index).."_value"] == itemValue then
+				local stageData = self:getStageDataById(info.id)
+				if stageData ~= nil then
+					local star = stageData:getStar()
+					if star >= 3 then
+						list[#list + 1] = stageData
+					end
+				end
+				break
+			end
+
+			index = index + 1
+		end
+	end
+
+	return list
+end
+
+--可重置的最大次数是多少
+function AllChapterData:getMaxResetCount( itemType,itemValue,tempStageList )
+	-- body
+	local maxCanResetCount = 0
+	local list = tempStageList or self:getStagesByTypeValue(itemType,itemValue)
+	local MAX = math.max
+	for i=1,#list do
+		local stageData = list[i]
+		local resetCount = stageData:getResetCount()
+		--单独检查VIP大于16后，精英关卡的最大重置次数，如果超过了设置的次数，则设置为该次数
+		if G_Me.vipData:getVipLevel() >= 17 and stageData:getCfgInfo().id > 200000 then
+			if resetCount > G_Me.vipData:getVipTimesByFuncId(10201) then
+				resetCount = G_Me.vipData:getVipTimesByFuncId(10201)
+			end
+			
+			if self.INIT_RESET_COUNT > G_Me.vipData:getVipTimesByFuncId(10201) then
+				self.INIT_RESET_COUNT = G_Me.vipData:getVipTimesByFuncId(10201)
+			end
+		end
+		local leaveResetCount = self.INIT_RESET_COUNT - resetCount
+		maxCanResetCount = MAX(leaveResetCount,maxCanResetCount)
+	end
+	return maxCanResetCount
+end
+
+--获取可领取宝箱的章节
+function AllChapterData:getBoxsByChapterType(chapterType)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		return self._normalChapterData:getBoxs()
+	else
+		return self._eliteChapterData:getBoxs()
+	end
+end
+
+--4.3.5一键宝箱领取
+function AllChapterData:updateOneKeyChapterAward(chapterId)
+	local chapterType = self:getChapterTypeByID(chapterId)
+	if chapterType == ChapterConfigConst.NORMAL_CHAPTER then
+		return self._normalChapterData:updateOneKeyChapterAward(chapterId)
+	else
+		return self._eliteChapterData:updateOneKeyChapterAward(chapterId)
+	end
+end
+
+--宝鉴一键领取相关
+function AllChapterData:setOneKeyChapterGetAward(onekey)
+	self._oneKey = onekey
+end
+
+function AllChapterData:getOneKeyChapterGetAward()
+	return self._oneKey or false
+end
+
+function AllChapterData:_createSingleLog(logType,childData,awards)
+	if logType ~= 0 then
+		self._idx = self._idx + 1
+		childData.idx = self._idx
+	end
+	return {
+		logType = logType,
+		childData = childData,
+		awards = awards
+	}
+end
+
+function AllChapterData:addLog(logType,childData,awards)
+	if self._logs == nil then
+		self._logs = {}
+	end
+	local log = self:_createSingleLog(logType,childData,awards)
+	self._logs[#self._logs + 1] = log
+end
+
+function AllChapterData:getLogs()
+	return self._logs or {}
+end
+
+function AllChapterData:getLogNum()
+	return #self._logs
+end
+
+function AllChapterData:resetLog( ... )
+	self._logs = {}
+	self._idx = 0
+end
+
+--普通副本一键功能
+function AllChapterData:setOneKeyChapterNormal(onekey)
+	self._oneKeyNormal = onekey
+end
+
+function AllChapterData:getOneKeyChapterNormal()
+	return self._oneKeyNormal or false
+end
+
+--记录上一次攻打关卡的id
+function AllChapterData:setLastChapterInfo(info)
+	self._lastChapterid = info
+end
+
+function AllChapterData:getLastChapterInfo()
+	return self._lastChapterid
+end
+
+return AllChapterData

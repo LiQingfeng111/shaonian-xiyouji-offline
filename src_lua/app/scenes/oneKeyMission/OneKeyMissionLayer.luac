@@ -1,0 +1,946 @@
+--
+-- Author: chenLy
+-- Date: 2016-12-29 10:38:04
+--
+local OneKeyMissionLayer = class("OneKeyMissionLayer",function()
+	return cc.Layer:create()
+end)
+
+local TypeConverter = require("app.common.TypeConverter")
+local ItemConst = require("app.const.ItemConst")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+function OneKeyMissionLayer:ctor( params )
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._itemType = params.itemType or 0
+	self._itemValue = params.itemValue or 0
+	self._resetCount = params.resetCount or 0
+	self._isUseVit = params.isUseVit or false
+	self._isUseJyl = params.isUseJyl or false
+	self._maxExcuteCount = params.maxExcuteCount or 0
+	self._index = 1
+	self._missionStagesList = {} --副本列表
+	self._isStop = false
+	self._isPause = false
+	self._resetCountIndex = 0
+
+	self._listView = nil --列表
+
+	self._tempSpookyData = 0 --挑战的群妖数据
+	self._tempStageId = 0
+	self._spookySetting = {} --围剿群妖设置
+
+	self._totalAwards = {} --总计获得的奖励
+	self._totalExp = 0 --总计获得的经验
+	self._totalMoney = 0 --总计获得的银两
+	self._totalGongxun = 0 --总计获得的功勋
+	self._totalXiuwei = 0 --总计获得的修为
+
+	self._stagesResetHash = {}
+	self._delaySec = 0.01
+	self._fixedListener = nil
+	self._maxItemNum = 50
+
+	self._excuteCountIndex = 0
+	self._challengeCount = 0
+
+	self._peachTable = {}
+end
+
+--UI界面初始化
+function OneKeyMissionLayer:_initUI( ... )
+	-- body
+	self._csbNode = cc.CSLoader:createNode("csb/oneKeyMission/OneKeyMissionLayer.csb")
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode)
+
+	local projectCommon = self._csbNode:getSubNodeByName("ProjectNode_common")
+	projectCommon:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(projectCommon)
+
+	UpdateNodeHelper.updateCommonFullListLayer(projectCommon,G_lang.get("mission_one_key_excute_stages"),function()
+		G_ModuleDirector:popModule()
+	end)
+
+	local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+	local nodeBtnStop = self._csbNode:getSubNodeByName("ProjectNode_btn")
+	UpdateButtonHelper.updateNormalButton(nodeBtnStop,{
+		desc = G_lang.get("common_btn_stop"),
+		state = UpdateButtonHelper.STATE_ATTENTION,
+	})
+
+	self._fixedListener = nodeBtnStop:addClickWithFixedPriority(function()
+		if self._isStop == false then
+			self:_setStop()
+		else
+			G_ModuleDirector:popModule()
+		end
+	end)
+
+	-----------------------------左下角资源拥有情况
+	local paramsItemVit = TypeConverter.convert({type = TypeConverter.TYPE_ITEM,value = ItemConst.TI_LI_DAN_ID})
+	local paramsItemJyl = TypeConverter.convert({type = TypeConverter.TYPE_ITEM,value = ItemConst.JIAO_YAO_LING_ID})
+
+	local textRes1 = self._csbNode:updateLabel("Text_title_own_vit",{
+		text = G_lang.get("lang_common_buy_item_amount_desc")..paramsItemVit.cfg.name,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+
+	local textRes2 = self._csbNode:updateLabel("Text_title_own_jyl",{
+		text = G_lang.get("lang_common_buy_item_amount_desc")..paramsItemJyl.cfg.name,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+
+	local imgRes1 = self._csbNode:updateImageView("Image_icon_item_vit",{texture = paramsItemVit.icon_mini,ignoreContentAdaptWithSize = false})
+	local imgRes2 = self._csbNode:updateImageView("Image_icon_item_jyl",{texture = paramsItemJyl.icon_mini,ignoreContentAdaptWithSize = false})
+	imgRes1:setPositionX(textRes1:getPositionX()+textRes1:getContentSize().width + 20)
+	imgRes2:setPositionX(textRes2:getPositionX()+textRes2:getContentSize().width + 20)
+	local textNum1 = self._csbNode:updateLabel("Text_num_own_vit",{outlineColor = G_Colors.COLOR_SCENE_OUTLINE,outlineSize = 2})
+	local textNum2 = self._csbNode:updateLabel("Text_num_own_jyl",{outlineColor = G_Colors.COLOR_SCENE_OUTLINE,outlineSize = 2})
+	textNum1:setPositionX(imgRes1:getPositionX() + 22)
+	textNum2:setPositionX(imgRes2:getPositionX() + 22)
+
+	self:_updateAfterUseItems()
+	------------------------------资源获取情况
+	self._csbNode:updateLabel("Text_item_num_desc",{G_Colors.COLOR_SCENE_OUTLINE,outlineSize = 2})
+	self:_updateResGetProgress()
+	-----------------------listview
+	local listWidth = 584
+	local marginBot = 10
+	local panelList = self._csbNode:getSubNodeByName("Panel_con")
+	local panelSize = panelList:getContentSize()
+	self._listView = ccui.ListView:create()
+	self._listView:setContentSize(listWidth,panelSize.height - marginBot)
+	self._listView:setBounceEnabled(true)
+	self._listView:setAnchorPoint(0,0)
+	self._listView:setDirection(ccui.ListViewDirection.vertical)
+	self._listView:setClippingEnabled(true)
+	self._listView:setPosition((panelSize.width - listWidth)/2,marginBot)
+	self._listView:setItemsMargin(3)
+	panelList:addChild(self._listView)
+
+	--修行道具展示
+	local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+	if G_Me.teamData:isNeedShowDropItemInfo(G_FunctionConst.FUNC_SPOOKY) then
+		TeamUIHelper.addDropItemPanel(self._csbNode,cc.p(display.cx,140),G_FunctionConst.FUNC_SPOOKY)
+	elseif G_Me.teamData:isNeedShowDropItemInfo(G_FunctionConst.FUNC_MAIN_MISSION) then
+		TeamUIHelper.addDropItemPanel(self._csbNode,cc.p(display.cx,140),G_FunctionConst.FUNC_MAIN_MISSION)
+	end
+end
+
+function OneKeyMissionLayer:onEnter( ... )
+	-- body
+	self:_initUI()
+	--重置关卡
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_RESET_STAGE, self._onRestCallBack, self)
+	--快速扫荡
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_FAST_EXCUTE_OVER, self._onExecuteCallBack, self)
+	--使用道具（体力丹、剿妖令）
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVNET_USE_ITEM_SUCCESS, self._onUseItemCallback, self)
+	--围剿群妖击打boss
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_ATTACK_BOSS, self._onAttackBossCallback,self)
+    --击打boss失败
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_ATTACK_BOSS_FAIL, self._onAttackBossFailCallback,self)
+    --分享boss
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_SHARE_BOSS_OK, self._onShareBossOkCallback,self)
+    --发现围剿群妖
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_FIND_BOSS_ONEKEY_MISSION, self._onFindBossCallback,self)
+    --拉取围剿群妖boss数据
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_GET_BOSS_LIST, self._onGetBossListCallback, self)
+
+
+    --数据
+ 	self._missionStagesList = G_Me.allChapterData:getStagesByTypeValueResetCount(self._itemType,self._itemValue,self._resetCount) or {}
+	--设置
+	self._spookySetting = G_Me.userBehaviorData:getSpookySetting()
+
+    if self._isUseJyl then
+    	G_HandlersManager.spookyHandler:sendGetBossList()
+    else
+		self:_start()
+    end
+end
+
+function OneKeyMissionLayer:onExit( ... )
+	-- body
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+	if self._fixedListener ~= nil then
+		local dispatcher = cc.Director:getInstance():getEventDispatcher()
+		dispatcher:removeEventListener(self._fixedListener)
+		self._fixedListener = nil
+	end
+end
+
+--开始执行一键扫荡
+function OneKeyMissionLayer:_start( ... )
+	-- body
+	self._index = 1
+	self:_autoExcuteStage()
+end
+
+--停止自动扫荡
+function OneKeyMissionLayer:_setStop( ... )
+	-- body
+	local listItems = self._listView:getItems()
+	for i=1,#listItems do
+		local item = listItems[i]
+		item:stopActionByTag(999)
+	end
+
+	self._isStop = true
+	self:_pushSummaryCell(function()
+		if self._maxExcuteCount >= self._challengeCount then
+			G_Popup.tip(G_lang.get("mission_one_key_excute_finish_tips"))
+			--开启武将转化蟠桃功能
+    		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECYCLE_KNIGHT_TO_PEACH, self._transferTip, self)
+		end
+	end)
+	local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+	local nodeBtnStop = self._csbNode:getSubNodeByName("ProjectNode_btn")
+	UpdateButtonHelper.updateNormalButton(nodeBtnStop,{
+		desc = G_lang.get("common_btn_sure"),
+	})
+
+	self:_transferPeachToMax()
+end
+
+--停止扫荡后进行蟠桃小转大
+function OneKeyMissionLayer:_transferPeachToMax( ... )
+	local idList = G_Me.teamData:getAllPeachIdsByColor()
+	local isTransfer = G_Me.userBehaviorData:getMissionSetting().auto_transfer
+	if(isTransfer and #idList>0) then
+		self._peachTable = idList
+		G_HandlersManager.recycleHandler:knightTransferPeachByKnightId(idList)
+	end
+end
+
+--进行神将转化蟠桃后的提示
+function OneKeyMissionLayer:_transferTip( msg )
+	local leftExp = rawget(msg,"left_exp") or 0
+    G_Me.userData:setTransferLeftExp(leftExp)
+
+	local knightTable = rawget(msg, "knight_ids")
+	local isLast = self:_compareTwoTable(knightTable,self._peachTable)
+	if isLast then
+		local awards = rawget(msg,"awards")
+		local strInfo = "common_pack_full_knight_transfer_peach_success"
+
+		local cellWidget = require("app.scenes.oneKeyMission.KnightPackFullCell").new(strInfo)
+    	self._listView:pushBackCustomItem(cellWidget)
+    	self._listView:refreshView()
+    	self._listView:jumpToBottom()
+
+    	if #awards>0 then
+    		local cellWidgetTip = require("app.scenes.oneKeyMission.MissionCommonItem").new(msg)
+    		self._listView:pushBackCustomItem(cellWidgetTip)
+    		self._listView:refreshView()
+    		self._listView:jumpToBottom()
+    	end
+
+	end
+
+end
+
+function OneKeyMissionLayer:_compareTwoTable(table1,table2)
+	if #table1<=0 or #table2<=0 then return false end
+	if #table1 ~= #table2 then return false end
+	for i=1,#table1 do
+		if table1[i] ~= table2[i] then return false end
+	end
+	return true
+end
+
+--拉取围剿群妖数据
+function OneKeyMissionLayer:_onGetBossListCallback( ... )
+	-- body
+	local bossList = G_Me.spookyData:getBossList() or {}
+	if #bossList > 0 then
+		local devilData = bossList[1]
+		local myUid = G_Me.userData.id
+		if devilData.user_id == myUid then
+			self._tempSpookyData = self:_parseTempBossData(devilData)
+			self:_sendAttackSpookyBoss(self._tempSpookyData)
+		else
+			self:_start()
+		end
+	else
+		self:_start()
+	end
+end
+
+--挑战后刷新资源获取情况
+function OneKeyMissionLayer:_updateResGetProgress( ... )
+	-- body
+	local ownNum = G_Responder.getNumByTypeAndValue(self._itemType,self._itemValue)
+	local paramsGet = TypeConverter.convert({type = self._itemType,value = self._itemValue})
+	local strDesc = ""
+	if self._itemType == TypeConverter.TYPE_FRAGMENT then
+		local fragInfo = require("app.cfg.fragment_info").get(self._itemValue)
+		assert(fragInfo,"fragment_info can't find id = "..tostring(self._itemValue))
+		strDesc = paramsGet.cfg.name..":"..string.format("%d/%d",ownNum,fragInfo.max_num)
+	else
+		strDesc = paramsGet.cfg.name..":"..tostring(ownNum)
+	end
+	self._csbNode:updateLabel("Text_item_num_desc",{text = strDesc})
+end
+
+--刷新资源道具拥有量
+function OneKeyMissionLayer:_updateAfterUseItems( ... )
+	-- body
+	local ownItemVit = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM,ItemConst.TI_LI_DAN_ID)
+	local ownItemJyl = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM,ItemConst.JIAO_YAO_LING_ID)
+	self._csbNode:updateLabel("Text_num_own_vit",{text = tostring(ownItemVit)})
+	self._csbNode:updateLabel("Text_num_own_jyl",{text = tostring(ownItemJyl)})
+end
+
+--移除多余的cell
+function OneKeyMissionLayer:_removeOverFlowCell( ... )
+	-- body
+	local items = self._listView:getItems()
+	local maxNum = self._maxItemNum
+	local removeNum = #items - maxNum
+	if removeNum > 0 then
+		for i = 1,removeNum do
+			local firstItem = items[i]
+			local firstItemIndex = self._listView:getIndex(firstItem)
+			self._listView:removeItem(firstItemIndex)
+		end
+	end
+end
+
+function OneKeyMissionLayer:_runCellDelayAction( cell,callback )
+	-- body
+	if callback ~= nil then
+		local action = cell:performWithDelay(callback, self._delaySec)
+		action:setTag(999)
+	end
+end
+
+--添加副本cell
+function OneKeyMissionLayer:_pushMissionExcuteCell( buffData,callback )
+	-- body
+	if type(buffData) ~= "table" then return end
+	self._excuteCountIndex = self._excuteCountIndex + 1
+	self._challengeCount = self._challengeCount + (rawget(buffData,"count") or 0)
+
+	self:_removeOverFlowCell()
+	local cellWidget = require("app.scenes.oneKeyMission.MissionExcuteCell").new(buffData,self._excuteCountIndex)
+    self._listView:pushBackCustomItem(cellWidget)
+    self._listView:refreshView()
+    self._listView:jumpToBottom()
+
+    self:_runCellDelayAction(cellWidget,callback)
+end
+
+--重置成功
+function OneKeyMissionLayer:_pushMissionResetCell( buffData,callback )
+	-- body
+	if type(buffData) ~= "table" then return end
+
+	self:_removeOverFlowCell()
+	local cellWidget = require("app.scenes.oneKeyMission.MissionResetCell").new(buffData)
+    self._listView:pushBackCustomItem(cellWidget)
+    self._listView:refreshView()
+    self._listView:jumpToBottom()
+
+    self:_runCellDelayAction(cellWidget,callback)
+end
+
+--神将背包已满
+function OneKeyMissionLayer:_pushKnightFullCell( callback )
+	-- body
+	G_Popup.tip(G_lang.get("common_pack_full_knight"))
+
+	self:_removeOverFlowCell()
+
+	local cellWidget = require("app.scenes.oneKeyMission.KnightPackFullCell").new()
+    self._listView:pushBackCustomItem(cellWidget)
+    self._listView:refreshView()
+    self._listView:jumpToBottom()
+
+    self:_runCellDelayAction(cellWidget,callback)
+end
+
+--消耗体力丹、剿妖令
+function OneKeyMissionLayer:_pushCostItemCell( itemType,itemValue,costSize,callback )
+	-- body
+	self:_removeOverFlowCell()
+
+	local cellWidget = require("app.scenes.oneKeyMission.CostItemCell").new(itemType,itemValue,costSize)
+    self._listView:pushBackCustomItem(cellWidget)
+    self._listView:refreshView()
+    self._listView:jumpToBottom()
+
+    self:_runCellDelayAction(cellWidget,callback)
+end
+
+--添加围剿群妖cell
+function OneKeyMissionLayer:_pushSpookyCell( buffData,callback )
+	-- body
+	if type(buffData) ~= "table" then return end
+
+	self:_removeOverFlowCell()
+	local cellWidget = require("app.scenes.oneKeyMission.SpookyCell").new(buffData,self._tempSpookyData)
+    self._listView:pushBackCustomItem(cellWidget)
+    self._listView:refreshView()
+    self._listView:jumpToBottom()
+
+    self:_runCellDelayAction(cellWidget,callback)
+end
+
+--分享群妖
+function OneKeyMissionLayer:_pushSpookyShareCell( devilData,callback )
+	-- body
+	if type(devilData) ~= "table" then return end
+
+	self:_removeOverFlowCell()
+	local cellWidget = require("app.scenes.oneKeyMission.SpookyBossShareCell").new(devilData)
+    self._listView:pushBackCustomItem(cellWidget)
+    self._listView:refreshView()
+    self._listView:jumpToBottom()
+
+    self:_runCellDelayAction(cellWidget,callback)
+end
+
+--击杀群妖
+function OneKeyMissionLayer:_pushSpookyDeadCell( devilData,callback )
+	-- body
+	self._isPause = false
+	if type(devilData) ~= "table" then return end
+	self:_removeOverFlowCell()
+
+	local cellWidget = require("app.scenes.oneKeyMission.SpookyBossDeadCell").new(devilData)
+    self._listView:pushBackCustomItem(cellWidget)
+    self._listView:refreshView()
+    self._listView:jumpToBottom()
+
+    self:_runCellDelayAction(cellWidget,callback)
+end
+
+--总计
+function OneKeyMissionLayer:_pushSummaryCell( callback )
+	-- body
+	-- if #self._totalAwards < 1 and self._totalExp == 0 and self._totalMoney == 0 and self._totalGongxun == 0 and self._totalXiuwei == 0 then
+	-- 	--todo 这里是否考虑添加其他的说明
+	-- 	return
+	-- end
+
+	local msg = {}
+	msg["awards"] = self._totalAwards
+	msg["money"] = self._totalMoney
+	msg["exp"] = self._totalExp
+	msg["gongxun"] = self._totalGongxun
+	msg["xiuwei"] = self._totalXiuwei
+
+	local cellWidget = require("app.scenes.oneKeyMission.SummaryCell").new(msg)
+    self._listView:pushBackCustomItem(cellWidget)
+    self._listView:refreshView()
+    self._listView:jumpToBottom()
+
+    self:_runCellDelayAction(cellWidget,callback)
+end
+
+--消耗用的道具或资源不足
+function OneKeyMissionLayer:_pushNotEnoughCell( itemType,itemValue,callback )
+	-- body
+	--local TypeConverter = require("app.common.TypeConverter")
+	local params = TypeConverter.convert({type=itemType,value=itemValue})
+	if params == nil then return end
+	local strTips = G_lang.get("lang_vip_item_not_enough",{item = params.cfg.name})
+	G_Popup.tip(strTips)
+	self:_addNotEnoughCell(params)
+end
+
+function OneKeyMissionLayer:_addNotEnoughCell(params)
+	local cellWidget = require("app.scenes.oneKeyMission.NotEnoughCell").new(params)
+    self._listView:pushBackCustomItem(cellWidget)
+    self._listView:refreshView()
+    self._listView:jumpToBottom()
+
+    self:_runCellDelayAction(cellWidget,callback)
+end
+
+--自动扫荡
+function OneKeyMissionLayer:_autoExcuteStage( ... )
+	-- body
+	if self._isStop == true then return end
+	if self._isPause == true then return end
+
+	local stageData = self._missionStagesList[self._index]
+	print(self._index,"index=============================================",stageData == nil)
+	self._index = self._index + 1
+
+	if stageData ~= nil then
+		local stageId = stageData:getCfgInfo().id
+		self:_sendFastExcuteStage(stageId)
+	else
+		if self._resetCount > 0 then
+			self._index = 1
+			self._resetCountIndex = self._resetCountIndex + 1
+			if self._resetCountIndex > self._resetCount then
+				self:_setStop()
+			else
+				self:_autoExcuteStage()
+			end
+		else
+			--todo 结束
+			self._index = 1
+			self:_setStop()
+		end
+	end
+
+end
+
+--发送快速扫荡协议
+function OneKeyMissionLayer:_sendFastExcuteStage( stageId )
+	-- body
+	if self._isStop == true then return end
+	if self._isPause == true then return end
+
+	print("stageId======================",stageId)
+	local stageData = G_Me.allChapterData:getStageDataById(stageId)
+	if stageData ~= nil then
+		local count = stageData:getCfgInfo().challenge_num - stageData:getExcuteCount()
+		if count > 0 then
+			local canCount = self._maxExcuteCount - self._challengeCount
+			local ChapterConfigConst = require("app.const.ChapterConfigConst")
+			local chapterId = stageData:getCfgInfo().chapter_id
+			if G_Me.allChapterData:getChapterTypeByID(chapterId) ==  ChapterConfigConst.NORMAL_CHAPTER then
+				canCount = canCount > 10 and 10 or canCount
+			else
+				--精英一次一次打
+				if canCount > 0 then
+					canCount = 1
+				end
+			end
+
+			if count > canCount then
+				count = canCount
+			end
+
+			if canCount > 0 then
+				self:_checkBeforeExcuteStage(function()
+					local costVit = stageData:getCfgInfo().cost
+					local canVitCount = costVit > 0 and G_Me.userData.vit / costVit or count
+					if canVitCount < count then
+						count = canVitCount
+					end
+					G_HandlersManager.chapterHandler:sendFastExcuteStage(stageId,count)
+				end,stageId,canCount)
+			else
+				self:_setStop()
+			end
+		else
+			self:_sendResetStage(stageId)
+		end
+	else
+		self:_autoExcuteStage()
+	end
+
+end
+
+--扫当前条件检查
+function OneKeyMissionLayer:_checkBeforeExcuteStage( func,id,canCount)
+	-- body
+	local _, isFull = G_Responder.getLeftPackCapacity(TypeConverter.TYPE_KNIGHT)
+	if isFull then
+		--神将背包已满
+		self:_pushKnightFullCell()
+		self:_setStop()
+		return
+	end
+
+	local vit = G_Me.userData.vit
+	local itemVit = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM,ItemConst.TI_LI_DAN_ID)
+	local costNeed = 5
+	if id ~= nil then
+		local stageInfo = require("app.cfg.story_stage_info").get(id)
+		costNeed = stageInfo ~= nil and stageInfo.cost or 5
+	end
+	local itemCfg = G_ConfigHelper.get("item_info",ItemConst.TI_LI_DAN_ID)
+	local useItemNum = math.ceil((canCount * costNeed - vit) / itemCfg.item_value)
+	if useItemNum > 0 then
+		if self._isUseVit == true then
+			if itemVit > 0 then
+				self._tempStageId = id or 0
+				self._isPause = true
+				useItemNum = useItemNum > itemVit and itemVit or useItemNum
+				G_HandlersManager.PropsHandler:sendUseItem(ItemConst.TI_LI_DAN_ID,useItemNum > 0 and useItemNum or 1)
+			else
+				--todo 体力丹不足
+				self:_pushNotEnoughCell(TypeConverter.TYPE_ITEM,ItemConst.TI_LI_DAN_ID)
+				self:_setStop()
+			end
+		else
+			--不使用体力丹 体力不足
+			self:_pushNotEnoughCell(TypeConverter.TYPE_VIT,0)
+			self:_setStop()
+		end
+	else
+		if type(func) == "function" then
+			func(id)
+		end
+	end
+
+end
+
+
+--重置关卡
+function OneKeyMissionLayer:_sendResetStage( stageId )
+	-- body
+	if self._isStop == true then return end
+	local stageData = G_Me.allChapterData:getStageDataById(stageId)
+	if self._resetCount > 0 then
+		local mainFuncId = 10101
+		local resetCount = stageData:getResetCount()
+		local leaveResetCount = G_Me.allChapterData.INIT_RESET_COUNT - resetCount
+
+		--这里之所以使用hash来处理重置次数 是为了兼容策划改动（比如要改成重置有重置次数的关卡的时候这里就不用再改了）
+		local key = "key_"..tostring(stageId)
+		if self._stagesResetHash[key] == nil then
+			self._stagesResetHash[key] = 0
+		end
+
+		--有可重置次数，并且等于当前重置第几轮
+		if leaveResetCount>0 and self._stagesResetHash[key] + 1 == self._resetCountIndex then
+			local costGold = G_Me.vipData:getVipBuyTimeCost(mainFuncId, resetCount)
+			local isEnough = G_Responder.enoughGold(costGold)
+			if isEnough then
+				G_HandlersManager.chapterHandler:sendResetStage(stageId)
+				self._tempStageId = stageId
+			else
+				--todo 元宝不足
+				self:_pushNotEnoughCell(TypeConverter.TYPE_GOLD)
+				self:_setStop()
+			end
+		else
+			self:_autoExcuteStage()
+		end
+	else
+		self:_autoExcuteStage()
+	end
+end
+
+--发送挑战boss命令
+function OneKeyMissionLayer:_sendAttackSpookyBoss( devilData )
+	-- body
+	if type(devilData) ~= "table" then return end
+
+	if self._isStop == true then return end
+
+	local uid = devilData.uid
+	local cfg = devilData.cfg
+
+	local blue_check = self._spookySetting.blue_check
+	local purple_check = self._spookySetting.purple_check
+	local orange_check = self._spookySetting.orange_check
+
+	local mode = 1 --  //挑戰模式 1 普通攻擊 2 全力一擊
+	local attackType = 1 --//挑戰模式 0 正常挑战 1 扫荡
+
+	if cfg.quality == 3 then
+		mode = blue_check == 1 and 1 or 2
+	elseif cfg.quality == 4 then
+		mode = purple_check == 1 and 1 or 2
+	elseif cfg.quality >= 5 then
+		mode = orange_check == 1 and 1 or 2
+	end
+
+	local numCost = 1
+	if mode == 2 then
+		local isInEventTime = G_Me.spookyData:checkInSpecialEventTime(1)
+		numCost = isInEventTime and 1 or 2
+	end
+
+	local msg = {uid = uid, mode = mode,attack_type = attackType}
+	local currViagra = G_Me.userData.viagra --当前拥有的降妖次数
+	local numOwnJyl = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM,ItemConst.JIAO_YAO_LING_ID)
+	if currViagra >= numCost then
+		G_HandlersManager.spookyHandler:sendAttackDevil(msg)
+	else
+		if numOwnJyl + currViagra >= numCost then
+			local isAutoUse = self._spookySetting.isAutoUse
+			if isAutoUse then
+				G_HandlersManager.PropsHandler:sendUseItem(ItemConst.JIAO_YAO_LING_ID,numCost - currViagra)
+			else
+				--todo 降妖令不足
+				self:_addNotEnoughCell(G_lang.get("mission_one_key_not_spooky_count"))
+				self:_setStop()
+			end
+		else
+			--todo 降妖令不足
+			self:_pushNotEnoughCell(TypeConverter.TYPE_ITEM,ItemConst.JIAO_YAO_LING_ID)
+			self:_setStop()
+		end
+	end
+end
+
+--发送分享boss命令
+function OneKeyMissionLayer:_sendShareSpookyBoss( ... )
+	-- body
+	if self._isStop == true then return end
+
+	G_HandlersManager.spookyHandler:sendShare()
+end
+
+-----------------------------------------------------------
+-----------------------------------------------------------
+-----------------------------------------------------------
+-----------------------------------------------------------
+
+--继续挑战
+function OneKeyMissionLayer:_setContinueExcute( ... )
+	-- body
+	if self._tempStageId ~= 0 then
+		self:_sendFastExcuteStage(self._tempStageId)
+	else
+		self:_autoExcuteStage()
+	end
+end
+
+--添加快速扫荡统计
+function OneKeyMissionLayer:_addExcuteSummary( buffData )
+	-- body
+	local awards = rawget(buffData,"awards") or {}
+	local exp = rawget(buffData,"stage_exp") or 0
+	local money = rawget(buffData,"stage_money") or 0
+	local addAwards = rawget(buffData,"add_awards") or {}
+
+	if #addAwards > 0 then
+		local addAward = addAwards[1]
+        money = money + addAward.award.size
+    end
+
+	if #awards > 0 then
+		for i=1,#awards do
+			table.insert(self._totalAwards,awards[i])
+		end
+	end
+
+	self._totalMoney = self._totalMoney + money
+	self._totalExp = self._totalExp + exp
+
+	print("=================================_totalMoney = ",self._totalMoney,"_totalExp = ",self._totalExp)
+
+	--修行道具展示
+	local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+	if G_Me.teamData:isNeedShowDropItemInfo(G_FunctionConst.FUNC_SPOOKY) then
+		TeamUIHelper.updateDropItem(self._csbNode,G_FunctionConst.FUNC_SPOOKY,awards)
+	elseif G_Me.teamData:isNeedShowDropItemInfo(G_FunctionConst.FUNC_MAIN_MISSION) then
+		TeamUIHelper.updateDropItem(self._csbNode,G_FunctionConst.FUNC_MAIN_MISSION,awards)
+	end
+end
+
+--添加攻打群妖统计
+function OneKeyMissionLayer:_addSpookySummary( buffData )
+	-- body
+	local awards = rawget(buffData,"awards") or {}
+	local exploit = rawget(buffData,"exploit") or 0
+	local xiuwei = 0
+	local addAwards = rawget(buffData,"add_awards") or {}
+
+	if #addAwards > 0 then
+		local addAward = addAwards[1]
+        exploit = exploit + addAward.award.size
+    end
+
+	if #awards > 0 then
+		for i=1,#awards do
+			local item = awards[i]
+			if TypeConverter.TYPE_CONTRIBUTION ==item.type then
+				xiuwei = xiuwei + item.size
+			else
+				table.insert(self._totalAwards,item)
+			end
+		end
+	end
+
+	self._totalGongxun = self._totalGongxun + exploit
+	self._totalXiuwei = self._totalXiuwei + xiuwei
+
+	--修行道具展示
+	local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+	if G_Me.teamData:isNeedShowDropItemInfo(G_FunctionConst.FUNC_SPOOKY) then
+		TeamUIHelper.updateDropItem(self._csbNode,G_FunctionConst.FUNC_SPOOKY,awards)
+	elseif G_Me.teamData:isNeedShowDropItemInfo(G_FunctionConst.FUNC_MAIN_MISSION) then
+		TeamUIHelper.updateDropItem(self._csbNode,G_FunctionConst.FUNC_MAIN_MISSION,awards)
+	end
+end
+
+--重置副本关卡成功
+function OneKeyMissionLayer:_onRestCallBack( buffData )
+	-- body
+	if self._isStop == true then return end
+
+	local stageId = rawget(buffData,"stage_id") or 0
+	local key = "key_"..tostring(stageId)
+
+	self:_pushMissionResetCell(buffData,function()
+		self:_setContinueExcute()
+		if self._stagesResetHash[key] == nil then
+			self._stagesResetHash[key] = 0
+		else
+			self._stagesResetHash[key] = self._stagesResetHash[key] + 1
+		end
+	end)
+end
+
+--快速扫荡
+function OneKeyMissionLayer:_onExecuteCallBack( buffData )
+	-- body
+	if self._isStop == true then return end
+	local stageId = buffData["stage_id"]
+	self._tempStageId = stageId
+	self:_addExcuteSummary(buffData)
+	self:_updateResGetProgress()
+
+	local idList = G_Me.teamData:getAllKnightIdsByColor(G_Colors.WHITE_ID)
+	local isTransfer = G_Me.userBehaviorData:getMissionSetting().auto_transfer
+	if(isTransfer and #idList>0) then
+	G_HandlersManager.recycleHandler:knightTransferPeachByKnightId(idList)
+	end
+
+	self:_pushMissionExcuteCell(buffData,function()
+		if not self._isPause then
+			self:_sendFastExcuteStage(stageId)
+		end
+	end)
+end
+
+--使用体力丹、降妖令
+function OneKeyMissionLayer:_onUseItemCallback( buffData )
+	-- body
+	if self._isStop == true then return end
+	-- repeated Award awards = 2; //返回獎勵格式
+	-- optional uint32 amount = 3; //实际使用个数
+	-- optional uint32 box_id = 4; //box_id
+	-- optional uint32 id = 5; //道具ID
+	local id = rawget(buffData,"id") or 0
+	local num = rawget(buffData,"amount") or 1
+	self:_updateAfterUseItems()
+
+	self:_pushCostItemCell(TypeConverter.TYPE_ITEM, id, num,function()
+		if id == ItemConst.JIAO_YAO_LING_ID then
+			self:_sendAttackSpookyBoss(self._tempSpookyData)
+		elseif id == ItemConst.TI_LI_DAN_ID then
+			self._isPause = false
+			self:_setContinueExcute()
+		end
+	end)
+end
+
+--挑战boss
+function OneKeyMissionLayer:_onAttackBossCallback( buffData )
+	-- body
+	if self._isStop == true then return end
+
+	assert(type(buffData) == "table","buffData can't be nii")
+	local status = rawget(buffData,"status")
+	local public = rawget(buffData,"public") or false
+	local uid = rawget(buffData,"uid") or 0
+	self:_addSpookySummary(buffData)
+
+	self:_pushSpookyCell(buffData,function()
+		print("public ========================== ",public,"status ===== ",status,"self._spookySetting.isShare===== ",self._spookySetting.isShare)
+		if status == 0 then
+			--未击杀
+
+			if public == true then
+				--分享
+				local isShare = self._spookySetting.isShare
+				if isShare then
+					self:_sendShareSpookyBoss()
+				else
+					self:_sendAttackSpookyBoss(self._tempSpookyData)
+				end
+			else
+				--继续击杀
+				self:_sendAttackSpookyBoss(self._tempSpookyData)
+			end
+		else
+			--已击杀
+			self:_pushSpookyDeadCell(self._tempSpookyData,function()
+				print("self.index ===== ",self._index,"self._tempStageId =====",self._tempStageId)
+				self:_setContinueExcute()
+			end)
+		end
+	end)
+end
+
+--挑战失败（已被他人击杀）
+function OneKeyMissionLayer:_onAttackBossFailCallback( ... )
+	-- body
+	if self._isStop == true then return end
+
+	self:_pushSpookyDeadCell(self._tempSpookyData,function()
+		self:_setContinueExcute()
+	end)
+end
+
+--分享成功
+function OneKeyMissionLayer:_onShareBossOkCallback(  )
+	-- body
+	if self._isStop == true then return end
+
+	self:_pushSpookyShareCell(self._tempSpookyData,function()
+		self:_sendAttackSpookyBoss(self._tempSpookyData)
+	end)
+end
+
+--发现群妖
+function OneKeyMissionLayer:_onFindBossCallback( buffData )
+	-- body
+	print("self.index ===== ",self._index,"self._tempStageId =====",self._tempStageId)
+	if self._isStop == true then return end
+
+	local devil = buffData.devil
+	self._tempSpookyData = self:_parseTempBossData(devil)
+	--self._isUseJyl 指的是自动击杀围剿群妖并使用剿妖令
+	if self._isUseJyl == true then
+		self:_sendAttackSpookyBoss(self._tempSpookyData)
+		self._isPause = true
+	else
+		--发现时不击杀 所以就不处理了
+	end
+end
+
+--解析群妖数据
+function OneKeyMissionLayer:_parseTempBossData( buffData )
+	-- body
+	-- optional uint32 id = 1;
+	-- optional uint64 hp = 2;
+	-- optional uint64 user_id = 3;
+	-- optional uint32 level = 4;
+	-- optional uint64 max_hp = 5;
+	-- optional string name = 6;
+	-- optional uint32 end_time = 7;
+	-- optional bool public = 8;
+	-- optional uint32 base_id = 9;
+	local t = {}
+	t.id = rawget(buffData,"id") or 0
+	t.hp = rawget(buffData,"hp") or 0
+	t.uid = rawget(buffData,"user_id") or 0
+	t.level = rawget(buffData,"level") or 0
+	t.maxHp = rawget(buffData,"max_hp") or 0
+	t.name = rawget(buffData,"name") or 0
+	t.endTime = rawget(buffData,"end_time") or 0
+	t.public = rawget(buffData,"public") or 0
+	t.baseId = rawget(buffData,"base_id") or 0
+	t.cfg = require("app.cfg.devil_info").get(t.id)
+	assert(t.cfg,"devil_info can't find id = "..tostring(t.id))
+	return t
+end
+
+
+return OneKeyMissionLayer

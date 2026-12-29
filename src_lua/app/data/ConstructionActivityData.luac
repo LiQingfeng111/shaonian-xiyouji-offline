@@ -1,0 +1,678 @@
+--[[
+	再造乾坤
+	4.8.0
+]]
+local ConstructionActivityData = class("ConstructionActivityData", require("app.data.ActivityBaseData"))
+local ConstructionActivityConst = require("app.const.ConstructionActivityConst")
+
+function ConstructionActivityData:ctor()
+	ConstructionActivityData.super.ctor(self)
+end
+
+--数据初始化
+function ConstructionActivityData:initData()
+	ConstructionActivityData.super.initData(self)
+	self._levelIdMap = {}
+	self._constructionInfo = {}
+	self._prosperValue = 0
+	self._lastRefreshTime = 0	--上一次自动更新时间
+	self._rewardIds = {}		--已经获取的繁荣度奖励
+	self._firstEnter = false	--是否首次进入
+	self._isLogPoped = false	--是否已经弹出日志
+	self._isOnBuild = false		--建筑是否正在建设中
+	self._cacheChooseInfo = {}
+	self._towerStageCfg = {} --关卡配置分类
+	self._holyBuffName = {} --神符buff名称
+end
+
+--是否在主城显示
+function ConstructionActivityData:isShowMainCity()
+	if GlobalFunc.isServerTimeInSevenDay() then
+		return false
+	end
+	return self:isShow()
+end
+
+function ConstructionActivityData:setFirstEnter()
+	self._firstEnter = true
+end
+
+--是否正在建设
+function ConstructionActivityData:setIsOnBuild(isOn)
+	self._isOnBuild = isOn or false
+end
+
+function ConstructionActivityData:getIsOnBuild()
+	return self._isOnBuild
+end
+
+--缓存选择的建筑id
+function ConstructionActivityData:setChooseInfo(id, position)
+	self._cacheChooseInfo = {
+		id = id or 0,
+		position = position or 0,
+	}
+end
+
+function ConstructionActivityData:getChooseInfo()
+	return self._cacheChooseInfo
+end
+
+--是否红点
+function ConstructionActivityData:hasRedPointer()
+	return not self._firstEnter or self:hasAwardToGet()
+end
+
+function ConstructionActivityData:hasAwardToGet()
+	local prosperInfo = require("app.cfg.construct_prosperity_info")
+	local len = prosperInfo.getLength()
+	for i = 1, len do
+		local config = prosperInfo.indexOf(i)
+		if self._prosperValue >= config.require_value then
+			local notGet = true
+			if self._rewardIds[""..config.id] == true then
+				notGet = false
+			end
+			if notGet then
+				return true
+			end
+		else
+			break
+		end
+	end
+	return false
+end
+
+function ConstructionActivityData:setBaseInfoFromPlayBaseInfo(data)
+	ConstructionActivityData.super.setBaseInfoFromPlayBaseInfo(self,data)
+end
+
+function ConstructionActivityData:getConstructionInfos()
+	return self._constructionInfo
+end
+
+function ConstructionActivityData:getConstructionByPos(pos)
+	return self._constructionInfo[""..pos]
+end
+
+--创建单个建筑数据
+--	单个建筑数据模型
+-- consdata = {
+-- 	id,				建筑id
+-- 	level,			建筑等级
+--	type,			建筑类型
+-- 	currentNum,		当前存量（非生产建筑为0）
+-- 	maxNum,			最大存量（非生产建筑为0）
+-- 	buildTime,		建筑开始升级时间
+-- 	levelBossState,	升级boss状态
+--	addNum,			离开期间生产材料数量
+--	isUpgrade,		建筑离开期间是否升级
+-- 	rate,			生产效率（非生产建筑则为0）
+--	position,		位置
+-- }
+function ConstructionActivityData:createConstruction(data)
+	local id = data.id
+	local config = G_ConfigHelper.get("construct_activity_build_info", id)
+	local rate = 0
+	if config.build_type == ConstructionActivityConst.TYPE_PRODUCE then
+		rate = self:getValueByIdAndLevel(id, data.level)
+	end
+	local model = {}
+	model.id = id
+	model.position = data.position
+	model.level = data.level
+	model.type = config.build_type
+	model.currentNum = config.produce_type > 0 and G_Responder.getNumByTypeAndValue(config.produce_type,config.produce_value) or 0
+	model.maxNum = config.start_limit + self:getStorageRate()
+	model.buildTime = rawget(data, "build_time") or 0
+	model.levelBossState = rawget(data, "boss_state") or ConstructionActivityConst.BOSS_STATE_ALIVE
+	model.addNum = rawget(data, "add_num") or 0
+	model.isUpgrade = rawget(data, "is_upgrade") or ConstructionActivityConst.CONSTRUCTION_NOT_LEVEL_UP
+	model.rate = rate + math.floor(rate * self:getTechRate())
+	if config.build_type == ConstructionActivityConst.TYPE_TOWER then --爬塔类型，获取当前塔通过关数
+		model.gatePass = rawget(data,"max_level_num") or 0
+	elseif config.build_type == ConstructionActivityConst.TYPE_HOLY then --神符类型，获得当前选择符文类型和各个符文等级
+		model.holyBuffLv = rawget(data,"rune_levels") or {1,1,1}
+		model.curSelectBuffIndex = rawget(data,"support_type") or 0
+	end
+	return model
+end
+
+--更新活动数据
+function ConstructionActivityData:updateConstructionInfo(data)
+	self._lastUpdateTime = G_ServerTime:getTime()
+	local infos = data.infos
+	--排序，科技仓储类建筑优先更新，因为生产类建筑的最终数值基于两类建筑计算
+	table.sort(infos, function (a, b)
+		local configA = G_ConfigHelper.get("construct_activity_build_info", a.id)
+		local configB = G_ConfigHelper.get("construct_activity_build_info", b.id)
+		return configA.build_type > configB.build_type
+	end)
+	self._constructionInfo = {}
+	for i = 1, #infos do
+		local info = infos[i]
+		self._constructionInfo[""..info.position] = self:createConstruction(info)
+	end
+	self:setBaseInfo(data)
+	self._prosperValue = rawget(data, "prosper_value") or 0
+	self._lastRefreshTime = rawget(data, "last_time") or 0
+	self:_updateRewardIds(rawget(data, "reward_ids") or {})
+end
+
+function ConstructionActivityData:updateConstructionTowerInfo(data)
+	if rawget(data,"battle_report") then
+		if data.battle_report.is_win then
+			local towerInfo = self:getConstructionInfoById(data.tower_id)
+			if towerInfo then
+				towerInfo.gatePass = data.max_level_num
+			end
+		end
+	end
+end
+
+--更新总繁荣度领奖情况
+function ConstructionActivityData:_updateRewardIds(data)
+	for i = 1, #data do
+		local id = data[i]
+		self._rewardIds[""..id] = true
+	end
+end
+
+function ConstructionActivityData:updateNewConstruction(data)
+	local id = rawget(data, "id") or 0
+	local index = rawget(data, "index") or 0
+	local proValue = rawget(data, "prosper_value") or 0
+	if proValue > 0 then
+		self._prosperValue = proValue
+	end
+	if id > 0 and index > 0 then
+		local model = {
+			id = id,
+			level = ConstructionActivityConst.ORIGINAL_LEVEL,
+			position = index
+		}
+		self._constructionInfo[""..index] = self:createConstruction(model)
+		self:_updateProduceConstructions()
+	end
+end
+
+--升级协议返回刷新时间
+function ConstructionActivityData:updateConstructionLevelUp(data)
+	local id = rawget(data, "id") or 0
+	local index = rawget(data, "index") or 0
+	local proValue = rawget(data, "prosper_value") or 0
+	local buildTime = rawget(data, "build_time") or 0
+	if proValue > 0 then
+		self._prosperValue = proValue
+	end
+	if id > 0 and index > 0 then
+		local info = self._constructionInfo[""..index]
+		if info == nil then
+			return
+		end
+		local levelInfos = require("app.cfg.construct_activity_level_info")
+		local config = levelInfos.get(info.id, info.level + 1)
+		if type(config) == "table" then
+			local model = {
+				id = id,
+				level = info.level,
+				position = index,
+				build_time = buildTime,
+				is_upgrade = ConstructionActivityConst.CONSTRUCTION_LEVEL_UP_ING
+			}
+			self._constructionInfo[""..index] = self:createConstruction(model)
+		end
+		self:_updateProduceConstructions()
+	end
+end
+
+function ConstructionActivityData:isTimePassed()
+	local interval = tonumber(G_ConfigHelper.getParameterValue("construct_activity_interval"))
+	if G_ServerTime:getTime() - self._lastUpdateTime > interval then
+		return true
+	end
+	return false
+end
+
+--挑战之后更新boss状态
+function ConstructionActivityData:updateConstructionBossState(data)
+	-- statements
+	local index = rawget(data, "index") or 0
+	local id = rawget(data, "id") or 0
+	local battleReport = rawget(data, "battle_report") or nil
+	if index <= 0 or id <= 0 or battleReport == nil then
+		return
+	end
+	local info = self._constructionInfo[""..index]
+	if info.id == id then
+		local isWin = rawget(battleReport,"is_win") or false
+		if isWin then
+			info.levelBossState = ConstructionActivityConst.BOSS_STATE_DEAD
+			self._constructionInfo[""..index] = info
+		end
+	end
+end
+
+function ConstructionActivityData:setLogPoped(isPop)
+	self._isLogPoped = isPop or false
+end
+
+function ConstructionActivityData:updateConstructionAwardState(data)
+	local id = rawget(data, "id") or 0
+	if id > 0 then
+		self._rewardIds[""..id] = true
+	end
+end
+
+--更新生产建筑
+function ConstructionActivityData:_updateProduceConstructions()
+	for i = 1, ConstructionActivityConst.MAX_NUM do
+		local info = self._constructionInfo[""..i]
+		if info ~= nil and info.type == ConstructionActivityConst.TYPE_PRODUCE then
+			local config = G_ConfigHelper.get("construct_activity_build_info", info.id)
+			local rate = self:getValueByIdAndLevel(info.id, info.level)
+			info.maxNum = config.start_limit + self:getStorageRate()
+			info.rate = rate + math.floor(rate * self:getTechRate())
+		end
+	end
+end
+
+function ConstructionActivityData:getProsperValue()
+	return self._prosperValue
+end
+
+function ConstructionActivityData:getRewardIds()
+	return self._rewardIds
+end
+
+--通过建筑id和等级获取当前等级的加成数值
+function ConstructionActivityData:getValueByIdAndLevel(id, level)
+	local value = 0
+	local levelConfig = require("app.cfg.construct_activity_level_info").get(id, level)
+	if type(levelConfig) == "table" then
+		value = levelConfig.build_value
+	end
+	return value
+end
+
+--通过建筑id和等级获取当前的建筑形象和特效
+function ConstructionActivityData:getAppearAndEffectByIdAndLevel(id, level)
+	local appear = nil
+	local effect = nil
+	local levelConfig = require("app.cfg.construct_activity_level_info").get(id, level)
+	if type(levelConfig) == "table" then
+		appear = G_Url:getUI_construction(levelConfig.build_appear)
+		effect = levelConfig.effect
+	end
+	return appear, effect
+end
+
+--根据建筑id获取建筑信息,不存在则返回nil
+function ConstructionActivityData:getConstructionInfoById(id)
+	for k, v in pairs(self._constructionInfo) do
+		if v.id == id then
+			return v
+		end
+	end
+	return nil
+end
+
+--根据指定类型获取   非生产类建筑   等级
+function ConstructionActivityData:getLevelByConstructionType(cType)
+	for k, v in pairs(self._constructionInfo) do
+		local config = G_ConfigHelper.get("construct_activity_build_info", v.id)
+		if config.build_type == cType then
+			return v.level
+		end
+	end
+	return 0
+end
+
+--获取当前科技建筑等级，没有则返回0
+function ConstructionActivityData:getTechLevel()
+	return self:getLevelByConstructionType(ConstructionActivityConst.TYPE_TECH)
+end
+
+--获取当前仓库建筑等级，没有则返回0
+function ConstructionActivityData:getStorageLevel()
+	return self:getLevelByConstructionType(ConstructionActivityConst.TYPE_STORAGE)
+end
+
+
+--获取当前科技建筑加成量，没有则返回0
+function ConstructionActivityData:getTechRate()
+	local level = self:getTechLevel()
+	local id = self:_getSupConstructionIdByType(ConstructionActivityConst.TYPE_TECH)
+	local rate = self:getValueByIdAndLevel(id, level)
+	return rate / 1000
+end
+
+--获取当前仓库建筑加成量，没有则返回0
+function ConstructionActivityData:getStorageRate()
+	local level = self:getStorageLevel()
+	local id = self:_getSupConstructionIdByType(ConstructionActivityConst.TYPE_STORAGE)
+	local rate = self:getValueByIdAndLevel(id, level)
+	return rate
+end
+
+--根据辅助类建筑类型获取建筑表id
+function ConstructionActivityData:_getSupConstructionIdByType(type)
+	local buildInfo = require("app.cfg.construct_activity_build_info")
+    for i = 1, buildInfo.getLength() do
+		local cfg = buildInfo.indexOf(i)
+		if cfg.build_type == type then
+			return cfg.id
+		end
+	end
+end
+
+--是否需要弹出日志弹窗
+function ConstructionActivityData:ifNeedShowLogPop()
+	if self._isLogPoped then
+		return false
+	end
+	if not G_Me.userBehaviorData:getDayTipSetting("construction_activity_log_pop") then
+		return false
+	end
+	for k, v in pairs(self._constructionInfo) do
+		if v.addNum > 0 or v.isUpgrade == ConstructionActivityConst.CONSTRUCTION_LEVEL_UP_OVER then
+			return true
+		end
+	end
+	return false
+end
+
+--获取最后一次刷新时间
+function ConstructionActivityData:getLastRefreshTime()
+	return self._lastRefreshTime
+end
+
+--神符当前选择的buff的类型
+function ConstructionActivityData:getBuffSelectType()
+	local result = 0
+	local holyInfo = self:getConstructionInfoById(ConstructionActivityConst.CONSTRUCTION_BUILD_HOLY)
+	if holyInfo then
+		result = holyInfo.curSelectBuffIndex
+	end
+	return result
+end
+
+--神符当前buff等级
+function ConstructionActivityData:getBuffLevelList()
+	local result = nil
+	local holyInfo = self:getConstructionInfoById(ConstructionActivityConst.CONSTRUCTION_BUILD_HOLY)
+	if holyInfo then
+		result = holyInfo.holyBuffLv
+	end
+	return result
+end
+
+--某个位置的建筑是否正在升级建设中,若正在建设中，会额外返回剩余时间
+function ConstructionActivityData:isBuildingOnPos(pos)
+	local info = self._constructionInfo[""..pos]
+	if type(info) ~= "table" or info.buildTime <= 0 then
+		return false
+	end
+	local levelInfos = require("app.cfg.construct_activity_level_info")
+	local config = levelInfos.get(info.id, info.level + 1)
+	if config == nil then
+		return false
+	end
+	local leftTime = config.need_time - (G_ServerTime:getTime() - info.buildTime)
+	if leftTime <= 0 then
+		return false
+	end
+	return true, leftTime
+end
+
+--获取生产类建筑生产的材料
+function ConstructionActivityData:getProduct()
+	local products = {}
+	for i = 1, ConstructionActivityConst.MAX_NUM do
+		local info = self._constructionInfo[""..i]
+		if info ~= nil and info.type == ConstructionActivityConst.TYPE_PRODUCE then
+			local config = G_ConfigHelper.get("construct_activity_build_info", info.id)
+			local TypeConverter = require "app.common.TypeConverter"
+			local itemParam = TypeConverter.convert({type = config.produce_type, value = config.produce_value})
+			itemParam.currentNum = info.currentNum
+			itemParam.maxNum = info.maxNum
+			itemParam.rate = info.rate
+			products[#products + 1] = itemParam
+		end
+	end
+	return products
+end
+
+--获取某个id建筑的某一等级是否解锁以及解锁时间字符串
+function ConstructionActivityData:isConstructionUnlock(id, level)
+	local levelConfig = require("app.cfg.construct_activity_level_info").get(id, level)
+	if type(levelConfig) ~= "table"  then
+		return false, G_lang.get("common_text_func_not_open")
+	end
+	local unlockDay = levelConfig.node_size
+	local time = self._startTime + (unlockDay - 1) * 24 * 60 * 60
+	local dateString = G_ServerTime:getDateMDFormat(time)
+	return G_ServerTime:getTime() - time > 0, dateString
+end
+
+--生产类建筑是否达上限
+function ConstructionActivityData:isProduceConstructionFull()
+	local num = 0
+	for k, v in pairs(self._constructionInfo) do
+		if v.type == ConstructionActivityConst.TYPE_PRODUCE then
+			num = num + 1
+		end
+	end
+	return num >= tonumber(G_ConfigHelper.getParameterValue("construct_build_num"))
+end
+
+--建筑数量没有上限
+--id 建筑id（非生产类建筑目前没有数量限制）
+function ConstructionActivityData:isConstructionNumNotFullById(id)
+	local config = G_ConfigHelper.get("construct_activity_build_info", id)
+	if config.build_type ~= ConstructionActivityConst.TYPE_PRODUCE then
+		return not self:isConstructionBeBuiltById(id)
+	elseif not self:isProduceConstructionFull() then
+		return true
+	end
+	return false
+end
+
+--指定id的建筑是否已经建设
+function ConstructionActivityData:isConstructionBeBuiltById(id)
+	for k, v in pairs(self._constructionInfo) do
+		if v.id == id then
+			return true
+		end
+	end
+	return false
+end
+
+--跟新神符建筑选择
+function ConstructionActivityData:updateConstructionHolySelect(data)
+	local selectType = rawget(data,"support_type") or 0
+	local buildInfo = self:getConstructionInfoById(ConstructionActivityConst.CONSTRUCTION_BUILD_HOLY)
+	if buildInfo then
+		buildInfo.curSelectBuffIndex = selectType
+	end
+end
+
+--获取配表中的建筑的状态信息以及提示信息
+function ConstructionActivityData:getCfgConstructionsState()
+	local buildInfo = require("app.cfg.construct_activity_build_info")
+	local buildingList = {}
+	for i = 1, buildInfo.getLength() do
+		local cfg = buildInfo.indexOf(i)
+		if cfg.is_true > 0 then
+			local isUnlock, tips = self:isConstructionUnlock(cfg.id, ConstructionActivityConst.ORIGINAL_LEVEL)		--配表中的建筑实际建造状态以1级为准，不考虑升级
+			local name = cfg.build_name
+			local award = nil
+			if cfg.build_type == ConstructionActivityConst.TYPE_PRODUCE then
+				local awardShow = G_ConfigHelper.get("drop_info", cfg.reward_show)
+				award = {}
+				for j = 1, ConstructionActivityConst.SHOW_AWARD_NUM do
+					award[j] = {
+						type = awardShow["type_"..j],
+						value = awardShow["value_"..j]
+					}
+				end
+			end
+			local buildState = ConstructionActivityConst.CAN_BUILD
+			local stateTips = G_lang.get("lang_construction_can_build")
+			local showTips = nil
+			if cfg.is_true <= 0 then
+				buildState = ConstructionActivityConst.CANNOT_BUILD
+				stateTips = G_lang.get("lang_construction_is_despareted")
+			elseif not isUnlock then
+				buildState = ConstructionActivityConst.CANNOT_BUILD
+				stateTips = G_lang.get("lang_construction_time_unlock", {time = tips})
+			else
+				if self:isConstructionBeBuiltById(cfg.id) then
+					buildState = ConstructionActivityConst.HAS_BUILD
+					stateTips = G_lang.get("lang_construction_has_build")
+				elseif cfg.build_type == ConstructionActivityConst.TYPE_PRODUCE then
+					if self:isProduceConstructionFull() then
+						buildState = ConstructionActivityConst.CANNOT_BUILD
+						stateTips = G_lang.get("lang_construction_build_full")
+					end
+				elseif cfg.build_type ~= ConstructionActivityConst.TYPE_PRODUCE then
+					if not self:isProduceConstructionFull() then
+						buildState = ConstructionActivityConst.CANNOT_BUILD
+						stateTips = G_lang.get("lang_wudao_detail_level_not_open")
+						showTips = G_lang.get("lang_construction_produce_not_full_simple", {
+							num = tonumber(G_ConfigHelper.getParameterValue("construct_build_num"))
+						})
+					end
+				end
+			end
+			buildingList[#buildingList + 1] = {
+				id = cfg.id,
+				name = name,
+				type = cfg.build_type,
+				award = award,
+				state = buildState,
+				tip = stateTips,
+				showTips = showTips or stateTips
+			}
+		end
+	end
+	table.sort(buildingList, function(a, b)
+		if a.state ~= b.state then
+			return a.state < b.state
+		else
+			return a.id < b.id
+		end
+	end)
+	return buildingList
+end
+
+--获取当前塔总开启层数
+function ConstructionActivityData:getCurTowerMaxNum(buildId)
+	local result = 0
+	local buildInfo = self:getConstructionInfoById(buildId)
+	if buildInfo then
+		result = self:getTowerMaxNumByBuildLv(buildId,buildInfo.level)
+	end
+	return result
+end
+
+--获取上一层塔总开启层数
+function ConstructionActivityData:getPreTowerMaxNum(buildId)
+	local result = 0
+	local buildInfo = self:getConstructionInfoById(buildId)
+	if buildInfo then
+		local buildLevel = buildInfo.level - 1
+		if buildLevel < 1 then
+			buildLevel = 1
+		end
+		result = self:getTowerMaxNumByBuildLv(buildId,buildLevel)
+	end
+	return result
+end
+
+--根据建筑等级获取当前塔最大关卡层数
+function ConstructionActivityData:getTowerMaxNumByBuildLv(buildId,buildLv)
+	local result = 0
+	local buildInfo = self:getConstructionInfoById(buildId)
+	local curCfgList = self:getTowerStageCfgById(buildId)
+	if curCfgList and buildInfo then
+		local len = #curCfgList
+		for i = 1, len do
+			if curCfgList[i].open_level <= buildLv then
+				result = result + 1
+			end
+		end
+	end
+	return result
+end
+
+--根据塔建筑id获取塔所有配置
+function ConstructionActivityData:getTowerStageCfgById(buildId)
+	local result = {}
+	local config = G_ConfigHelper.get("construct_activity_build_info", buildId)
+	if config.build_type == ConstructionActivityConst.TYPE_TOWER then
+		if nil == self._towerStageCfg[config.id] then  --对应建筑关卡层数为key(层数从小到大)
+			self._towerStageCfg[config.id] = G_ConfigHelper.getItemArrByColumnValue("construct_stage","tower_id",config.id)
+			table.sort(self._towerStageCfg[config.id], function(lCfg, rCfg)
+				return lCfg.level_num < rCfg.level_num
+			end)
+		end
+		result = self._towerStageCfg[config.id]
+	end
+	return result
+end
+
+--获取当前塔挑战层数
+function ConstructionActivityData:getCurFightTowerNum(buildId)
+	local result = 0
+	local buildInfo = self:getConstructionInfoById(buildId)
+	local openNum = self:getCurTowerMaxNum(buildId)
+	if (buildInfo.gatePass + 1) <= openNum then
+		result = buildInfo.gatePass + 1
+	else
+		result = ConstructionActivityConst.CONSTRUCTION_MAX_FINISH_NUM
+	end
+	return result
+end
+
+--获取指定id塔层数的配置
+function ConstructionActivityData:getTowerStageCfgByNum(buildId,num)
+	local result = {}
+	local cfgAll = self:getTowerStageCfgById(buildId)
+	local len = #cfgAll
+	for i = 1, len do
+		if i <= num then
+			table.insert(result,cfgAll[i])
+		end
+	end
+	return result
+end
+
+--获取当前使用中的神符buff的配置
+function ConstructionActivityData:getCurUseHolyBuffCfg()
+	local result = nil
+	local buildInfo = self:getConstructionInfoById(ConstructionActivityConst.CONSTRUCTION_BUILD_HOLY)
+	if buildInfo and buildInfo.curSelectBuffIndex > 0 then
+		local level = buildInfo.holyBuffLv[buildInfo.curSelectBuffIndex]
+		local type = buildInfo.curSelectBuffIndex
+		result = G_ConfigHelper.getItemByMultiColumnValue("construct_support",{"type","buff_level"},{type,level})
+	end
+	return result
+end
+
+--获取塔通关层数
+function ConstructionActivityData:getTowerPassNum(buildId)
+	local result = 0
+	local towerInfo = self:getConstructionInfoById(buildId)
+	if towerInfo then
+		result = towerInfo.gatePass
+	end
+	return result
+end
+
+--根据type获取神符buff名称
+function ConstructionActivityData:getHolyBuffNameByType(buffType)
+	return G_ConfigHelper.getItemByMultiColumnValue("construct_support",{"type","buff_level"},{buffType,1}).name
+end
+
+return ConstructionActivityData

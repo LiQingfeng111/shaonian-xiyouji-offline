@@ -1,0 +1,1054 @@
+--[====================[
+    帮派聚会主界面
+    kaka
+]====================]
+
+local GuildPartyLayer=class("GuildPartyLayer",function()
+    return cc.Layer:create()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+local GuildUtils = require("app.scenes.guild.GuildUtils")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local GuildPartyData = require("app.data.GuildPartyData")
+
+local TALK_STATE_KEY = "guildparty_talk_state"   --弹幕状态
+local PI = 3.1415926  --圆周率
+
+function GuildPartyLayer:ctor()
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+    self._infoPanel = nil
+    self._firePanel = nil
+    self._answerPanel = nil
+    self._drawPanel = nil
+    self._awardPanel = nil
+
+    self._chatView = nil            -- 聊天面板
+
+    self._middlePanel = nil 		-- 玩家围成的椭圆区域
+    self._mCenter = nil        		-- 中心点
+    self._mLongAxis = 0   			-- 椭圆长轴
+    self._mShortAxis = 0			-- 椭圆短轴
+    
+    self._actTimeInfo = {}          -- 烤火活动时间信息{startTime, endTime}
+	self._partyTimer = nil          -- 聚会计时器
+    self._memberNodeList = {}		-- 聚会玩家列表
+    self._maxMemberNum = 0          -- 最大玩家个数
+    self._emptyPosList = {}         -- 空座位列表
+    self._positionList = {}			-- 位置列表
+    self._realMemberNum = 0         -- 实际烤火人数
+
+	self._memberIndexList = {}	    -- 聚会玩家序号列表   界面临时数据	
+	self._questionList = {}	        -- 答题数据列表   界面临时数据
+	self._questionIndex = 0         -- 当前答第几道题
+	self._profitBase = 0 	        -- 每分钟烤火收益
+	self._totalCheerNum = 0	    	-- 帮派总敬酒次数   界面临时数据	
+	self._drawResultId = 0	    	-- 幸运签数据ID   界面临时数据
+	self._drawCondition = 0         -- 抽幸运签需要答对的题目
+
+	--本次登录保存关闭弹幕状态
+    self._hasCloseTalk = G_Me.userBehaviorData:getCommonCheck(TALK_STATE_KEY)
+
+    self._fireEffect = nil          --篝火特效
+    self._roundEffect = nil 		--按钮流光特效
+    self._drawEffect = nil 		    --按钮流光特效
+    self._layerColor = nil          --透明遮罩
+    self._drinkEffect = nil         --可以喝酒流光
+
+	self._needRequest = true       -- 是否需要重新请求
+	self._calProfitTime = 0        -- 结算时间戳
+	self._serverLastStartSec = 0    --服务器开始倒计时，防止前后端时间不一致提前发协议
+    self._lastNowTime = 0
+end
+
+function GuildPartyLayer:_initData( ... )
+	self._maxMemberNum = GuildPartyData.MAX_MEMBER  
+	self._needRequest = true     
+	self._serverLastStartSec = 0 
+	self._lastNowTime = 0
+	--初始化空位序号
+	for i=1, self._maxMemberNum do
+		table.insert(self._emptyPosList,i)
+	end
+	--初始化位置坐标
+	if #self._positionList == 0 then
+		local diffAngle = math.floor(360/self._maxMemberNum)
+		--第一个位置位于最下方
+		for i=1, self._maxMemberNum do
+	        local fAngle = 270.0 + (i-1)*diffAngle
+	        local x = math.cos(fAngle/180.0*PI)*self._mLongAxis
+	        local y = math.sin(fAngle/180.0*PI)*self._mShortAxis
+	        --两个位置特殊处理
+	        if i ~= 1 and i ~= 11 then
+	        	if x ~= 0 then
+	        		x = x + self._mCenter.x + (x > 0 and 1 or -1) * math.random(-2,5)*15
+	        	else
+	        		x = x + self._mCenter.x
+	        	end
+	        	y = y + self._mCenter.y +  1 * math.random(0,5)*7 - 10  --(y > 0 and -1 or 1) 
+	        else
+	        	x = x + self._mCenter.x
+	        	y = y + self._mCenter.y - (i == 1 and 30 or -30)
+	        end
+	        self._positionList[i] = {x=x, y=y}
+	    end
+	end
+
+	--初始化时间信息
+	local startTime, endTime = G_Me.guildPartyData:getTimeInfo()
+	self._actTimeInfo = {startTime = startTime, endTime = endTime}
+end
+
+function GuildPartyLayer:_initButton()
+	self._csbNode:updateButton("Button_back", function()
+		G_ModuleDirector:popModule()
+	end)
+	-- 帮助
+	self._csbNode:updateButton("Button_help", {
+        callback = handler(self, self._onHelpClick),
+    })
+
+	local nodeDrink = self._csbNode:getSubNodeByName("ProjectNode_drink")
+	UpdateNodeHelper.updateUIBigButton(nodeDrink,{
+		texture = G_Url:getUI_icon("img_icon_guild_01"),
+		callback = handler(self, self._onDrinkClick),
+		text = G_lang.get("lang_guild_party_drink_all"),
+	})
+	local nodeAnswer = self._csbNode:getSubNodeByName("ProjectNode_answer")
+	UpdateNodeHelper.updateUIBigButton(nodeAnswer,{
+		texture = G_Url:getUI_icon("img_icon_guild_02"),
+		callback = handler(self, self._onAnswerClick),
+		text = G_lang.get("lang_guild_party_answer_btn"),
+	})
+	local nodeLog = self._csbNode:getSubNodeByName("ProjectNode_log")
+	UpdateNodeHelper.updateUIBigButton(nodeLog,{
+		texture = G_Url:getUI_icon("icon_lv1_begodjournal"),
+		callback = handler(self, self._onLogClick),
+		text = G_lang.get("common_btn_log"),
+	})
+	local drawBtn = self._csbNode:getSubNodeByName("ProjectNode_draw")
+	UpdateButtonHelper.updateBigButton(drawBtn,{
+		desc = G_lang.get("lang_guild_party_act_4"),
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		callback = handler(self, self._onDrawClick)
+	})
+end
+
+
+function GuildPartyLayer:_requestData( ... )
+	local guildData = G_Me.guildData:getGuildData()
+	local guildId = G_Me.userData.guild_id
+	--先请求帮派信息
+	if guildData == nil and guildId > 0 then
+		G_HandlersManager.guildHandler:sendQueryGuildMall(guildId)
+	--不在帮派直接退出，可能处在该界面重连后被踢出帮派
+	elseif guildId <= 0 then
+		G_Popup.tip(G_lang.get("lang_guild_no_guld_tips"))
+		G_ModuleDirector:popModule()
+		return
+	end
+
+	--请求帮派成员信息，弹幕消息需要辨识发送者帮派身份
+	if #G_Me.guildData:getCacheGuildMemberList() == 0 then
+		G_HandlersManager.guildHandler:sendGetGuildMember()
+	end
+
+	G_HandlersManager.guildPartyHandler:sendGetPartyInfo()
+end
+
+function GuildPartyLayer:onEnter( ... )
+	G_Me.guildPartyData:setEnterView()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_QUERY_GUILD_MALL, self._updateGuildInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_PARTY_GET_INFO,self._onGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_PARTY_JOIN_ACTIVITY,self._onJoinActivity,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_PARTY_CAL_PROFIT,self._onCalProfit,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_PARTY_NOTICE_JOIN,self._onNoticeJoin,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_PARTY_ANSWER_QUESTION,self._onAnswerQuestion,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_FLUSH_DATA,self._onFlushAll,self)
+
+	self:_initUI()
+	self:_initData()
+	self:_requestData()
+end
+
+function GuildPartyLayer:onExit( ... )
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self:_clearFireEffect()
+	self:_clearDrawEffect()
+	self:_clearRoundEffect()
+
+	if self._chatView ~= nil then
+		self._chatView:removeFromParent()
+		self._chatView = nil
+	end
+
+	self._memberNodeList = {}
+    self._emptyPosList = {}       
+    self._positionList = {}	
+    self._actTimeInfo = {}        
+
+    self._memberIndexList = {}
+
+	self:_removePartyTimer()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil 
+	end
+end
+
+function GuildPartyLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GuildPartyLayer","guild"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_guild01", alignType=display.CENTER})
+
+	self._chatView = require("app.scenes.chat.ChatBottomView").new(require ("app.const.ChatConst").TAB_GANG)
+	self:addChild(self._chatView)
+
+	self._csbNode:updateNodeByName("ProjectNode_guildicon",{visible = false})
+	self._csbNode:updateLabel("Text_guild_level",{text = "", outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_guild_name", {text = "", outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	self._middlePanel = self._csbNode:getSubNodeByName("Panel_middle")
+	local panelSize = self._middlePanel:getContentSize()
+	self._mCenter = cc.p(panelSize.width*0.5,panelSize.height*0.5)
+	self._mLongAxis = 180
+	self._mShortAxis = 115    --可调整
+
+	--默认隐藏信息栏
+	self._infoPanel = self._csbNode:updatePanel("Panel_info",{visible=false})
+	self._infoPanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+    self._profitBase = tonumber(G_ConfigHelper.getParameterValue("fire_resoureces_minute"))
+    self._drawCondition = tonumber(G_ConfigHelper.getParameterValue("guild_sign_condition"))
+
+	local bottomPanel = self._csbNode:getSubNodeByName("Panel_bottom")
+	bottomPanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	self._awardPanel = bottomPanel:getSubNodeByName("Panel_award")
+	self._awardPanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	self._profitMaxTime = tonumber(G_ConfigHelper.getParameterValue("guild_part_reward_limit"))
+	self._awardPanel:updateLabel("Text_get_award_tip",G_lang.get("lang_guild_party_fire_profit"))
+	bottomPanel:updateLabel("Text_party_over_tip",{
+		text = G_lang.get("lang_guild_party_has_over"),
+		visible = false
+	})
+
+	self._firePanel = self._csbNode:getSubNodeByName("Panel_fire")
+	self._firePanel:setVisible(false)
+	self._firePanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	self._answerPanel = self._csbNode:getSubNodeByName("Panel_answer")
+	self._answerPanel:setVisible(false)
+	self._answerPanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._answerPanel:updateLabel("Text_answer_tip",G_lang.get("lang_guild_party_answer_award"))
+	local answerBtn = self._answerPanel:getSubNodeByName("ProjectNode_answer")
+	UpdateButtonHelper.updateBigButton(answerBtn,{
+		desc = G_lang.get("lang_guild_party_act_3"),
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		callback = handler(self, self._onAnswerClick)
+	})
+
+	self._drawPanel = self._csbNode:getSubNodeByName("Panel_draw")
+	self._drawPanel:setVisible(false)
+	self._drawPanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	local checkBox = self._csbNode:updateCheckBox("Check_close_talk", {
+		callback = handler(self, self._onCloseTalkClick), 
+		selected = self._hasCloseTalk
+	})
+	checkBox:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self:_initButton()
+	self:_addSceneEffect()
+	self:_addMaskLayer()
+end
+
+-- 场景特效
+function GuildPartyLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local imageBg = self._csbNode:getSubNodeByName("Image_bg")
+		local bgSize = imageBg:getContentSize()
+		local pos = cc.p(display.cx,bgSize.height - 570)
+		TeamUtils.playEffect("effect_bangpai_bg", pos , imageBg)
+	end
+end
+
+----添加透明遮罩，阻止玩家的其他操作
+function GuildPartyLayer:_addMaskLayer()
+
+    self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 255*0.7))
+    self._layerColor:setContentSize(display.width, display.height)
+    self._layerColor:setAnchorPoint(0.5,0.5)
+    self._csbNode:addChild(self._layerColor)
+    
+    self._layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    self._layerColor:registerScriptTouchHandler(function(event)
+        return true
+    end)
+    self:_showMaskLayer(false)
+end
+
+function GuildPartyLayer:_showMaskLayer(visible)
+	if self._layerColor then
+		self._layerColor:setVisible(checkbool(visible))
+		self._layerColor:setTouchEnabled(checkbool(visible))
+	end
+end
+
+--烤火特效
+function GuildPartyLayer:_addFireEffects( ... )
+	self:_clearFireEffect()
+	local firePos = cc.p(self._mCenter.x, self._mCenter.y + 55)
+	self._fireEffect = TeamUtils.playEffect("effect_bangpai_kaoluo", firePos , self._middlePanel)
+	local zOrder = display.height-firePos.y
+	self._fireEffect:setLocalZOrder(zOrder)
+end
+
+function GuildPartyLayer:_updateView()
+	self:_updateGuildInfo()
+	self:_updateProfitInfo()
+	self:_updateAnswerInfo()
+	self:_updateDrawInfo()
+	self:_addPartyTimer()
+	self:_setTalkState()
+end
+
+--可以饮酒特效
+function GuildPartyLayer:_updateDrinkNodeEffect()
+	local nowTime = G_ServerTime:getTime()
+	local leftCount = G_Me.guildPartyData:getLeftBuyCheerCount()
+	if nowTime >= self._actTimeInfo.startTime and nowTime < self._actTimeInfo.endTime and leftCount > 0 then
+		if self._drinkEffect == nil then
+			local effect = require("app.effect.EffectNode").new("effect_lingjiang_b")
+			self._csbNode:getSubNodeByName("ProjectNode_drink"):addChild(effect)
+			effect:play()
+			self._drinkEffect = effect
+		end
+	else
+		if self._drinkEffect ~= nil then
+			self._drinkEffect:removeFromParent(true)
+			self._drinkEffect = nil
+		end
+	end
+end
+
+--更新聚会时间信息
+function GuildPartyLayer:_updatePartyTime()
+	local nowTime = G_ServerTime:getTime()
+	local startTime = self._actTimeInfo.startTime
+	local endTime = self._actTimeInfo.endTime
+	local timeLabel = self._infoPanel:getSubNodeByName("Text_time_value")
+
+	if self._lastNowTime == 0 then
+		self._lastNowTime = nowTime
+	end
+	self._serverLastStartSec = self._serverLastStartSec - (nowTime - self._lastNowTime)
+	self._lastNowTime = nowTime
+
+	local profitStr = G_ServerTime:getLeftMSFormat(nowTime+self._profitMaxTime)
+	--距离活动开启>3分钟
+	if nowTime + GuildPartyData.PREVIEW_TIME < startTime then
+		timeLabel:setString(G_lang.get("lang_guild_party_act_not_ready"))
+	elseif nowTime < startTime then
+       	timeLabel:setColor(G_Colors.COLOR_POPUP_SPECIAL_NOTE)
+       	timeLabel:setString(G_lang.get("lang_guild_party_act_already"))
+    elseif nowTime < endTime then
+	    timeLabel:setString(G_ServerTime:getLeftHMSFormat(endTime))
+       	timeLabel:setColor(G_Colors.COLOR_SCENE_DESC_NORMAL)
+       	local firstJoinTime = G_Me.guildPartyData:getFirstJoinTime()
+       	if firstJoinTime > 0 then
+       		local profitEnd = firstJoinTime + self._profitMaxTime
+       		if nowTime > profitEnd then
+       			profitStr = G_lang.get("activity_text_is_over")
+       		else
+       			profitStr = G_ServerTime:getLeftMSFormat(profitEnd)
+       		end
+       	end
+       	--活动开始了重新请求下数据
+	    if self._needRequest and self._serverLastStartSec <= 0 then
+			print("------------------------------------------send request")
+			G_HandlersManager.guildPartyHandler:sendGetPartyInfo()
+	    	self._needRequest = false
+	    end
+    else
+    	profitStr = G_lang.get("activity_text_is_over")
+    	self:_removePartyTimer()
+    	timeLabel:setString(G_lang.get("lang_guild_party_act_closed"))
+    	--活动结束，修正下结算收益
+    	self:_updateProfitInfo(true)
+    end
+    self._infoPanel:updateLabel("Text_profit_value",profitStr)
+    self:_updateBottomInfo()
+    self:_updateProfitInfo()
+    self:_updateDrinkNodeEffect()
+end
+
+
+--聚会结束倒计时
+function GuildPartyLayer:_addPartyTimer()
+    
+    self:_removePartyTimer()
+
+    local nowTime = G_ServerTime:getTime()
+	local endTime = self._actTimeInfo.endTime
+
+	if nowTime < endTime then
+		self._partyTimer = GlobalFunc.addTimer(1, handler(self, self._updatePartyTime))
+ 	end
+
+ 	--聚会结束后再进界面不显示
+	self._infoPanel:setVisible(nowTime < endTime)
+
+    self:_updatePartyTime()
+
+end
+
+function GuildPartyLayer:_removePartyTimer()
+    if self._partyTimer then
+        GlobalFunc.removeTimer(self._partyTimer)
+        self._partyTimer = nil
+    end
+end
+
+
+--更新帮派等级、名
+function GuildPartyLayer:_updateGuildInfo( ... )
+	local guildData = G_Me.guildData:getGuildData()
+	if guildData == nil then return end
+
+	local guildIcon = self._csbNode:getSubNodeByName("ProjectNode_guildicon")
+	guildIcon:setVisible(true)
+	UpdateNodeHelper.updateGuildIcon(guildIcon, guildData.icon)
+	local guildLevel = GuildUtils.getGuildLevel(guildData.exp)
+	self._csbNode:updateLabel("Text_guild_level",tostring(guildLevel))
+	self._csbNode:updateLabel("Text_guild_name", guildData.name)
+end
+
+--更新收益信息
+function GuildPartyLayer:_updateProfitInfo( withAni )
+	--烤火增幅不超过上限
+	local rate = tonumber(G_ConfigHelper.getParameterValue("fire_rate"))
+	rate = 100 + (rate*self._totalCheerNum) 
+
+	--不超过配置上限
+    local maxRate = tonumber(G_ConfigHelper.getParameterValue("fire_rate_limit"))
+	rate = math.min(rate, maxRate)
+	local rateLabel = self._infoPanel:getSubNodeByName("Text_getaward_value")
+
+	if withAni then
+		rateLabel:updateTxtValue(rate.."%")
+	else
+		rateLabel:setString(rate.."%")
+	end
+
+	--总收益
+	local profitLabel = self._infoPanel:getSubNodeByName("Text_fireaward_value")
+
+	--活动还没开始
+	local nowTime = G_ServerTime:getTime()
+	local startTime = self._actTimeInfo.startTime
+	if nowTime < startTime then
+		profitLabel:setString("0")
+		return
+	end
+
+	local maxMinutes = tonumber(G_ConfigHelper.getParameterValue("guild_part_reward_limit"))
+	maxMinutes = math.floor(maxMinutes/60)
+	-- 当前烤火总时间
+	local totalTime = nowTime - G_Me.guildPartyData:getFirstJoinTime()
+	totalTime = math.max(0,totalTime)
+
+	--整分的话，显示多算一分钟
+	local totalMinutes = (math.ceil(totalTime/60))
+	if nowTime >= startTime then
+		totalMinutes = (math.floor(totalTime/60) + 1)
+	end
+	totalMinutes = math.min(totalMinutes, maxMinutes)
+	local totalProfit = totalMinutes*self._profitBase
+	--向上取整
+	totalProfit = math.ceil(totalProfit*rate/100)
+	if withAni then
+		profitLabel:updateTxtValue(totalProfit)
+	else
+		profitLabel:setString(totalProfit)
+	end
+end
+
+--获取答对题数，和答题数
+function GuildPartyLayer:_getAnswerNum( )
+	--计算答对几道题
+	local correctNum = 0
+	local totalNum = #self._questionList
+	for i=1, totalNum do
+		--0 未答 > 0 玩家答题选项
+		local question = self._questionList[i]
+		if question.state > 0 then
+			local questionCfg = G_ConfigHelper.get("guild_answer_info",question.id)
+			if questionCfg.sure == question.state then
+				correctNum = correctNum + 1
+			end
+		end
+	end
+	return correctNum
+end
+
+--更新答题进度信息
+function GuildPartyLayer:_updateAnswerInfo( )
+	--local correctNum = self:_getAnswerNum()
+	--local totalNum = #self._questionList
+	--self._infoPanel:updateLabel("Text_answer_value",correctNum.."/"..totalNum)
+	self:_updateDrawInfo()
+end
+
+--更新抽签进度信息
+function GuildPartyLayer:_updateDrawInfo( )
+	local correntNum = self:_getAnswerNum()
+	local canDraw = false
+	if correntNum >= self._drawCondition then
+		local drawId = self._drawResultId
+		--抽过签
+		if drawId <= 0 then
+	    	canDraw = true
+		end
+	end
+	local drawBtn = self._csbNode:getSubNodeByName("ProjectNode_draw")
+	UpdateButtonHelper.updateBigButton(drawBtn,{
+		state = canDraw and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_GRAY,
+		desc = self._drawResultId > 0 and G_lang.get("lang_guild_party_has_draw") or G_lang.get("lang_guild_party_act_4")
+	})
+	local strTip = correntNum >= self._drawCondition and G_lang.get("lang_guild_party_draw_tip1") or 
+		G_lang.get("lang_guild_party_draw_tip2",{num=self._drawCondition})
+	self._drawPanel:updateLabel("Text_draw_tip",strTip)
+end
+
+
+--更新底部活动状态
+function GuildPartyLayer:_updateBottomInfo( )
+	self._firePanel:setVisible(false)
+	self._answerPanel:setVisible(false)
+	self._drawPanel:setVisible(false)
+	self._awardPanel:setVisible(true)
+
+	local nowTime = G_ServerTime:getTime()
+	-- 烤火还没开始
+	if nowTime < self._actTimeInfo.startTime then
+		self._firePanel:setVisible(true)
+		self:_updateFireBeginPanel()
+	-- 烤火开始(期间可以一直答题，答题完成后才可以抽签)
+	elseif nowTime >= self._actTimeInfo.startTime and nowTime < self._actTimeInfo.endTime then
+		if self._fireEffect == nil then
+			self:_addFireEffects()
+		end
+		local hasAnswer = self._questionList[#self._questionList].state ~= 0
+		self._drawPanel:setVisible(hasAnswer)
+		self._answerPanel:setVisible(not hasAnswer)
+		self:_updateAnswerPanel()
+		self:_updateDrawPanel()
+	else
+		self:_clearFireEffect()
+		self._awardPanel:setVisible(false)
+		self._csbNode:updateLabel("Text_party_over_tip",{visible = true})
+	end
+end
+
+--更新烤火面板
+function GuildPartyLayer:_updateFireBeginPanel( )
+	local nowTime = G_ServerTime:getTime()
+	local startTime = self._actTimeInfo.startTime
+	local tipLabel = self._firePanel:getSubNodeByName("Text_open_fire_tip")
+	--距离活动开启>3分钟  跟聚会开始时间比较
+	if nowTime < startTime - GuildPartyData.PREVIEW_TIME then
+		local date = G_ServerTime:getDateObject(startTime)
+		local openTime = G_lang.get("lang_guild_party_open_time", {hour=date.hour, min=date.min})
+		tipLabel:setString(openTime)
+	end
+	--距离开启时间不足3秒时候
+	if nowTime >= startTime - GuildPartyData.FIRE_OPEN_DELAY then
+    	local leftSeconds = G_ServerTime:getLeftSeconds(self._actTimeInfo.startTime)
+    	if leftSeconds <= 0 then
+       		tipLabel:setString(G_lang.get("lang_guild_party_open_fire"))
+       	else
+       		tipLabel:setString(G_lang.get("lang_guild_party_open_seconds",{seconds = leftSeconds}))
+       	end
+    end
+end
+
+--更新答题信息
+function GuildPartyLayer:_updateAnswerPanel()
+
+	local answerLabel = self._answerPanel:getSubNodeByName("Text_answer_tip")
+	--已答水印
+	self._answerPanel:updateImageView("Image_hasanswer",{visible = false})
+	local answerBtn = self._answerPanel:getSubNodeByName("ProjectNode_answer")
+
+	UpdateButtonHelper.updateBigButton(answerBtn,{
+		desc = G_lang.get("lang_guild_party_answer_title",{num=self._questionIndex}),
+	})
+	local hasAnswer = self._questionList[#self._questionList].state ~= 0
+	if hasAnswer then
+		--最后一道题了
+		self:_clearRoundEffect()
+	else
+		if self._roundEffect == nil then
+    		--按钮添加流光 只添加一次
+    		self._roundEffect = RoundEffectHelper.addBigBtnRoundEffect(answerBtn)
+		end
+	end
+	self._answerPanel:updateImageView("Image_hasanswer",{visible = hasAnswer})
+	local correctNum = self:_getAnswerNum()
+	local totalNum = #self._questionList
+	answerLabel:setString(G_lang.get("lang_guild_party_answer_right",{num=correctNum, total=totalNum}))
+end
+
+function GuildPartyLayer:_updateDrawPanel()
+	self:_updateDrawInfo()	
+	--没有抽过，且可以抽
+	if self._roundEffect == nil and self:_checkCanDraw() and not self:_checkHasDraw() then
+		--按钮添加流光 只添加一次
+		local drawBtn = self._drawPanel:getSubNodeByName("ProjectNode_draw")
+		self._roundEffect = RoundEffectHelper.addBigBtnRoundEffect(drawBtn)
+	elseif self:_checkHasDraw() then
+		self:_clearRoundEffect()
+	end
+end
+
+--检查是否能抽签(答题完成且答对超过指定题数)
+function GuildPartyLayer:_checkCanDraw( )
+	local correctNum = self:_getAnswerNum()
+	local hasAnswer = self._questionList[#self._questionList].state ~= 0
+	return correctNum >= self._drawCondition and hasAnswer
+end
+
+--是否已抽签
+function GuildPartyLayer:_checkHasDraw( )
+	return self._drawResultId > 0
+end
+
+--检查活动是否正在进行
+function GuildPartyLayer:_checkActLasting( )
+	local nowTime = G_ServerTime:getTime()
+	local startTime = self._actTimeInfo.startTime
+	local endTime = self._actTimeInfo.endTime
+	if nowTime < startTime or nowTime >= endTime then
+		G_Popup.tip(G_lang.get("lang_guild_party_on_time"))
+		return false
+	end
+	return true
+end
+
+function GuildPartyLayer:_clearRoundEffect()
+	if self._roundEffect ~= nil then
+		self._roundEffect:removeFromParent(true)
+		self._roundEffect = nil
+	end
+end
+
+function GuildPartyLayer:_clearDrawEffect()
+	if self._drawEffect ~= nil then
+		self._drawEffect:removeFromParent(true)
+		self._drawEffect = nil
+	end
+end
+
+function GuildPartyLayer:_clearFireEffect()
+	if self._fireEffect ~= nil then
+		self._fireEffect:removeFromParent(true)
+		self._fireEffect = nil
+	end
+end
+
+--设置弹幕
+function GuildPartyLayer:_setTalkState()
+	local subTitleView = self._chatView:getSubtitleView()
+	if subTitleView then
+		subTitleView:setOpen(not self._hasCloseTalk)
+	end
+end
+
+-----------------------按钮事件-----------------------------
+
+function GuildPartyLayer:_onHelpClick( ... )
+
+	local subTitles = {}
+	local contents = {}
+	for i=1, 5 do
+		subTitles[i] = G_lang.get("lang_guild_party_help_title_"..i)
+		contents[i] = G_lang.get("lang_guild_party_help_content_"..i)
+	end
+
+	G_Popup.newHelpPopupWithSubTitle(nil, subTitles, contents)
+end
+
+function GuildPartyLayer:_onCloseTalkClick( sender, state )
+	self._hasCloseTalk = state == 0  --选中
+	G_Me.userBehaviorData:setCommonCheck(TALK_STATE_KEY, self._hasCloseTalk)
+	self:_setTalkState()
+end
+
+function GuildPartyLayer:_onDrinkClick( ... )
+	local leftCount = G_Me.guildPartyData:getLeftBuyCheerCount()
+	if leftCount == 0 then
+		G_Popup.tip(G_lang.get("lang_guild_party_drink_over"))
+		return
+	end
+	if self:_checkActLasting() then
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.guild.GuildPartyDrinkPop").new()
+		end)
+	end
+end
+
+function GuildPartyLayer:_onLogClick()
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.guild.GuildPartyLogPop").new()
+	end)
+end
+
+function GuildPartyLayer:_onAnswerClick( ... )
+	--答过题
+	if self:_checkActLasting() then
+		local question = self._questionList[self._questionIndex]
+		if question then
+			G_Popup.newPopup(function ()
+				return require("app.scenes.guild.GuildPartyAnswerPop").new(self._questionList, self._questionIndex)
+			end,nil,nil,true)
+		else
+			G_Popup.tip(G_lang.get("lang_guild_party_answer_end"))
+		end
+	end
+end
+
+function GuildPartyLayer:_onDrawClick( ... )
+	--能否抽签
+	if not self:_checkCanDraw() then
+		G_Popup.tip(G_lang.get("lang_guild_party_draw_notreach"))
+		return
+	end
+	--抽过签
+	if self:_checkHasDraw() then
+		G_Popup.tip(G_lang.get("lang_guild_party_draw_already"))
+		return
+	end
+	if self:_checkActLasting() then
+		G_HandlersManager.guildPartyHandler:sendJoinActivity(GuildPartyData.ACT_ANSWER)
+	end
+end
+
+--删除一个成员
+function GuildPartyLayer:_removeMember( memberData )
+
+	assert(type(memberData) == "table", " GuildPartyLayer:_removeMember data error")
+
+	local posIndex = self._memberIndexList[memberData.uid]
+	if type(posIndex) == "number" then
+		self._memberIndexList[memberData.uid] = nil
+
+		--回收这个位置
+		table.insert(self._emptyPosList, posIndex)
+
+		-- dump(self._emptyPosList)
+
+		--移除节点
+		self._memberNodeList[posIndex]:removeFromParent()
+		self._memberNodeList[posIndex] = nil
+
+	end
+
+	if self._realMemberNum > 0 then
+		self._realMemberNum = self._realMemberNum - 1
+	end
+end
+
+
+--添加一个成员
+--memberData 服务器成员数据
+function GuildPartyLayer:_addMember( memberData )
+	assert(type(memberData) == "table", " GuildPartyLayer:_addMember data error")
+	--已在聚会成员列表中 防止服务器重复下发
+	if self._memberIndexList[memberData.uid] ~= nil then
+		return 
+	end
+	self._realMemberNum = self._realMemberNum + 1   --人数+1
+	local length = #self._emptyPosList
+
+	--没有空位了
+	if length == 0 then return end
+	local index = 1
+	--排除自己，自己放第一个位置，其他位置用于随机插入玩家
+	if memberData.uid ~= G_Me.userData.id then
+		index = math.random(length)
+	end
+
+	local posIndex = self._emptyPosList[index]
+	self:_addOneMember(posIndex, memberData)
+	--删掉对应序号，避免下次随机出重复位置
+	table.remove(self._emptyPosList,index)
+end
+
+--posIndex 添加到的位置序号
+--memberdata 服务器成员数据
+function GuildPartyLayer:_addOneMember( posIndex, memberData )
+	
+	local knightNode = require("app.scenes.guild.GuildPartyKnightNode").new()
+
+	knightNode:updateNode(memberData)
+
+	--缓存数据和位置序号
+	self._memberIndexList[memberData.uid] = posIndex
+
+	self._memberNodeList[posIndex] = knightNode
+
+	knightNode:setPosition(self._positionList[posIndex].x, self._positionList[posIndex].y)
+
+	--设置缩放系数
+	local posY = knightNode:getPositionY() 
+    if posY < 0 then posY = 0 end
+    local scale = posY /(self._mShortAxis*2)
+    knightNode:setScale(1- 0.31*scale)
+
+    --设置zorder
+    local zOrder = display.height-posY
+	self._middlePanel:addChild(knightNode,zOrder)
+
+end
+
+--播放喝酒特效
+function GuildPartyLayer:_playDrinkEffect(awards)
+    self:_showMaskLayer(true)
+	TeamUtils.playEffect("effect_jinjiu", cc.p(display.cx,display.cy), self._csbNode, "finish", function ()
+		if awards ~= nil then
+			G_Popup.awardTips(awards)
+		end
+    	self:_showMaskLayer(false)
+		self:_updateProfitInfo(true)
+
+		--敬酒次数用完
+		--local leftCount = G_Me.guildPartyData:getLeftBuyCheerCount()
+		--if leftCount == 0 then
+			--self:_switchToNextAct()
+    	--end
+	end)
+
+	--喝酒碰杯声音
+	self:performWithDelay(function()
+		G_AudioManager:playSoundById(9150)
+	end, 0.3)
+end
+
+
+--播放抽签特效
+function GuildPartyLayer:_playDrawEffect(awards)
+	local EffectNode = require "app.effect.EffectNode"
+	local EffectMovingNode = require "app.effect.EffectMovingNode"
+	local award = type(awards) == "table" and awards[1] or nil
+	self:_clearDrawEffect()
+    self:_showMaskLayer(true)
+	self._drawEffect = EffectMovingNode.new("moving_chouqian", function(effect)
+        if effect == "huode" then
+            local node = display.newNode()
+        	local huodeImage = display.newSprite(G_Url:getText_system("txt_com_settl_get01"))
+        	node:addChild(huodeImage)
+        	huodeImage:setScale(0.6)
+            return node
+        elseif effect == "sss" then
+			local node = display.newNode()
+        	local drawId = self._drawResultId
+			if drawId > 0 then
+		    	local drawInfo =  G_ConfigHelper.get("guild_party_info", drawId, 3, 0)
+		    	local imageIndex = string.format("%02d", 7 + drawInfo.party_type2)
+        		local resultImage = display.newSprite(G_Url:getUIUrl("guild","guild_icon_"..imageIndex))
+		    	node:addChild(resultImage)
+		    end
+			G_AudioManager:playSoundById(9153)
+
+            return node
+        elseif effect == "effect_chouqian_bao" then
+            local effectNode = EffectNode.new("effect_chouqian_bao")
+            effectNode:play()
+            return effectNode
+        elseif effect == "qian" then
+            local effectNode = EffectNode.new("effect_qian_1")
+            effectNode:play()
+			G_AudioManager:playSoundById(9152)
+
+            return effectNode
+        elseif effect == "zi" then
+			return display.newNode()
+		--奖励icon
+		elseif effect == "tubiao" then
+			local node = display.newNode()
+		    local item = require("app.common.CreateIconNodeHelper").createCommonIconItemNode()
+        	UpdateNodeHelper.updateCommonIconItemNode(item,{type=award.type,value=award.value,
+        		size=award.size,nameVisible = true, disableTouch = true})
+			node:addChild(item)
+            return node
+        elseif effect == "diban" then
+            local effectNode = EffectNode.new("effect_diban_1")
+            effectNode:play()
+            return effectNode
+        elseif effect == "effect_chouqian_tong" then
+            local effectNode = EffectNode.new("effect_chouqian_tong")
+            effectNode:play()
+            self:performWithDelay(function()
+				G_AudioManager:playSoundById(9151)
+				end, 0.3)
+
+            return effectNode
+        end
+    end, handler(self, self._onAnimationEvent))
+
+    self._drawEffect:play()
+    self._csbNode:addChild(self._drawEffect)
+    self._drawEffect:setPosition(display.cx, display.cy)
+end
+
+function GuildPartyLayer:_onAnimationEvent(event)
+    if event == "finish" then
+    	if self._drawEffect then
+    		self._drawEffect:setVisible(false)
+    	end
+    	self:_showMaskLayer(false)
+		self:_updateDrawInfo()
+    end
+end
+
+-----------------------协议回调-----------------------------
+--接收信息刷新界面
+-- repeated SimpleUser joiners = 2; //参与人数
+-- optional uint32 cheers = 3; //已敬酒次数
+-- optional uint32 total_cheers = 4; //帮派总敬酒次数
+-- repeated Question questions = 5; // 
+-- optional uint32 lucky_result = 6; //幸运签的奖励结果
+function GuildPartyLayer:_onGetInfo( decodeBuffer )
+	if type(decodeBuffer) ~= "table" then return end
+	local lastStartSec = rawget(decodeBuffer,"last_start_sec") or 0
+	--已经开始了，不需要再请求了
+	self._needRequest = lastStartSec > 0
+	self._serverLastStartSec = lastStartSec
+	--添加自己  现在服务器不下发了
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+	local memberData = {
+		uid = G_Me.userData.id, 
+		name = G_Me.userData.name,
+		power = G_Me.userData.power,
+		level = G_Me.userData.level,
+		title = G_Me.userData.titleLevel,
+		dress_id = G_Me.userData.dressId,
+		avatar = G_Me.userData.avatar,
+		base_id = knightData.serverData.knightId,
+		vip = G_Me.vipData:getVipLevel(),
+		rank_lv = knightData.serverData.knightRank,
+		wing_id = G_Me.userData.wingId,
+	}
+	self:_addMember( memberData )
+
+	local joiners = rawget(decodeBuffer, "joiners") or {}
+	local count = #joiners
+	for i=1, count do
+		self:_addMember(joiners[i])
+	end
+
+	self._totalCheerNum = rawget(decodeBuffer, "total_cheers") or 0
+	self._drawResultId = rawget(decodeBuffer, "lucky_result") or 0
+
+	local questionsList = rawget(decodeBuffer, "questions") or {}
+	assert(#questionsList > 0, "no question data")
+	self._questionList = {}
+	for i=1, #questionsList do
+		local questionsState = rawget(questionsList[i],"state") or 0
+		self._questionList[i] = {}
+		self._questionList[i].id = questionsList[i].id
+		self._questionList[i].options = rawget(questionsList[i],"options") or {}  --服务器打乱答案顺序
+		self._questionList[i].state = questionsState --已选结果
+		if questionsState == 0 and self._questionIndex == 0 then
+			self._questionIndex = i
+		end
+	end
+
+	self:_updateView()
+end
+
+--接收参加活动
+--required uint32 part = 1;//1  敬酒 2 答题 3 幸运签
+function GuildPartyLayer:_onJoinActivity( decodeBuffer )
+	if type(decodeBuffer) ~= "table" then return end
+
+	local awards = rawget(decodeBuffer,"bonus") or nil
+
+	local party = rawget(decodeBuffer,"part") or 0  --活动类型
+
+	--敬酒 服务器返回的活动类型与客户端定义稍有不同
+	if party == 1 then
+        local num = rawget(decodeBuffer, "total_cheers") or 0
+        if num > 0 then
+			self._totalCheerNum = num
+		end
+		self:_playDrinkEffect(awards)
+	--答题 这里直接飘奖励
+	elseif party == 2 then
+		if awards ~= nil then
+			G_Popup.awardTips(awards)
+		end
+	--抽签
+	elseif party == 3 then
+		self._drawResultId = rawget(decodeBuffer,"bonus_id") or 0 
+		--播放抽签特效
+		self:_playDrawEffect(awards)
+	end
+end
+
+--接收结算收益
+function GuildPartyLayer:_onCalProfit( decodeBuffer )
+	if type(decodeBuffer) ~= "table" then return end
+
+	local num = rawget(decodeBuffer, "total_cheers") or 0
+    if num > 0 then
+		self._totalCheerNum = num
+	end
+	self._calProfitTime = rawget(decodeBuffer, "party_join_time") or 0
+	self:_updateProfitInfo(true)
+end
+
+--接收成员变化通知
+--	optional uint32 state = 2;   // 0 离开 1 进入
+--	optional SimpleUser joiner = 3;
+function GuildPartyLayer:_onNoticeJoin( decodeBuffer )
+	if type(decodeBuffer) ~= "table" then return end
+	local joiner = rawget(decodeBuffer, "joiner") or nil
+	local state = rawget(decodeBuffer, "state") or 0
+	if joiner ~= nil then
+		if state == 1 then
+			self:_addMember(joiner)
+		else
+			self:_removeMember(joiner)
+		end
+		self:_updateProfitInfo()
+	end
+end
+
+--答题消息
+function GuildPartyLayer:_onAnswerQuestion( decodeBuffer )
+	if type(decodeBuffer) ~= "table" then return end
+
+	local questionIndex = decodeBuffer.questionIndex
+	local state = decodeBuffer.state
+	self._questionList[questionIndex].state = state
+	self._questionIndex = math.min(questionIndex + 1, #self._questionList)
+    	
+	--更新答题
+	self:_updateAnswerInfo()
+end
+
+--断线重连 
+function GuildPartyLayer:_onFlushAll( ... )
+	self:_requestData()   --重新请求下
+end
+
+return GuildPartyLayer

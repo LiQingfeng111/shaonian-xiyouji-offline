@@ -1,0 +1,965 @@
+
+-- GameSettingManager
+
+--[====================[
+
+	游戏设置类
+
+	主要提供读取，加载本地记录文件
+	这里提供的都是一些通用记录，比如音频，音效，特效等，并不是为了记录某个具体模块的记录而设计
+
+	具体模块可以直接使用storage存储即可，并且可能需要绑定用户账号。具体请参考storage的用法
+
+]====================]
+
+local storage = require("app.storage.storage")
+
+local GameSettingManager = class("GameSettingManager")
+
+function GameSettingManager:ctor()
+
+	-- 这里的配置是不绑定用户账号的，我们认为同一台机器如果切换过账号，则极有可能是本人操作，而不会是另一个人来游戏
+
+	self._marks = {
+		-- 文件记录标记
+		"BgMusicEnabled",	-- 背景音乐标记
+		"SoundEnabled",		-- 音效标记
+		"EffectEnabled",	-- 特效
+		"isFirstOpenDevice",-- 首次打开
+        "isLowQuality",     -- 用户设置了低画质模式
+        "isUseOldBgm",         -- 是否使用旧的bgm
+	}
+
+	-- 音频是否开启
+	self._bgMusicEnabled = storage.load(storage.path(self._marks[1]))
+	if self._bgMusicEnabled == nil then
+		self._bgMusicEnabled = true
+	else
+		self._bgMusicEnabled = self._bgMusicEnabled == "true"
+	end
+
+	-- 音效是否开启
+	self._soundEnabled = storage.load(storage.path(self._marks[2]))
+	if self._soundEnabled == nil then
+		self._soundEnabled = true
+	else
+		self._soundEnabled = self._soundEnabled == "true"
+	end
+
+	-- 特效是否开启
+	self._effectEnabled = storage.load(storage.path(self._marks[3]))
+
+	self._hasPlayerSetEffect = self._effectEnabled ~= nil --玩家是否设置过特效
+	if self._effectEnabled == nil then
+		self._effectEnabled = true
+	else
+		self._effectEnabled = self._effectEnabled == "true"
+	end
+
+	-- 第一次打开
+	self._isFirstOpenDevice = storage.load(storage.path(self._marks[4]))
+	if self._isFirstOpenDevice == nil then
+		self._isFirstOpenDevice = true
+	else
+		self._isFirstOpenDevice = self._isFirstOpenDevice == "true"
+	end
+
+    -- 性能模式
+    self._lowQualityEnabled = storage.load(storage.path(self._marks[5]))
+    --玩家是否设置过性能
+    self._hasPlayerSetLowQuality = self._lowQualityEnabled ~= nil
+    if self._lowQualityEnabled == nil then
+        self._lowQualityEnabled = false
+    else
+        self._lowQualityEnabled = self._lowQualityEnabled == "true"
+    end
+
+    -- 是否使用旧的bgm
+    self._isUseOldBgm = storage.load(storage.path(self._marks[6]))
+    if self._isUseOldBgm == nil then
+        self._isUseOldBgm = true
+    else
+        self._isUseOldBgm = self._isUseOldBgm == "true"
+    end
+
+    -- ASO分包相关处理，覆写require方法来对表进行处理
+    if self:isASOPackage() then
+    	-- 保存原来老的方法
+    	local oldRequire = require
+    	-- 要替换的文字
+		local targets = {
+            "《少年西游记》",
+            "少年西游记",
+        }
+
+    	-- 覆盖require这个方法
+    	require = function(name)
+    		-- 检索到表的加载
+    		if string.match(name, "app.cfg") then
+    			-- 已加载的不再加载
+    			if package.loaded[name] then return package.loaded[name] end
+    			-- 原来的表
+    			local cfgInfo = oldRequire(name)
+    			-- 覆写indexOf方法，其他方法保持不变
+    			local indexOfMethod = cfgInfo.indexOf
+
+    			local function wrapCfg(info)
+    				return setmetatable({}, {
+    					__index = function(t, k)
+    						local value = info[k]
+    						if type(value) == "string" then
+    							for i=1, #targets do
+						            value = string.gsub(value, targets[i], "游戏")
+						            t[k] = value
+						        end
+    						end
+    						return value
+    					end
+    				})
+    			end
+
+    			cfgInfo.indexOf = function(...)
+    				local info = indexOfMethod(...)
+    				if info then
+    					return wrapCfg(info)
+    				end
+    				return nil
+    			end
+
+    			return cfgInfo
+
+    		else
+    			return oldRequire(name)
+    		end
+
+    	end
+
+    end
+
+    -- 身份验证结果，默认未验证
+    self._identityAuthorized = false
+    -- 是否强制验证，默认不强制
+    self._forceAuthorize = false
+    -- 正在检查验证结果
+    self._isChecking = false
+    -- 验证功能是否可用，默认不可用
+    self._authorizeEnabled = false
+
+    -- 是否忽略自动弹出认证框（非强制），不忽略会每次都弹
+    self._authorizeIgnoreAuto = false
+
+    -- 服务器挂了，默认是没挂
+    self._isServerCrash = false
+
+
+    --请求迁移玩家信息状态：0未请求， 1正在请求，2请求失败，3请求成功
+    self._requestMigrateState = 0
+    --请求迁移返回信息
+    self._migrateMsgInfo = ""
+
+
+    --是否是平台指定的高V玩家，在线客服功能，改成对所有玩家开放入口
+    -- self._isVipUser = false
+    self._onlineMsgJson = nil
+
+end
+
+--[===================[
+
+	设置背景音乐是否开启
+
+	@param enable 是否开启
+
+]===================]
+
+function GameSettingManager:setBackgroundMusicEnabled(enable)
+
+	assert(type(enable) == "boolean", "Invalid enable " .. tostring(enable))
+
+	if self._bgMusicEnabled ~= enable then
+
+		self._bgMusicEnabled = enable
+
+		storage.save(storage.path(self._marks[1]), tostring(self._bgMusicEnabled))
+	end
+
+end
+
+--[===================[
+
+	设置背景音乐是否开启
+
+	@return 是否开启 boolean
+
+]===================]
+
+function GameSettingManager:isBackgroundMusicEnabled()
+	return self._bgMusicEnabled
+end
+
+--[===================[
+
+	设置音效是否开启
+
+	@param enable 是否开启
+
+]===================]
+
+function GameSettingManager:setSoundEnabled(enable)
+
+	assert(type(enable) == "boolean", "Invalid enable " .. tostring(enable))
+
+	if self._soundEnabled ~= enable then
+
+		self._soundEnabled = enable
+
+		storage.save(storage.path(self._marks[2]), tostring(self._soundEnabled))
+	end
+
+end
+
+--[===================[
+
+	设置音效是否开启
+
+	@return 是否开启 boolean
+
+]===================]
+
+function GameSettingManager:isSoundEnabled()
+	return self._soundEnabled
+end
+
+
+
+--设置是否使用旧的Bgm
+function GameSettingManager:setUseOldBgm(enable)
+
+    assert(type(enable) == "boolean", "Invalid enable " .. tostring(enable))
+
+    if self._isUseOldBgm ~= enable then
+
+        self._isUseOldBgm = enable
+
+        storage.save(storage.path(self._marks[6]), tostring(self._isUseOldBgm))
+    end
+
+end
+
+--是否使用旧的Bgm
+function GameSettingManager:getUseOldBgm()
+    return self._isUseOldBgm
+end
+
+--[===================[
+
+	设置特效是否开启
+
+	@param enable 是否开启
+
+]===================]
+
+function GameSettingManager:setEffectEnabled(enable)
+
+	assert(type(enable) == "boolean", "Invalid enable " .. tostring(enable))
+
+	if self._effectEnabled ~= enable then
+
+		self._effectEnabled = enable
+		self._hasPlayerSetEffect =  true
+		storage.save(storage.path(self._marks[3]), tostring(self._effectEnabled))
+	end
+
+end
+
+--[===================[
+
+	设置特效是否开启
+
+	@return 是否开启 boolean
+
+]===================]
+
+function GameSettingManager:isEffectEnabled()
+
+	if G_GameSetting:isLowQuality() then
+		return false
+	end
+
+	if not self._hasPlayerSetEffect then --玩家如果没设置过，使用默认的。
+		local isEffectOpen = G_Setting.get("default_effect")
+		self._effectEnabled = tostring(isEffectOpen) ~= "0"
+	end
+
+	return self._effectEnabled
+end
+
+--[===================[
+
+    设置性能模式是否开启
+
+    @return 是否开启 boolean
+
+]===================]
+
+function GameSettingManager:setLowQualityEnabled(enable)
+
+    assert(type(enable) == "boolean", "Invalid enable " .. tostring(enable))
+
+    if self._lowQualityEnabled ~= enable or not self._hasPlayerSetLowQuality then
+        self._lowQualityEnabled = enable
+        self._hasPlayerSetLowQuality = true
+        storage.save(storage.path(self._marks[5]), tostring(self._lowQualityEnabled))
+    end
+
+end
+
+--判断是否是低端机
+function GameSettingManager:isLowQuality()
+    if not self._hasPlayerSetLowQuality then
+        --玩家如果没设置过，使用默认的。
+        --local isLowQuality = G_PlatformProxy:isLowMachine()
+        --self._lowQualityEnabled = isLowQuality
+        --默认是
+        return false
+    end
+
+    return self._lowQualityEnabled
+end
+
+function GameSettingManager:hasPlayerSetLowQuality()
+    return self._hasPlayerSetLowQuality
+end
+
+--
+function GameSettingManager:setFirstOpenDevice()
+	self._isFirstOpenDevice = true
+	storage.save(storage.path(self._marks[4]), tostring(self._isFirstOpenDevice))
+end
+
+--
+function GameSettingManager:isFirstOpenDevice()
+	return self._isFirstOpenDevice
+end
+
+-- ASO分包相关，分各个渠道不同渠道要求不同
+
+--[===================[
+
+	是否是ASO分包，分包id参考main.lua SP_ID = {}
+
+	@return 是或不是 bool
+
+]===================]
+
+function GameSettingManager:isASOPackage()
+
+	--hd提审包也当做分包处理
+	if self:isAppHDTsPackage() then return true end
+
+	return G_Setting.get("is_sp_aso") == "1"
+
+end
+
+--是否是aso提审包
+function GameSettingManager:isASOTsPackage()
+
+	--hd提审包也当做分包处理
+	if self:isAppHDTsPackage() then return true end
+
+	return G_Setting.get("appstore_version") == "1" and G_Setting.get("is_sp_aso") == "1"
+
+end
+
+-- 是否是特殊定制渠道包，有额外的需求，比如不显示用户协议信息
+function GameSettingManager:isSpecialPackage()
+
+	local opId = G_PlatformProxy:getOpId()
+	return opId == "2692" or opId == "2693"  --新云峰安卓和ios
+
+end
+
+-- 是否是app hd提审包， 提审时候需要屏蔽一些功能
+function GameSettingManager:isAppHDTsPackage()
+	return G_Setting.get("appstore_version") == "1" and G_Setting.get("is_apphd_aso") == "1"
+end
+
+--是否是正常的app hd包，
+--音频播放接口要处理，因为打包时音频文件名统一由*.mp3改成*_hd.mp4
+function GameSettingManager:isAppHDPackage()
+	return G_Setting.get("is_apphd_aso") == "1"
+end
+
+function GameSettingManager:isCloseVipAuth()
+	return G_Setting.get("vip_auth_close") == "1"
+end
+
+
+function GameSettingManager:getAuthorizationCheckUrl()
+    return "https://home-realname.youzu.com/gameApi/realname/check?"
+end
+
+-- 身份验证相关
+
+--[===================[
+
+	检查是否身份验证过
+
+	@return 是或不是 bool
+
+]===================]
+
+function GameSettingManager:checkIdentityAuthorization()
+
+	--if not self:isAuthorizeEnabled() then return end
+	if not G_PlatformProxy:isYouZuOpId() then return end
+
+	if self._isServerCrash then return end
+
+	-- 正在进行检查（联网走http）
+	self._isChecking = true
+
+    local url = self:getAuthorizationCheckUrl()
+    local params = string.format(
+    	'account=%s&app_id=%s&ip=&timeline=%s',
+    	G_PlatformProxy:getSdkUserID(),
+    	"xy.youzu.com",
+    	G_ServerTime:getTime()
+    )
+
+    local signParams = params .. "XmklkZgsrVm7uY9jK"
+    local md5Params = require("framework.crypto").md5(signParams, false)
+
+    md5Params = string.lower(md5Params)
+    url = url..params.."&sign="..md5Params
+    local xhr = cc.XMLHttpRequest:new()
+    xhr.responseType = cc.XMLHTTPREQUEST_RESPONSE_STRING
+    xhr:open("POST", url)
+    xhr.timeout = 5
+
+    local function onResponse()
+        self._isChecking = false
+        if xhr.readyState == 4 and (xhr.status >= 200 and xhr.status < 207) then
+            if xhr.response ~= nil and xhr.response ~= "" then
+            	local params = json.decode(xhr.response)
+            	if params and params.code == 1 then
+            		local data = params.data
+            		-- is_auth == 0表示未验证，验证了为1
+            		self._identityAuthorized = tonumber(data.is_auth) == 1
+            		-- G_Popup.tip("验证成功: "..tostring(data.is_auth)..type(data.is_auth))
+            	elseif params then
+            		self._isServerCrash = true
+            		--取消提示
+            		-- if params.msg and params.msg ~= "" then
+            		-- 	G_Popup.tip(tostring(params.msg))
+            		-- else
+            		-- 	G_Popup.tip(G_lang.get("lang_login_verify_error").."code: "..tostring(params.code))
+            		-- end
+            	end
+            end
+        else
+        	-- G_Popup.tip(string.format(G_lang.get("lang_login_data_error").."%s %s %s", tostring(xhr.readyState), tostring(xhr.status), tostring(xhr.response)))
+        	self._isServerCrash = true
+        end
+    	xhr:unregisterScriptHandler()
+    end
+
+    xhr:registerScriptHandler(onResponse)
+    xhr:send()
+
+end
+
+function GameSettingManager:getAuthorizationUrl( ... )
+    -- body
+    return "https://home-realname.youzu.com/gameApi/realname/set-by-mobile?"
+end
+
+--[===================[
+
+	去验证
+
+	@param idCardNum 身份证号
+	@param userName 姓名
+
+]===================]
+
+function GameSettingManager:authorize(idCardNum, userName)
+	--只有官方才验证
+	if not G_PlatformProxy:isYouZuOpId() then return end
+
+	if self._isServerCrash then return end
+
+	local url = self:getAuthorizationUrl()
+
+    local params = {
+    	"app_id=xy.youzu.com",
+    	"id_card="..idCardNum,
+    	"realname="..userName,
+    	"timeline="..G_ServerTime:getTime()
+    }
+
+    local urlParam = table.concat(params, "&")
+
+    local signParams = urlParam .. "XmklkZgsrVm7uY9jK"
+    local md5Params = require("framework.crypto").md5(signParams, false)
+
+    md5Params = string.lower(md5Params)
+
+    -- 修改userName
+    params[3] = string.sub(params[3], 1, 9)..string.urlencode(string.sub(params[3], 10))
+    urlParam = table.concat(params, "&")
+
+    url = url..urlParam..string.format("&token=%s&sign=%s", G_PlatformProxy:getTokenTicket(), md5Params)
+
+    local xhr = cc.XMLHttpRequest:new()
+    xhr.responseType = cc.XMLHTTPREQUEST_RESPONSE_STRING
+    xhr:open("POST", url)
+    xhr.timeout = 5
+
+    local function onResponse()
+    	local params = nil
+    	-- 关闭loading，不管什么原因
+    	G_widgets:getWaiting():showWaiting(false)
+        if xhr.readyState == 4 and (xhr.status >= 200 and xhr.status < 207) then
+            if xhr.response ~= nil and xhr.response ~= "" then
+            	params = json.decode(xhr.response)
+            	if params and params.code == 1 then
+            		self._identityAuthorized = true
+     --        		local storage = require "app.storage.storage"
+					-- storage.save(storage.path("authorize_data"), {[G_PlatformProxy:getSdkUserID()]=true})
+				elseif params then
+					self._isServerCrash = true
+            		if params.msg and params.msg ~= "" then
+            			G_Popup.tip(tostring(params.msg))
+            		else
+            			G_Popup.tip(G_lang.get("lang_login_verify_error").."code: "..tostring(params.code))
+            		end
+            	end
+            end
+        else
+        	G_Popup.tip(string.format(G_lang.get("lang_login_data_error").."%s %s %s", tostring(xhr.readyState), tostring(xhr.status), tostring(xhr.response)))
+        	self._isServerCrash = true
+        end
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_USER_IDENTITY_AUTHORIZE_RESULT, nil, false, params)
+    	xhr:unregisterScriptHandler()
+    end
+
+    xhr:registerScriptHandler(onResponse)
+    xhr:send()
+    -- 显示loading
+    G_widgets:getWaiting():showWaiting(true)
+
+end
+
+--[===================[
+
+	是否需要强制验证
+
+	@return bool
+
+]===================]
+
+function GameSettingManager:forceAuthorize()
+
+	-- 服务器未挂 and 验证开启 and 未验证 and 强制验证开启
+	return not self._isServerCrash and self:needAuthorize() and self._forceAuthorize
+
+end
+
+--[===================[
+
+	是否需要验证(非强制)
+
+	@return bool
+
+]===================]
+
+function GameSettingManager:needAuthorize(ignore)
+    if G_Setting.get("appstore_version") == "1" then return false end
+
+	-- 服务器未挂 and 验证开启 and 未验证 and 未忽略
+	-- G_Popup.tip(string.format("%s %s %s %s", tostring(self._isServerCrash), tostring(self._authorizeEnabled), tostring(self._identityAuthorized), tostring(self._authorizeIgnoreAuto)))
+	local result = not self._isServerCrash and self:isAuthorizeEnabled() and not self._identityAuthorized
+
+	if ignore then
+		result = result and not self._authorizeIgnoreAuto
+	end
+
+	return result
+
+end
+
+--[===================[
+
+	设置是否需要强制验证
+
+	@param force bool
+
+]===================]
+
+function GameSettingManager:setForceAuthorize(force)
+
+	self._forceAuthorize = checkbool(force)
+
+end
+
+--[===================[
+
+	是否正在检查验证
+
+	@return bool
+
+]===================]
+
+function GameSettingManager:isCheckingAuthorize()
+
+	-- 必须是强制认证才作数
+	return self._forceAuthorize and self._isChecking
+
+end
+
+--[===================[
+
+	设置是否开启验证
+
+	@param enable bool
+
+]===================]
+
+function GameSettingManager:setAuthorizeEnabled(enable)
+
+	self._authorizeEnabled = checkbool(enable)
+
+end
+
+--[===================[
+
+	验证是否开启
+
+	@return bool
+
+]===================]
+
+function GameSettingManager:isAuthorizeEnabled()
+
+    if G_Setting.get("appstore_version") == "1" then return false end
+
+	local authorizeEnabled = checkbool(self._authorizeEnabled)
+	if self:isHaveSdkAuthorize() then
+		return false
+	end
+	--appstore、游族ios、游族android默认开启实名论证
+	if authorizeEnabled == false then
+		authorizeEnabled = G_PlatformProxy:isYouZuOpId()
+	end
+
+	return authorizeEnabled
+end
+
+--2.2.20以上整包包含sdk实名认证，需要屏蔽自己的实名论证
+function GameSettingManager:isHaveSdkAuthorize( )
+	local tarAppVersion = "2.2.20"   --整包版本号
+	local curAppVersion = G_NativeProxy.getAppVersion()
+    if G_NativeProxy.versionCompare(curAppVersion, tarAppVersion) > 0 then
+    	return true
+    end
+    return false
+end
+
+--[===================[
+
+	设置是否忽略自动弹出
+
+	@param enable bool
+
+]===================]
+
+function GameSettingManager:setIgnoreAuthorizeAuto(ignore)
+
+	self._authorizeIgnoreAuto = checkbool(ignore)
+
+end
+
+--[===================[
+
+	是否验证过了
+
+	@return bool
+
+]===================]
+
+function GameSettingManager:isAuthorized()
+
+	return checkbool(self._identityAuthorized)
+
+end
+
+
+-------------------------------------------------
+
+--获取迁移接口
+function GameSettingManager:_getMigrateUrl()
+	return "https://sdkcgi.youzu.com"       --正式地址
+	--return "http://qasdkcgi.youzu.com"       --qa地址
+end
+
+--检查请求迁移信息状态
+function GameSettingManager:isRequestMigrateInfo()
+	--正在请求
+	if self._requestMigrateState == 1 then
+		G_Popup.tip(G_lang.get("lang_login_migrate_requesting"))
+		return true
+	--返回错误
+	elseif self._requestMigrateState == 2 then
+		G_Popup.tip(self._migrateMsgInfo)
+		return true
+	--成功返回
+	elseif self._requestMigrateState == 3 then
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_DOWNLOAD_PACKAGE, nil, false, self._migrateMsgInfo)
+		return true
+	end
+
+	return false
+
+end
+
+
+--只有渠道停运了，并且前端配置了需要迁移用户才请求
+function GameSettingManager:needMigrateUser()
+	return G_Setting.get("migrate_user") == "1"
+end
+
+--连接url参数成" a=1&b=2&c=3..."的形式
+--params  table
+function GameSettingManager:_concatUrlParams(params)
+    --local str = ""
+    local strList = {}
+
+    for k , v in pairs(params) do
+        table.insert(strList,#strList+1,k.."="..v)
+    end
+
+    --按照参数名字母升序排列
+    table.sort(strList)
+
+    return table.concat( strList, "&")  --& 连接
+
+end
+
+--请求迁移用户信息
+function GameSettingManager:requestMigrateUserInfo()
+
+	if not self:needMigrateUser() then return end
+
+	--默认迁移到游族安卓
+	local toOpid = G_Setting.get("migrate_to_opid") or "2106"
+
+	-- 正在请求（联网走http）
+	self._requestMigrateState = 1
+	self._migrateMsgInfo = ""
+
+	local url = self:_getMigrateUrl().."/Api/Migrate/GetUserInfo?"
+	--self:_getMigrateUrl().."/Api/Migrate/GetUserInfo?"
+
+    local params = {
+    	game_id = G_PlatformProxy:getGameId(),					--游戏id:156
+       	from_op_id = G_PlatformProxy:getOpId(),   				--被迁移的渠道opid
+    	to_op_id = tostring(toOpid),  							--迁移到的渠道opid
+    	user_id = tostring(G_PlatformProxy:getSdkUserID()),	    --被迁移的渠道平台uid
+    	randnum = math.random(10001, 99998),  					--随机数，范围
+    }
+
+    local urlParam = self:_concatUrlParams(params)
+    --dump(urlParam)
+	local signKey = "5AaudUidWKmnkHJKd2DCG1456KF90"  --平台给的签名密钥
+    local signParams = urlParam .. "&signKey="..signKey
+    local md5Sign = require("framework.crypto").md5(signParams)
+    md5Sign = string.upper(md5Sign)
+
+    url = url..urlParam.."&sign="..md5Sign
+    --dump(url)
+
+    local xhr = cc.XMLHttpRequest:new()
+    xhr.responseType = cc.XMLHTTPREQUEST_RESPONSE_STRING
+    xhr:open("POST", url)
+    xhr.timeout = 5  --超时
+
+    --params["sign"] = md5Sign
+    --local jsonStr = json.encode(params)  --json格式
+    --dump(jsonStr)
+
+    local function onResponse()
+    	-- 检查完毕
+        self._requestMigrateState = 2
+        self._migrateMsgInfo = G_lang.get("lang_login_migrate_desc")
+        --G_Popup.tip(xhr.readyState..xhr.status)
+        if xhr.readyState == 4 and (xhr.status >= 200 and xhr.status < 207) then
+            if xhr.response ~= nil and xhr.response ~= "" then
+            	self._requestMigrateState = 3
+            	local params = json.decode(xhr.response)
+            	--成功返回，不在迁移名单里，也提示下载新整包
+            	if params and params.code == 200 then
+            		local data = params.data
+            		local username = data.username or ""
+            		local password = data.password or ""
+                    if username ~= "" and password ~= "" then
+                		--gm前端配置文本按照以下格式
+                		local migrateDesc = G_Setting.get("migrate_desc") or ""
+                		migrateDesc = string.gsub(migrateDesc, "#username#", username)
+                		migrateDesc = string.gsub(migrateDesc, "#password#", password)
+                		self._migrateMsgInfo = migrateDesc
+                    end
+            	end
+            end
+        end
+    	xhr:unregisterScriptHandler()
+    end
+
+    xhr:registerScriptHandler(onResponse)
+    xhr:send()
+
+end
+
+
+---------------------------------------
+
+--是否是高V玩家，高V需要在设置里显示在线客服icon
+-- function GameSettingManager:getIsVipUser()
+-- 	return self._isVipUser
+-- end
+
+-- function GameSettingManager:_getIsVipUserUrl()
+-- 	return "https://uapi.youzu.com"       --正式地址
+-- 	--return "https://qauapi.youzu.com"       --qa地址
+-- end
+
+-- 请求平台接口是否是高V玩家
+-- 这个接口不用了，直接用请求消息接口，有消息就显示在线客服icon
+-- function GameSettingManager:requestIsVipUser()
+
+-- 	self._isVipUser = false
+
+-- 	local url = self:_getIsVipUserUrl().."/crm/service?"
+
+--     local params = {
+--     	game_id = G_PlatformProxy:getGameId(),					--游戏id:156
+--        	account = G_PlatformProxy:getSdkUserID()   				--平台uid
+--     }
+
+--     local urlParam = self:_concatUrlParams(params)
+
+--     url = url..urlParam
+--     --dump(url)
+
+--     local xhr = cc.XMLHttpRequest:new()
+--     xhr.responseType = cc.XMLHTTPREQUEST_RESPONSE_STRING
+--     xhr:open("GET", url)
+--     xhr.timeout = 10  --超时
+
+--     local function onResponse()
+--         --G_Popup.tip(xhr.readyState..xhr.status)
+--         if xhr.readyState == 4 and (xhr.status >= 200 and xhr.status < 207) then
+--             if xhr.response ~= nil and xhr.response ~= "" then
+--             	--local params = json.decode(xhr.response)
+--     			--dump(params)
+--     			self._isVipUser = true
+--             end
+--         end
+--     	xhr:unregisterScriptHandler()
+--     end
+
+--     xhr:registerScriptHandler(onResponse)
+--     xhr:send()
+
+-- end
+
+
+function GameSettingManager:hasOnlineMsg()
+	return self._onlineMsgJson ~= nil and self._onlineMsgJson ~= ""
+end
+
+function GameSettingManager:getOnlineMsg()
+	return self._onlineMsgJson
+end
+
+function GameSettingManager:clearOnlineMsg()
+	self._onlineMsgJson = nil
+end
+
+function GameSettingManager:_getOnlineGmMsgUrl()
+	return "https://sdkkf.youzu.com"       --正式地址
+	--return "http://qasdkkf.youzu.com"       --qa地址
+end
+
+--请求在线客服消息
+function GameSettingManager:requestOnlineGmMsg()
+
+    if G_Setting.get("appstore_version") == "1" then return end
+
+	--当前有消息为查看则不请求
+	if self:hasOnlineMsg() then
+		return
+	end
+
+	local url = self:_getOnlineGmMsgUrl().."/home/getMessage?"
+
+    local params = {
+    	game_id = G_PlatformProxy:getGameId(),					--游戏id:156
+       	account = G_PlatformProxy:getSdkUserID(),   			--平台uid
+       	type = "ios"                           					--系统类型"ios" or "android", 平台要求写死
+    }
+
+    local urlParam = self:_concatUrlParams(params)
+
+    url = url..urlParam
+
+    local xhr = cc.XMLHttpRequest:new()
+    xhr.responseType = cc.XMLHTTPREQUEST_RESPONSE_STRING
+    xhr:open("POST", url)
+    xhr.timeout = 10  --超时
+
+    -- xhr.response = '{"code":100, "message":"dddddd","data":[{"time":11111,"content":"dddddd"}]}'
+    -- local params = json.decode(xhr.response)
+    -- require("app.common.ConfirmAlert").createConfirmText(nil, self._onlineMsgJson)
+
+    local function onResponse()
+        --G_Popup.tip(xhr.readyState..xhr.status)
+        if xhr.readyState == 4 and (xhr.status >= 200 and xhr.status < 207) then
+            if xhr.response ~= nil and xhr.response ~= "" then
+            	local params = json.decode(xhr.response)
+            	if params and params.code == 100 then
+            		if params.data then
+            			self._onlineMsgJson = json.encode(params.data)
+            		end
+            	end
+            end
+        end
+    	xhr:unregisterScriptHandler()
+    end
+
+    xhr:registerScriptHandler(onResponse)
+    xhr:send()
+
+end
+
+
+--[===================[
+
+	清理标记位
+
+]===================]
+
+function GameSettingManager:clear()
+
+	self._identityAuthorized = false
+	self._isChecking = false
+	self._authorizeIgnoreAuto = false
+
+	self._isServerCrash = false
+
+	self._requestMigrateState = 0
+	self._migrateMsgInfo = ""
+	self._onlineMsgJson = nil
+end
+
+return GameSettingManager

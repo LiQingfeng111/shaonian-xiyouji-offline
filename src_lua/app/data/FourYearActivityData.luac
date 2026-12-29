@@ -1,0 +1,896 @@
+--
+--四周年活动数据类
+--4.9.0
+--
+local FourYearActivityData = class("FourYearActivityData", require("app.data.BaseData"))
+local FourYearActivityConst = require("app.const.FourYearActivityConst")
+local CommonTaskSystemConst = require("app.const.CommonTaskSystemConst")
+local FourYearGridAward = require("app.cfg.four_year_grid_award")
+local TypeConverter = require "app.common.TypeConverter"
+
+function FourYearActivityData:ctor()
+    --  通用
+    --  时间数据
+    -- [type] = {
+    --     startTime = 0,
+    --     endTime = 0,
+    --     rewardTime = 0,
+    -- }
+    self._timeInfo = {}
+
+
+    --签到
+    self._loginData = nil
+    self._todayIndex = 1
+
+
+    --接宝物
+    self._treasureAwardTimes = 0    --剩余奖励次数
+    self._treasureMaxScore = 0              --最高分
+    self._itemTimeLock = {}         --时间解锁道具
+    self._itemPoolOrigin = {}       --全程道具
+    self._itemPreLock = {}          --前置解锁道具
+    self._scoreItemId = {}          --积分道具id
+    self._timeWorkTime = {}         --时间道具有效时间
+
+
+    --翻格子
+    self._curStageNum = 1       --当前在挑战第几关
+    self._superRwdId = 0        --当前选择的大奖id
+    self._doorPos = 0           --进入下一关的门的位置
+    self._openedGrids = {}      --已开格子列表
+    self._previewGoods = nil    --预览物品集合
+    self._superAwards = {}     --大奖和超级奖励集合
+    self._isCurOpenDoor = false --当前是否正打开到门
+    self._isCurClickCell = false--当前是否正点击格子
+    self._taskId = 0            --任务id
+    self._rwdPreview = nil      --格子本层奖励获得预览(小奖励)
+    self._bigRwdCounts = {}     --大奖次数（key:id，value:count）
+    self._superRwdCount = 0     --超级大奖次数
+    self._buyCounts = {}        --充值领奖次数（key：购买id value：64位，高32位是已充值次数，低32位是可领取次数）
+    self._levelId = FourYearActivityConst.GRID_LEVEL_ID_1     --等级段，用于区分奖励
+
+    --锦鲤
+    self._greetId = 0           --选择的祝福语
+    self._greetChoice = {}      --可选的祝福语
+    self._isKoi = false         --是否是锦鲤
+    self._haveKoi = false       --是否领取过锦鲤奖励
+    self._haveGreet = false     --是否领取过祝福语奖励
+    self._inSelect = false      --是否在可发祝福语的时间内
+end
+
+function FourYearActivityData:setData(data)
+    -- statements
+end
+
+--具体活动信息更新前往对应更新方法
+function FourYearActivityData:updateData(data)
+    local type = rawget(data,"type")
+    if type == FourYearActivityConst.TYPE_LOGIN then
+        self:updateLoginData(rawget(data, "login") or nil)
+    elseif type == FourYearActivityConst.TYPE_TREASURE then
+        self:updateTreasureData(rawget(data, "treasure") or nil)
+    elseif type == FourYearActivityConst.TYPE_GRID then
+        self:updateGridInfo(rawget(data, "grid") or nil)
+    elseif type == FourYearActivityConst.TYPE_KOI then
+        self:updateKoiData(rawget(data, "koi") or nil)
+    end
+end
+
+function FourYearActivityData:updateLoginData(data)
+    if type(data) == "table" then
+        local model = self._timeInfo[FourYearActivityConst.TYPE_LOGIN]
+        if model then
+            model:reset(true)
+        end
+        self._loginData = {}
+        self:updateSignDays(data)
+        --更新当前第几天
+        local startTime = rawget(data, "begin_time") or 0
+        if startTime > 0 then
+            local timeStart = G_ServerTime:timeFromSelectDay(startTime)
+            local num = math.ceil((G_ServerTime:getTime() - timeStart) / 86400)
+            self._todayIndex = math.max(1,num)
+        end
+    end
+end
+
+function FourYearActivityData:updateTodayIndex()
+    local model = self._timeInfo[FourYearActivityConst.TYPE_LOGIN]
+    if model then
+        model:reset(true)
+    end
+    local startTime = model:getTimeInfo()
+    if startTime > 0 then
+        local timeStart = G_ServerTime:timeFromSelectDay(startTime)
+        local num = math.ceil((G_ServerTime:getTime() - timeStart) / 86400)
+        self._todayIndex = math.max(1,num)
+    end
+end
+
+function FourYearActivityData:updateSignDays(data)
+    local days = rawget(data, "sign_days") or {}
+    for i = 1, #days do
+        self._loginData[days[i]] = true
+    end
+end
+
+function FourYearActivityData:updateTreasureData(data)
+    if type(data) == "table" then
+        local model = self._timeInfo[FourYearActivityConst.TYPE_TREASURE]
+        if model then
+            model:reset(true)
+        end
+    end
+    self:updateTreasure(data)
+end
+
+function FourYearActivityData:updateGridInfo(data)
+    if nil == data then
+        return
+    end
+    local model = self._timeInfo[FourYearActivityConst.TYPE_GRID]
+    if model then
+        model:reset(true)
+    end
+    self._curStageNum = rawget(data,"stage_id") or 1
+    self._superRwdId = rawget(data,"award_id") or 0  --当前大奖id
+    self._doorPos = rawget(data,"door_id") or 0
+    self._openedGrids = rawget(data,"grids") or {}
+    self._taskId = rawget(data,"system_id") or 0
+
+    self:_setRwdPreviewHandle(data)
+
+    --5.4.0 added
+    self:updateBigRwdCount(data)
+    self:updateGridBuyCount(data)
+    self:updateGridLevelId(data)
+
+end
+
+function FourYearActivityData:_setRwdPreviewHandle(data)
+    local rwdPreviewData = rawget(data,"award_count") or {}
+    if #rwdPreviewData > 0 then
+        local len = #rwdPreviewData
+        for i = 1, len do
+            local curRwdPreviewItem = self:_getRwdPreviewItemById(rwdPreviewData[i].Key)
+            if curRwdPreviewItem then
+                curRwdPreviewItem.rwdGetCur = rwdPreviewData[i].Value
+            end
+        end
+    end
+end
+
+function FourYearActivityData:updateKoiData(data)
+    if type(data) == "table" then
+        local model = self._timeInfo[FourYearActivityConst.TYPE_KOI]
+        if model then
+            model:reset(true)
+        end
+    end
+    self:updateKoi(data)
+end
+
+function FourYearActivityData:setTimeByType(actType, data)
+    local model = {}
+    setmetatable(model, {__index = require("app.data.ActivityBaseData")})
+    model:setBaseInfoFromPlayBaseInfo(data)
+    self._timeInfo[actType] = model
+end
+
+function FourYearActivityData:getTimeInfoByType(actType)
+    return self._timeInfo[actType]
+end
+
+--根据活动类型获取服务器红点
+function FourYearActivityData:hasRedPointByType(type)
+    local model = self:getTimeInfoByType(type)
+    return model ~= nil and model:hasServerRedpoint()
+end
+
+--功能总红点，后续模块红点逻辑都要加到这儿
+function FourYearActivityData:hasRedPointer()
+    return self:isLoginRed() or
+            self:isTreasureRed() or
+            self:isGridRed() or
+            self:isKoiRed()
+end
+
+function FourYearActivityData:hasActivityOpen()
+    for index = 1, FourYearActivityConst.TYPE_MAX do
+        local model = self:getTimeInfoByType(index)
+        if model ~= nil and model:isShow() then
+            return true
+        end
+    end
+    return false
+end
+
+-----------------------------签到-----------------------------
+
+--指定日期是否已经签到
+function FourYearActivityData:isDayHasLogin(day)
+    day = day or 0
+    return self._loginData[day] or false
+end
+
+--指定日期是否是今天
+function FourYearActivityData:isTodaySign(day)
+    return self._todayIndex == day and not self:isDayHasLogin(day)
+end
+
+--是否是补签
+function FourYearActivityData:isReSign(day)
+	--不是当天，且有补签次数
+	if day < self._todayIndex and not self:isDayHasLogin(day) then
+		return true
+	end
+	return false
+end
+
+function FourYearActivityData:isLoginRed()
+    if self:hasRedPointByType(FourYearActivityConst.TYPE_LOGIN) then
+        return true
+    end
+    local model = self:getTimeInfoByType(FourYearActivityConst.TYPE_LOGIN)
+    if not model:isShow() then
+        return false
+    end
+    if model:isExpired() then
+        self:updateTodayIndex()
+    end
+    for i = 1, self._todayIndex do
+        if type(self._loginData) == "table" and not self._loginData[i] then
+            return true
+        end
+    end
+    return false
+end
+
+
+function FourYearActivityData:updateTreasure(data)
+    self._treasureAwardTimes = rawget(data, "count") or self._treasureAwardTimes
+    self._treasureMaxScore = rawget(data, "max_score") or self._treasureMaxScore
+end
+
+-----------------------------接宝物-----------------------------
+function FourYearActivityData:isTreasureRed()
+    if self:hasRedPointByType(FourYearActivityConst.TYPE_TREASURE) then
+        return true
+    end
+
+    if self:checkIsOpen(FourYearActivityConst.TYPE_TREASURE, nil, true) and self._treasureAwardTimes > 0 then
+        return true
+    end
+
+    return false
+end
+
+--获取接宝可领奖次数
+function FourYearActivityData:getTreasureAwardTimes()
+    return self._treasureAwardTimes
+end
+
+--获取接宝最高分
+function FourYearActivityData:getTreasureMaxScore()
+    return self._treasureMaxScore
+end
+
+--获取接宝积分道具对应ID
+function FourYearActivityData:getScoreItemsId()
+    if #self._scoreItemId == 0 then
+        self:_initTreasureCfgData()
+    end
+    return self._scoreItemId
+end
+
+--获取接宝时间解锁道具
+function FourYearActivityData:getItemTimeLock()
+    if #self._itemTimeLock == 0 then
+        self:_initTreasureCfgData()
+    end
+    return clone(self._itemTimeLock)
+end
+
+--获取接宝全程掉落道具
+function FourYearActivityData:getItemPoolOrigin()
+    if #self._itemPoolOrigin == 0 then
+        self:_initTreasureCfgData()
+    end
+    return clone(self._itemPoolOrigin)
+end
+
+--获取接宝前置解锁道具
+function FourYearActivityData:getItemPreLock()
+    if #self._itemPreLock == 0 then
+        self:_initTreasureCfgData()
+    end
+    return clone(self._itemPreLock)
+end
+
+--获取根据配表初始化接宝数据
+function FourYearActivityData:_initTreasureCfgData()
+    self._itemTimeLock = {}
+    self._itemPoolOrigin = {}
+    self._itemPreLock = {}
+    self._scoreItemId = {}
+
+    G_ConfigHelper.walk("four_year_treasure_item",function ( cfgInfo )
+        if cfgInfo.type == FourYearActivityConst.TREASURE_ITEM_TYPE_SCORE then
+            self._scoreItemId[#self._scoreItemId + 1] = cfgInfo.id
+        elseif cfgInfo.type == FourYearActivityConst.TREASURE_ITEM_TYPE_TIME then
+            --目前只有一个时间道具，有多个的时候要改
+            self._timeWorkTime = cfgInfo.time
+        end
+
+        if cfgInfo.drop_type == FourYearActivityConst.TREASURE_DROP_TYPE_ALL then
+            self._itemPoolOrigin[cfgInfo.id] = {
+                id = cfgInfo.id,
+                itemType = cfgInfo.type,
+                num = cfgInfo.limit,
+                refreshNum = cfgInfo.limit,
+                leftSec = cfgInfo.blank * 1000,
+                blank = cfgInfo.blank * 1000,
+                refreshTime = 0,
+                dropType = cfgInfo.drop_type,
+                imgPath = cfgInfo.icon,
+                speed = cfgInfo.speed,
+                score = cfgInfo.point,
+                workTime = cfgInfo.time,
+            }
+        elseif cfgInfo.drop_type == FourYearActivityConst.TREASURE_DROP_TYPE_TIME then
+            self._itemTimeLock[#self._itemTimeLock + 1] = cfgInfo
+        elseif cfgInfo.drop_type == FourYearActivityConst.TREASURE_DROP_TYPE_PREPOSITION then
+            if self._itemPreLock[cfgInfo.drop_pre] then
+                self._itemPreLock[cfgInfo.drop_pre][#self._itemPreLock[cfgInfo.drop_pre] + 1] = {
+                    id = cfgInfo.id,
+                    itemType = cfgInfo.type,
+                    num = cfgInfo.limit,
+                    refreshNum = cfgInfo.limit,
+                    leftSec = cfgInfo.blank * 1000,
+                    blank = cfgInfo.blank * 1000,
+                    refreshTime = 0,
+                    dropType = cfgInfo.drop_type,
+                    imgPath = cfgInfo.icon,
+                    speed = cfgInfo.speed,
+                    score = cfgInfo.point,
+                    workTime = cfgInfo.time,
+                }
+            else
+                self._itemPreLock[cfgInfo.drop_pre] = {
+                    {
+                        id = cfgInfo.id,
+                        itemType = cfgInfo.type,
+                        num = cfgInfo.limit,
+                        refreshNum = cfgInfo.limit,
+                        leftSec = cfgInfo.blank * 1000,
+                        blank = cfgInfo.blank * 1000,
+                        refreshTime = 0,
+                        dropType = cfgInfo.drop_type,
+                        imgPath = cfgInfo.icon,
+                        speed = cfgInfo.speed,
+                        score = cfgInfo.point,
+                        workTime = cfgInfo.time,
+                    }
+                }
+            end
+        end
+        return false
+    end)
+
+    table.sort( self._itemTimeLock, function (a, b)
+        return a.drop_time > b. drop_time
+    end )
+end
+
+--获取时间道具有效时间
+--目前只有一个时间道具，有多个的时候要改
+function FourYearActivityData:getTimeItemWorkTime()
+    return self._timeWorkTime
+end
+
+-----------------------------翻格子-----------------------------
+--获得翻格子预览物品集合(不包含超级奖励，物品不显示数量(为1)显示所有物品种类)
+function FourYearActivityData:getGridPreviewGoods()
+    if nil == self._previewGoods then
+        self._previewGoods = {}
+        local len = FourYearGridAward.getLength()
+        local cfg = nil
+        local info = nil
+        for i = 1,len do
+            cfg = FourYearGridAward.indexOf(i)
+            if cfg.award_type ~= FourYearActivityConst.GRID_SUPER_RWD_TYPE then
+                if not self:_isGoodHave(self._previewGoods,cfg.type,cfg.value) then
+                    local good = {
+                        type  = cfg.type,
+                        value = cfg.value,
+                        size  = 1,
+                    }
+                    info = TypeConverter.convert(good)
+                    self._previewGoods[#self._previewGoods + 1] = info
+                end
+            end
+        end
+        table.sort(self._previewGoods, function (item1,item2)
+            if item1.cfg.color ~= item2.cfg.color then
+                return item1.cfg.color > item2.cfg.color
+            end
+            return item1.cfg.id < item2.cfg.id
+        end)
+    end
+    return self._previewGoods
+end
+
+function FourYearActivityData:_isGoodHave(good,type,value)
+    local isHave = false
+    local len = #good
+    for i = 1, len do
+        if good[i].type == type and good[i].value == value then
+            isHave = true
+            break
+        end
+    end
+    return isHave
+end
+
+function FourYearActivityData:getCurStageNum()
+    return self._curStageNum
+end
+
+function FourYearActivityData:getNextStageNum()
+    return self._curStageNum + 1
+end
+
+function FourYearActivityData:nextStageHandle(data)
+    if rawget(data,"stage_id") then
+        self._curStageNum = tonumber(data.stage_id)
+        self._doorPos = 0
+        self._superRwdId = 0
+        self._openedGrids = {}
+        self:_rwdPreviewReset()
+    end
+end
+
+--设置大奖id
+function FourYearActivityData:setSuperRwdId(data)
+    local superRwdId = rawget(data,"award_id") or 0
+    self._superRwdId = superRwdId
+end
+
+function FourYearActivityData:getSuperRwdId()
+    return self._superRwdId
+end
+
+function FourYearActivityData:setDoorPos(pos)
+    self._doorPos = pos
+end
+
+function FourYearActivityData:getDoorPos()
+    return self._doorPos
+end
+
+
+function FourYearActivityData:getOpenedGrids()
+    return self._openedGrids
+end
+
+function FourYearActivityData:addOpenedId(id)
+    table.insert(self._openedGrids,id)
+end
+
+function FourYearActivityData:_initRwdPreview()
+    local result = {}
+    local len = FourYearGridAward.getLength()
+    local cfg = nil
+    for i = 1,len do
+        cfg = FourYearGridAward.indexOf(i)
+        if cfg.award_type ~= FourYearActivityConst.GRID_BIG_RWD_TYPE and
+            cfg.award_type ~= FourYearActivityConst.GRID_SUPER_RWD_TYPE and
+            cfg.award_type ~= FourYearActivityConst.GRID_PASS_SUPER_SPECIAL_TYPE then
+            local rwdItem = {
+                cfgInfo = cfg,
+                rwdGetCur = 0,
+            }
+            result[#result + 1] = rwdItem
+        end
+    end
+    return result
+end
+
+function FourYearActivityData:_rwdPreviewReset()
+    local len = #self._rwdPreview
+    for i = 1, len do
+        self._rwdPreview[i].rwdGetCur = 0
+    end
+end
+
+function FourYearActivityData:getRwdPreview()
+    return self._rwdPreview
+end
+
+function FourYearActivityData:initRwdPreviewCheck()
+    if nil == self._rwdPreview then
+        self._rwdPreview = self:_initRwdPreview()
+    end
+end
+
+function FourYearActivityData:addRwdPreview(rwdId)
+    local len = #self._rwdPreview
+    for i = 1, len do
+        if self._rwdPreview[i].cfgInfo.id == rwdId then
+            self._rwdPreview[i].rwdGetCur = self._rwdPreview[i].rwdGetCur + 1
+            break
+        end
+    end
+    -- dump(self._rwdPreview)
+end
+
+function FourYearActivityData:_getRwdPreviewItemById(rwdId)
+    local result = nil
+    local len = #self._rwdPreview
+    for i = 1, len do
+        if self._rwdPreview[i].cfgInfo.id == rwdId then
+            result = self._rwdPreview[i]
+            break
+        end
+    end
+    return result
+end
+
+--5.4.0 更新大奖次数
+function FourYearActivityData:updateBigRwdCount(data)
+    if type(data) ~= "table" then return end
+
+    self._superRwdCount = rawget(data,"super_big_award_count") or 0
+    self._bigRwdCounts = {}
+
+    local rwdCounts = rawget(data,"big_award_count") or {}
+    if #rwdCounts > 0 then
+        local len = #rwdCounts
+        for i = 1, len do
+            self._bigRwdCounts[rwdCounts[i].Key] = rwdCounts[i].Value
+        end
+    end
+end
+
+--获取大奖已开启次数
+function FourYearActivityData:getBigRwdCount(id)
+    if type(id) ~= "number" then return 0 end
+    return self._bigRwdCounts[id] or 0
+end
+
+function FourYearActivityData:getSuperRwdCount()
+    return self._superRwdCount or 0
+end
+
+--5.4.0 更新购买次数
+function FourYearActivityData:updateGridBuyCount(data)
+    if type(data) ~= "table" then return end
+
+    self._buyCounts = {}
+    local buyCounts = rawget(data,"buy_count") or {}
+    if #buyCounts > 0 then
+        local len = #buyCounts
+        for i = 1, len do
+            local buyCount = buyCounts[i]
+            --可领奖次数, 已充值次数
+            local awardTimes, buyTimes = GlobalFunc.parseUnit32Data(buyCount.Value, true)
+            --因为CommonRechargePop组装列表数据需要把已领取次数设置为buyTimes
+            --见CommonRechargePop 111行
+            local usedTimes = buyTimes - awardTimes
+
+            --有可能第一天充值了，但是没有领取，第二天充值次数会重置，但可领奖次数不会重置
+            usedTimes = usedTimes >= 0 and usedTimes or 0
+            self._buyCounts[buyCount.Key] = {itemId = buyCount.Key, usedTimes = usedTimes, awardTimes = awardTimes}
+        end
+    end
+end
+
+
+--获取可领奖次数
+function FourYearActivityData:getGridAwardCount(id)
+    if type(id) ~= "number" then return 0 end
+    return self._buyCounts[id] and self._buyCounts[id].awardTimes or 0
+end
+
+--获取已领奖次数
+function FourYearActivityData:getGridUsedCount(id)
+    if type(id) ~= "number" then return 0 end
+    return self._buyCounts[id] and self._buyCounts[id].usedTimes or 0
+end
+
+--5.4.0 更新等级段
+function FourYearActivityData:updateGridLevelId(data)
+    if type(data) ~= "table" then return end
+
+    --后端如果给0，则用默认的第一个等级段id
+    if rawget(data,"level_id") then
+        self._levelId = data.level_id
+        self._levelId = self._levelId == 0 and FourYearActivityConst.GRID_LEVEL_ID_1 or self._levelId
+    end
+end
+
+--是否是新服玩家
+function FourYearActivityData:isNewLevelId()
+    return self._levelId == FourYearActivityConst.GRID_LEVEL_ID_1
+end
+
+
+function FourYearActivityData:getCurTaskCfg()
+    local result = nil
+    if self._taskId == CommonTaskSystemConst.FOUR_YEAR_GRID_ONE_TASK then
+        result = require("app.cfg.four_year_grid_task_1")
+    elseif self._taskId == CommonTaskSystemConst.FOUR_YEAR_GRID_TWO_TASK then
+        result = require("app.cfg.four_year_grid_task_2")
+    end
+    return result
+end
+
+function FourYearActivityData:checkIsOpen(actType, callBack, ignoreTips)
+    if self:getTimeInfoByType(actType):isOpen() then
+        if not ignoreTips and type(callBack) == "function" then
+            callBack()
+        end
+        return true
+    elseif not ignoreTips then
+        G_Popup.tip(G_lang.get("common_text_activity_over"))
+    end
+    return false
+end
+
+function FourYearActivityData:checkIsShow(actType, callBack, ignoreTips)
+    if self:getTimeInfoByType(actType):isShow() then
+        if not ignoreTips and type(callBack) == "function" then
+            callBack()
+        end
+        return true
+    elseif not ignoreTips then
+        G_Popup.tip(G_lang.get("common_text_activity_over"))
+    end
+    return false
+end
+
+--根据页签获取大奖列表， 1普通大奖，2超级大奖
+function FourYearActivityData:getSuperAwards(awardType)
+    assert(awardType==FourYearActivityConst.GRID_BIG_RWD_TYPE or awardType==FourYearActivityConst.GRID_SUPER_RWD_TYPE)
+
+    if nil == self._superAwards[awardType] then
+        self._superAwards[awardType] = {}
+        local len = FourYearGridAward.getLength()
+        local superCfgs = {}
+        for i = 1, len do
+            local cfg = FourYearGridAward.indexOf(i)
+            if cfg.award_type == awardType then
+                table.insert(self._superAwards[awardType],cfg)
+            end
+        end
+        table.sort(self._superAwards[awardType], function(a, b)
+            return a.award_index < b.award_index
+        end)
+    end
+    return self._superAwards[awardType]
+end
+
+--翻格子（夺宝）红点
+function FourYearActivityData:isGridRed()
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_FOUR_YEAR_GRID) then
+		return false
+	end
+    if self:hasRedPointByType(FourYearActivityConst.TYPE_GRID) then
+        return true
+    end
+
+    if self:hasGridAwardRed() then
+        return true
+    end
+
+    --if self:getGridCostRed() then --barrys log
+    --    return true
+    --end
+    if self:getGridTaskRed() then
+        return true
+    end
+    return false
+end
+
+--充值奖励
+function FourYearActivityData:hasGridAwardRed()
+    if not self:checkIsShow(FourYearActivityConst.TYPE_GRID,nil,true) then
+        return false
+    end
+
+    for k, v in pairs(self._buyCounts) do
+        if v and v.awardTimes > 0 then
+            return true
+        end
+    end
+
+    return false
+
+end
+
+--获得翻格子道具消耗红点(策划说不用，接口暂留以备使用)
+function FourYearActivityData:getGridCostRed()
+    local _,_,costSize,costNeed = require("app.scenes.fourYear.FourYearActUIHelper").getGridCostInfo()
+    if costSize >= costNeed then
+       return true
+    end
+    return false
+end
+
+function FourYearActivityData:getGridTaskRed()
+    local result = false
+    if self._taskId > 0 then
+        result = self:isTaskCanGetById(self._taskId)
+    end
+    return result
+end
+
+-- function FourYearActivityData:hasGridCachedData()
+--     local hasCachedData = false
+--     local model = self._timeInfo[FourYearActivityConst.TYPE_GRID]
+--     if model then
+--         hasCachedData = model:hasCachedData()
+--     end
+--     return hasCachedData
+-- end
+
+function FourYearActivityData:isTaskCanGetById(taskId)
+    local result = false
+    if taskId == CommonTaskSystemConst.FOUR_YEAR_GRID_ONE_TASK then
+        result = self:isTaskCanGet(CommonTaskSystemConst.FOUR_YEAR_GRID_ONE_TASK,require("app.cfg.four_year_grid_task_1"))
+    elseif taskId == CommonTaskSystemConst.FOUR_YEAR_GRID_TWO_TASK then
+        result = self:isTaskCanGet(CommonTaskSystemConst.FOUR_YEAR_GRID_TWO_TASK,require("app.cfg.four_year_grid_task_2"))
+    end
+    return result
+end
+
+function FourYearActivityData:isTaskCanGet(taskId,taskCfg)
+    local result = false
+    local model = self._timeInfo[FourYearActivityConst.TYPE_GRID]
+    if model and model:isShow() then
+        local taskDatas = G_Me.commonSystemTaskData:getTaskDataBySystem(taskId)
+        local len = taskCfg.getLength()
+        for i=1,len do
+            local taskInfo = taskCfg.indexOf(i)
+            local taskData = taskDatas[taskInfo.require_type]
+            if taskData then
+                local rewardIds = taskData.rewardIds
+                local getAward = false
+                for j=1,#rewardIds do
+                    if taskInfo.id == rewardIds[j] then
+                        getAward = true
+                        break
+                    end
+                end
+                if not getAward and taskData.value >= taskInfo.require_value then
+                    result = true
+                    break
+                end
+            end
+        end
+    end
+    return result
+end
+
+function FourYearActivityData:getIsCurOpenDoor()
+    return  self._isCurOpenDoor
+end
+
+function FourYearActivityData:setIsCurOpenDoor(val)
+    self._isCurOpenDoor = val
+end
+
+function FourYearActivityData:getIsCurClickCell()
+    return self._isCurClickCell
+end
+
+function FourYearActivityData:setIsCurClickCell(val)
+    self._isCurClickCell = val
+end
+
+function FourYearActivityData:getCurTaskId()
+    return self._taskId
+end
+
+function FourYearActivityData:setCurTaskId(taskId)
+    self._taskId = taskId
+end
+-----------------------------锦鲤-----------------------------
+function FourYearActivityData:isKoiRed()
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_FOUR_YEAR_KOI) then
+		return false
+	end
+
+    if not self._timeInfo[FourYearActivityConst.TYPE_KOI] or not self._timeInfo[FourYearActivityConst.TYPE_KOI]:isOpen() then
+        return false
+    end
+
+    if self:hasRedPointByType(FourYearActivityConst.TYPE_KOI) then
+        return true
+    end
+
+    if not self._inSelect and G_Me.userBehaviorData:getDayTipSetting("four_year_koi_first_tip") then
+        return true
+    end
+
+    local hasRedPoint = self._inSelect and self._greetId == 0
+    hasRedPoint = hasRedPoint or (self._inSelect and not self._haveGreet)
+    hasRedPoint = hasRedPoint or (self._isKoi and not self._haveKoi)
+
+    return hasRedPoint
+end
+
+--更新锦鲤信息
+function FourYearActivityData:updateKoi( data )
+    self._greetId = rawget(data, "greet_id") or 0
+    self._greetChoice = rawget(data, "greets") or {}
+    self._isKoi = rawget(data, "is_koi") or false
+    self._haveKoi = rawget(data, "have_koi") or false
+    self._haveGreet = rawget(data, "have_greet") or false
+    self._inSelect = rawget(data, "is_select") or false
+end
+
+
+--更新锦鲤奖励信息
+function FourYearActivityData:updateKoiAward( data )
+    if data.type == FourYearActivityConst.KOI_AWARD_TYPE_GREET then
+        self._haveGreet = rawget(data, "have_greet") or true
+    elseif data.type == FourYearActivityConst.KOI_AWARD_TYPE_KOI then
+        self._haveKoi = rawget(data, "have_koi") or true
+    end
+end
+
+--重置锦鲤信息
+function FourYearActivityData:koiReset()
+    self._isKoi = false
+    self._haveKoi = false
+end
+
+--获取选择的祝福语
+function FourYearActivityData:chooseGreet( greetId )
+    self._greetId = greetId
+end
+
+--获取选择的祝福语
+function FourYearActivityData:getChosenGreet()
+    return self._greetId or 0
+end
+
+--获取可选的祝福语
+function FourYearActivityData:getGreetChoice()
+    return self._greetChoice
+end
+
+--是否是锦鲤
+function FourYearActivityData:isKoi()
+    return self._isKoi
+end
+
+--是否领取过锦鲤奖励
+function FourYearActivityData:haveKoi()
+    return self._haveKoi
+end
+
+--是否领取过祝福语奖励
+function FourYearActivityData:haveGreet()
+    return self._haveGreet
+end
+
+--设置是否在可发祝福语的时间内
+function FourYearActivityData:setInSelect( inSelect )
+    self._inSelect = inSelect
+end
+
+--是否在可发祝福语的时间内
+function FourYearActivityData:isInSelect()
+    local curTime = G_ServerTime:getTime()
+    local hasSeconds = G_ServerTime:secondsFromToday(curTime)
+    --20点后不可选
+    if hasSeconds > 20 * 3600 then
+        self._inSelect = false
+    end
+    return self._inSelect
+end
+
+return FourYearActivityData

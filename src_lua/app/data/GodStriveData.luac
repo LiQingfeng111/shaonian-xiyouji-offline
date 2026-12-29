@@ -1,0 +1,973 @@
+--[====================[
+    诸神争霸数据类
+]====================]
+
+local GodStriveData = class("GodStriveData")
+
+local GodStriveConst = require("app.scenes.godStrive.GodStriveConst")
+
+function GodStriveData:ctor( ... )
+	
+	---------------------------------kaka add here
+	self._curStage = 0	            --当前比赛阶段
+	self._curState = 0	            --当前比赛状态
+    self._stageInfoList = {}        --各阶段状态和时间表
+    self._battleFieldList = {}      --战场列表
+    self._curMatchInfo = {}         --本届比赛信息
+    self._lastMatchInfo = {}        --上届比赛信息
+    self._myBetInfo = nil           --我的投注信息
+    -- self:setBaseInfo({battleField=0})  --TEST
+    -- self:setBetInfo({})  --TEST
+    self._preBattleInfo = nil       --预赛阶段战场信息
+    self._hasNewRobLog = false      --是否有抢夺日志
+
+	---------------------------------wangqiang add here
+    self._curBattleId = 1
+    --决赛战场信息: 队伍和比赛
+    self._finalUsers = {}
+    self._finalMatches = {}
+    self._guessInfo = {} -- 冠军\比分竞猜信息
+    self._guessRewardInfo = nil --缓存竞猜奖励
+
+
+end
+
+
+---------------------------------kaka 预赛部分
+
+-- 设置诸神争霸信息
+-- 登录的时候flush给前端的数据
+-- message S2C_GodStriveGetInfo {
+--     required uint32 ret = 1;
+--     optional GodStriveStageInfo stage_info = 2;
+--     required uint32 begin_time = 3;//报名的开始时间
+--     required uint32 battle_field_id = 4;//战场id
+--     required uint32 now_stage_id = 5;//本届排名
+--     required bool is_finish = 6;//本届是否被淘汰
+--     optional uint32 last_begin_time = 7;//上届开始时间
+--     optional uint32 last_end_time = 8;//上届结束时间
+--     optional uint32 last_battle_field_id = 9;//上届参与战场 0未参加
+--     optional uint32 last_stage_id = 10;//上届排名 
+-- }
+function GodStriveData:setBaseInfo( data )
+	if type(data) ~= "table" then return end
+
+    --设置比赛阶段和状态信息
+    self:setStageInfo(data)
+
+    --本届信息
+    self._curMatchInfo = {}
+    self._curMatchInfo.signTime = rawget(data,"begin_time") or 0          --报名时间
+    self._curMatchInfo.battleField = rawget(data,"battle_field_id") or 0  --战场id，默认无
+    self._curMatchInfo.stage = rawget(data,"now_stage_id") or 0           --本届参赛阶段
+    self._curMatchInfo.isOut = rawget(data,"is_finish") or false          --本届是否被淘汰
+    self._curMatchInfo.isClientBattleEnd = false    --是否是客户端手动设置成结束  人数不够16人的时候会设置
+
+    --上届信息 可能没有
+    self._lastMatchInfo = {}
+    self._lastMatchInfo.startTime = rawget(data,"last_begin_time") or 0  --上届比赛开始时间 
+    self._lastMatchInfo.endTime = rawget(data,"last_end_time") or 0  --上届比赛结束时间
+    self._lastMatchInfo.battleField = rawget(data,"last_battle_field_id") or 0    --上届战场id
+    self._lastMatchInfo.stage = rawget(data,"last_stage_id") or 0   --上届参赛阶段
+
+
+end
+
+
+--更新比赛阶段和状态信息
+-- message GodStriveStageInfo {
+--     repeated GodStriveStage stages = 1;//各阶段状态和时间表
+--     required uint32 stage_id = 2;//当前阶段 前端状态完全按这个状态来 倒计时结束不自动切换状态
+--     required uint32 state = 3;//当前状态
+-- }
+function GodStriveData:setStageInfo( data )
+    if type(data) ~= "table" then return end
+    local stageInfo = rawget(data,"stage_info") or nil
+
+    self._hasNewRobLog = false --避免进入下一个阶段红点还在
+
+    if stageInfo then
+        --repeated字段可能不包含
+        if rawget(stageInfo, "stages") then
+            self._stageInfoList = {}
+            local stages = stageInfo.stages or {}
+            for i=1, #stages do
+                local stageId = stages[i].stage_id
+                local stage = self:_createOneStage(stages[i])
+                -- table.insert(self._stageInfoList, stage)
+                self._stageInfoList[stageId] = stage
+            end
+        end
+        self._curStage = stageInfo.stage_id
+        self._curState = stageInfo.state
+    end
+end
+
+
+--创建一个比赛阶段
+-- message GodStriveStage {
+--     required uint32 stage_id = 1;
+--     required uint32 begin_time = 2;//战前状态开始时间
+--     required uint32 battle_begin_time = 3;//战斗状态开始时间
+--     required uint32 battle_end_time = 4;//战斗状态结束时间 结算状态开始时间
+--     required uint32 reward_begin_time = 5;//发奖开始时间 结算状态结算时间
+--     required uint32 end_time = 6;//发奖结束时间
+-- }
+function GodStriveData:_createOneStage( data )
+    if type(data) ~= "table" then return end
+
+    local stage = {
+        stageId = data.stage_id, 
+        startTime = data.begin_time,                --开始时间
+        endTime = data.end_time,                    --结束时间
+        batStartTime = data.battle_begin_time,      --战斗开始时间
+        batEndTime =  data.battle_end_time,         --战斗结束时间
+        rewardStartTime =  data.reward_begin_time,  --发奖开始时间
+    }
+
+    return stage
+end
+
+
+--获取比赛阶段信息
+function GodStriveData:getStageInfo( stageId )
+    stageId = stageId or self._curStage
+    return self._stageInfoList[stageId] or nil
+end
+
+--获取比赛阶段
+function GodStriveData:getStage( )
+    return self._curStage
+end
+
+--获取比赛状态
+function GodStriveData:getState( )
+    return self._curState
+end
+
+--获取本届比赛开始、结束时间
+function GodStriveData:getStartEndTime()
+    if not self:isInMatch() then return 0, 0 end
+
+    local signStage = self:getStageInfo(GodStriveConst.STAGE_SIGN)
+    local endStage = self:getStageInfo(GodStriveConst.STAGE_SHOW)
+    --取报名开始时间，和冠军展示结束时间
+    if signStage and endStage then
+        return signStage.startTime, endStage.endTime
+    end
+
+    return 0, 0
+end
+
+--判断当前比赛是否正在进行中：包括报名、海选...决赛这个过程
+function GodStriveData:isInMatch()
+    return self._curStage>GodStriveConst.STAGE_NOTOPEN and 
+        self._curStage<GodStriveConst.STAGE_OVER 
+end
+
+--判断是否是报名阶段
+function GodStriveData:isInSignStage( stageId )
+    stageId = stageId or self._curStage
+    return stageId == GodStriveConst.STAGE_SIGN
+end
+
+--判断是否是海选阶段
+function GodStriveData:isInAuditionStage( stageId )
+    stageId = stageId or self._curStage
+    return stageId == GodStriveConst.STAGE_TOP1024
+end
+
+--判断是否在海选赛准备阶段
+function GodStriveData:isInAuditionPrepareState( stageId, state )
+    if self:isInAuditionStage(stageId) then
+        state = state or self._curState
+        return state == GodStriveConst.STATE_PREPARE
+    else
+        return false
+    end
+end
+
+
+--判断是否是可投注阶段：包括复赛、64强赛、16强赛
+function GodStriveData:isInBetStage( stageId )
+    return self:isInPreStage(stageId) and not self:isInAuditionStage(stageId)
+end
+
+--判断是否是可投注状态
+function GodStriveData:isInBetState( stageId, state )
+    stageId = stageId or self._curStage
+    state = state or self._curState
+    if self:isInBetStage(stageId) then
+        return state == GodStriveConst.STATE_PREPARE
+    end
+    return false
+end
+
+--判断是否是可战斗阶段：不包括报名和冠军展示阶段
+function GodStriveData:isInBattleStage( stageId )
+    stageId = stageId or self._curStage
+    return stageId>=GodStriveConst.STAGE_TOP1024 and stageId < GodStriveConst.STAGE_SHOW
+end
+
+--判断是否是可战斗状态
+function GodStriveData:isInBattleState( stageId, state )
+    stageId = stageId or self._curStage
+    state = state or self._curState
+    if self:isInBattleStage(stageId) then
+        return state == GodStriveConst.STATE_BATTLE
+    end
+    return false
+end
+
+--设置当前比赛已结束 
+--前端设置比赛结束，有些比赛不足16人直接晋级，这时禁止进入战场
+function GodStriveData:setCurBattleEnd()
+    if self._curStage == 0 then return end
+    local stage = self._stageInfoList[self._curStage]
+    if stage then
+        self._curState = GodStriveConst.STATE_CAL  --当前状态设成领奖状态或者结算状态都行
+        stage.batEndTime = stage.batStartTime + 1 --修改战斗结束时间
+        self._curMatchInfo.isClientBattleEnd = true  --客户端设置结束
+    end
+end
+
+
+--判断处于战斗可预览阶段
+--stageId比赛阶段
+--noPreview 是否预览
+function GodStriveData:isInBattlePreview( stageId, noPreview )
+    stageId = stageId or self._curStage
+    
+    --预赛阶段没有报名或者被淘汰了不可见
+    if self:isInPreStage(stageId) and (not self:isSign() or self:isOut()) then
+        return false
+    end
+
+    --要求正处于战斗阶段
+    if noPreview then
+        return self:isInBattleState()
+    end
+
+    --首先是可战斗阶段
+    if self:isInBattleStage(stageId) then
+        --战斗开始、结束时间
+        local _,_,startTime,endTime = self:getStageTime(stageId)
+        local nowTime = G_ServerTime:getTime()
+        --提前300秒提示
+        return nowTime >= startTime - GodStriveConst.BATTLE_PREPARE_TIME and nowTime < endTime
+
+    end
+
+    return false
+end
+
+--判断是否是可竞猜状态
+function GodStriveData:isInGuessState( stageId, state )
+    stageId = stageId or self._curStage
+    state = state or self._curState
+    return stageId>GodStriveConst.STAGE_TOP16 and stageId < GodStriveConst.STAGE_SHOW
+        and state == GodStriveConst.STATE_PREPARE
+end
+
+--判断是否是领奖状态
+function GodStriveData:isInRewardState( stageId, state )
+    stageId = stageId or self._curStage
+    state = state or self._curState
+    if self:isInBattleStage(stageId) then
+        return state == GodStriveConst.STATE_REWARD
+    end
+    return false
+end
+
+--判断是否处于预算结算或者领奖状态，用于主城入口显示
+function GodStriveData:isInPreCalulateState( stageId, state )
+    stageId = stageId or self._curStage
+    state = state or self._curState
+    if self:isInPreStage(stageId) then
+        return state >= GodStriveConst.STATE_CAL
+    end
+    return false
+end
+
+--判断是否是预赛阶段，包括海选、复赛、64强赛、16强赛
+function GodStriveData:isInPreStage( stageId )
+    stageId = stageId or self._curStage
+    return stageId>=GodStriveConst.STAGE_TOP1024 and stageId <= GodStriveConst.STAGE_TOP16
+end
+
+--判断是否是决赛阶段：16强上，16强下，8强、半决赛、决赛
+function GodStriveData:isInFinalStage( stageId )
+    stageId = stageId or self._curStage
+    return stageId>GodStriveConst.STAGE_TOP16 and stageId <= GodStriveConst.STAGE_SHOW
+end
+
+--获取各比赛阶段开始时间、结束时间、战斗开始时间、战斗结束时间，发奖开始时间
+function GodStriveData:getStageTime( stageId )
+
+    stageId = stageId or self._curStage
+
+    local stageInfo = self._stageInfoList[stageId]
+
+    if stageInfo then
+        return stageInfo.startTime, stageInfo.endTime,
+            stageInfo.batStartTime, stageInfo.batEndTime, stageInfo.rewardStartTime
+    end
+
+    return 0, 0, 0, 0, 0
+end
+
+--获取海选赛开赛剩余天数
+function GodStriveData:getAuditionStageLeftDay( )
+    local _,_,startTime = self:getStageTime(GodStriveConst.STAGE_TOP1024)
+    local nowTime = G_ServerTime:getTime()
+
+    if startTime > nowTime then
+    	local startDate = G_ServerTime:getDateObject(startTime)
+    	local nowDate = G_ServerTime:getDateObject(nowTime)
+    	--比赛当天
+    	if startDate.day == nowDate.day then
+    		return 0
+    	else
+    		--理论上取值为1-7，否则配的时间有问题,图片会找不到
+    		local todayEndTime = G_ServerTime:getTimestampByHMS(0)  --取今日0点时间戳
+    		local leftDay = math.floor((startTime - todayEndTime)/86400)
+
+    		return (leftDay >= 1 and leftDay <= 7) and leftDay or -1
+    	end
+    end 
+    
+    return -1
+
+end
+
+
+--获取本届比赛信息
+function GodStriveData:getCurMatchInfo( )
+    return self._curMatchInfo
+end
+
+--获取上届比赛信息
+function GodStriveData:getLastMatchInfo( )
+    return self._lastMatchInfo
+end
+
+
+--设置各战场信息
+-- message S2C_GodStriveGetApplyInfo {
+--     required uint32 ret = 1;
+--     repeated uint32 apply_num = 2;//每个战场报名的人数
+-- }
+function GodStriveData:setBattleFieldInfo( data )
+    if type(data) ~= "table" then return end
+
+    self:_initBattleFieldList()
+
+    local applyNum = rawget(data, "apply_num") or {}
+    for i=1, #applyNum do
+        --更新战场报名人数
+        if i <= #self._battleFieldList then
+            self._battleFieldList[i].curNum = applyNum[i]
+        end
+    end
+
+end
+
+--初始化战场列表
+function GodStriveData:_initBattleFieldList()
+    -- body
+    if #self._battleFieldList ~= 0 then return end
+
+    self._battleFieldList = {}
+
+    local godstrive_enroll = require("app.cfg.godstrive_enroll")
+    local len = godstrive_enroll.getLength()
+    for i=1, len do
+        local fieldInfo = godstrive_enroll.indexOf(i)
+        local battleField = {}
+        battleField.id = fieldInfo.id
+        -- battleField.name = fieldInfo.name               --战场名
+        battleField.minLevel = fieldInfo.min_level      --等级下限
+        battleField.maxLevel = fieldInfo.max_level      --等级下限
+        battleField.maxNum = fieldInfo.max_num          --最大人数
+        battleField.curNum = 0                          --当前人数
+        table.insert(self._battleFieldList,battleField)
+    end
+
+    --重复添加第1和第2项，为了UI美观,巅峰战场左右边空的 --临时方案
+    -- if #self._battleFieldList > 2 then
+    --     for i=1, 2 do
+    --         local battleField = self._battleFieldList[i]
+    --         table.insert(self._battleFieldList,battleField)
+    --     end   
+    -- end
+end
+
+--获取战场列表
+function GodStriveData:getBattleFieldList()
+    self:_initBattleFieldList()
+    return self._battleFieldList
+end
+
+--设置报名状态
+function GodStriveData:setSignInfo( data )
+    if type(data) ~= "table" then return end
+
+    --服务器推送S2C_GodStriveGetInfo
+end
+
+--报名人数+1，前端作假，无所谓，反正每次进报名界面都重新拉
+--fieldId战场id
+function GodStriveData:addSignNum( fieldId )
+    if type(fieldId) ~= "number" then return end
+
+    self:_initBattleFieldList()
+
+    if self._battleFieldList[fieldId] then
+        self._battleFieldList[fieldId].curNum = self._battleFieldList[fieldId].curNum + 1
+    end
+end
+
+--是否报名过，报名时间一致
+function GodStriveData:isSign()
+    local signStageInfo = self:getStageInfo(GodStriveConst.STAGE_SIGN)
+    if signStageInfo and signStageInfo.startTime > 0 then
+        return self._curMatchInfo.signTime == signStageInfo.startTime and self._curMatchInfo.battleField > 0
+    end
+
+    return false
+end
+
+--本轮是否被淘汰了
+function GodStriveData:isOut()
+    --先根据初始flush消息里的状态判断
+    if self._curMatchInfo.isOut then return true end
+
+    return false
+end
+
+--上轮是否被淘汰了
+function GodStriveData:isLastRoundOut()
+    local nowStage = self._curMatchInfo.stage or 0 
+
+    --参加了本轮比赛
+    return self._curStage > nowStage
+
+end
+
+--获取投注信息
+function GodStriveData:getMyBetInfo( )
+    return self._myBetInfo
+end
+
+--设置投注信息
+-- message S2C_GodStriveGetBetInfo {
+--     required uint32 ret = 1;
+--     optional uint32 get_flowers = 2;//获得的鲜花数量
+--     optional uint32 get_eggs = 3;//获得的鸡蛋数量
+--     optional GodStrivePreBattleUser flower_user = 4;//鲜花的对象
+--     optional uint32 flower_num = 5;//投注的鲜花数量
+--     optional GodStrivePreBattleUser egg_user = 6;//鸡蛋的对象
+--     optional uint32 egg_num = 7;//投注的鸡蛋数量
+-- }
+function GodStriveData:setBetInfo( data )
+    if type(data) ~= "table" then return end
+    
+    self._myBetInfo = {}
+
+    --初始化投注信息
+    self._myBetInfo.getFlowers = rawget(data, "get_flowers") or 0
+    self._myBetInfo.getEggs = rawget(data, "get_eggs") or 0
+    self._myBetInfo.betFlowers = rawget(data, "flower_num") or 0
+    self._myBetInfo.betEggs = rawget(data, "egg_num") or 0
+    self._myBetInfo.flowerUser = rawget(data, "flower_user") or nil
+    self._myBetInfo.eggUser = rawget(data, "egg_user") or nil
+    self._myBetInfo.rank = rawget(data, "rank") or 0
+
+end
+
+--更新投注信息
+-- message S2C_GodStriveBetUser {
+--     required uint32 ret = 1;
+--     required uint64 uid = 2;
+--     required uint32 bet_type = 3;//1 鲜花 2 鸡蛋
+--     required uint32 num = 4;//投注数量
+--     optional GodStrivePreBattleUser user = 5;//对象
+--     optional uint32 total_num = 6;//总数量
+-- }
+function GodStriveData:updateBetInfo( data )
+    if type(data) ~= "table" then return end
+
+    if not self._myBetInfo then return end
+
+    local betType = data.bet_type
+    local betNum = data.num
+    local betUser = rawget(data,"user") or nil
+
+    if betType == 1 then    --鲜花投注
+        --可以直接用total_num
+        self._myBetInfo.betFlowers = self._myBetInfo.betFlowers + betNum
+        if betUser then
+            self._myBetInfo.flowerUser = betUser
+        end
+    else   --鸡蛋投注
+        self._myBetInfo.betEggs = self._myBetInfo.betEggs + betNum
+        if betUser then
+            self._myBetInfo.eggUser = betUser
+        end
+    end
+end
+
+--获取投注剩余次数
+--betType投注类型，1鲜花，2鸡蛋
+function GodStriveData:getBetLeftCount( betType )
+
+    if not self._myBetInfo then return 0 end
+
+    betType = betType or 1
+
+    local ConfigHelper = require "app.common.ConfigHelper"
+    --取总投注上限
+    local awards = ConfigHelper.find("godstrive_flower_reward","type",betType,true)
+    local maxBetNum = awards[#awards].max_size
+
+    local betNum = betType==1 and self._myBetInfo.betFlowers or self._myBetInfo.betEggs
+    local leftCount = maxBetNum-betNum  --总次数减去已投次数
+    leftCount = math.max(leftCount, 0)
+    return leftCount
+    
+end
+
+--获取预赛战场信息
+function GodStriveData:getPreBattleInfo( )
+    return self._preBattleInfo
+end
+
+--获取预赛上次攻打时间
+function GodStriveData:getLastAttackTime( )
+    if not self._preBattleInfo then return 0 end
+
+    return self._preBattleInfo.lastAttackTime or 0
+end
+
+--获取预赛上次抢夺时间
+function GodStriveData:getLastRobTime( )
+    if not self._preBattleInfo then return 0 end
+
+    return self._preBattleInfo.lastRobTime or 0
+end
+
+--设置预赛信息，主要是排名、积分、cd时间等
+-- optional uint32 battle_id = 2;  //战场id
+-- optional uint32 room_id = 3;    //房间id
+-- optional uint32 total_user = 4; //房间总人数
+-- optional GodStrivePreBattleInfo info = 5;
+-- optional uint32 attack_time = 6;//上次攻击时间
+-- optional uint32 rob_time = 7;//上次抢夺时间
+function GodStriveData:setPreBattleInfo( data )
+    if type(data) ~= "table" then return end
+    
+    self._preBattleInfo = {}
+
+    --房间总人数
+    if rawget(data, "total_user") then
+        self._preBattleInfo.totalUser = data.total_user
+    end
+    --上次挑战时间
+    if rawget(data, "attack_time") then
+        self._preBattleInfo.lastAttackTime = data.attack_time
+    end
+    --上次抢夺时间
+    if rawget(data, "rob_time") then
+        self._preBattleInfo.lastRobTime = data.rob_time
+    end
+
+    self:updatePreBattleInfo(data)
+end
+
+--更新排名积分情况，服务器推送
+-- message GodStrivePreBattleInfo {
+--     optional uint32 my_score = 1;
+--     optional uint32 my_rank = 2;
+--     repeated GodStrivePreBattleUser rank_users = 3; //前6名
+--     repeated GodStrivePreBattleUser pos_users = 4;//在位置上的6个玩家
+-- }
+function GodStriveData:updatePreBattleInfo( data )
+    if type(data) ~= "table" then return end
+
+    if not self._preBattleInfo then return end
+
+    --更新积分和排名
+    if rawget(data, "info") then
+        if rawget(data.info, "my_rank") then
+            self._preBattleInfo.myRank = data.info.my_rank
+        end
+        if rawget(data.info, "my_score") then
+            self._preBattleInfo.myScore = data.info.my_score
+        end
+    end
+
+end
+
+-- 战斗结束信息 跨服推送
+-- message S2C_GodStrivePreBattleEnd {
+--     required uint32 ret = 1;
+--     repeated GodStriveUser win_users = 2; //竞技列表
+--     optional uint32 my_score = 3;//我的积分
+--     optional uint32 my_rank = 4;//我的排名
+-- }
+function GodStriveData:setPreBattleEnd( data )
+    if type(data) ~= "table" then return end
+
+    if not self._preBattleInfo then return end
+
+    --更新积分和排名
+    if rawget(data, "my_rank") then
+        self._preBattleInfo.myRank = data.my_rank
+    end
+    if rawget(data, "my_score") then
+        self._preBattleInfo.myScore = data.my_score
+    end
+end
+
+--设置上次攻打时间
+function GodStriveData:setFightUser(data)
+    if type(data) ~= "table" then return end
+
+    if not self._preBattleInfo then return end
+    
+    --上次挑战时间
+    if rawget(data, "attack_time") then
+        self._preBattleInfo.lastAttackTime = data.attack_time
+    end
+end
+
+--设置上次抢夺时间
+function GodStriveData:setRobUser(data)
+    if type(data) ~= "table" then return end
+
+    if not self._preBattleInfo then return end
+
+    --上次抢夺时间
+    if rawget(data, "rob_time") then
+        self._preBattleInfo.lastRobTime = data.rob_time
+    end
+end
+
+
+--是否有新的抢夺日志
+function GodStriveData:hasNewRobLog()
+    return self._hasNewRobLog or false
+end
+
+function GodStriveData:setNewRobLog(hasNew)
+    self._hasNewRobLog = checkbool(hasNew)
+end
+
+--冒险界面入口是否可见
+--比赛开始了则可见
+function GodStriveData:isEntryVisible( )
+    return self:isInMatch()
+end
+
+--主城预赛入口是否可见
+--noPreview 是否不能预览
+--报名阶段战斗开始前也可以看到入口，为了显示20::30开始比赛
+function GodStriveData:isMainPreEntryVisible( noPreview )
+    local stageId = self._curStage
+    return self:isInPreStage(stageId) and (self:isInBattlePreview(stageId,noPreview) 
+         or self:isInAuditionPrepareState(stageId))
+end
+
+--主城报名按钮是否可见
+function GodStriveData:isMainSignEntryVisible()
+    return self:isInSignStage()
+end
+
+--主城投注按钮是否可见
+function GodStriveData:isMainBetEntryVisible()
+    return self:isInBetState() and not self:isInBattlePreview()
+end
+
+--主城决赛入口是否可见
+function GodStriveData:isMainFinalEntryVisible( )
+    return self:isInFinalStage() and self:isInBattleStage()
+end
+
+---------------------------------wangqiang 决赛部分
+
+-- 设置诸神争霸决赛信息.不用缓存战场信息，切战场后重新请求
+function GodStriveData:getBattleId()
+    return self._curBattleId
+end
+function GodStriveData:setFinalBattleInfo( data )
+    if type(data) ~= "table" then return end
+    self._curBattleId = data.battle_id or 1
+    self:setFinalUsers(data.users)
+    self._finalMatches = {}
+    self:setFinalMatches(data.matches)
+end
+--队伍信息
+function GodStriveData:setFinalUsers( finalUsers )
+    self._finalUsers = {}
+    if #finalUsers > 0 then
+        for i=1,#finalUsers do
+            local itemUser = {}
+            itemUser["rank"] = i --排名按顺序
+            itemUser["supports"] = finalUsers[i].supports
+            local userInfo = GlobalFunc.parseSimpleUser(finalUsers[i].user)
+            userInfo.supports = finalUsers[i].supports
+            itemUser["user"] = userInfo
+            itemUser["talk"] = finalUsers[i].talk
+            self._finalUsers[userInfo.uid] = itemUser
+        end
+    end
+end
+
+function GodStriveData:getFinalUsers(  )
+    return self._finalUsers
+end
+
+function GodStriveData:setMyFinalUsers(data)
+    if self._finalUsers[G_Me.userData.id] then
+        self._finalUsers[G_Me.userData.id].talk = rawget(data,"talk") or ''
+    end
+end
+
+function GodStriveData:updateFinalMatches( decodeBuffer )
+
+    if decodeBuffer.battle_id == self._curBattleId then
+        self:setFinalMatches(decodeBuffer.matches)
+    end
+end
+--比赛对阵信息
+function GodStriveData:setFinalMatches( matches )
+    self._finalMatches = self:_createFinalMatchUnit(matches)
+end
+
+function GodStriveData:getFinalMatches( )
+    return self._finalMatches
+end
+
+--对阵信息表单元
+function GodStriveData:_createFinalMatchUnit( finalMatchs )
+    local matchNums = 3
+    local users = self:getFinalUsers()
+    local t = self._finalMatches or {}
+    if #finalMatchs > 0 then
+        for i=1,#finalMatchs do
+            local itemMatch = {}
+            itemMatch["attId"] = finalMatchs[i].attack_uid
+            itemMatch["defId"] = finalMatchs[i].defense_uid
+            itemMatch["attUser"] = users[finalMatchs[i].attack_uid] or {}
+            itemMatch["defUser"] = users[finalMatchs[i].defense_uid] or {}
+            itemMatch["attScore"],itemMatch["defScore"],itemMatch["attScorePre"] , itemMatch["defScorePre"] = self:_getScoreByData(finalMatchs[i])
+            itemMatch["battleTime"] = self:_getLastBattleTime(finalMatchs[i]) --最后一场的时间
+            itemMatch["battles"] = finalMatchs[i].battles or {}
+            itemMatch["stageId"] = finalMatchs[i].stage_id
+            itemMatch["order"] = finalMatchs[i].order
+            
+            if finalMatchs[i].order == 15 then matchNums = 4 end
+            itemMatch["win"] = self:_getWinByScore(itemMatch["attScore"] ,itemMatch["defScore"] ,matchNums)
+            itemMatch["win2"] = self:_getWinByScore(itemMatch["attScorePre"] ,itemMatch["defScorePre"] ,matchNums)
+            t[finalMatchs[i].order] = itemMatch
+        end
+    end
+    return t
+end
+function GodStriveData:_getWinByScore(attScore,defScore,matchNums)
+--是否晋级下一轮/本场比赛是否已经结束 0 还没开始，1 攻击方晋级，2防守方晋级 3正在打
+    local win = GodStriveConst.FINAL_NOTBEGIN
+    if attScore >= matchNums then win = GodStriveConst.FINAL_ATT_WIN end
+    if defScore >= matchNums then win = GodStriveConst.FINAL_DEF_WIN end
+    if attScore < matchNums and defScore< matchNums then
+        if attScore >0 or defScore > 0 then
+            win = GodStriveConst.FINAL_FIGHTING
+        end
+    end
+    return win
+end
+--延迟处理比分
+function GodStriveData:_getLastBattleTime(data)
+    local time = 0
+    local list = data.battles or {}
+    if #list > 0 then
+        time = list[#list].battle_time
+    end
+    return time
+end
+--延迟处理比分
+function GodStriveData:_getScoreByData(data)
+    local attScore = 0
+    local defScore = 0
+    local attScorePre = 0
+    local defScorePre = 0
+    local list = data.battles or {}
+    for i,v in ipairs(list) do
+        if v.win then
+            attScore = attScore + 1
+        else
+            defScore = defScore + 1
+        end
+
+        if i == (#list - 1) then
+            attScorePre = attScore
+            defScorePre = defScore
+        end
+    end
+
+    return attScore,defScore,attScorePre,defScorePre
+
+end
+--实时更新对阵信息表
+function GodStriveData:updateFinalMatch(data)
+    local matchesData = self:_createFinalMatchUnit(data.matches)
+    for k,v in pairs(matchesData) do
+        self._finalMatches[v.order] = v or {}
+    end
+end
+------------我的竞猜相关
+function GodStriveData:getMyGuessInfo( )
+    --测试已得到竞猜结果
+    -- self._guessInfo[1] = {}
+    -- self._guessInfo[1].campionId = 1370001006900
+    return self._guessInfo
+end
+function GodStriveData:setChampionGuessInfo( data )
+    if data.battle_id == self._curBattleId then
+        if self._guessInfo == nil then self._guessInfo = {} end
+        self._guessInfo.championId = data.uid
+    end
+end
+function GodStriveData:setMyGuessInfo( data )
+    --只处理本战场的，每次切换战场都会变，不用缓存
+    self._guessInfo = {}
+    for k,v in pairs(data.champions) do
+        if v.battle_id == self._curBattleId then 
+            self._guessInfo.championId = v.champion_uid
+            break
+        end
+    end
+    for k,v in pairs(data.matches) do
+        if v.battle_id == self._curBattleId then
+            if self._guessInfo[v.order] ==  nil then
+                self._guessInfo[v.order] ={}
+            end
+            self._guessInfo[v.order].stageId = v.stage_id
+            self._guessInfo[v.order].order = v.order
+            self._guessInfo[v.order].guessType = v.guess_type
+        end
+    end
+end
+--缓存竞猜奖励配置
+function GodStriveData:getGuessRewardInfo( )
+    if self._guessRewardInfo ~= nil then return self._guessRewardInfo end
+    self._guessRewardInfo = {}
+    local rewardData = require("app.cfg.godstrive_guess")
+    local len = rewardData.getLength()
+    for i=1, len do
+        local mapInfo = rewardData.indexOf(i)
+        -- if self._guessRewardInfo[mapInfo.guess_type] == nil then 
+        --     self._guessRewardInfo[mapInfo.guess_type] = {}
+        -- end
+        --table.insert(self._guessRewardInfo[mapInfo.guess_type],mapInfo)
+        table.insert(self._guessRewardInfo,mapInfo)
+    end
+    return self._guessRewardInfo
+end
+-----------巅峰之战
+--battleId:1,2,3,4
+---stage:6,7,8,9,10
+--做缓存，界面更新
+--决赛主界面
+--每个stage有多少match
+function GodStriveData:getMatchNumByStageId(stageId)
+    local num = 5
+    if stageId >= GodStriveConst.STAGE_TOP1024 and stageId <= GodStriveConst.STAGE_TOP2 then
+        num = 5
+    elseif stageId == GodStriveConst.STAGE_TOP1 then
+        num = 7
+    end
+    return num
+end
+--每个stage match的分数上限
+function GodStriveData:getScoreNumByStageId(stageId)
+    local num = 3
+    if stageId >= GodStriveConst.STAGE_TOP1024 and stageId <= GodStriveConst.STAGE_TOP2 then
+        num = 3
+    elseif stageId == GodStriveConst.STAGE_TOP1 then
+        num = 4
+    end
+    return num
+end
+--
+function GodStriveData:getRemainTimeOfSeason()
+   local _,endTime = self:getStartEndTime()
+   local remainTime = G_ServerTime:getLeftSeconds(endTime)
+
+    return remainTime > 0 and remainTime or 0
+end
+
+--冠军竞猜结束倒计时
+function GodStriveData:getChampionGuessLeftTime()
+    local time = -1 --小于0表示过了竞猜时间
+    --16强开始战前
+    --战斗开始、结束时间
+    local _,_,startTime = self:getStageTime(GodStriveConst.STAGE_TOP8A)
+    return G_ServerTime:getLeftSeconds(startTime)
+
+end
+--比分竞猜结束倒计时
+function GodStriveData:getScoreGuessLeftTime()
+    local time = -1 --小于0表示过了竞猜时间
+    --state 1
+    local stageId = self._curStage
+    if self._curState > 2 then 
+        stageId = self._curStage + 1
+        stageId = stageId < GodStriveConst.STAGE_SHOW and stageId or STAGE_TOP1
+    end
+    local _,_,startTime = self:getStageTime(stageId)
+    return G_ServerTime:getLeftSeconds(startTime)
+
+end
+--获取本stage比赛
+function GodStriveData:getMatchesOfStage(stageId)
+    local list ={}
+    for k,v in pairs(self._finalMatches) do
+        if v.stageId == stageId then
+            table.insert(list,v)
+        end
+    end
+    return list
+end
+
+function GodStriveData:getMatchIndexByOrder(order)
+    if order >=1 and order <= 4 then
+        return order
+    elseif  order >=5 and order <= 8 then
+        return order - 4
+    elseif  order >=9 and order <= 12 then
+        return order - 8
+    elseif  order >=13 and order <= 14 then
+        return order - 12
+    elseif  order ==15 then
+        return order - 14
+    end
+    return order
+end
+
+--获取诸神争霸的报名开启时间
+function GodStriveData:getSignTime()
+    if self._curMatchInfo then
+        return self._curMatchInfo.signTime or 0
+    end
+    return 0
+end
+
+function GodStriveData:getDiffDayBySignTime()
+    local signTime = self:getSignTime()
+    local nowTime = G_ServerTime:getTime() or 0
+    if nowTime >= signTime then return 0 end
+    return G_ServerTime:getDiffDay(nowTime,signTime)
+end
+
+return GodStriveData

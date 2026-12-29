@@ -1,0 +1,713 @@
+--FiveFingerData.lua
+
+--[====================[
+
+    五行山数据类
+    作者：kaka
+
+]====================]
+
+local BaseData = require("app.data.BaseData")
+
+local FiveFingerData = class("FiveFingerData", BaseData)
+
+local PAGE_KNIGHT_COUNT = 3  --每关神将个数
+
+local STAGE_TYPE_MAX = 5  --五行山关卡类型总数(对应金、木、水、火、土五种山) 对应fivemetal_mountain中chapter_type
+
+function FiveFingerData:ctor( ... )
+
+    FiveFingerData.super.ctor(self)
+
+    self._commonCount = nil        --购买次数
+    self._secretNum = 0            --秘境初始次数
+
+    self._stageProgress = {}       --关卡进度    <关卡类型chapter_type，已通关数chapter_stage>
+
+    self._dailyAwardInfo = nil     --每日奖励信息 <id, 购买状态(0 未购买 1 已购买)>
+
+    self._myRank = 0               --本服排名
+    self._myCrossRank = 0          --全服排名
+
+    self._unlockStageList = nil    --解锁的关卡列表 <关卡类型，{解锁通关数ids} >
+    self._maxStages = nil           --各种类型关卡总数
+
+    --临时变量，用来做界面表现
+    self._hasAwardStageId = 0      --有通关奖励关卡id，fivemetal_mountain 中id 用于从战斗返回展示奖励弹框
+    self._lastStageId = 0          --首胜的关卡id  对应fivemetal_mountain 中 chapter_stage 用于播放解锁特效
+    self._lastPageIndex = 0        --上次挑战page，战斗回去重定位
+    self._lastStoneCount = 0       --上次挑战前五行石数量
+
+    self._challengeProgress = 0         --秘境挑战进度
+    self._challengeCount = nil          --今日秘境挑战次数
+
+    self._minPassStage = nil -- 五座山最低通关关卡，仙域副本条件判断用
+end
+
+
+--------------------缓存服务器数据------------------------
+
+
+--缓存五行山基本数据
+function FiveFingerData:setServerData(data)
+
+    if type(data) ~= "table" then return end
+
+    self:reset()  --重置数据
+
+    self._myRank = rawget(data, "user_rank") or 0
+    self._myCrossRank = rawget(data, "user_all_rank") or 0
+
+    self:_setStageProgress(data)
+    self:_setDailyAwards(data)
+    self:setCommonCount(data)
+
+    --秘境挑战新加字段
+    self._challengeProgress = rawget(data, "challenge_max_stage") or 0
+    self._challengeCount = rawget(data, "challenge_count") or nil
+    self._secretNum = 0  --baseinfo数据重置
+end
+
+
+--更新关卡进度
+function FiveFingerData:_setStageProgress( bufferData )
+
+    if type(bufferData) ~= "table" then
+        return
+    end
+
+    self._stageProgress = {}    --重置关卡进度
+
+    local stageInfo = rawget(bufferData, "max_stage") or {}
+
+    --IntMap <key:关卡类型, value:最大关卡数>
+    for i=1, #stageInfo do
+        self._stageProgress[stageInfo[i].Key] = stageInfo[i].Value
+    end
+
+end
+
+--更新关卡进度
+function FiveFingerData:_updateStageProgress( stageInfo )
+    if type(stageInfo)~="table" then return end
+
+    local stageType = stageInfo.chapter_type
+    self._stageProgress[stageType] = stageInfo.chapter_stage
+
+    --当关卡数正好是3的倍数时，需要解锁下一页
+    if stageInfo.chapter_stage%PAGE_KNIGHT_COUNT == 0 then
+        self:_initUnlockStages()
+    end
+
+end
+
+
+--更新每日奖励信息
+function FiveFingerData:_setDailyAwards( bufferData )
+
+    if type(bufferData) ~= "table" then
+        return
+    end
+
+    self._dailyAwardInfo = nil
+
+    --服务器返回数组结构，本地只保存1个
+    local dailyBox = rawget(bufferData, "daily_box") or {}
+
+    --IntMap <key:id, value: 0 or 1>
+    if #dailyBox > 0 then
+        self._dailyAwardInfo = {id = dailyBox[1].Key, state = dailyBox[1].Value}
+    end
+
+end
+
+--更新购买次数信息
+function FiveFingerData:setCommonCount( bufferData )
+
+    if type(bufferData) ~= "table" then
+        return
+    end
+
+    if rawget(bufferData, "common_count") then
+        self._commonCount = bufferData.common_count
+    end
+
+end
+
+--购买每日奖励回调
+function FiveFingerData:setDailyAward(data)
+
+    if type(data) ~= "table" then return end
+
+    local buyId = rawget(data, "id") or 0
+
+    if buyId > 0 then
+        self._dailyAwardInfo = {id=buyId, state = 1}  --设置已购买
+    end
+
+end
+
+--一键挑战关卡回调
+function FiveFingerData:setFastChallengeResult(data)
+    if self._commonCount then
+        local count = rawget(data,"count") or 0
+        self._commonCount.left_count = self._commonCount.left_count - count
+        self._commonCount.left_count = math.max(self._commonCount.left_count,0)
+    end
+end
+
+--一键挑战新解锁的page
+function FiveFingerData:setFastPageResult(data)
+
+    if type(data) ~= "table" then return end
+
+    --是否有首胜奖励
+    local firstAward = rawget(data, "first_award") or nil
+
+    --是否有通关奖励
+    local passAward = rawget(data, "box_award") or nil
+
+    local isWin = rawget(data, "is_win") or false
+
+    local stageId = data.id  --当前挑战关卡id
+
+    --胜利了
+    if isWin == true then
+        --设置有通关奖励关卡id
+        if passAward ~= nil then
+            self:setAwardStageId(stageId)
+        end
+        --首胜
+        if firstAward ~= nil then
+            --更新已通过关卡数
+            local stageInfo = require("app.common.ConfigHelper").get("fivemetal_mountain", stageId)
+            self:setLastStageId(stageInfo.chapter_stage) --记录上次首胜关卡
+            self:_updateStageProgress(stageInfo)
+        end
+    end
+end
+
+--挑战关卡回调
+function FiveFingerData:setChallengeResult(data)
+
+    if type(data) ~= "table" then return end
+
+    local battleReport = rawget(data, "battle_report") or nil
+
+    --是否有首胜奖励
+    local firstAward = rawget(data, "first_award") or nil
+
+    --是否有通关奖励
+    local passAward = rawget(data, "box_award") or nil
+
+    if battleReport then
+        local isWin = rawget(battleReport, "is_win") or false
+
+        local stageId = data.id  --当前挑战关卡id
+
+        --胜利了
+        if isWin == true then
+            --不是首胜 挑战次数-1
+            if firstAward == nil and self._commonCount then
+                self._commonCount.left_count = self._commonCount.left_count - 1
+                self._commonCount.left_count = math.max(self._commonCount.left_count,0)
+            end
+
+            --设置有通关奖励关卡id
+            if passAward ~= nil then
+                self:setAwardStageId(stageId)
+            end
+
+            --首胜
+            if firstAward ~= nil then
+                --更新已通过关卡数
+                local stageInfo = require("app.common.ConfigHelper").get("fivemetal_mountain", stageId)
+                self:setLastStageId(stageInfo.chapter_stage) --记录上次首胜关卡
+                self:_updateStageProgress(stageInfo)
+            end
+
+        end
+    end
+
+end
+
+--拉取排行榜
+function FiveFingerData:setRankInfo(data)
+
+    if type(data) ~= "table" then return end
+
+    if rawget(data, "user_rank") then
+        self._myRank = data.user_rank
+    end
+
+    if rawget(data, "user_all_rank") then
+        self._myCrossRank = data.user_all_rank
+    end
+
+end
+
+
+--------------------------------------------
+
+--得从服务器请求，每日奖励是服务器随机的
+-- function FiveFingerData:resetData()
+
+--     local tempCount = self._commonCount
+
+--     if tempCount == nil then return end
+--     -- required uint32 func_id = 1; //功能id
+--     -- required uint32 left_count = 2;//剩余次数
+--     -- required uint32 buy_count = 3;//购买次数
+--     self._commonCount = {
+--         func_id = tempCount.func_id,
+--         left_count = self:_getInitFightCount(),
+--         buy_count = 0,
+--     }
+-- end
+
+-- 获取五行石数量
+function FiveFingerData:getStonesCount( ... )
+    local ResTypeConst = require("app.const.ResTypeConst")
+    return G_Me.userData:getUserRes(ResTypeConst.FIVEFINGER_STONE_ID)
+end
+
+-- 获取上次挑战前的五行石数量
+function FiveFingerData:getLastStonesCount()
+    return self._lastStoneCount
+end
+
+function FiveFingerData:setLastStonesCount(num)
+    if type(num) ~= "number" then return end
+
+    self._lastStoneCount = num
+end
+
+
+--获取通关总数
+function FiveFingerData:getTotalPassStages()
+
+    local maxStage = 0
+
+    for i = 1, STAGE_TYPE_MAX do
+        maxStage = maxStage + self:getPassStages(i)
+    end
+
+    return maxStage
+end
+
+--获取相应类型关卡通关总数
+function FiveFingerData:getPassStages(stageType)
+
+    assert(type(stageType) == "number", "getPassStages param error")
+
+    return self._stageProgress[stageType] or 0
+
+end
+
+--关卡是否解锁(可挑战)
+function FiveFingerData:isStageUnlock(stageType, stageId)
+
+    assert(type(stageType) == "number" and type(stageId) == "number", "isStageUnlock param error")
+
+    local passStages = self:getPassStages(stageType)
+
+    return stageId <= passStages + 1
+end
+
+--关卡是否通过（击败）
+function FiveFingerData:isStagePassed(stageType, stageId)
+
+    assert(type(stageType) == "number" and type(stageId) == "number", "isStagePassed param error")
+
+    local passStages = self:getPassStages(stageType)
+
+    return stageId <= passStages
+end
+
+
+--获取相应类型关卡总关数
+function FiveFingerData:getTotalStages(stageType)
+
+    assert(type(stageType) == "number", "getTotalStages param error")
+
+    self:_getMaxStages()
+
+    return self._maxStages[stageType] or 0
+
+end
+
+--获取相应类型关卡总页数
+function FiveFingerData:getTotalPages(stageType)
+
+    assert(type(stageType) == "number", "getTotalStages param error")
+
+    self:_getMaxStages()
+
+    return math.ceil(self._maxStages[stageType]/PAGE_KNIGHT_COUNT) or 0
+
+end
+
+--获取关卡所在page index 从1开始
+function FiveFingerData:getPageIndex(stageType, stageId)
+
+    assert(type(stageType) == "number" and type(stageId) == "number", "isStagePassed param error")
+
+    local stageList = self:_getUnlockStagesByType(stageType)
+
+    local pageIndex = 0
+
+    for i=1, #stageList do
+        local unLockStageId = stageList[i]
+        if stageId == unLockStageId then
+            pageIndex = math.ceil(i/PAGE_KNIGHT_COUNT)
+            break
+        end
+    end
+
+    return pageIndex
+
+end
+
+-- 获取挑战对象数
+-- stageType 关卡类型
+-- stageId 关卡id
+-- function FiveFingerData:getStageInfo(stageType, stageId )
+
+--     assert(type(stageType) == "number" and type(stageId) == "number", "getStageInfo param error")
+
+--     local stageList = self:_getUnlockStagesByType(stageType)
+
+--     local configHelper = require("app.common.ConfigHelper")
+
+--     local stageInfo = nil
+
+--     for i=1,#stageList do
+--         local unlocakStageId = stageList[i]
+--         if stageId == unlocakStageId then
+--             stageInfo = configHelper.get("fivemetal_mountain", stageId)
+--             break
+--         end
+--     end
+
+--     return stageInfo
+-- end
+
+
+
+--获取购买信息
+function FiveFingerData:getCommonCount()
+    return self._commonCount
+end
+
+--获取已购买挑战次数
+function FiveFingerData:getBuyCount()
+    return self._commonCount and self._commonCount.buy_count or 0
+end
+
+--获取剩余挑战次数
+function FiveFingerData:getLeftCount()
+    return self._commonCount and self._commonCount.left_count or 0
+end
+
+--获取购买count次总价格
+function FiveFingerData:getBuyCountTotalCost( count )
+
+    local buyCount = self:getBuyCount()
+    local startIdx = buyCount+ 1
+    local endIdx = startIdx + count - 1
+
+    local CommonBuyCount = require("app.common.CommonBuyCount")
+
+    --价格累加
+    local totalPrice = 0
+    for i=startIdx, endIdx do
+        local cost = CommonBuyCount.getFuncCostPrice(G_VipConst.FUNC_TYPE_FIVEFINGER_FIGHT,i)
+        totalPrice = totalPrice + cost
+    end
+
+    return totalPrice
+end
+
+--获取初始可挑战次数
+function FiveFingerData:_getInitFightCount()
+    local CommonBuyCount = require("app.common.CommonBuyCount")
+    return CommonBuyCount.getInitCount(G_VipConst.FUNC_TYPE_FIVEFINGER_FIGHT)
+end
+
+--获取每日奖励购买信息
+function FiveFingerData:getDailyAward()
+    return self._dailyAwardInfo or nil
+end
+
+--获取我的排名
+function FiveFingerData:getMyRank(rankType)
+    return rankType == 1 and self._myRank or self._myCrossRank
+end
+
+--获取有通关奖励关卡id
+function FiveFingerData:getAwardStageId()
+    return self._hasAwardStageId or 0
+end
+
+--设置有通关奖励关卡id
+function FiveFingerData:setAwardStageId(stageId)
+    if type(stageId) ~= "number" then return end
+
+    self._hasAwardStageId = stageId or 0
+end
+
+--获取上次首胜的小关卡id
+function FiveFingerData:getLastStageId()
+    return self._lastStageId
+end
+
+function FiveFingerData:setLastStageId(stageId)
+    if type(stageId) ~= "number" then return end
+
+    self._lastStageId = stageId or 0
+end
+
+--获取上次挑战的page index
+function FiveFingerData:getLastPageIndex()
+    return self._lastPageIndex
+end
+
+function FiveFingerData:setLastPageIndex(index)
+    if type(index) ~= "number" then return end
+
+    self._lastPageIndex = index or 0
+end
+
+
+--是否购买每日奖励
+function FiveFingerData:hasGetDailyAward()
+
+    return self._dailyAwardInfo and self._dailyAwardInfo.state > 0 or false
+end
+
+--获取已解锁的关卡id列表
+-- stageType 关卡类型
+function FiveFingerData:_getUnlockStagesByType( stageType )
+
+    assert(type(stageType) == "number", "_getUnlockStagesByType param error")
+
+    self:_getUnlockStages()
+
+    -- dump(self._unlockStageList[stageType])
+
+    return self._unlockStageList[stageType]
+end
+
+function FiveFingerData:getLastUnlockStagesByType( stageType )
+    local stageNum = self:getPassStages(stageType)
+    local stageList = self:_getUnlockStagesByType(stageType)
+    return stageList[stageNum] or 0
+end
+
+--初始化关卡数据
+function FiveFingerData:_initUnlockStages( ... )
+
+    self:_getMaxStages()
+
+    self._unlockStageList = {}
+
+    for i=1, STAGE_TYPE_MAX do
+        self._unlockStageList[i] = {}
+    end
+
+    local mountainInfo = require("app.cfg.fivemetal_mountain")
+    local maxLength = mountainInfo.getLength()
+
+    for i=1, maxLength do
+        local info = mountainInfo.indexOf(i)
+        local stageType = info.chapter_type
+
+        --算出最多需要显示的关卡数
+        local maxPages = self:getUnlockStagePages(stageType)
+        local showMaxStage = maxPages*PAGE_KNIGHT_COUNT
+        if info.chapter_stage <= showMaxStage then
+            table.insert(self._unlockStageList[stageType], info.id)
+        end
+
+    end
+
+end
+
+--初始化总关卡数，只读一遍表
+function FiveFingerData:_initMaxStages( ... )
+
+    self._maxStages = {}
+
+    for i=1, STAGE_TYPE_MAX do
+        self._maxStages[i] = 0
+    end
+
+    local mountainInfo = require("app.cfg.fivemetal_mountain")
+    local maxLength = mountainInfo.getLength()
+
+    for i=1, maxLength do
+        local info = mountainInfo.indexOf(i)
+        local stageType = info.chapter_type
+        --缓存总的关卡数
+        self._maxStages[stageType] = self._maxStages[stageType] + 1
+    end
+
+end
+
+
+-- 获取解锁关卡
+function FiveFingerData:_getUnlockStages( ... )
+    if self._unlockStageList == nil then
+        self:_initUnlockStages()
+    end
+end
+
+-- 获取所有关卡
+function FiveFingerData:_getMaxStages( ... )
+    if self._maxStages == nil then
+        self:_initMaxStages()
+    end
+end
+
+-- 获取解锁的关卡页数
+-- stageType 关卡类型
+function FiveFingerData:getUnlockStagePages(stageType)
+
+    assert(type(stageType) == "number", "getUnlockStagePages param error")
+
+    local unlockStage = self._stageProgress[stageType] or 0
+
+    --算出最多需要显示的关卡数
+    local unlockPages = math.floor(unlockStage/PAGE_KNIGHT_COUNT)+1
+
+    local maxStage = self:getTotalStages(stageType)
+
+    local maxPages = math.ceil(maxStage/PAGE_KNIGHT_COUNT)
+
+    --不超过最大关卡页数
+
+    return math.min(unlockPages,maxPages)
+end
+
+-- 获取每页中的挑战对象数
+-- stageType 关卡类型
+-- index pageindex 从0开始
+function FiveFingerData:getKnightListByPageIndex(stageType, index )
+
+    assert(type(index) == "number" and index >= 0, "getKnightListByPageIndex index param error ")
+
+    -- 起始结束位置
+    local startIndex = index * PAGE_KNIGHT_COUNT + 1
+    local endIndex = (index + 1) * PAGE_KNIGHT_COUNT
+
+    local stageList = self:_getUnlockStagesByType(stageType)
+
+    local configHelper = require("app.common.ConfigHelper")
+    local retList = {}
+    for i=startIndex,endIndex do
+        local stageId = stageList[i]
+        if stageId ~= nil then
+            local stageInfo = configHelper.get("fivemetal_mountain", stageId)
+            table.insert(retList, stageInfo)
+        end
+    end
+
+    return retList
+end
+
+
+-- 是否显示红点
+function FiveFingerData:hasRedPoint()
+
+    if self:hasServerRedpoint() then return true end
+
+    if self:getLeftCount() > 0 then return true end
+
+    if self:hasStageRedPoint() then return true end
+
+    return false
+end
+
+-- 秘境挑战红点
+function FiveFingerData:hasStageRedPoint()
+
+    local isOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_FIVEFINGER_STAGE)
+    if not isOpen then return false end
+
+    if self._secretNum > 0 then
+        return true
+    end
+    return self:getLeftChallengeCount() > 0
+end
+
+--挑战关卡回调
+function FiveFingerData:setExecuteChallenge(data)
+
+    if type(data) ~= "table" then return end
+
+    local maxStage = rawget(data, "challenge_max_stage")
+    if maxStage then
+        self._challengeProgress = maxStage
+    end
+
+    local challengeCount = rawget(data, "challenge_count")
+    if challengeCount then
+        self._challengeCount = challengeCount
+    end
+end
+
+--一键挑战回调
+function FiveFingerData:setFinallyChallenge(data)
+    -- TODO
+end
+
+
+function FiveFingerData:getLeftChallengeCount()
+    return self._challengeCount and self._challengeCount.left_count or 0
+end
+
+function FiveFingerData:getChallengeProgress()
+    return self._challengeProgress
+end
+
+function FiveFingerData:isUnlockChallengeStage(stageInfo)
+    if stageInfo then
+        local stageNeed = tonumber(stageInfo.condition_size)
+        --所有山峰均通过stageneed关卡
+        for i = 1, STAGE_TYPE_MAX do
+            --可能没有打过
+            if not self._stageProgress[i] or self._stageProgress[i] < stageNeed then
+                return false
+            end
+        end
+
+        --这里要求进度id必须是连续的
+        return self._challengeProgress+1 >= stageInfo.id
+    end
+
+    return false
+
+end
+
+--设置playInfoBaseData五山最低通关关卡
+function FiveFingerData:setMinPassStageId(stageId)
+    if type(stageId) ~= "number" then return end
+    self._minPassStage = stageId
+end
+
+--设置playInfoBaseData秘境次数
+function FiveFingerData:setSecretNum(num)
+    if type(num) ~= "number" then return end
+    self._secretNum = num
+end
+
+function FiveFingerData:getMinPassStageId()
+    --有接收过玩法信息，以实际玩法进度为准
+    if self:hasCachedData() and table.nums(self._stageProgress) > 0 then
+        return nil
+    end
+     --未进玩法初始化信息时，以playInfoBaseData的为准
+    return self._minPassStage
+end
+
+return FiveFingerData

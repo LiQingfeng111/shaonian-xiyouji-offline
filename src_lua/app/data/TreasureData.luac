@@ -1,0 +1,1912 @@
+
+--[===========[
+    TreasureData
+    宝物模块数据处理
+    用于宝物模块数据的增删改查
+    kaka
+]===========]
+
+local TreasureData = class("TreasureData")
+
+local TreasureInfo = require("app.cfg.treasure_info")
+local TreasureFragmentInfo = require("app.cfg.treasure_fragment_info")
+local TreasureCommon = require("app.scenes.treasure.TreasureCommon")
+local TreasureLvupInfo = require("app.cfg.treasure_lvup_info")
+local TreasurePurifyInfo = require("app.cfg.treasure_purify_info")
+local ItemConst = require("app.const.ItemConst")
+
+TreasureData.KEY_PREV="treasure_"
+
+function TreasureData:ctor( ... )
+	-- body
+	self._maxAwakenLevel = nil
+	self._treasureList = {}			--宝物列表
+end
+
+--[===========[
+    缓存服务器端宝物数据
+    参数：
+    buffData为服务器端数据
+]===========]
+function TreasureData:setTreasureListData(buffData)
+
+	if type(buffData) ~= "table" then
+		return
+	end
+
+	self._treasureList = {}			--宝物列表
+
+	local data = buffData.treasures or {}
+
+	for i=1, #data do
+		self:_setTreasureItemData(data[i])
+	end
+end
+
+--仅当有宝物上阵或者卸下时才更新
+function TreasureData:updateTreasurePos( tid,pos )
+	-- body
+	local tData = self:getTreasureByID(tid)
+
+	if tData ~= nil then
+		tData.pos = pos
+	end
+
+end
+
+
+--服务器信息打包  --这里没有缓存配置表信息
+function TreasureData:_setTreasureItemData( serverValue )
+
+	if type(serverValue)~="table" then
+		return
+	end
+
+	local treasure = {}
+	treasure.id = serverValue.id
+	treasure.base_id = serverValue.base_id
+	treasure.user_id = rawget(serverValue, "user_id") and serverValue.user_id or G_Me.userData.id -- 有什么用
+	treasure.level = serverValue.level
+	treasure.exp = serverValue.exp
+	treasure.refine_level = serverValue.refine_level  --精炼等级
+
+	treasure.awaken_level = rawget(serverValue, "awaken_lv") or 0     --觉醒等级
+	--treasure.awaken_level = 4
+	treasure.swallow_level = rawget(serverValue, "swallow_lv") or 0   --吞噬等级，已废弃
+	treasure.swallow_exp = rawget(serverValue, "swallow_exp") or 0    --吞噬经验，已废弃
+	--treasure.award = rawget(serverValue, "swallow_log") or nil
+	treasure.upgradeCostSilver = rawget(serverValue, "update_sliver") or 0   --升级消耗，用于炼化返还
+	treasure.quenchLevel = rawget(serverValue, "purplegold_lv") or 0   --淬炼等级
+	treasure.redGoldLevel = rawget(serverValue, "redgold_lv") or 0
+
+	local coldGold = rawget(serverValue, "coldgold_info") or {}
+	treasure.coldGoldBigLevel = coldGold.Key and tonumber(coldGold.Key) or 0--大节点
+	treasure.coldGoldLevel = coldGold.Value and tonumber(coldGold.Value) or 0--点击升级的次数
+
+	-- 皓月信息
+	local brightMoon = rawget(serverValue, "bright_moon_info") or {}
+	treasure.brightMoonSkyLevel = brightMoon.sky and tonumber(brightMoon.sky) or 0 -- 天线培养等级
+	treasure.brightMoonLandLevel = brightMoon.land and tonumber(brightMoon.land) or 0 -- 地线培养等级
+
+	--天金宝物，天星信息
+	treasure.skyStarLevel = rawget(serverValue, "sky_star_lv") or 0 -- 天星培养等级
+	treasure.skyStarAwardLog = rawget(serverValue, "skyStarAward_log") or {} -- 天星培养材料
+
+	--焰金宝物，焰曜信息
+	treasure.yanyaoLevel = rawget(serverValue, "yan_yao_lv") or 0 -- 焰曜培养等级
+	treasure.yanyaoAwardLog = rawget(serverValue, "yanYaoAward_log") or {} -- 焰曜培养材料
+
+
+	local key = TreasureData.KEY_PREV..tostring(treasure.id)
+
+	--仅当第一次初始化需要设置pos  后面更在这设置，影响性能
+	if not self._treasureList[key] then
+		treasure.pos = rawget(serverValue, "pos") and serverValue.pos or 0
+	else
+		treasure.pos = self._treasureList[key].pos
+	end
+
+	local cfgData = TreasureInfo.get(treasure.base_id)
+
+	assert(cfgData, string.format("Could not find the treasure_info with baseId: %s", tostring(treasure.base_id)))
+
+
+	local total_exp = cfgData.treasure_exp  --基础经验
+
+	--经验累加 策划这样配表的 服了。。。
+	for j=1, treasure.level-1 do
+		local treasureLvupInfo = TreasureLvupInfo.get(j, cfgData.color)
+		assert(treasureLvupInfo, string.format("treasure_lvup_info data error level: %s, color: %s",
+			tostring(j),tostring(cfgData.color)))
+
+		total_exp = total_exp + treasureLvupInfo.exp
+	end
+
+	treasure.total_exp = total_exp + treasure.exp  --算出总经验，用于强化和其他列表排序用
+	--treasure.cfgData = cfgData
+
+	self._treasureList[key] = treasure
+
+end
+
+--[===========[
+    获取宝物信息
+    参数：
+    	宝物id
+    如果有则返回宝物信息，如果没有则返回nil
+]===========]
+function TreasureData:getTreasureByID( id )
+
+	if table.nums(self._treasureList) == 0 or type(id) ~= "number" then
+		return nil
+	end
+
+	return self._treasureList[TreasureData.KEY_PREV..tostring(id)]
+end
+
+--[===========[
+    获取所有宝物信息
+	参数：
+		sort 是否需要排序
+    如果有则返回宝物数据列表，如果没有则返回{}
+]===========]
+function TreasureData:getTreasureList( sort )
+
+	local list = {}
+
+	--按数组存放
+	for k,v in pairs(self._treasureList) do
+		table.insert(list,v)
+	end
+
+	--默认按一定规则排序
+	if sort then
+		table.sort(list,handler(self,  self._defaultSortFunc))
+	end
+
+	return list
+end
+
+--[===========[
+    获取同名宝物数量
+    baseId:宝物配置id
+]===========]
+function TreasureData:getSameTreasureNumBySysId( baseId )
+
+	if type(baseId) ~= "number" then return 0 end
+
+	local num = 0
+
+	for k,v in pairs(self._treasureList) do
+		if v.base_id == baseId then
+			num = num + 1
+		end
+	end
+
+	return num
+end
+
+--宝物是否白板(且未养成)
+--level：允许的等级限制
+function TreasureData:_isNotDevelop(treasure, level)
+	if type(treasure) ~= "table" then return false end
+
+	level = level or 1
+
+	return treasure.level <= level and
+			treasure.refine_level == 0 and
+			treasure.awaken_level == 0 and
+			treasure.quenchLevel == 0 and
+			treasure.redGoldLevel == 0 and
+			treasure.coldGoldBigLevel == 0 and
+			treasure.coldGoldLevel == 0 and
+			treasure.brightMoonSkyLevel == 0 and 
+			treasure.brightMoonLandLevel == 0
+end
+
+---宝物未上阵，且未装备
+function TreasureData:_isNotEquipAndDevelop(treasure)
+	if type(treasure) ~= "table" then return false end
+	return treasure.pos < 1 and self:_isNotDevelop(treasure)
+end
+
+--获取相同baseid的没有养成过的宝物id列表
+function TreasureData:getSameUnEnhancedTreasureBySysId( baseId )
+	local idArr = {}
+	if type(baseId) ~= "number" then return idArr end
+
+	for k,v in pairs(self._treasureList) do
+		if v.base_id == baseId and self:_isNotEquipAndDevelop(v) then
+			table.insert(idArr, v)
+		end
+	end
+
+	return idArr
+end
+
+--判断是否拥有某宝物
+function TreasureData:isTreasureGeted(baseId)
+
+	for k,v in pairs(self._treasureList) do
+		if baseId == v.base_id then
+			return true
+		end
+	end
+
+	return false
+
+end
+
+--是否有奖励可以领取
+function TreasureData:checkCanGetAward()
+
+	return G_Me.achievementData:hasAnyAwardCanGet(2) > 0
+
+end
+
+--[===========[
+    获取强化可自动吞噬的宝物列表
+    参数：
+    	exceptTreasureId -- 需要排除的宝物id
+    	auto 是否为自动添加
+    	noSort 是否自动排序
+    	exceptColors 排除的品质色
+    返回值：
+    	宝物列表和对应总经验
+]===========]
+function TreasureData:getTreasureListForEnhanceFood(exceptTreasureId, auto, noSort, exceptColors)
+	-- body
+	local list = {}
+
+	if type(exceptTreasureId) ~= "number" then return list end
+
+	local autoAdd = auto or false
+
+	local exceptColors = exceptColors or {}   --排除的品质色宝物
+
+	local treasureList = self:getTreasureList()
+
+	local totalExp = 0
+
+	for i=1, #treasureList do
+		local item = treasureList[i]
+		local cfgData = TreasureInfo.get(item.base_id)
+
+		local except = false
+
+		--是否在排除品质数组里
+		if #exceptColors > 0 then
+			for j=1, #exceptColors do
+				if exceptColors[j] == cfgData.color then
+					except = true
+					break
+				end
+			end
+		end
+
+		local pos = G_Me.teamData:getKnightPosByTreasureID(item.id)   --获取宝物装备位
+
+		--未装备 且排除
+		if pos == 0 and item.id ~= exceptTreasureId and not except then
+			--经验类或精炼等级为0
+			if cfgData.treasure_type == TreasureCommon.TREASURE_TYPE_EXP or
+				--手动添加，不能吞噬金宝
+				((not autoAdd and item.refine_level == 0 and cfgData.color < TreasureCommon.GOLD_TREASURE_COLOR) or
+				--自动添加排除紫色以上品质
+				(autoAdd==true and item.refine_level == 0 and cfgData.color < 4))  then
+				list[#list+1] = item
+
+        		totalExp = totalExp + item.total_exp
+
+			end
+		end
+	end
+
+	if not noSort then
+		table.sort(list,function(a,b)
+			local cfgDataA = TreasureInfo.get(a.base_id)
+			local cfgDataB = TreasureInfo.get(b.base_id)
+
+			--经验由低到高
+			if a.total_exp ~= b.total_exp then
+				return a.total_exp < b.total_exp
+			elseif cfgDataA.treasure_type ~= cfgDataB.treasure_type then
+				--经验类的在上
+				if cfgDataA.treasure_type == TreasureCommon.TREASURE_TYPE_EXP then
+					return true
+				elseif cfgDataB.treasure_type == TreasureCommon.TREASURE_TYPE_EXP then
+					return false
+				else
+					--攻击类型在上
+					return cfgDataA.treasure_type < cfgDataB.treasure_type
+				end
+			else
+				--低品质在上
+				return cfgDataA.color > cfgDataB.color
+			end
+		end)
+	end
+
+	return list, totalExp
+end
+
+-- 上面那个方法巨卡，新加个快速计算的方法
+function TreasureData:isTreasureCanLevelUp( tid,exp )
+
+	local totalExp = 0
+
+	for _,item in pairs(self._treasureList) do
+		local cfgData = TreasureInfo.get(item.base_id)
+
+		--获取宝物装备位
+		local pos = G_Me.teamData:getKnightPosByTreasureID(item.id)
+
+		--未装备 且排除
+		if pos == 0 and item.id ~= tid then
+			--经验类或精炼等级为0
+			if cfgData.treasure_type == TreasureCommon.TREASURE_TYPE_EXP or
+				(item.refine_level == 0 and cfgData.color < 4) then
+
+        		totalExp = totalExp + item.total_exp
+        		if totalExp >= exp then
+        			return true
+        		end
+			end
+		end
+	end
+
+	return false
+end
+
+--[===========[
+    获取可用作精炼素材的宝物列表
+    参数：
+    	treasure 同名素材
+]===========]
+function TreasureData:getTreasureListForRefineFood(treasure)
+
+	local list = {}
+
+	if type(treasure) ~= "table" then return list end
+
+	local treasureList = self:getTreasureList()
+
+	for i=1, #treasureList do
+		local item = treasureList[i]
+		local pos = G_Me.teamData:getKnightPosByTreasureID(item.id)   --获取宝物装备位
+
+		--排除自身
+		if item.id ~= treasure.id then
+			--精炼等级=0 强化等级<=5的同名宝物
+			if item.base_id == treasure.base_id and pos == 0 and self:_isNotDevelop(item, 5) then
+				list[#list+1] = item
+			end
+		end
+	end
+
+	return list
+end
+
+
+--[===========[
+    根据宝物类型获取相应的宝物列表
+    参数：
+    	treasure_type为宝物类型 1 进攻 2 防御
+    	sort 是否排序，ture则默认排序
+   	有则返回宝物信息，如果没有则返回nil
+]===========]
+function TreasureData:getTreasureListByType(treasure_type)
+
+	local list = {}
+
+	for k,v in pairs(self._treasureList) do
+		local cfgInfo = TreasureInfo.get(v.base_id)
+
+		if cfgInfo and cfgInfo.treasure_type == treasure_type then
+			table.insert(list,v)
+		end
+	end
+
+	return list
+
+end
+
+--默认排序方法
+function TreasureData:_defaultSortFunc(a, b)
+
+	local treasureA = TreasureInfo.get(a.base_id)
+	local treasureB = TreasureInfo.get(b.base_id)
+	local posA = a.pos -- 宝物A的装备位置
+	local posB = b.pos -- 宝物A的装备位置
+	local typeA = treasureA.treasure_type
+	local typeB = treasureB.treasure_type
+
+
+	--先比较装备位 先上阵的在前
+	if posA ~= posB and posA > 0 and posB > 0 then
+		return posA < posB
+	--装备了的在前
+	elseif posA ~= posB then
+		return posA > posB
+	--统一装备位攻击在前
+	elseif posA == posB and posA > 0 then
+		return typeA < typeB
+	--攻击武器在前
+	elseif typeA ~= typeB and typeA < TreasureCommon.TREASURE_TYPE_EXP and
+		typeB < TreasureCommon.TREASURE_TYPE_EXP then
+			if treasureA.color ~= treasureB.color then
+				--print(treasureA.name.."  "..treasureB.name)
+				return treasureA.color > treasureB.color
+			end
+	elseif typeA ~= typeB then
+		return typeA < typeB
+	end
+
+	--品质高前面
+	if treasureA.color ~= treasureB.color then
+		return treasureA.color > treasureB.color
+	--强化等级高在前
+	elseif a.level ~= b.level then
+		return a.level > b.level
+	--精炼等级高在前
+	elseif a.refine_level ~= b.refine_level then
+		return a.refine_level > b.refine_level
+	else
+		return a.base_id > b.base_id
+	end
+end
+
+--[===========[
+    根据宝物位置 获取宝物状态
+    参数：
+    	slot为槽位编号
+		slot  1 进攻 2 防御
+	返回：
+		0 没有指定类型的宝物
+		1 有指定类型宝物但是不可穿戴（已穿戴在其他武将）
+		2 有可穿戴宝物
+]===========]
+function TreasureData:getTreasureStatusBySlot( slot )
+
+	local info = require("app.cfg.wear_require_info").get(2,slot)
+
+	assert(info,"Could not find the wear_require_info with type: 2 (wear treasure) and slot"..tostring(slot))
+
+	local data = self:getTreasureListByType(info.sub_type)
+
+	if #data < 1 then
+		return 0
+	end
+
+	data = self:getTreasureListByTypeUnWear(info.sub_type)
+
+	if #data < 1 then
+		return 1
+	end
+
+	return 2
+end
+
+--[===========[
+    获取未穿戴宝物列表
+    参数：
+    	sortFunc为排序算法，没有则默认排序
+]===========]
+function TreasureData:getTreasureListUnWear()
+	-- body
+
+	local list = {}
+
+	for k,v in pairs(self._treasureList) do
+		if v.pos < 1 then
+			table.insert(list,v)
+		end
+	end
+	return list
+
+end
+
+--[===========[
+    获取可用于重生的宝物列表
+]===========]
+function TreasureData:getTreasureListForReborn()
+	-- body
+
+	local list = {}
+
+	for k,v in pairs(self._treasureList) do
+
+		--未装备且有养成过
+		if v.pos < 1 and not self:_isNotDevelop(v) then
+			local nV = clone(v)
+			local cfgInfo = TreasureInfo.get(v.base_id)
+			nV.color = cfgInfo.color
+			table.insert(list,nV)
+		end
+	end
+
+	table.sort(list,function(v1,v2)
+		if v1.color ~= v2.color then
+			return v1.color < v2.color
+		end
+		return v1.id < v2.id
+	end)
+
+	return list
+
+end
+
+--[===========[
+    获取未穿戴宝物，并且比当前装备宝物更厉害的宝物列表，具体红点出现规则：
+    	1.该宝物激活当前神将缘分时，背包中有更高品质并且激活该神将缘分的宝物
+		2.该宝物不激活当前神将缘分时，背包中有更高品质的宝物或者有激活缘分的宝物
+    参数:
+		treaureId：当前宝物id，用作比较
+		knightId：神将id，用于判断宝物是否激活缘分
+		sortFunc为排序算法，没有则默认排序 可选
+
+		return bool
+]===========]
+function TreasureData:getBetterTreasureListUnWear(treasureId, knightId) --, sortFunc)
+
+	if type(treasureId) ~= "number" or type(knightId) ~= "number" then return {} end
+
+	--目标宝物数据
+	local tTreasure = self:getTreasureByID(treasureId)
+	assert(type(tTreasure) == "table", "TreasureData:tTreasure data error id = "..treasureId)
+
+	--目标宝物配置数据
+	local tCfgData = TreasureInfo.get(tTreasure.base_id)
+	assert(type(tCfgData) == "table", "TreasureData:tCfgData data error base id = "..tTreasure.base_id)
+
+	--宝物与神将缘分
+	local tAssNum = G_Me.teamData:getActiveAssociationNums(knightId, tCfgData.id, 3)
+
+	--目标宝物类型
+	local targetType = tCfgData.treasure_type
+
+	local list = {}
+
+	-- local weightList = {}
+	-- --weightList[1] = "color"
+	-- weightList[2] = "coldGoldBigLevel"
+	-- weightList[3] = "coldGoldLevel"
+	-- weightList[4] = "redGoldLevel"
+	-- weightList[5] = "quenchLevel"
+	-- weightList[6] = "awaken_level"
+	-- weightList[7] = "refine_level"
+	-- weightList[8] = "level"
+	--遍历宝物列表
+	--优化循环 edit on 2017.1.11
+	--优化循环 deit on 2021.4.23
+	for k,v in pairs(self._treasureList) do
+		--排除同一宝物
+		if v.id ~= treasureId then
+			local cfgInfo = TreasureInfo.get(v.base_id)
+			--类型相同且未装备
+			if v.pos < 1 and cfgInfo.treasure_type == targetType then
+				--要比较的目标宝物不激活缘分
+				if tAssNum == 0 then
+					--只要满足品质高于目标宝物品质就行 或者当前宝物能激活缘分
+					if cfgInfo.color > tCfgData.color or
+						G_Me.teamData:getActiveAssociationNums(knightId, cfgInfo.id, 3) > 0 then
+							return true
+					end
+				else
+					--否则计算当前宝物是否激活缘分
+					local assNum = G_Me.teamData:getActiveAssociationNums(knightId, cfgInfo.id, 3)
+					if assNum > 0 then
+						--品质高的
+						if cfgInfo.color > tCfgData.color then
+							return true
+						elseif cfgInfo.color == tCfgData.color then
+							--经过研究，性能优先情况下进行浅层对比品质就够了，不深入对比养成
+							--如果是幻金宝物，就对比幻魄阶级，不然就只对比觉醒
+							if cfgInfo.color == TreasureCommon.COLDGOLD_TREASURE_COLOR then
+								if v.coldGoldBigLevel > tTreasure.coldGoldBigLevel then
+									return true
+								elseif v.coldGoldBigLevel == tTreasure.coldGoldBigLevel and
+								v.awaken_level > tTreasure.awaken_level then
+									return true
+								end
+							elseif v.awaken_level > tTreasure.awaken_level then
+								return true
+							end
+							-- --恭喜这个宝物经历了重重if跑来又走一遍for，惨兮兮
+							-- --如果不用for，难道继续用if加深度，或者采用权重维护？hhh
+							-- for index, name in pairs(weightList) do
+							-- 	if v[name] > tTreasure[name] then
+							-- 		return true
+							-- 	elseif v[name] < tTreasure[name] then
+							-- 		break --跳出循环进行下一个宝物判断
+							-- 	end
+							-- end
+						end
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+--[===========[
+    根据宝物类型获取相应的未穿戴宝物
+    参数：
+    	treasure_type为宝物类型 1为攻击 2为防御
+    	sortFunc为排序算法，没有则默认排序
+]===========]
+function TreasureData:getTreasureListByTypeUnWear( treasure_type) -- ,noSort)
+	-- body
+
+	local list = {}
+
+	for k,v in pairs(self._treasureList) do
+		local cfgInfo = TreasureInfo.get(v.base_id)
+
+		if cfgInfo and cfgInfo.treasure_type == treasure_type and v.pos < 1 then
+			table.insert(list,v)
+		end
+	end
+
+	return list
+end
+
+--[===========[
+    获取可合成的宝物ID列表
+]===========]
+function TreasureData:getTreasureComposeIdList()
+    local composeList = {}
+    local composeIdList = {}
+
+    --碎片列表
+    local list = G_Me.treasureFragmentData:getFragmentList()
+
+    for i,v in ipairs(list) do
+        local fragmentInfo = TreasureFragmentInfo.get(v.id)
+        assert(fragmentInfo,"treasure_fragment_info can't find id = "..tostring(v.id))
+        local treasure = TreasureInfo.get(fragmentInfo.treasure_id)
+        assert(treasure,"treasure_info can't find id = "..tostring(fragmentInfo.treasure_id))
+        if composeList[treasure.id] == nil then
+            composeList[treasure.id] = treasure
+            composeIdList[#composeIdList+1] = treasure.id
+        end
+    end
+
+    --再遍历长期显示的那几个碎片是否已经存在了
+    for i=1,TreasureInfo.getLength() do
+        local treasure = TreasureInfo.indexOf(i)
+
+        --避免重复记录
+        if treasure and treasure.is_always == 1 and composeList[treasure.id] == nil then
+            composeList[treasure.id] = treasure
+            composeIdList[#composeIdList+1] = treasure.id
+        end
+    end
+
+    --[[
+        第1优先级：经验宝物
+
+        第2优先级：宝物品质
+              红色>橙色>紫色>蓝色>绿色>白色
+              攻击>防御
+        第3优先级：攻击>防御
+
+        type:1 攻击型
+        type:2 防御型
+        type:3 经验
+        type:4 精炼宝物（金宝之魂）
+    ]]
+    local sortFunc = function(a,b)
+
+        local treasureA = TreasureInfo.get(a)
+        local treasureB = TreasureInfo.get(b)
+        --经验宝物优先
+        if treasureA.treasure_type ~= treasureB.treasure_type then
+            if treasureA.treasure_type == TreasureCommon.TREASURE_TYPE_EXP
+            	or treasureB.treasure_type == TreasureCommon.TREASURE_TYPE_EXP then
+                return treasureA.treasure_type == TreasureCommon.TREASURE_TYPE_EXP
+            end
+        end
+
+        --品质优先
+        if treasureA.color ~= treasureB.color then
+            return treasureA.color > treasureB.color
+        end
+
+        --防御型优先级<攻击型
+        if treasureA.treasure_type ~= treasureB.treasure_type then
+            return treasureA.treasure_type < treasureB.treasure_type
+        end
+
+        return treasureA.id < treasureB.id
+    end
+
+    table.sort(composeIdList,sortFunc)
+
+    return composeIdList
+end
+
+--判断宝物是否可以精炼
+function TreasureData:isRefineAvailabe( treasure )
+
+	if type(treasure) ~= "table" then return false end
+
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_TREASURE_REFINE) then
+		return false
+	end
+
+	--精炼满级
+	if self:isRefineLimited(treasure, true) then
+		return false
+	end
+
+	if self:isRefineBreaked(treasure, true) then
+		return false
+	end
+
+	local cfgData = TreasureInfo.get(treasure.base_id)
+
+	assert(type(cfgData) == "table", "TreasureData:cfgData data error base id = "..treasure.base_id)
+
+	--经验宝物和精炼宝物不能精炼
+	if not self:isCanEquip(cfgData) then
+		return false
+	end
+
+	local purifyCostData = TreasurePurifyInfo.get(treasure.refine_level, cfgData.color)
+
+	if not purifyCostData then return false end
+
+	--先判断精炼石够不够
+	local itemNum = G_Me.propsData:getPropItemNum(ItemConst.TREASURE_REFINE_ITEM_ID)
+	if itemNum < purifyCostData.cost_size_2 then
+		return false
+	end
+
+	--同名素材够不够
+	if purifyCostData.cost_card > 0 then
+		local foodList = self:getTreasureListForRefineFood(treasure)
+		if #foodList < purifyCostData.cost_card then
+			return false
+		end
+	end
+
+	--需要消耗的精炼道具3材料
+	if purifyCostData.cost_size_3 > 0 then
+		local costItemNum = G_Me.propsData:getPropItemNum(purifyCostData.cost_value_3)
+    	if costItemNum < purifyCostData.cost_size_3 then
+        	return false
+    	end
+	end
+
+	--需要消耗精炼宝物2素材
+	if purifyCostData.num2 > 0 then
+		local foodList = self:getRefineTreasureListForRefineFood(purifyCostData.treasure_id2)
+        	--弹出宝物信息弹框
+    	if #foodList < purifyCostData.num2  then
+        	return false
+    	end
+	end
+
+	local costMoney = purifyCostData.cost_size_1
+	--钱够不够
+	if G_Me.userData.money < costMoney then
+		return false
+	end
+
+    return true
+
+end
+
+--获取宝物强化吞噬消耗的银币  本来是1:1的关系，策划增加了一个参数~~~~~~~
+function TreasureData:getCostForEnhanceFood( totalExp )
+	assert(type(totalExp) == "number", "TreasureData:getCostForEnhanceFood totalExp error")
+
+	local parameterInfo = require("app.cfg.parameter_info")
+    local enhance_param = parameterInfo.get(173)
+    assert(enhance_param, "Could not find data.id : "..tostring(173))
+    local rate = enhance_param and tonumber(enhance_param.content) or 1000
+
+    return math.floor(totalExp * rate / 1000)
+end
+
+
+--判断强化是否超过等级上限
+function TreasureData:isEnhanceLimited( treasure, noTip )
+
+	if type(treasure) ~= "table" then return true end
+
+	if treasure.level >= self:getMaxEnhanceLevel(treasure) then
+		if not noTip then
+        	G_Popup.tip(G_lang.get("treasure_level_over_limit"))
+        end
+        return true
+    else
+    	return false
+    end
+end
+
+--判断强化是否被等级卡住
+function TreasureData:isEnhanceBreaked( treasure, noTip )
+
+	if type(treasure) ~= "table" then return true end
+
+	local maxFosterLevel, needUserLevel, errorTips = G_Me.userData:getUserMaxFosterLevel(4)
+
+	if treasure.level >= maxFosterLevel and G_Me.userData.level < needUserLevel then
+		if not noTip then
+        	G_Popup.tip(errorTips)
+        end
+        return true
+    else
+    	return false
+    end
+end
+
+--判断是否超过精炼上限
+function TreasureData:isRefineLimited( treasure, noTip )
+
+	if type(treasure) ~= "table" then return true end
+
+	if treasure.refine_level >= self:getMaxRefineLevel(treasure) then
+		if not noTip then
+        	G_Popup.tip(G_lang.get("equip_refine_over_limit"))
+        end
+        return true
+    else
+    	return false
+    end
+end
+
+--判断精炼是否被等级卡住
+function TreasureData:isRefineBreaked( treasure, noTip )
+
+	if type(treasure) ~= "table" then return true end
+
+	local maxFosterLevel, needUserLevel, errorTips = G_Me.userData:getUserMaxFosterLevel(5)
+
+	if treasure.refine_level >= maxFosterLevel and G_Me.userData.level < needUserLevel then
+		if not noTip then
+        	G_Popup.tip(errorTips)
+        end
+        return true
+    else
+    	return false
+    end
+end
+
+--最大强化等级
+function TreasureData:getMaxEnhanceLevel(treasure)
+	local basic_info = require("app.cfg.basic_figure_info")
+    local enhance_param = basic_info.get(8)
+	return enhance_param and tonumber(enhance_param.max_limit) or 80
+end
+
+
+--获取下一个强化等级
+function TreasureData:getNextEnhanceLevel(treasure)
+
+	local maxEnhanceLevel = self:getMaxEnhanceLevel()
+
+	if type(treasure) ~= "table" then return maxEnhanceLevel end
+
+	-- assert(type(treasure) == "table", "TreasureData:getNextEnhanceLevel data error")
+    return math.min( treasure.level + 1 ,  maxEnhanceLevel )
+end
+
+--获得最大精炼等级
+function TreasureData:getMaxRefineLevel(treasure)
+
+    local basic_info = require("app.cfg.basic_figure_info")
+    local refine_param = basic_info.get(9)
+    return refine_param and tonumber(refine_param.max_limit) or 20
+end
+
+
+--获得当前等级段强化需要的经验
+function TreasureData:getLeftEnhanceExp(treasure)
+	if type(treasure) ~= "table" then return 0 end
+
+    local needExp = self:getNeedEnhanceExp(treasure)
+
+    return needExp>treasure.exp and (needExp-treasure.exp) or 0
+end
+
+--获得当前等级段强化经验
+function TreasureData:getNeedEnhanceExp(treasure)
+
+	if type(treasure) ~= "table" then return 0 end
+
+	local cfgData = TreasureInfo.get(treasure.base_id)
+
+	assert(type(cfgData) == "table", "TreasureData:cfgData data error base id = "..treasure.base_id)
+
+	local treasureLvupInfo = TreasureLvupInfo.get(treasure.level, cfgData.color)
+	assert(treasureLvupInfo, string.format("treasure_lvup_info data error level: %s, color: %s",
+		tostring(treasure.level),tostring(cfgData.color)))
+
+    return treasureLvupInfo.exp
+end
+
+--获取下一个精炼等级
+function TreasureData:getNextRefineLevel(treasure)
+	local maxRefineLevel = self:getMaxRefineLevel()
+
+	if type(treasure) ~= "table" then return maxRefineLevel end
+
+    return math.min( treasure.refine_level + 1 ,  maxRefineLevel )
+end
+
+----------------------宝物神铸
+
+--判断宝物是否能神铸
+function TreasureData:isRebuildLimited( treasureCfg )
+
+	if type(treasureCfg) ~= "table" then return true end
+
+	--橙色品质或者经验宝物不能铸造
+	if treasureCfg.color ~= 5 or treasureCfg.treasure_type == TreasureCommon.TREASURE_TYPE_EXP then
+        return true
+    else
+    	return false
+    end
+end
+
+
+-----------------------炼宝
+
+--获取可炼宝宝物列表
+function TreasureData:getMeltTreasureList()
+
+    local list = {}
+
+	for k,v in pairs(self._treasureList) do
+		--未装备，橙色非经验宝物，精炼等级=0，强化等级小于5
+		if v.pos < 1 and v.refine_level == 0 and v.level <= 5 then
+			local cfgInfo = TreasureInfo.get(v.base_id)
+			if cfgInfo.color == 5 and cfgInfo.refine_id > 0 then
+				table.insert(list,{
+					id = v.id,
+					level = v.level,
+					cfgData = cfgInfo
+				})
+			end
+		end
+	end
+
+	return list
+end
+
+--获取可转化成金宝的红色宝物id列表
+--baseId宝物配置id
+--limitNum 列表数量限制
+function TreasureData:getTransferTreasureList(baseId, limitNum)
+
+	limitNum = limitNum or 0
+
+    local list = {}
+
+	for k,v in pairs(self._treasureList) do
+		--有数量限制
+		if limitNum == 0 or #list < limitNum then
+			--未装备，红色宝物，精炼等级=0，强化等级=1，吞噬等级=0，觉醒等级=0
+			if v.base_id == baseId and v.pos < 1 and v.refine_level == 0 and v.level <= 1 then
+				table.insert(list,{
+					id = v.id,
+					baseId = v.base_id,
+				})
+			end
+		end
+	end
+
+	return list
+end
+
+----------------------宝物 增 删 改
+function TreasureData:insertTreasures( value )
+	-- body
+	if type(value)~="table" then return end
+
+	for i=1, #value do
+		self:_setTreasureItemData(value[i])
+	end
+end
+
+function TreasureData:deleteTreasures( value )
+	-- body
+	if type(value)~="table" then return end
+
+	for i=1, #value do
+		local id = value[i]
+		self._treasureList[TreasureData.KEY_PREV..tostring(id)] = nil
+	end
+end
+
+function TreasureData:updateTreasures( value )
+	-- body
+	if type(value)~="table" then return end
+
+	for i=1, #value do
+		self:_setTreasureItemData(value[i])
+	end
+end
+
+----------------------新增宝物吞噬
+
+--判断宝物是否能吞噬
+function TreasureData:isSwallowLimited( treasureCfg )
+
+	if type(treasureCfg) ~= "table" then return true end
+
+	--经验宝物和非金色宝物不能吞噬
+	if treasureCfg.color ~= TreasureCommon.GOLD_TREASURE_COLOR or not self:isCanEquip(treasureCfg) then
+        return true
+    else
+		return false
+    end
+end
+----------------------新增宝物觉醒
+
+--判断宝物是否能觉醒
+function TreasureData:isAwakenLimited( treasureCfg )
+
+	if type(treasureCfg) ~= "table" then return true end
+
+	--经验宝物和非金色宝物不能觉醒
+	if treasureCfg.color < TreasureCommon.GOLD_TREASURE_COLOR or not self:isCanEquip(treasureCfg) then
+        return true
+    else
+    	return false
+    end
+end
+
+--吞噬红点判断
+function TreasureData:isSwallowAvailable( treasureCfg )
+	return false
+end
+
+--觉醒红点判断
+function TreasureData:isAwakenAvailable( treasureData )
+	if type(treasureData) ~= "table" then return false end
+	local treasureCfgData = TreasureInfo.get(treasureData.base_id)
+	if self:isAwakenLimited(treasureCfgData) then
+		return false
+	end
+
+	local TreasureAwakenInfo = require("app.cfg.goldtreasure_awaken_info")
+	local nextAwakenLevel = self:getNextAwakenLevel(treasureData)
+
+	--达到最高级
+	if treasureData.awaken_level == nextAwakenLevel then return false end
+
+	local awakenCostData = TreasureAwakenInfo.get(treasureData.base_id, nextAwakenLevel)
+
+	if not awakenCostData then return false end
+
+	if treasureData.redGoldLevel < awakenCostData.redgold_lv then return false end
+
+	--先判断精炼石够不够
+	local itemNumOwn = G_Me.propsData:getPropItemNum(awakenCostData.material_value_1)
+	if itemNumOwn < awakenCostData.material_size_1 then
+		return false
+	end
+
+	--同名素材够不够
+	if awakenCostData.cost_card > 0 then
+		local foodList = self:getTreasureListForAwakenMaterial(treasureData)
+		if #foodList < awakenCostData.cost_card then
+			return false
+		end
+	end
+	local costMoney = awakenCostData.cost_silver
+	--钱够不够
+	if G_Me.userData.money < costMoney then
+		return false
+	end
+    return true
+end
+
+--获取最大觉醒等级
+function TreasureData:getMaxAwakenLevel( treasureId )
+	if self._maxAwakenLevel == nil or self._maxAwakenLevel[treasureId] == nil then
+
+		self._maxAwakenLevel = {}
+		local goldtreasure_awaken_info = require("app.cfg.goldtreasure_awaken_info")
+		local awakenIndexData = goldtreasure_awaken_info.get_index_data()
+
+		local maxLevel = 1
+		while awakenIndexData[tostring(treasureId).."_"..tostring(maxLevel)] ~= nil do
+			maxLevel = maxLevel + 1
+		end
+
+		maxLevel = maxLevel - 1
+
+		self._maxAwakenLevel[tostring(treasureId)] = maxLevel
+	end
+
+	return self._maxAwakenLevel[tostring(treasureId)]
+end
+
+--获取最大吞噬等级
+function TreasureData:getMaxSwallowLevel()
+	local goldtreasure_swallow_info = require("app.cfg.goldtreasure_swallow_info")
+	return goldtreasure_swallow_info.getLength()
+end
+
+--获取下一个吞噬等级
+function TreasureData:getNextSwallowLevel(treasureData)
+	local maxSwallowLevel = self:getMaxSwallowLevel()
+
+	if type(treasureData) ~="table" then return  maxSwallowLevel end
+
+	return  math.min( treasureData.swallow_level + 1 ,  maxSwallowLevel)
+end
+
+--获取下一个觉醒等级
+function TreasureData:getNextAwakenLevel(treasureData)
+	local maxAwakenLevel = self:getMaxAwakenLevel(treasureData.base_id)
+
+	if type(treasureData) ~="table" then return  maxAwakenLevel end
+
+	return  math.min( treasureData.awaken_level + 1 ,  maxAwakenLevel)
+end
+
+function TreasureData:getNextTalentLevel(treasureData)
+	local maxAwakenLevel = self:getMaxAwakenLevel(treasureData.base_id)
+	local curAwakenLevel = treasureData.awaken_level
+	local goldtreasure_awaken_info = require("app.cfg.goldtreasure_awaken_info")
+
+	local curAwakenInfo = goldtreasure_awaken_info.get(treasureData.base_id,treasureData.awaken_level)
+
+	for i = curAwakenLevel+1, maxAwakenLevel do
+		local cfgData = goldtreasure_awaken_info.get(treasureData.base_id,i)
+		if cfgData.talent_id > 0 and cfgData.talent_id ~= curAwakenInfo.talent_id then
+			return i, cfgData.talent_id
+		end
+	end
+	--默认返回0
+	return 0, 0
+end
+
+--[[
+	获取宝物觉醒需要的同名宝物材料列表
+	@treasure 宝物信息表
+]]
+function TreasureData:getTreasureListForAwakenMaterial(treasure)
+
+	local list = {}
+
+	if type(treasure) ~= "table" then return list end
+
+	-- body
+
+	local treasureList = self:getTreasureList()
+
+	for i=1, #treasureList do
+		local item = treasureList[i]
+		local pos = G_Me.teamData:getKnightPosByTreasureID(item.id)   --获取宝物装备位
+
+		--排除自身
+		if item.id ~= treasure.id then
+			--未养成和上阵的同名宝物
+			if self:_isNotEquipAndDevelop(item) and item.base_id == self:getTreasureQuenchBaseId(treasure.base_id,true) then
+				list[#list+1] = item
+			end
+		end
+	end
+
+	return list
+end
+--[[
+	获取可以精炼的精炼宝物列表
+]]
+function TreasureData:getRefineTreasureListForRefineFood(treasureBaseId)
+	local list = {}
+
+	if type(treasureBaseId) ~= "number" then return list end
+	-- body
+
+	local treasureList = self:getTreasureList()
+
+	for i=1, #treasureList do
+		local item = treasureList[i]
+		if item.base_id == treasureBaseId then
+			--精炼等级=0 强化等级<=5的同名宝物
+			list[#list+1] = item
+		end
+	end
+
+	return list
+end
+--[[
+	判断装备的宝物是否是同样的品质颜色
+	@pos:装备位
+	@color:装备品质颜色
+]]
+function TreasureData:isEquipedTreasureSameColor(pos,color)
+	local resourceData =  G_Me.teamData:getPosResourcesByFlag(pos, 2)
+	local treasureId1 = resourceData and resourceData["slot_1"] or nil
+	local treasureId2 = resourceData and resourceData["slot_2"] or nil
+
+	if treasureId1 and treasureId2 and treasureId1 > 0 and treasureId2 > 0 then
+		local treasureData1 = self:getTreasureByID(treasureId1)
+		local treasureData2 = self:getTreasureByID(treasureId2)
+
+		local treasureCfgData1 = TreasureInfo.get(treasureData1.base_id)
+		local treasureCfgData2 = TreasureInfo.get(treasureData2.base_id)
+		if treasureCfgData2.color >= color and treasureCfgData1.color >= color then
+			return true
+		end
+	end
+
+	return false
+end
+--[[
+	是否显示金宝特效
+	@treasureCfgData:宝物配置信息
+	@awakenLevel:宝物觉醒等级
+]]
+function TreasureData:isShowGildEffect(treasureCfgData,awakenLevel)
+	assert(type(treasureCfgData)=="table","TreasureData:isShowGildEffect treasureCfgData error ")
+	local awakenLv = awakenLevel or 0
+	local isMaxLvl = awakenLv == self:getMaxAwakenLevel(treasureCfgData.id)
+	return treasureCfgData.color == TreasureCommon.GOLD_TREASURE_COLOR and isMaxLvl and treasureCfgData.treasure_type ~= TreasureCommon.TREASURE_TYPE_REFINE
+end
+--[[
+	是否显示紫金特效
+]]
+function TreasureData:isShowPupleEffect(treasureCfgData)
+	return treasureCfgData.color == TreasureCommon.PURPLE_TREASURE_COLOR and treasureCfgData.treasure_type ~= TreasureCommon.TREASURE_TYPE_REFINE
+end
+
+--[[
+	是否显示赤金特效
+]]
+function TreasureData:isShowRedGoldEffect(treasureCfgData)
+	return treasureCfgData.color == TreasureCommon.REDGOLD_TREASURE_COLOR and treasureCfgData.treasure_type ~= TreasureCommon.TREASURE_TYPE_REFINE
+end
+
+--[[
+	是否显示幻金特效
+]]
+function TreasureData:isShowColdGoldEffect(treasureCfgData)
+	return treasureCfgData.color == TreasureCommon.COLDGOLD_TREASURE_COLOR and treasureCfgData.treasure_type ~= TreasureCommon.TREASURE_TYPE_REFINE
+end
+
+--[[
+	是否显示皓金特效
+]]
+function TreasureData:isShowGreenGoldEffect(treasureCfgData)
+	return treasureCfgData.color == TreasureCommon.GREENGOLD_TREASURE_COLOR and treasureCfgData.treasure_type ~= TreasureCommon.TREASURE_TYPE_REFINE
+end
+--[[
+	是否显示天金特效
+]]
+function TreasureData:isShowSkyGoldEffect(treasureCfgData)
+	return treasureCfgData.color == TreasureCommon.SKYGOLD_TREASURE_COLOR and treasureCfgData.treasure_type ~= TreasureCommon.TREASURE_TYPE_REFINE
+end
+
+--[[
+	是否显示焰金特效
+]]
+function TreasureData:isShowFlameGoldEffect(treasureCfgData)
+	return treasureCfgData.color == TreasureCommon.FLAMEGOLD_TREASURE_COLOR and treasureCfgData.treasure_type ~= TreasureCommon.TREASURE_TYPE_REFINE
+end
+
+--[[
+	获取淬炼原始id
+	isAwaken是否是觉醒需要
+]]
+function TreasureData:getTreasureQuenchBaseId(baseId,isAwaken)
+	local cfg = G_ConfigHelper.get("treasure_info",baseId)
+	local isAwaken = isAwaken or false
+
+	--幻金宝物的淬炼养成
+	if cfg.color >= TreasureCommon.COLDGOLD_TREASURE_COLOR and not isAwaken then
+		return baseId
+	end
+
+	if cfg.color > TreasureCommon.PURPLE_TREASURE_COLOR then
+		return self:getTreasureQuenchBaseId(cfg.base_id)
+	end
+	if cfg.base_id > 0 then
+		baseId = cfg.base_id
+	end
+	return baseId
+end
+
+--[[
+	获取赤炼原始id
+]]
+function TreasureData:getTreasureRedGoldBaseId(baseId)
+	local cfg = G_ConfigHelper.get("treasure_info",baseId)
+
+	--幻金宝物的赤练养成
+	if cfg.color >= TreasureCommon.COLDGOLD_TREASURE_COLOR then
+		return baseId
+	end
+
+	if cfg.color == TreasureCommon.PURPLE_TREASURE_COLOR then
+		return baseId
+	end
+	if cfg.base_id > 0 then
+		baseId = cfg.base_id
+	end
+	return baseId
+end
+
+--写这段代码的我，是傻子
+-- function TreasureData:getTreasureBaseId(baseId,curColor)
+-- 	local cfg = G_ConfigHelper.get("treasure_info",baseId)
+
+-- 	if cfg.color > TreasureCommon.COLDGOLD_TREASURE_COLOR then
+
+
+-- 		return baseId
+-- 	end
+-- 	if cfg.color > curColor then
+-- 		return self:getTreasureBaseId(cfg.base_id,curColor)
+-- 	end
+-- 	if cfg.base_id > 0 then
+-- 		baseId = cfg.base_id
+-- 	end
+-- 	return baseId
+-- end
+
+--[[
+	获取觉醒原始id（算觉醒材料用）
+]]
+function TreasureData:getTreasureAwakenBaseId(baseId)
+	baseId = self:getTreasureQuenchBaseId(baseId,true)
+	return baseId
+end
+
+--[[
+	获取淬炼属性
+]]
+function TreasureData:getQuenchAttrsById(id)
+	local treasureData = self:getTreasureByID(id)
+	local attrs = {}
+
+	if treasureData and self:isHaveQuenchById(treasureData.base_id)then
+		local attrType,attrValue,currValue
+		local baseId = self:getTreasureQuenchBaseId(treasureData.base_id)
+		local quenchLevel = treasureData.quenchLevel
+		for i = 0,quenchLevel do
+			local cfg = G_ConfigHelper.get("treasure_purplegold_info",baseId,i)
+			for j = 1,TreasureCommon.QUENCH_ATTR_NUM do
+				attrType = cfg["attr_type"..j]
+				attrValue = cfg["attr_size"..j]
+				if attrType > 0 then
+					currValue = attrs[attrType] or 0
+					attrs[attrType] = currValue + attrValue
+				end
+			end
+		end
+	end
+
+	return attrs
+end
+
+--[[
+	获取赤炼属性
+]]
+function TreasureData:getRedGoldAttrsById(id)
+	local treasureData = self:getTreasureByID(id)
+	local attrs = {}
+
+	if treasureData and self:isHaveRedGoldById(treasureData.base_id)then
+		local attrType,attrValue,currValue
+		local baseId = self:getTreasureRedGoldBaseId(treasureData.base_id)
+		local redGoldLevel = treasureData.redGoldLevel
+		for i = 0,redGoldLevel do
+			local cfg = G_ConfigHelper.get("treasure_redgold_info",baseId,i)
+			for j = 1,TreasureCommon.REDGOLD_ATTR_NUM do
+				attrType = cfg["attr_type"..j]
+				attrValue = cfg["attr_size"..j]
+				if attrType > 0 then
+					currValue = attrs[attrType] or 0
+					attrs[attrType] = currValue + attrValue
+				end
+			end
+		end
+	end
+
+	return attrs
+end
+
+--[[
+	该宝物是否有淬练
+]]
+function TreasureData:isHaveQuenchById(baseId)
+	local cfg = G_ConfigHelper.get("treasure_info",baseId)
+	return cfg.color >= TreasureCommon.GOLD_TREASURE_COLOR and self:isCanEquip(cfg)
+end
+
+--[[
+	该宝物是否有赤炼
+]]
+function TreasureData:isHaveRedGoldById(baseId)
+	local cfg = G_ConfigHelper.get("treasure_info",baseId)
+	return cfg.color >= TreasureCommon.PURPLE_TREASURE_COLOR and self:isCanEquip(cfg)
+end
+
+--[[
+	该宝物是否可装备
+]]
+function TreasureData:isCanEquip(cfg)
+	return cfg.treasure_type == TreasureCommon.TREASURE_TYPE_ATTACK or
+		   cfg.treasure_type == TreasureCommon.TREASURE_TYPE_DEFENCE
+end
+
+--[[
+	宝物淬练红点
+]]
+function TreasureData:hasRedpointInQuench(id)
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_TREASURE_QUENCH) then
+		return false
+	end
+	local treasureData = self:getTreasureByID(id)
+
+	if treasureData and self:isHaveQuenchById(treasureData.base_id) then
+		local baseId = self:getTreasureQuenchBaseId(treasureData.base_id)
+		local cfg = require("app.cfg.treasure_purplegold_info").get(baseId,treasureData.quenchLevel + 1)
+		if cfg then
+			local awakeLevel = treasureData.awaken_level or 0
+			if cfg.need_star > awakeLevel then
+				return false
+			end
+			local costType,costValue
+			for i = 1,2 do
+				costType  = cfg["cost_type"..i]
+				costValue = cfg["cost_value"..i]
+				if costType > 0 then
+					local num = G_Responder.getNumByTypeAndValue(costType,costValue)
+					if num < cfg["cost_size"..i] then
+						return false
+					end
+				end
+			end
+			return true
+		end
+	end
+	return false
+end
+
+--[[
+	获取宝物淬练最大等级
+]]
+function TreasureData:getQuenchMaxLevel(baseId)
+	if self:isHaveQuenchById(baseId) then
+		local quenchBaseId = self:getTreasureQuenchBaseId(baseId)
+		local quenchLevel = 1
+		local Info = require("app.cfg.treasure_purplegold_info")
+		local len = Info.getLength()
+		while quenchLevel <= len do
+			local cfg = Info.get(quenchBaseId,quenchLevel)
+			if cfg == nil then break end
+			quenchLevel = quenchLevel + 1
+		end
+		return quenchLevel - 1
+	end
+	return 0
+end
+
+--[[
+	宝物赤炼红点
+]]
+function TreasureData:hasRedpointInRedGold(id)
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_TREASURE_REDGOLD) then
+		return false
+	end
+	local treasureData = self:getTreasureByID(id)
+
+	if treasureData and self:isHaveRedGoldById(treasureData.base_id) then
+		local baseId = self:getTreasureRedGoldBaseId(treasureData.base_id)
+		local cfg = require("app.cfg.treasure_redgold_info").get(baseId,treasureData.redGoldLevel + 1)
+		if cfg then
+			local costType,costValue
+			for i = 1,TreasureCommon.REDGOLD_COST_TYPE_NUM do
+				costType  = cfg["cost_type"..i]
+				costValue = cfg["cost_value"..i]
+				if costType > 0 then
+					local num = G_Responder.getNumByTypeAndValue(costType,costValue)
+					if num < cfg["cost_size"..i] then
+						return false
+					end
+				end
+			end
+			return true
+		end
+	end
+	return false
+end
+
+--[[
+	获取宝物赤炼最大等级
+]]
+function TreasureData:getRedGoldMaxLevel(baseId)
+	if self:isHaveRedGoldById(baseId) then
+		local redGoldBaseId = self:getTreasureRedGoldBaseId(baseId)
+		local redGoldLevel = 1
+		local Info = require("app.cfg.treasure_redgold_info")
+		local len = Info.getLength()
+		while redGoldLevel <= len do
+			local cfg = Info.get(redGoldBaseId,redGoldLevel)
+			if cfg == nil then break end
+			redGoldLevel = redGoldLevel + 1
+		end
+		return redGoldLevel - 1
+	end
+	return 0
+end
+
+--获取指定添加阶数法宝铸魂所有消耗
+function TreasureData:getQuenchMaterialsByAddLevel(treasureId,addLevel) --barrys help
+	local treasureData = self:getTreasureByID(treasureId)
+	local curQuenchLevel = treasureData.quenchLevel
+	local quenchBaseId = self:getTreasureQuenchBaseId(treasureData.base_id)
+	local itemCost = {}
+	local totalType = 0
+
+	local info = require("app.cfg.treasure_purplegold_info")
+	while info.hasKey("cost_type"..(totalType + 1)) do
+		totalType = totalType + 1
+	end
+
+	local cfg = nil
+	for i = 1, addLevel do
+		cfg = info.get(quenchBaseId,curQuenchLevel + i)
+		if nil == cfg then
+			break
+		end
+		for j = 1,totalType do
+			local iType = cfg["cost_type"..j]
+			local iSize = cfg["cost_size"..j] or 0
+			if iSize > 0 and iType > 0 then
+				itemCost[#itemCost + 1] = {
+					type  = iType,
+					value = cfg["cost_value"..j],
+					size  = iSize
+				}
+			end
+		end
+	end
+
+	itemCost = GlobalFunc.combineSameItems(itemCost)
+	return itemCost
+end
+
+--==============
+--幻金（幻魄）宝物
+--==============
+
+--该宝物是否有幻魄养成
+function TreasureData:isHaveColdGoldById(baseId)
+	if type(baseId) ~= "number" then
+		return false
+	end
+	local cfg = G_ConfigHelper.get("treasure_info",baseId)
+	return cfg.color >= TreasureCommon.COLDGOLD_TREASURE_COLOR and self:isCanEquip(cfg)
+end
+
+--宝物幻魄阶段是否到当前最大等级,是否是最大阶级
+--@bigLevel 当前阶段 level当前阶段第几级
+function TreasureData:isTreasureColdGoldMaxLevel(baseId,bigLevel,level)
+	if not G_Me.treasureData:isHaveColdGoldById(baseId) then
+		return
+	end
+
+	local cfg = G_ConfigHelper.get("treasure_coldgold_info",baseId,bigLevel)
+	local maxLevel = cfg.max
+	local isMaxLevel = level == maxLevel
+	local isMaxColdGold = bigLevel == TreasureCommon.COLDGOLD_BIG_NODE
+	return isMaxLevel,isMaxColdGold
+end
+
+--宝物幻魄红点
+function TreasureData:hasRedpointInColdGold(id)
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_TREASURE_COLDGOLD) then
+		return false
+	end
+	local treasureData = self:getTreasureByID(id)
+
+	if treasureData and self:isHaveColdGoldById(treasureData.base_id) then
+		local baseId = treasureData.base_id
+		local cfg = require("app.cfg.treasure_coldgold_info").get(baseId,treasureData.coldGoldBigLevel)
+		local isMaxLevel,isMaxColdGold = self:isTreasureColdGoldMaxLevel(baseId, treasureData.coldGoldBigLevel, treasureData.coldGoldLevel)
+		if isMaxColdGold then--能否再升
+			return false
+		end
+		if isMaxLevel then--到达满级且能升阶
+			if cfg and cfg.break_type > 0 then
+				--如果是消耗宝物
+				if cfg.break_type == require("app.common.TypeConverter").TYPE_TREASURE then
+					local sameTreasureList = self:getSameUnEnhancedTreasureBySysId(cfg.break_value)
+					return  #sameTreasureList >= cfg.break_size
+				else
+					local num = G_Responder.getNumByTypeAndValue(cfg.break_type,cfg.break_value)
+					return num >= cfg.break_size
+				end
+			end
+		end
+		if cfg and cfg.cost_type > 0 then--能升级
+			local num = G_Responder.getNumByTypeAndValue(cfg.cost_type,cfg.cost_value)
+			return num >= cfg.cost_size
+		end
+	end
+	return false
+end
+
+--[[
+	皓月红点
+	@treasureId -- 宝物id（服务器编号）
+--]]
+function TreasureData:hasRedpointInBrightMoon( treasureId )
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_TREASURE_BRIGHTMOON) then
+		return false 
+	end
+
+	local treasureData = self:getTreasureByID(treasureId)
+	if treasureData and self:isHaveBrightMoonById(treasureData.base_id) then
+		local baseId = treasureData.base_id
+		local cfg = require("app.cfg.treasure_greengold_info")
+		-- 天线判定
+		local nSkyMaxLevel = self:getMaxBrightMoonLevel(baseId,TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.SKY)
+		if treasureData.brightMoonSkyLevel < nSkyMaxLevel then -- 天线未达到满级
+			local skyConf = cfg.get(baseId,TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.SKY,treasureData.brightMoonSkyLevel + 1)
+			if skyConf and skyConf.cost_type > 0 then
+				-- 如果是消耗宝物
+				if skyConf.cost_type == require("app.common.TypeConverter").TYPE_TREASURE then
+					local sameTreasureList = self:getSameUnEnhancedTreasureBySysId(skyConf.cost_value)
+					return  #sameTreasureList >= skyConf.cost_size
+				else
+					local num = G_Responder.getNumByTypeAndValue(skyConf.cost_type,skyConf.cost_value)
+					return num >= skyConf.cost_size
+				end
+			end
+		end
+
+		-- 地线判定
+		local nLandMaxLevel = self:getMaxBrightMoonLevel(baseId, TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND)
+		if treasureData.brightMoonLandLevel < nLandMaxLevel then
+			-- 查找下一级的配置，因为升级消耗的是下一级的材料数量
+			local landConf = cfg.get(baseId,TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND,treasureData.brightMoonLandLevel + 1)
+			if landConf and landConf.cost_type > 0 then
+				-- 如果是消耗宝物
+				if landConf.cost_type == require("app.common.TypeConverter").TYPE_TREASURE then
+					local sameTreasureList = self:getSameUnEnhancedTreasureBySysId(landConf.cost_value)
+					return  #sameTreasureList >= landConf.cost_size
+				else
+					local num = G_Responder.getNumByTypeAndValue(landConf.cost_type,landConf.cost_value)
+					return num >= landConf.cost_size
+				end
+			end
+		end
+	end
+	return false
+end
+
+--==============
+--幻金（皓月）宝物
+--==============
+
+--[[
+	该宝物是否有皓月养成功能
+	@baseId -- 配置表id
+--]]
+function TreasureData:isHaveBrightMoonById(baseId)
+	if type(baseId) ~= "number" then
+		return false
+	end
+	local cfg = G_ConfigHelper.get("treasure_info",baseId)
+	return cfg.color >= TreasureCommon.COLDGOLD_TREASURE_COLOR and self:isCanEquip(cfg)
+end
+
+--[[
+	获取皓月等级描述
+	@treasureId -- 宝物id(服务器编号)
+--]]
+function TreasureData:getBrightMoonLevelInfo(treasureId)
+	local treasureData = self:getTreasureByID(treasureId)
+	local treasureBrightMoonConf = require("app.cfg.treasure_greengold_info")
+	local strReturn = ""
+	local baseId = treasureData.base_id
+	baseId = TreasureCommon.getOldTreasureId(baseId)
+	
+	local confSkyData = treasureBrightMoonConf.get(baseId,TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.SKY,treasureData.brightMoonSkyLevel)
+	if confSkyData then
+		strReturn = strReturn .. G_lang.get("lang_brightmoon_treasure_line_sky") .. confSkyData.node_name
+	end
+
+	local confLandData = treasureBrightMoonConf.get(baseId,TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND,treasureData.brightMoonLandLevel)
+	if confLandData then 
+		strReturn = strReturn .. "    " .. G_lang.get("lang_brightmoon_treasure_line_land") .. confLandData.node_name
+	end
+	return strReturn
+end
+
+
+--[[
+	获取最大皓月等级
+	@baseId -- 宝物配置表id
+	@lineType -- 培养线类型：1、天线；2、地线
+--]]
+function TreasureData:getMaxBrightMoonLevel(baseId,lineType)
+	if not self._maxBrightMoonLevel then 
+		self._maxBrightMoonLevel = {}
+	end
+	if self._maxBrightMoonLevel[baseId] == nil  then
+		local config = require("app.cfg.treasure_greengold_info")
+		local brightMoonIndexData = config.get_index_data()
+		local maxLevel = 1
+		while brightMoonIndexData[tostring(baseId) .. "_" .. tostring(lineType) .. "_" .. tostring(maxLevel)] do
+			maxLevel = maxLevel + 1
+		end
+
+		maxLevel = maxLevel - 1
+		self._maxBrightMoonLevel[baseId .. "_" .. lineType] = maxLevel
+	end
+	return self._maxBrightMoonLevel[baseId .. "_" .. lineType]
+end
+
+--==============
+--天金（天星）宝物
+--==============
+
+--该宝物是否有天星养成
+function TreasureData:isHaveSkyGoldById(baseId)
+	if type(baseId) ~= "number" then
+		return false
+	end
+	local cfg = G_ConfigHelper.get("treasure_info",baseId)
+	return cfg.color >= TreasureCommon.COLDGOLD_TREASURE_COLOR and self:isCanEquip(cfg)
+end
+
+--获取当前天星升级节点信息
+function TreasureData:isHaveSkyGoldInfoById(baseId,level)
+	local idType = math.floor(baseId % 10)
+	local cfg = G_ConfigHelper.get("treasureskygold_info",idType,level)
+	return cfg.node_size,cfg.front_node
+end
+
+--宝物天星阶段是否到当前最大等级,是否是最大阶级
+--@baseId 宝物baseId level当前阶段第几级
+function TreasureData:isTreasureSkyGoldMaxLevel(baseId,level)
+	if not G_Me.treasureData:isHaveSkyGoldById(baseId) then
+		return
+	end
+	local idType = math.floor(baseId % 10)
+	local cfg = G_ConfigHelper.get("treasureskygold_info",idType,level)
+	local isMaxLevel = level == TreasureCommon.SKYGOLD_MAX_LEVEL
+	local isMaxSkyGold = cfg.front_node == TreasureCommon.SKYGOLD_MAX_FRONT
+	return isMaxLevel,isMaxSkyGold
+end
+
+--宝物天金红点
+function TreasureData:hasRedpointInSkyGold(id)
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_TREASURE_SKYSTAR) then
+		return false
+	end
+	local treasureData = self:getTreasureByID(id)
+
+	if treasureData and self:isHaveSkyGoldById(treasureData.base_id) then
+		local baseId = treasureData.base_id
+		local idType = math.floor(baseId % 10)
+		local cfg = require("app.cfg.treasureskygold_info").get(idType,treasureData.skyStarLevel)
+		local isMaxLevel,isMaxSkyGold = self:isTreasureSkyGoldMaxLevel(baseId, treasureData.skyStarLevel)
+		
+		--最后一级的时候需要判断是否为皓金
+		local curBigLevel,curLevelUp = G_Me.treasureData:isHaveSkyGoldInfoById(baseId,treasureData.skyStarLevel)
+		if curBigLevel == 11 and curLevelUp == 10 then
+			local isGreen = G_ConfigHelper.get("treasure_info",baseId)
+			if isGreen.color < 11 then
+				-- G_Popup.langTip("lang_skygold_treasure_not_up")
+				return false
+			end
+		end
+
+		if isMaxLevel then--能否再升
+			return false
+		end
+		-- if isMaxLevel then--到达满级且能升阶
+		-- 	if cfg and cfg.break_type > 0 then
+		-- 		--如果是消耗宝物
+		-- 		if cfg.break_type == require("app.common.TypeConverter").TYPE_TREASURE then
+		-- 			local sameTreasureList = self:getSameUnEnhancedTreasureBySysId(cfg.break_value)
+		-- 			return  #sameTreasureList >= cfg.break_size
+		-- 		else
+		-- 			local num = G_Responder.getNumByTypeAndValue(cfg.break_type,cfg.break_value)
+		-- 			return num >= cfg.break_size
+		-- 		end
+		-- 	end
+		-- end
+		if cfg and cfg.cost_type > 0 then--能升级
+			local num = G_Responder.getNumByTypeAndValue(cfg.cost_type,cfg.cost_value)
+			return num >= cfg.cost_size
+		end
+	end
+	return false
+end
+
+--==============
+--焰金（焰曜）宝物
+--==============
+
+--该宝物是否有焰曜养成
+function TreasureData:isHaveFlameGoldById(baseId)
+	if type(baseId) ~= "number" then
+		return false
+	end
+	local cfg = G_ConfigHelper.get("treasure_info",baseId)
+	return cfg.color >= TreasureCommon.COLDGOLD_TREASURE_COLOR and self:isCanEquip(cfg)
+end
+
+--获取当前焰曜升级节点信息
+function TreasureData:isHaveFlameGoldInfoById(baseId,level)
+	local idType = math.floor(baseId % 10)
+	local cfg = G_ConfigHelper.get("treasure_flamegold_info",idType,level)
+	return cfg.node_size,cfg.front_node
+end
+
+--宝物焰曜阶段是否到当前最大等级,是否是最大阶级
+--@baseId 宝物baseId level当前阶段第几级
+function TreasureData:isTreasureFlameGoldMaxLevel(baseId,level)
+	if not G_Me.treasureData:isHaveFlameGoldById(baseId) then
+		return
+	end
+	local idType = math.floor(baseId % 10)
+	local cfg = G_ConfigHelper.get("treasure_flamegold_info",idType,level)
+	local isMaxLevel = level == TreasureCommon.FLAMEGOLD_MAX_LEVEL
+	local isMaxFlameGold = cfg.front_node == TreasureCommon.FLAMEGOLD_MAX_FRONT
+	return isMaxLevel,isMaxFlameGold
+end
+
+--宝物焰曜红点
+function TreasureData:hasRedpointInFlameGold(id)
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_TRASURE_FLAME_GOLD) then
+		return false
+	end
+	local treasureData = self:getTreasureByID(id)
+
+	if treasureData and self:isHaveFlameGoldById(treasureData.base_id) then
+		local baseId = treasureData.base_id
+		local idType = math.floor(baseId % 10)
+		local cfg = require("app.cfg.treasure_flamegold_info").get(idType,treasureData.yanyaoLevel)
+		local isMaxLevel,isMaxFlameGold = self:isTreasureFlameGoldMaxLevel(baseId, treasureData.yanyaoLevel)
+		
+		--最后一级的时候需要判断是否为皓金
+		local curBigLevel,curLevelUp = G_Me.treasureData:isHaveFlameGoldInfoById(baseId,treasureData.yanyaoLevel)
+		if curBigLevel == 11 and curLevelUp == 10 then
+			local isGreen = G_ConfigHelper.get("treasure_info",baseId)
+			if isGreen.color < 12 then
+				-- G_Popup.langTip("lang_skygold_treasure_not_up")
+				return false
+			end
+		end
+
+		if isMaxLevel then--能否再升
+			return false
+		end
+		-- if isMaxLevel then--到达满级且能升阶
+		-- 	if cfg and cfg.break_type > 0 then
+		-- 		--如果是消耗宝物
+		-- 		if cfg.break_type == require("app.common.TypeConverter").TYPE_TREASURE then
+		-- 			local sameTreasureList = self:getSameUnEnhancedTreasureBySysId(cfg.break_value)
+		-- 			return  #sameTreasureList >= cfg.break_size
+		-- 		else
+		-- 			local num = G_Responder.getNumByTypeAndValue(cfg.break_type,cfg.break_value)
+		-- 			return num >= cfg.break_size
+		-- 		end
+		-- 	end
+		-- end
+		if cfg and cfg.cost_type > 0 then--能升级
+			local num = G_Responder.getNumByTypeAndValue(cfg.cost_type,cfg.cost_value)
+			return num >= cfg.cost_size
+		end
+	end
+	return false
+end
+
+return TreasureData

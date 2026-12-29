@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-29 · P6 完成：引擎级帧图 / 九宫格 / 触摸滑动 / 组件化装配
+- **真实 SpriteFrameCache 与 plist 帧图**：`runtime/lua-runtime.js` 解析 TexturePacker plist（`frame/rotated/offset/sourceSize/textureFileName`），原版 `EffectNode` 通过 `cc.SpriteFrameCache` / `cc.Sprite:createWithSpriteFrameName` / `setSpriteFrame` 读取真实帧；缺失帧回退普通精灵节点以兼容原版空名特效；`runtime/lua-dom-bridge.js` 按图集子矩形绘制帧图（含 rotated 画布还原）。
+- **九宫格 scale9**：`cc.CSLoader` 透传 CSB `scale9Enabled` / `capInsets`，DOM 桥接以 `border-image` 渲染 54 处九宫格面板，修复整图拉伸导致的边框糊块。
+- **触摸与滑动路由**：新增 `runtime/lua-touch-router.js`，在场景构造前由 `ComponentRegistry.applyTouchSetup` 安装 `cc.Handler` / `EventDispatcher` / `ScrollView` setter，DOM pointer 事件翻译成原版 `EventListenerTouchOneByOne`（按原版常量 40/41/42/43 派发，`getLocation` 返回 `cc.p` 表）、`ccui.Widget` 触摸与 `ccui.ScrollView` 内容偏移；`convertToWorldSpace` 累加祖先坐标；Lua 侧一次 `doString` 完成监听器派发并做事件级栈水位保护，消除 Fengari 嵌套 `lua_pcall` 栈溢出。
+- **主体 / 组件分层**：新增 `runtime/component-registry.js`，原版 Lua/CSB/CFG/资源与引擎桥接为主体，帧图、九宫格、触摸路由、离线数据桩为可插拔组件，支持 `?components=` 开关做 A/B 验证。
+- **验收**：`tools/lua_touch_e2e.html` 6/6（帧图 13 plist / 85 帧、3 个触摸监听器、右侧专属福利滚动 `offsetY=-224` 且 DOM `translate(0px,-224px)`、武将轮盘命中、零异常）；24 项全量回归 `TOTAL FAILS 0`。剩余视觉差异如实登记于 `GAPS.md` #15。
+
 ## 2026-12-29 · P1 完成：原版 Lua 驱动主城构造与 369 入口场景加载
 - **原版启动链全绿**：`src.config` → `app.MyApp` → `uf.init` → `app.global.GlobalFunc` → `app.global.GlobalVar`，749 个原版模块 0 报错；`runtime/offline-stub.lua` 仅补 `G_PlatformProxy:getLoginServer()` 等服务端/原生返回值。
 - **原版主城真实构造**：`MainCityLayer.new()` 由原版 `_initUI()` 执行成功，创建原版 CSB 节点树（`Panel_con` / `Panel_more`）并递归展开 `ProjectNode` 外链 CSB；原版 `EffectNode` 读到 `assets/effect/` 真实 plist/json 帧数据。

@@ -14,6 +14,10 @@
       base: luaBase, csbBase, assetBase,
       stubBase: opts.stubBase || '../runtime/'
     });
+    // 触摸/滚动的 Lua 侧桥接必须在任何原版场景构造之前安装，否则监听器会落到空桩
+    if (global.ComponentRegistry && global.ComponentRegistry.applyTouchSetup) {
+      global.ComponentRegistry.applyTouchSetup(rt);
+    }
     const bridge = global.LuaDomBridge.attach(rt, stage, { assetBase });
     ['src.config', 'app.MyApp', 'uf.init', 'app.global.GlobalFunc', 'app.global.GlobalVar']
       .forEach(m => rt.requireModule(m));

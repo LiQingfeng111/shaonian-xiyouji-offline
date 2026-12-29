@@ -111,7 +111,14 @@ function cc.Node:setContentSize(w, h) if type(w) == 'table' then self.width, sel
 function cc.Node:getContentSize() return {width = self.width or 0, height = self.height or 0} end
 function cc.Node:getVirtualRendererSize() return {width = self.width or 0, height = self.height or 0} end
 function cc.Node:convertToWorldSpace(p)
-  return {x = (p and p.x or 0) + (self.x or 0), y = (p and p.y or 0) + (self.y or 0)}
+  local x, y = (p and p.x or 0), (p and p.y or 0)
+  local n = self
+  while type(n) == 'table' do
+    x = x + (n.x or 0)
+    y = y + (n.y or 0)
+    n = n.parent
+  end
+  return {x = x, y = y}
 end
 function cc.Node:convertToNodeSpace(p)
   return {x = (p and p.x or 0) - (self.x or 0), y = (p and p.y or 0) - (self.y or 0)}
@@ -1193,6 +1200,96 @@ end
     lua.lua_setglobal(L, to_luastring('__orig_get_value_map'));
     doString('function cc.FileUtils:getValueMapFromFile(p) return __orig_get_value_map(self, p) end');
 
+    // 原版 SpriteFrameCache / TexturePacker plist：让 EffectNode 等原版代码真实驱动 assets/effect 帧动画。
+    // 只补齐引擎桥接，业务 Lua 一字不改；帧数据映射到图集子矩形，由 DOM 桥接按帧绘制。
+    const spriteFrames = new Map();
+    const plistLoaded = new Set();
+    const assetBaseNorm = String(opts.assetBase || '../assets/').replace(/^\/+/, '').replace(/\/?$/, '/');
+    const normAssetPath = (p) => String(p || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/^assets\//, '');
+    const __orig_frame_load = (L) => {
+      const plist = to_jsstring(lua.lua_tolstring(L, 1));
+      const imageArg = lua.lua_isstring(L, 2) ? to_jsstring(lua.lua_tolstring(L, 2)) : '';
+      const key = normAssetPath(plist);
+      if (plistLoaded.has(key)) { lua.lua_pushboolean(L, true); return 1; }
+      const raw = readAsset(key);
+      if (!raw) { lua.lua_pushboolean(L, false); return 1; }
+      let img = normAssetPath(imageArg);
+      const md = raw.match(/<key>metadata<\/key>\s*<dict>([\s\S]*?)<\/dict>/);
+      if (!img && md) {
+        const tm = md[1].match(/<key>textureFileName<\/key>\s*<string>([^<]+)<\/string>/);
+        if (tm) img = tm[1].trim();
+      }
+      if (!img) img = key.replace(/\.plist$/i, '.png');
+      if (!img.includes('/')) img = key.replace(/[^/]*$/, '') + img;
+      img = normAssetPath(img);
+      const m = global.IMAGE_SIZE_MANIFEST || {};
+      const sz = m['assets/' + img] || m[img] || [0, 0];
+      const body = raw.split('<key>metadata</key>')[0];
+      const entryRe = /<key>([^<]+)<\/key>\s*<dict>([\s\S]*?)<\/dict>/g;
+      const nums = (s) => { const o = []; const r = /-?\d+(?:\.\d+)?/g; let x; while ((x = r.exec(String(s || ''))) !== null) o.push(Number(x[0])); return o; };
+      let e;
+      while ((e = entryRe.exec(body)) !== null) {
+        const fm = e[2].match(/<key>frame<\/key>\s*<string>([^<]+)<\/string>/);
+        if (!fm) continue;
+        const fn = nums(fm[1]);
+        if (fn.length < 4) continue;
+        const rm = e[2].match(/<key>rotated<\/key>\s*<(true|false)\s*\/>/);
+        const om = e[2].match(/<key>offset<\/key>\s*<string>([^<]+)<\/string>/);
+        const sm = e[2].match(/<key>sourceSize<\/key>\s*<string>([^<]+)<\/string>/);
+        const on = om ? nums(om[1]) : [0, 0];
+        const sn = sm ? nums(sm[1]) : [fn[2], fn[3]];
+        spriteFrames.set(e[1].trim(), {
+          frameName: e[1].trim(), url: assetBaseNorm + img,
+          atlasW: sz[0], atlasH: sz[1],
+          x: fn[0], y: fn[1], w: fn[2], h: fn[3],
+          rotated: !!(rm && rm[1] === 'true'),
+          ox: on[0] || 0, oy: on[1] || 0,
+          sw: sn[0] || fn[2], sh: sn[1] || fn[3]
+        });
+      }
+      plistLoaded.add(key);
+      stats.plistsLoaded = plistLoaded.size;
+      stats.framesLoaded = spriteFrames.size;
+      lua.lua_pushboolean(L, true);
+      return 1;
+    };
+    lua.lua_pushcfunction(L, __orig_frame_load);
+    lua.lua_setglobal(L, to_luastring('__orig_frame_load'));
+    const __orig_frame_get = (L) => {
+      const name = to_jsstring(lua.lua_tolstring(L, 1));
+      const f = spriteFrames.get(name);
+      if (!f) { lua.lua_pushnil(L); return 1; }
+      jsToLua(f);
+      return 1;
+    };
+    lua.lua_pushcfunction(L, __orig_frame_get);
+    lua.lua_setglobal(L, to_luastring('__orig_frame_get'));
+    doString(
+      'function cc.SpriteFrameCache:addSpriteFrames(plist, image) return __orig_frame_load(plist, image or "") end; ' +
+      'function cc.SpriteFrameCache:getSpriteFrame(name) ' +
+      '  local f = __orig_frame_get(name or ""); ' +
+      '  if f then f.release = f.release or function() end; f.retain = f.retain or function() end end; ' +
+      '  return f end; ' +
+      'function cc.Sprite:createWithSpriteFrame(frame) ' +
+      '  local f = type(frame) == "string" and cc.SpriteFrameCache:getInstance():getSpriteFrame(frame) or frame; ' +
+      '  local n = cc.Node.create(self); ' +
+      '  if f then n.frame = f; n.frameName = f.frameName; n.texture = f.url; n.width = f.sw or f.w; n.height = f.sh or f.h ' +
+      '  elseif type(frame) == "table" and frame.path then local s = __orig_image_size(frame.path); n.texture = frame.path; n.width, n.height = s.width or 0, s.height or 0 end; ' +
+      '  return n end; ' +
+      'function cc.Sprite:createWithSpriteFrameName(name) ' +
+      '  local f = cc.SpriteFrameCache:getInstance():getSpriteFrame(name); ' +
+      '  local n = cc.Node.create(self); ' +
+      '  if f then n.frame = f; n.frameName = f.frameName; n.texture = f.url; n.width = f.sw or f.w; n.height = f.sh or f.h ' +
+      '  else n.frameName = name; n.texture = name; local s = __orig_image_size(name); n.width, n.height = s.width or 0, s.height or 0 end; ' +
+      '  return n end; ' +
+      'function cc.Sprite:setSpriteFrame(frame) ' +
+      '  local f = type(frame) == "string" and cc.SpriteFrameCache:getInstance():getSpriteFrame(frame) or frame; ' +
+      '  if f then self.frame = f; self.frameName = f.frameName; self.texture = f.url; self.width = f.sw or f.w; self.height = f.sh or f.h; __orig_dom_sync(self) end; ' +
+      '  return self end; ' +
+      'function cc.SpriteLighten:createWithSpriteFrameName(name) return cc.Sprite:createWithSpriteFrameName(name) end; ' +
+      'function cc.SpriteLighten:createWithSpriteFrame(frame) return cc.Sprite:createWithSpriteFrame(frame) end'
+    );
+
     // 原版 cc.CSLoader:createNode 桥接：直接加载 csb_json/ 的原版节点树（P2 核心）
     const readCsb = opts.readCsb || ((url) => {
       const xhr = new XMLHttpRequest();
@@ -1239,6 +1336,8 @@ end
       const lay = layoutVertical(w, pos, sz, anc, ph);
       const fd = o.fileNameData || o.normalData || o.textureData || o.backGroundImageData || {};
       const lo = w.labelOptions || {};
+      const ci = o.capInsets || w.capInsets || {};
+      const hasCap = ci && (ci.x || ci.y || ci.width || ci.height);
       const name = w.name || '';
       const kids = (n.children || []).map(c => nodeToLua(c, depth + 1, ph));
       // Cocos Studio ProjectNode：递归展开外链 CSB（原版 MainCity/TopRoleInfo 等均依赖）
@@ -1260,6 +1359,8 @@ end
         ',text=' + JSON.stringify(lo.text || w.text || '') +
         ',fontSize=' + (lo.fontSize || 20) +
         ',visible=' + (w.visible !== false) +
+        ',scale9=' + ((o.scale9Enabled || w.scale9Enabled) ? 'true' : 'false') +
+        ',capInsets=' + (hasCap ? '{x=' + (ci.x || 0) + ',y=' + (ci.y || 0) + ',w=' + (ci.width || 0) + ',h=' + (ci.height || 0) + '}' : 'nil') +
         ',children={' + kids.join(',') + '}}';
     }
     const csLoader = (L) => {

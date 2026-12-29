@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>原版 Lua 触摸/滑动 E2E</title>
+<style>html,body{margin:0;background:#111;color:#ddd;font:13px monospace}#f{width:640px;height:1138px;border:0}</style>
+</head>
+<body>
+<iframe id="f" src="../index.html?debug=1"></iframe>
+<pre id="e2e-result">RUNNING</pre>
+<script>
+/* 验证原版 Lua 驱动的触摸/滑动链路：
+ * 1) 原版 SpriteFrameCache/plist 帧图加载；2) EventListenerTouchOneByOne 注册与命中；
+ * 3) ccui.ScrollView 内容偏移与原版 DOM 内容层位移；4) 全程零异常。
+ */
+(function () {
+  const out = document.getElementById('e2e-result');
+  const f = document.getElementById('f');
+  const checks = [];
+  const errors = [];
+  function check(name, ok, detail) { checks.push({ name, ok: !!ok, detail }); }
+  function lua(w, src) { return w.ORIGINAL_LUA_APP.rt.doString(src); }
+  function stageDrag(w, x1, y1, x2, y2, targetEl) {
+    const stage = w.document.getElementById('stage');
+    const el = targetEl || stage;
+    const c1 = x1, cy1 = 1138 - y1, c2 = x2, cy2 = 1138 - y2;
+    function ev(type, x, y) {
+      el.dispatchEvent(new w.PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch',
+        clientX: x, clientY: y, buttons: type === 'pointerup' ? 0 : 1
+      }));
+    }
+    ev('pointerdown', c1, cy1);
+    for (let i = 1; i <= 8; i++) ev('pointermove', c1 + (c2 - c1) * i / 8, cy1 + (cy2 - cy1) * i / 8);
+    ev('pointerup', c2, cy2);
+  }
+  let waited = 0;
+  const timer = setInterval(() => {
+    waited++;
+    const w = f.contentWindow;
+    if (!w || !w.ORIGINAL_LUA_APP || !w.TOUCH_ROUTER ||
+        w.document.querySelectorAll('.lua-csb-node').length < 1250 ||
+        !lua(w, 'return #__orig_touch_listeners').value) {
+      if (waited > 600) { clearInterval(timer); out.textContent = 'E2E FAIL TIMEOUT'; }
+      return;
+    }
+    clearInterval(timer);
+    const origErr = w.console.error;
+    w.console.error = function () {
+      errors.push(Array.prototype.join.call(arguments, ' ').slice(0, 300));
+      return origErr.apply(w.console, arguments);
+    };
+    const stats = w.ORIGINAL_LUA_APP.rt.stats;
+    const nodes = w.document.querySelectorAll('.lua-csb-node').length;
+    check('主城原版 Lua 场景完整', nodes >= 1200 && stats.errors.length === 0,
+      'nodes=' + nodes + ' errors=' + stats.errors.length);
+    check('原版 plist 精灵帧缓存', stats.plistsLoaded > 0 && stats.framesLoaded > 0,
+      'plists=' + stats.plistsLoaded + ' frames=' + stats.framesLoaded);
+    const listeners = lua(w, 'return #__orig_touch_listeners').value;
+    check('EventListenerTouchOneByOne 注册', listeners >= 1, 'listeners=' + listeners);
+
+    // 右侧专属福利 ScrollView 拖拽（命中其可见按钮，模拟真实手指落点）
+    const svUid = Number(lua(w,
+      'for uid,v in pairs(__orig_dom_refs) do ' +
+      'if type(v)=="table" and v.class == "ScrollView" and (v.__innerH or 0) > (v.height or 99999) ' +
+      'then return tostring(uid) end end return "0"').value);
+    const svEl = w.__orig_dom_doms.get(svUid);
+    stageDrag(w, 588, 760, 588, 460, svEl);
+    const scroll = lua(w,
+      'local out = {}; local function walk(n) if type(n) ~= "table" then return end; ' +
+      'if n.class == "ScrollView" then table.insert(out, tostring(n.__offsetY or 0) .. "/" .. tostring(n.__innerH or 0) .. "/" .. tostring(n.height or 0)) end; ' +
+      'for _,c in ipairs(n.children or {}) do walk(c) end end; ' +
+      'walk(cc.Director:getInstance():getRunningScene()); return table.concat(out, ",")').value;
+    const domTransforms = Array.from(w.document.querySelectorAll('.lua-scroll-content'))
+      .map(e => e.style.transform).filter(Boolean);
+    check('右侧轮盘 ScrollView 可滑动', scroll.indexOf('-224/704/480') >= 0 && domTransforms.length > 0,
+      'scroll=' + scroll + ' dom=' + domTransforms.join(';'));
+
+    // 中央武将轮盘 CircleScroll 命中
+    const uid = Number(lua(w, 'for uid,v in pairs(__orig_dom_refs) do if v.__cname == "KnightScroll" then return tostring(uid) end end return "0"').value);
+    const before = w.__orig_dom_doms.get(uid);
+    if (before) {
+      stageDrag(w, 320, 710, 150, 710);
+      const rect = lua(w, 'return tostring(__orig_dom_refs[' + uid + ']._touchRect)').value;
+      const begin = lua(w, 'local n = __orig_dom_refs[' + uid + ']; return tostring(n.m_nTouchBegin and type(n.m_nTouchBegin))').value;
+      check('武将轮盘触摸命中', rect !== 'nil' && begin === 'table', 'rect=' + rect + ' begin=' + begin);
+    } else check('武将轮盘触摸命中', false, 'KnightScroll uid 缺失');
+
+    check('全程零运行时异常', errors.length === 0, errors.join(' | '));
+    const pass = checks.every(c => c.ok);
+    out.textContent = 'E2E ' + (pass ? 'PASS' : 'FAIL') + ' ' +
+      checks.filter(c => c.ok).length + '/' + checks.length + '\n' +
+      checks.map(c => (c.ok ? 'PASS ' : 'FAIL ') + c.name + ' :: ' + c.detail).join('\n');
+  }, 100);
+})();
+</script>
+</body>
+</html>

@@ -54,6 +54,101 @@
       lua.lua_pop(L, 1);
       return v;
     }
+    const frameImages = new Map();
+    function getFrameImage(url, cb) {
+      const hit = frameImages.get(url);
+      if (hit instanceof HTMLImageElement) { cb(hit); return; }
+      if (Array.isArray(hit)) { hit.push(cb); return; }
+      const waiters = [cb];
+      frameImages.set(url, waiters);
+      const img = new Image();
+      img.onload = () => { frameImages.set(url, img); waiters.forEach(fn => fn(img)); };
+      img.onerror = () => { frameImages.set(url, null); waiters.forEach(fn => fn(null)); };
+      img.src = url;
+    }
+    function clearFrameCanvas(el) {
+      if (el.__frameCanvas) { el.__frameCanvas.remove(); el.__frameCanvas = null; }
+      el.__frameKey = '';
+    }
+    function paintRotatedFrame(el, f, ew, eh, url) {
+      let cv = el.__frameCanvas;
+      if (!cv) {
+        cv = document.createElement('canvas');
+        cv.className = 'lua-frame-canvas';
+        cv.style.cssText = 'position:absolute;left:0;bottom:0;pointer-events:none;';
+        el.appendChild(cv);
+        el.__frameCanvas = cv;
+      }
+      const key = [url, f.x, f.y, f.w, f.h, ew, eh].join('|');
+      if (el.__frameKey === key) return;
+      el.__frameKey = key;
+      cv.width = Math.max(1, Math.round(ew)); cv.height = Math.max(1, Math.round(eh));
+      setStyle(el, 'backgroundImage', 'none');
+      getFrameImage(url, (img) => {
+        if (!img || el.__frameKey !== key) return;
+        const ctx = cv.getContext('2d');
+        ctx.clearRect(0, 0, cv.width, cv.height);
+        ctx.save();
+        ctx.translate(0, cv.height);
+        ctx.rotate(-Math.PI / 2);
+        ctx.drawImage(img, f.x, f.y, f.w, f.h, 0, 0, eh, ew);
+        ctx.restore();
+      });
+    }
+    function capInfo(idx) {
+      const a = abs(idx);
+      lua.lua_getfield(L, a, to_luastring('capInsets'));
+      if (!lua.lua_istable(L, -1)) { lua.lua_pop(L, 1); return null; }
+      const t = abs(-1);
+      const c = {
+        x: Number(field(t, 'x') || 0), y: Number(field(t, 'y') || 0),
+        w: Number(field(t, 'w') || 0), h: Number(field(t, 'h') || 0)
+      };
+      lua.lua_pop(L, 1);
+      return (c.x || c.y || c.w || c.h) ? c : null;
+    }
+    function paintScale9(el, url, cap) {
+      const m = global.IMAGE_SIZE_MANIFEST || {};
+      const rel = String(url).replace(/^\/+/, '').replace(/^assets\//, '');
+      const hit = m[rel] || m['assets/' + rel] || [0, 0];
+      const sw = hit[0] || 100, sh = hit[1] || 100;
+      const top = Math.max(0, Math.min(cap.y, Math.floor(sh / 2)));
+      const bottom = Math.max(0, Math.min(cap.h, Math.floor(sh / 2)));
+      const left = Math.max(0, Math.min(cap.x, Math.floor(sw / 2)));
+      const right = Math.max(0, Math.min(cap.w, Math.floor(sw / 2)));
+      const bw = top + 'px ' + right + 'px ' + bottom + 'px ' + left + 'px';
+      el.__scale9 = true;
+      setStyle(el, 'backgroundImage', 'none');
+      setStyle(el, 'borderStyle', 'solid');
+      setStyle(el, 'borderWidth', bw);
+      setStyle(el, 'borderImageSource', 'url("' + url + '")');
+      setStyle(el, 'borderImageSlice', top + ' ' + right + ' ' + bottom + ' ' + left + ' fill');
+      setStyle(el, 'borderImageWidth', bw);
+      setStyle(el, 'borderImageRepeat', 'stretch');
+    }
+    function clearScale9(el) {
+      if (!el.__scale9) return;
+      el.__scale9 = false;
+      setStyle(el, 'borderImageSource', 'none');
+      setStyle(el, 'borderWidth', '0');
+      setStyle(el, 'borderStyle', 'none');
+    }
+    function frameInfo(idx) {
+      const a = abs(idx);
+      lua.lua_getfield(L, a, to_luastring('frame'));
+      if (!lua.lua_istable(L, -1)) { lua.lua_pop(L, 1); return null; }
+      const t = abs(-1);
+      const f = {
+        frameName: field(t, 'frameName') || '', url: field(t, 'url') || '',
+        x: Number(field(t, 'x') || 0), y: Number(field(t, 'y') || 0),
+        w: Number(field(t, 'w') || 0), h: Number(field(t, 'h') || 0),
+        rotated: field(t, 'rotated') === true,
+        sw: Number(field(t, 'sw') || 0), sh: Number(field(t, 'sh') || 0),
+        atlasW: Number(field(t, 'atlasW') || 0), atlasH: Number(field(t, 'atlasH') || 0)
+      };
+      lua.lua_pop(L, 1);
+      return f.url ? f : null;
+    }
     function getUid(idx) {
       const a = abs(idx);
       lua.lua_pushlightuserdata(L, UID_KEY);
@@ -109,6 +204,7 @@
       }
       lua.lua_pop(L, 1);
       if (!parentEl) parentEl = stage;
+      parentEl = parentEl.__scrollContent || parentEl;
       if (el.parentNode !== parentEl) parentEl.appendChild(el);
     }
     // 动作/动画同步：原版 Lua 的 runAction 会在 el.__caLuaSnapshot 记录启动瞬间的节点字段。
@@ -162,9 +258,15 @@
       const z = Number(field(a, 'z') || 0);
       // 增量签名：Lua 字段未变时跳过重复样式写入，既消除 O(n^2) 构造开销，
       // 也避免全树重同步覆盖 CocosAction 逐帧写入的 transform。
+      const frame = frameInfo(a);
+      const scale9 = field(a, 'scale9') === true;
+      const cap = scale9 ? capInfo(a) : null;
       const sig = [x, y, w, h, ax, ay, sx, sy, rot, alpha, visible, name, cls,
         texture, text, fontSize, z, field(a, 'spineName'), field(a, 'spineAni'),
         field(a, 'spineLoop'), field(a, 'spineTimeScale'), field(a, 'spineScale'),
+        frame && [frame.frameName, frame.x, frame.y, frame.w, frame.h, frame.rotated].join(','),
+        cap && [cap.x, cap.y, cap.w, cap.h].join(','),
+        field(a, '__offsetX'), field(a, '__offsetY'),
         el.__luaClickUid].join('|');
       if (el.__nodeSig === sig) return;
       el.__nodeSig = sig;
@@ -189,11 +291,43 @@
         setStyle(el, 'transform', (sx !== 1 || sy !== 1 || rot)
           ? 'scale(' + sx + ',' + sy + ')' + (rot ? ' rotate(' + rot + 'deg)' : '') : '');
       }
-      if (texture) {
+      if (frame) {
+        // 原版 plist 精灵帧：按图集子矩形精确渲染（含 TexturePacker rotated）
+        clearScale9(el);
+        const url = frame.url || (assetBase + String(texture).replace(/^\/+/, ''));
+        el.__texUrl = url;
+        const ew = w || frame.sw || frame.w;
+        const eh = h || frame.sh || frame.h;
+        setStyle(el, 'width', ew + 'px');
+        setStyle(el, 'height', eh + 'px');
+        setStyle(el, 'left', (x - ax * ew) + 'px');
+        setStyle(el, 'bottom', (y - ay * eh) + 'px');
+        if (frame.rotated) {
+          paintRotatedFrame(el, frame, ew, eh, url);
+        } else {
+          clearFrameCanvas(el);
+          const kx = frame.w ? ew / frame.w : 1;
+          const ky = frame.h ? eh / frame.h : 1;
+          setStyle(el, 'backgroundImage', 'url("' + url + '")');
+          setStyle(el, 'backgroundRepeat', 'no-repeat');
+          // 图集原始尺寸从 IMAGE_SIZE_MANIFEST 获取，避免异步自然尺寸延迟导致帧错位
+          const m = global.IMAGE_SIZE_MANIFEST || {};
+          const rel = String(url).replace(/^\/+/, '').replace(/^assets\//, '');
+          const hit = m[rel] || m['assets/' + rel] || [frame.x + frame.w, frame.y + frame.h];
+          setStyle(el, 'backgroundSize', (hit[0] * kx) + 'px ' + (hit[1] * ky) + 'px');
+          setStyle(el, 'backgroundPosition', (-frame.x * kx) + 'px ' + (-frame.y * ky) + 'px');
+        }
+      } else if (texture) {
+        clearFrameCanvas(el);
         const url = assetBase + String(texture).replace(/^\/+/, '');
         el.__texUrl = url;
-        setStyle(el, 'backgroundImage', 'url("' + url + '")');
-        setStyle(el, 'backgroundRepeat', 'no-repeat');
+        if (cap) {
+          paintScale9(el, url, cap);
+        } else {
+          clearScale9(el);
+          setStyle(el, 'backgroundImage', 'url("' + url + '")');
+          setStyle(el, 'backgroundRepeat', 'no-repeat');
+        }
         if (w || h) {
           setStyle(el, 'backgroundSize', '100% 100%');
         } else {
@@ -216,6 +350,8 @@
         }
       } else {
         el.__texUrl = '';
+        clearFrameCanvas(el);
+        clearScale9(el);
       }
       if (text) {
         if (!el.__textEl) {
@@ -229,6 +365,20 @@
       }
       const spineName = field(a, 'spineName') || '';
       if (spineName && global.Spine21Player) syncSpine(uid, el, a, spineName, w, h);
+      // 原版 ccui.ScrollView 内容偏移 -> 独立内容层 transform + 视口裁剪
+      if (cls === 'ScrollView' || cls === 'ListView' || cls === 'TableView' || cls === 'PageView') {
+        if (!el.__scrollContent) {
+          const cv = document.createElement('div');
+          cv.className = 'lua-scroll-content';
+          cv.style.cssText = 'position:absolute;left:0;bottom:0;width:100%;height:100%;pointer-events:none;';
+          el.appendChild(cv);
+          el.__scrollContent = cv;
+        }
+        const ox = Number(field(a, '__offsetX') || 0);
+        const oy = Number(field(a, '__offsetY') || 0);
+        setStyle(el, 'overflow', 'hidden');
+        setStyle(el.__scrollContent, 'transform', (ox || oy) ? 'translate(' + ox + 'px,' + oy + 'px)' : '');
+      }
     }
     function syncSpine(uid, el, idx, spineName, w, h) {
       let cv = el.__spineCanvas;
@@ -298,7 +448,8 @@
       items.sort((x, y) => x.z - y.z || x.i - y.i);
       const sig = items.map(it => it.uid + ':' + it.z + ':' + it.i).join(',');
       if (el.__childSig !== sig) {
-        items.forEach(it => el.appendChild(ensureEl(it.uid)));
+        const target = el.__scrollContent || el;
+        items.forEach(it => target.appendChild(ensureEl(it.uid)));
         el.__childSig = sig;
       }
       return items;
@@ -413,7 +564,7 @@
       lua.lua_newtable(L);
       lua.lua_setglobal(L, to_luastring('__orig_dom_refs'));
     }
-    return { doms, stage, sync, syncScene, clear, spines };
+    return { doms, stage, sync, syncScene, syncByUid, clear, spines };
   }
   global.LuaDomBridge = { attach };
 })(window);

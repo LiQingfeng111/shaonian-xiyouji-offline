@@ -1,0 +1,242 @@
+--
+-- Author: shuihuo
+-- Date: 2019-05-31 11:27:58
+--
+--[[
+    三界悬赏邀请好友协助弹窗
+]]
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local RandomTaskConst = require("app.const.RandomTaskConst")
+
+local RandomTaskInviteFriendPop = class("RandomTaskInviteFriendPop", function( ... )
+	return display.newNode()
+end)
+
+function RandomTaskInviteFriendPop:ctor(taskData)
+	self:setNodeEventEnabled(true)
+	taskData = taskData or {}
+	self._csbNode = nil
+	self._listView = nil
+	self._handler = nil
+	self._id = taskData.id
+	self._owner = taskData.owner
+	self._invitedUid = 0 --已接受的好友uid
+	self._friendDataList = {}  --好友列表
+	self._inviteUids = {} --已邀请uid(key-v)形式
+	self._lastInviteTime = 0 --上次邀请cd
+	self._inviteType = RandomTaskConst.RANDOM_TASK_INVITE_OK
+end
+
+function RandomTaskInviteFriendPop:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RANDOM_TASK_FRIEND_LIST, self._onGetFriendData, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RANDOM_TASK_INVITE_FRIEND, self._onInviteFriend, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RANDOM_TASK_NOTIFY_FRIEND, self._showFriendTaskChange, self)
+	self:_initUI()
+end
+
+--获取数据
+function RandomTaskInviteFriendPop:_onGetFriendData(data)
+	data = data or {}
+	local lastNum = self._friendDataList and #self._friendDataList or 0
+	self._friendDataList = rawget(data,"friend_data") or {}
+	self._lastInviteTime = rawget(data,"last_change_time") or G_ServerTime:getTime()
+
+	local friendUids = rawget(data,"invite_friend_uids") or {}
+	for i=1,#friendUids do
+		self._inviteUids[friendUids[i]] = true
+	end
+
+	--对好友列表进行排序(已邀请-在线-等级-战力)
+	table.sort(self._friendDataList, function(a, b)
+		local aIndex = self._invitedUid == a.uid and 3 or 4
+		local bIndex = self._invitedUid == b.uid and 3 or 4
+		if aIndex ~= bIndex then
+			return aIndex < bIndex
+		end
+		aIndex = self._inviteUids[a.uid] and 1 or 2
+		bIndex = self._inviteUids[b.uid] and 1 or 2
+		if aIndex == bIndex then
+			local aOffline = rawget(a,"offline") or 0  --0在线，不是0则上次离线时间戳
+			local bOffline = rawget(b,"offline") or 0
+
+			aOffline = aOffline == 0 and G_ServerTime:getTime() or aOffline
+			bOffline = bOffline == 0 and G_ServerTime:getTime() or bOffline
+
+			if aOffline ~= bOffline then
+				return aOffline > bOffline
+			end
+			local aLv = rawget(a,"level") or 0
+			local bLv = rawget(b,"level") or 0
+			if aLv == bLv then
+				local aPower = rawget(a,"power") or 0
+				local bPower = rawget(b,"power") or 0
+				return aPower > bPower
+			end
+			return aLv > bLv
+		end
+		return aIndex < bIndex
+	end)
+
+	local leftTime = self:_getLeftTime()
+	if leftTime > 0 then
+		self:_startHandler()
+	end
+	self._csbNode:getSubNodeByName("Node_time"):setVisible(leftTime > 0)
+	self._csbNode:updateLabel("Text_friend_max", #self._friendDataList.."/"..G_Me.friendData:getMaxFriendNum())
+
+	self:_updateListView(lastNum ~= #self._friendDataList)
+end
+
+--邀请或取消邀请操作
+function RandomTaskInviteFriendPop:_onInviteFriend(data)
+	local isInvite = true
+	local operate = rawget(data,"operate_type")
+	if operate == RandomTaskConst.RANDOM_TASK_INVITE_CANCEL then
+		isInvite = false
+		self._invitedUid = 0
+		G_Popup.tip(G_lang.get("lang_random_task_invite_change"))
+		self._inviteType = RandomTaskConst.RANDOM_TASK_INVITE_OK
+	elseif operate == RandomTaskConst.RANDOM_TASK_INVITE_OK then
+		G_Popup.tip(G_lang.get("lang_random_task_invite_send"))
+	end
+	local uid = rawget(data,"friend_uid")
+	if uid then
+		self._inviteUids[uid] = isInvite and true or nil
+	end
+	self:_updateListView()
+end
+
+function RandomTaskInviteFriendPop:_showFriendTaskChange(data)
+	if type(data) == "table" then
+    	local operateDatas = rawget(data,"friend_data") or {}
+    	for i=1,#operateDatas do
+    		local operateData = operateDatas[i]
+    		local operateType = rawget(operateData,"operate_type") 
+    		if operateType == RandomTaskConst.RANDOM_TASK_FRIEND_OP_OK then
+    			G_Popup.tip(G_lang.get("lang_random_task_invite_ok"))
+	    		self:removeFromParent()
+				return
+	    	end
+    	end
+    end
+end
+
+function RandomTaskInviteFriendPop:_initUI()
+	self:setPosition(display.cx,display.cy)
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("RandomTaskInviteFriendPop","randomTask"))
+	self:addChild(self._csbNode)
+	
+	UpdateNodeHelper.updateCommonFullPop(self,G_lang.get("lang_random_task_invite_fried"))
+	self._csbNode:updateLabel("Text_no_data_tip", {text = G_lang.get("lang_random_task_no_can_invite"), visible = false})
+	self._csbNode:updateLabel("Text_friend_cur", G_lang.get("lang_random_task_cur_friend"))
+	self._csbNode:updateLabel("Text_time_desc", G_lang.get("lang_random_task_change_left_time"))
+	self._csbNode:updateLabel("Text_friend_max", "0/"..G_Me.friendData:getMaxFriendNum())
+
+	local strDesc = G_ServerTime:getTimeStrDescBySeconds(tonumber(G_ConfigHelper.getParameterValue(1570)))
+	self._csbNode:updateLabel("Text_friend_change_info", G_lang.get("lang_random_task_change_info",{time=strDesc}))
+
+	--当前是好友取消还是邀请
+	self._invitedUid = 0
+    local friend = G_Me.randomTaskData:getTaskFriend(self._id, self._owner)
+    if friend and G_Me.randomTaskData:isMyTaskById(self._id, self._owner) then
+        self._inviteType = RandomTaskConst.RANDOM_TASK_INVITE_CANCEL
+        self._invitedUid = friend.uid
+    end
+
+	self:performWithDelay(function()
+        G_HandlersManager.randomTaskHandler:sendRandomTaskGetFriend(self._id)
+    end, 0.1)
+end
+
+function RandomTaskInviteFriendPop:_getLeftTime()
+	return self._lastInviteTime - G_ServerTime:getTime() + tonumber(G_ConfigHelper.getParameterValue(1570))
+end
+
+function RandomTaskInviteFriendPop:_startHandler()
+	local leftTime = self:_getLeftTime()
+    if self._handler == nil and leftTime > 0 then
+    	self._handler = GlobalFunc.addTimer(1, handler(self,self._updateSchedule))
+    end
+    self:_updateSchedule()
+end
+
+function RandomTaskInviteFriendPop:_stoptHandler()
+	self._csbNode:getSubNodeByName("Node_time"):setVisible(false)
+    if self._handler ~= nil then
+    	GlobalFunc.removeTimer(self._handler)
+        self._handler = nil
+    end
+end
+
+function RandomTaskInviteFriendPop:_updateSchedule()
+    --结束时间
+    local leftTime = self:_getLeftTime()
+    if leftTime <= 0 then
+    	self:_stoptHandler()
+    else
+    	local eTime = G_ServerTime:getLeftSecondsString(G_ServerTime:getTime()+leftTime)
+		self._csbNode:updateLabel("Text_time_value", eTime)
+    end
+end
+
+function RandomTaskInviteFriendPop:_updateListView(isChange)
+	self._csbNode:getSubNodeByName("Text_no_data_tip"):setVisible(#self._friendDataList < 1)
+	if self._listView == nil then
+		local panelList = self._csbNode:getSubNodeByName("Panel_list")
+		local panelSize = panelList:getContentSize()
+		self._listView = require("app.ui.WListView").new(panelSize.width,panelSize.height,panelSize.width,180)
+		self._listView:setCreateCell(function(view,idx)
+			return require("app.scenes.randomTask.RandomTaskInviteFriendCell").new(self._id,self._owner,handler(self,self._onBtnClick))
+		end)
+		self._listView:setUpdateCell(function(view,cell,idx)
+			cell:updateCell(self._friendDataList[idx+1],self._inviteUids,self._inviteType)
+		end)
+		panelList:addChild(self._listView)
+		isChange = true
+	end
+	if isChange then
+		self._listView:setCellNums(#self._friendDataList)
+	else
+		self._listView:updateCellNums(#self._friendDataList)
+	end
+end
+
+function RandomTaskInviteFriendPop:_onBtnClick(uid, sid)
+	if uid == nil or sid == nil then
+		return
+	end
+	if G_Me.randomTaskData:isExpired() then
+		G_Popup.tip(G_lang.get("common_data_expired"))
+		G_HandlersManager.randomTaskHandler:sendRandomTaskGetData()
+		self:removeFromParent()
+		return
+    end
+    if self:_getLeftTime() > 0 then
+    	G_Popup.tip(G_lang.get("lang_random_task_change_cd"))
+    	return
+    end
+
+    if self._inviteType == RandomTaskConst.RANDOM_TASK_INVITE_CANCEL then
+    	local strTip = G_lang.get("lang_random_task_change_friend")
+		require("app.common.ConfirmAlert").createConfirmText(nil,strTip,function ()
+			G_HandlersManager.randomTaskHandler:sendRandomTaskInviteFriend(self._id, uid, sid, self._inviteType)
+    	end)
+    else
+    	G_HandlersManager.randomTaskHandler:sendRandomTaskInviteFriend(self._id, uid, sid, self._inviteType)
+    end
+end
+
+function RandomTaskInviteFriendPop:onExit()
+	self:_stoptHandler()
+	self._listView = nil
+	self._inviteUids = {}
+	uf_eventManager:removeListenerWithTarget(self)
+	self._friendDataList = {}
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+return RandomTaskInviteFriendPop

@@ -1,0 +1,570 @@
+local LayerBase = require("app.common.LayerBase")
+local SelectBattlePVPMatchLayer=class("SelectBattlePVPMatchLayer",LayerBase)
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TitleImageHelper = require("app.common.TitleImageHelper")
+local TextHelper = require("app.common.TextHelper")
+local SelectBattleConst = require("app.const.SelectBattleConst")
+local SelectBattleHelper = require("app.scenes.selectBattle.SelectBattleHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local CommonBuyCount = require("app.common.CommonBuyCount")
+
+SelectBattlePVPMatchLayer.ON_TIME_SEND_MSG = 2 --指定秒数发送消息
+SelectBattlePVPMatchLayer.UPDATE_OTHER_PLAEYR_TIME = 0.1 --刷新机器人间隔时间
+SelectBattlePVPMatchLayer.MATCH_FAILD_TIME = 8 --超过该秒则失败退出(后台一直不回包)
+
+SelectBattlePVPMatchLayer.IN_MATCHING = 1 --匹配中
+SelectBattlePVPMatchLayer.IN_MATCH_SUC = 2 --匹配成功
+
+SelectBattlePVPMatchLayer.FAIL_MAX_NUM = 3 --失败最大匹配次数
+
+
+function SelectBattlePVPMatchLayer:ctor(fightType)
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+    self._fightType = fightType
+end
+
+function SelectBattlePVPMatchLayer:onEnter()
+    self:_initData()
+    self:_initUI()
+    self:scheduleUpdateWithPriorityLua(handler(self,self._onUpdate), 0)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_GET_ALL_INFO,self._onGetAllInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_PVP_MATCH, self._onGetMatchInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_PVP_FIGHT, self._onFightRet, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_SET_BUFF_UPDATE, self._onSetBuffRet, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_BUY_COUNT, self._onBuyRet, self)
+end
+
+function SelectBattlePVPMatchLayer:_onGetMatchInfo(decodeBuffer)
+    if(decodeBuffer == nil)then return end
+    if decodeBuffer.ret == G_NetMsgError.RET_OK then --匹配成功
+        local data = rawget(decodeBuffer, "match_user") or nil
+        self:_refreshOtherPlayer(data,true)
+        self:_updateRefreshNum()
+        self:_resetTick()
+        self:_setMatchState(SelectBattlePVPMatchLayer.IN_MATCH_SUC)
+        self._matchFailNum = 0
+    else --匹配失败
+        self._matchFailNum = self._matchFailNum + 1
+        if self._matchFailNum >= SelectBattlePVPMatchLayer.FAIL_MAX_NUM then
+           self:_matchFailHandle()
+        else
+            self:_resetTick()
+            self:_setMatchState(SelectBattlePVPMatchLayer.IN_MATCHING)
+        end
+    end
+end
+
+function SelectBattlePVPMatchLayer:_matchFailHandle()
+    G_Popup.tip(G_lang.get("lang_select_battle_level_rank_match_fail"))
+    self:unscheduleUpdate()
+    G_ModuleDirector:popModule()
+end
+
+function SelectBattlePVPMatchLayer:_onFightRet(decodeBuffer)
+    G_ModuleDirector:pushModule(nil, function()
+        return require("app.scenes.selectBattle.SelectBattleBattleScene").new(decodeBuffer)
+    end)
+end
+
+function SelectBattlePVPMatchLayer:_onBuyRet()
+    self:_updateFightNum()
+end
+
+--定时刷新出对手玩家
+function SelectBattlePVPMatchLayer:_onUpdate(dt)
+    if self._curMatchState ~= SelectBattlePVPMatchLayer.IN_MATCHING then
+        return
+    end
+    local serverDt = 0 --服务器变化时间
+    if 0 == self._lastServerTime then
+        self._lastServerTime = G_ServerTime:getTime()
+    else
+        serverDt = G_ServerTime:getTime() - self._lastServerTime
+        if serverDt >= 1 then
+            self._lastServerTime = G_ServerTime:getTime()
+        end
+    end
+    if self._intervalTime >= 1 then
+        self._intervalTime = 0
+        self._usedTime = self._usedTime + 1
+
+        if self._usedTime == SelectBattlePVPMatchLayer.ON_TIME_SEND_MSG then
+            if G_Me.selectBattleData:isInTheGame(self._fightType) == false then
+                G_Popup.tip(G_lang.get("lang_select_battle_battle_over1"))
+                self:unscheduleUpdate()
+                G_ModuleDirector:popModule()
+                return
+            end
+            local themeType = G_Me.selectBattleData:getThemeType(self._fightType)
+            G_HandlersManager.selectBattleHandler:sendSelectBattleMatch(themeType)
+        end
+
+        if self._usedTime >= SelectBattlePVPMatchLayer.MATCH_FAILD_TIME then --后台那么久都没回包，当断线处理，提示匹配失败关闭匹配面板
+            self:_matchFailHandle()
+            return
+        end
+    end
+
+    if self._updateOtherPlayerTime > SelectBattlePVPMatchLayer.UPDATE_OTHER_PLAEYR_TIME then
+        self:_updateOtherPlayer()
+        self._updateOtherPlayerTime = 0
+    end
+    self._intervalTime = self._intervalTime + serverDt
+    self._updateOtherPlayerTime = self._updateOtherPlayerTime + dt --刷新效果表现还是走的帧频，加速表现会快
+end
+
+function SelectBattlePVPMatchLayer:_onSetBuffRet()
+    self:_updateSelfPlayer()
+end
+
+function SelectBattlePVPMatchLayer:onExit()
+    self:unscheduleUpdate()
+    uf_eventManager:removeListenerWithTarget(self)
+    --清理csb文件
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+end
+
+function SelectBattlePVPMatchLayer:_initData()
+    self._pvpOtherList = {} -- 对面玩家节点数据
+    self._lastServerTime = 0 --上一次记录的服务器时间戳
+    self._usedTime = 0
+    self._intervalTime = 0
+    self._updateOtherPlayerTime = 0
+    self._curMatchState = nil
+    self._matchFailNum = 0 --匹配失败次数
+    self._matchUser = nil --当前匹配到的玩家数据
+end
+
+function SelectBattlePVPMatchLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SelectBattlePVPMatchLayer","selectBattle") )
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+    self._panelContent = self._csbNode:getSubNodeByName("Panel_conent")
+
+    self._csbNode:updateLabel("Text_challenge_title", {
+        text = G_lang.get("common_text_challenge_count",{num=""}),
+    })
+    self._csbNode:updateLabel("Text_atk_tip", {
+        text = G_lang.get("lang_select_battle_match_atk_tip"),
+        --outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+    self._csbNode:updateLabel("Text_defence_tip", {
+        text = G_lang.get("lang_select_battle_match_defence_tip"),
+        --outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    local selfPlayerUI = self._csbNode:getSubNodeByName("KnightNode_1"):getSubNodeByName("Node_info")
+    selfPlayerUI:getSubNodeByName("Text_area"):setVisible(false)
+    selfPlayerUI:getSubNodeByName("Button_view"):setVisible(false)
+
+    local otherPlayerUI = self._csbNode:getSubNodeByName("KnightNode_2"):getSubNodeByName("Node_info")
+    otherPlayerUI:getSubNodeByName("Button_view"):setVisible(false)
+    otherPlayerUI:updateButton("Button_view",handler(self,self._otherPlayerView))
+
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_selectbattle02",alignType=display.CENTER})
+
+    self._pvpOtherList = G_Me.selectBattleData:getRobotRandomList(self._fightType)
+
+    --流光待机特效
+    local lightEffectNode = require("app.effect.EffectNode").new("effect_daiji01_changjing_tydj")
+    lightEffectNode:play()
+    lightEffectNode:setAutoRelease(true)
+    self._csbNode:getSubNodeByName("Node_effect"):addChild(lightEffectNode)
+    self._csbNode:getSubNodeByName("Image_circle_15"):setVisible(false)
+    -----------------------
+    self:_initBtns()
+    self:_initMatchHandle()
+    self:_updateSelfPlayer()
+    self:_updateFightNum()
+    self:_initRefreshNum()
+end
+
+function SelectBattlePVPMatchLayer:_onGetAllInfo()
+    self:_initMatchHandle()
+    self:_updateFightNum()
+    self:_initRefreshNum()
+end
+
+function SelectBattlePVPMatchLayer:_initMatchHandle()
+    local matchUser = G_Me.selectBattleData:getServerData().matchUser
+    if matchUser then  --如果当前有匹配的玩家，直接显示匹配结果
+        self:_refreshOtherPlayer(matchUser,true)
+        self:_setMatchState(SelectBattlePVPMatchLayer.IN_MATCH_SUC) --匹配成功
+    else --否则，启动机器人匹配动画
+        self:_setMatchState(SelectBattlePVPMatchLayer.IN_MATCHING) --匹配中
+        self:_updateOtherPlayer()
+    end
+end
+
+function SelectBattlePVPMatchLayer:_otherPlayerView()
+    G_HandlersManager.commonHandler:sendGetCommonBattleUser(self._matchUser.uid,2,self._matchUser.sid)
+end
+
+function SelectBattlePVPMatchLayer:_updateSelfPlayer( ... )
+    local knightNode = self._csbNode:getSubNodeByName("KnightNode_1")
+    local userData = G_Me.selectBattleData:getPlayerInfo(self._fightType)
+    self:_setPlayerShow(knightNode,userData,nil,true)
+end
+
+--刷新对手玩家信息
+function SelectBattlePVPMatchLayer:_refreshOtherPlayer(data,isServer)
+    if nil == data then
+        return
+    end
+    local playerData = nil
+    if isServer then
+        self._matchUser = data.simple_user
+        playerData = G_Me.selectBattleData:converKingUserData(data)
+    else
+        playerData = data
+    end
+    local knightNode = self._csbNode:getSubNodeByName("KnightNode_2")
+    self:_setPlayerShow(knightNode,playerData,isServer,false)
+end
+
+--定时器更新随机出的玩家信息
+function SelectBattlePVPMatchLayer:_updateOtherPlayer()
+    if #self._pvpOtherList > 0 then
+        local userData = self._pvpOtherList[1]
+        self:_refreshOtherPlayer(userData)
+        table.remove(self._pvpOtherList,1)
+    else
+        --没player数据了从头来过
+        self._pvpOtherList = G_Me.selectBattleData:getRobotRandomList(self._fightType)
+    end
+end
+
+function SelectBattlePVPMatchLayer:_resetTick()
+    self._lastServerTime = 0
+    self._usedTime = 0
+    self._intervalTime = 0
+    self._updateOtherPlayerTime = 0
+end
+
+function SelectBattlePVPMatchLayer:_setPlayerShow(mainNode,data,isServer,isPlayer)
+    local playerNode = mainNode:getSubNodeByName("Node_info")
+    self:_setPlayerNameShow(playerNode,data,isServer,isPlayer)
+    self:_setPlayerBuffShow(mainNode,data)
+end
+
+--跟新玩家名称、段位等显示
+function SelectBattlePVPMatchLayer:_setPlayerNameShow(playerNode,data,isServer,isPlayer)
+    local knightInfo = require("app.cfg.knight_info").get(data.baseId)
+    --更新名字
+    local nameUI = playerNode:getSubNodeByName("Text_name")
+    UpdateNodeHelper.updateQualityLabel(nameUI, knightInfo.color, data.name)
+    --更新战力
+    -- playerNode:updateLabel("Text_power", {
+    --     text = G_lang.get("common_text_power") .. TextHelper.getAmountText(data.power),
+    --     color = G_Colors.COLOR_SCENE_DESC_NOTE,
+    --     outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    -- })
+    local fntPower = playerNode:getSubNodeByName("BitmapFontLabel_power")
+    fntPower:setString(TextHelper.getAmountText(data.power))
+
+    --更新段位名称
+    if data.grade > 0 then
+        local gradeInfo = SelectBattleHelper.getGradeInfoById(data.grade)
+        local gradeName = SelectBattleHelper.getGradeName(gradeInfo,self._fightType)
+        local gradeFloorUrl = SelectBattleHelper.getGradeFloorImage(gradeInfo,self._fightType)
+        playerNode:updateLabel("Text_level_title", {
+            text = gradeName,
+            color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        })
+        playerNode:updateImageView("Image_name_bg",  { texture = gradeFloorUrl })
+    end
+    --称号
+    local nameUIWidth = nameUI:getContentSize().width
+    local nameUIPosX = nameUI:getPositionX()
+    local imgTitle = TitleImageHelper.getTitleImagePathByID(data.title)
+    if imgTitle ~= nil then
+        local titleUI = playerNode:updateImageView("Image_title", {texture = imgTitle, visible = true})
+        titleUI:removeChildByName("effect_title_show")
+        local effect = TitleImageHelper.addTitleEffectTo(titleUI, data.title)
+        if effect ~= nil then
+            effect:setName("effect_title_show")
+        end
+        titleUI:setPositionX(nameUIPosX - (isPlayer and 0 or nameUIWidth))
+        titleUI:setVisible(true)
+    else
+        playerNode:updateImageView("Image_title", {visible = false})
+    end
+    --区服
+    local areaUI = playerNode:getSubNodeByName("Text_area")
+    areaUI:setString("")
+    if isServer then
+        local areaStr = ""
+        if data.sid ~= 0 then
+            areaStr = G_Me.selectBattleData:getServerShowByID(data.sid)
+        end
+        areaUI:setString(areaStr)
+        areaUI:setPositionX(nameUIPosX + (isPlayer and nameUIWidth or 0))
+    end
+    --跟新查看按钮位置
+    local viewBtn = playerNode:getSubNodeByName("Button_view")
+    viewBtn:setVisible(false)
+    if isServer then
+        if data.isRobot ~= true then
+            local powerUI = playerNode:getSubNodeByName("BitmapFontLabel_power")
+            viewBtn:setVisible(true)
+            --viewBtn:setPositionX(powerUI:getAutoRenderSize().width*0.5 + 20)
+        end
+    end
+end
+
+--跟新上阵的buff胚子显示
+function SelectBattlePVPMatchLayer:_setPlayerBuffShow(mainNode,data)
+    local buffNode = nil
+    for i = 1, SelectBattleConst.BUFF_NUM_MAX do
+        buffNode = mainNode:getSubNodeByName("node_buff"..i)
+        self:_buffNodeHandle(buffNode,data.buffList[i],data.isSelf)
+    end
+end
+
+function SelectBattlePVPMatchLayer:_buffNodeHandle(buffNode,data,isSelf)
+    buffNode:getSubNodeByName("Image_add"):setVisible(isSelf and true or false)
+    local iconNode = buffNode:getSubNodeByName("Node_icon")
+    local hotMark = buffNode:getSubNodeByName("Img_hot_mark")
+    iconNode:setVisible(false)
+    hotMark:setVisible(false)
+    if data and data.buffId > 0 then
+        iconNode:setVisible(true)
+        UpdateNodeHelper.updateCommonIconNode(iconNode, {type = data.buffType,value = data.buffId},
+            function (  )
+                local themeType = G_Me.selectBattleData:getThemeType(self._fightType)
+                SelectBattleHelper.openBuffInfoPopup( themeType,data.buffType,data.buffId,iconNode )
+            end)
+        if G_Me.selectBattleData:isHotBuff(data.buffId,self._fightType) then
+            hotMark:setVisible(true)
+        end
+    end
+end
+
+--初始化按钮
+function SelectBattlePVPMatchLayer:_initBtns()
+    -- --返回
+    -- local btnBack = self._csbNode:getSubNodeByName("ProjectNode_back"):getSubNodeByName("Button_back")
+    -- btnBack:addClickEventListenerEx(handler(self,self._onBtnBack))
+    self._csbNode:getSubNodeByName("Panel_9"):addTouchEventListenerEx(function(sender,state)
+        if state == ccui.TouchEventType.ended then
+            G_ModuleDirector:popModule()
+        end
+    end)
+    --帮助
+    local btnHelp  = self._csbNode:getSubNodeByName("Button_help")
+    btnHelp:addClickEventListenerEx(handler(self,self._onHelpBtn))
+    --底部按钮
+    self._NodeBtnPVP = self._csbNode:getSubNodeByName("Node_btn_fight")
+    UpdateButtonHelper.updateBigButton(self._NodeBtnPVP, {
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("lang_select_battle_match_btn_fight"),
+        callback = handler(self,self.onFightClick)
+    })
+    --刷新
+    self._csbNode:updateButton("Button_refresh",handler(self, self._onRefreshClick))
+    -- self._csbNode:updateLabel("Text_refresh", {
+    --     outlineColor = true,
+    --     text = G_lang.get("common_btn_to_refresh")
+    -- })
+
+    --我方胚子区域点击打开设置面板处理
+    local selfBuffsAll = self._csbNode:getSubNodeByName("KnightNode_1")
+    for i = 1, SelectBattleConst.FIGHT_ROUND_NUM do
+        local buffClickArea = selfBuffsAll:getSubNodeByName("Node_buff_click"..i)
+        buffClickArea:addClickEventListenerEx(handler(self,self._selfBuffClick))
+    end
+
+    --购买挑战次数
+    self._csbNode:updateButton("Button_add",function()
+        if not self:actionCheck() then --活动时间等常规条件
+            return
+        end
+        self:_showBuyFightNum()
+    end)
+end
+
+function SelectBattlePVPMatchLayer:_refreshMatchBtnState()
+    local curState = UpdateButtonHelper.STATE_NORMAL
+    local curBtnDesc = G_lang.get("lang_select_battle_match_btn_fight")
+    if self._curMatchState ~= SelectBattlePVPMatchLayer.IN_MATCH_SUC then
+        curState = UpdateButtonHelper.STATE_GRAY
+        curBtnDesc = G_lang.get("lang_select_battle_in_matching")
+    end
+    self._NodeBtnPVP = self._csbNode:getSubNodeByName("Node_btn_fight")
+    UpdateButtonHelper.updateBigButton(self._NodeBtnPVP, {
+        state = curState,
+        desc = curBtnDesc,
+    })
+end
+
+function SelectBattlePVPMatchLayer:_selfBuffClick()
+    G_Popup.newPopup(function ()
+        return require("app.scenes.selectBattle.SelectBattleBuffSetPopup").new(self._fightType,SelectBattleConst.BUFF_SET_ATK)
+    end)
+end
+
+--显示购买挑战次数
+function SelectBattlePVPMatchLayer:_showBuyFightNum( )
+    SelectBattleHelper.buyFightNumHandle()
+end
+
+--帮助按钮
+function SelectBattlePVPMatchLayer:_onHelpBtn( ... )
+    SelectBattleHelper.openHelpPop()
+end
+
+--返回按钮
+function SelectBattlePVPMatchLayer:_onBtnBack()
+    G_ModuleDirector:popModule()
+end
+
+function SelectBattlePVPMatchLayer:_onRefreshClick()
+    if self._curMatchState == SelectBattlePVPMatchLayer.IN_MATCHING then --当前匹配中
+        G_Popup.tip(G_lang.get("lang_select_battle_in_matching_tip"))
+        return
+    end
+    if not self:actionCheck() then --活动时间等常规条件
+        return
+    end
+    local refreshNum = G_Me.selectBattleData:getRefreshNum()
+    local buyedRefreshNum = G_Me.selectBattleData:getRefreshBuyNum()
+    local curRefreshCostNum = SelectBattleHelper.getRefreshCost(buyedRefreshNum)
+    if refreshNum <= 0 then
+        local canBuyRefreshMaxNum = CommonBuyCount.getCountMax(G_VipConst.FUNC_TYPE_SELECT_BATTLE_REFRESH)
+        if buyedRefreshNum >= canBuyRefreshMaxNum then --购买次数已用完
+            G_Popup.tip(G_lang.get("lang_select_battle_cost_refresh_num_max"))
+            return
+        end
+        local isEnough = G_Me.userData.gold >= curRefreshCostNum--刷新消耗资源不足
+        if not isEnough then
+            G_Popup.tip(G_lang.get("lang_select_battle_cost_refresh_not_enough"))
+            return
+        end
+        require("app.common.ConfirmAlert").createConfirmWithCheckBoxToday( --消化元宝刷新提示
+                nil,
+                G_lang.get("lang_select_battle_match_refresh_cost_tip",{num = curRefreshCostNum}),
+                handler(self,self._goRefresh),
+                nil,
+                "select_battle_match_cost_coin"
+        )
+        return
+    end
+    self:_goRefresh()
+end
+
+function SelectBattlePVPMatchLayer:_goRefresh()
+    self:_resetTick()
+    self:_setMatchState(SelectBattlePVPMatchLayer.IN_MATCHING)
+end
+
+function SelectBattlePVPMatchLayer:_setMatchState(val)
+    self._curMatchState = val
+    self:_refreshMatchBtnState()
+end
+
+function SelectBattlePVPMatchLayer:_updateFightNum()
+    local fightNum = G_Me.selectBattleData:getFightNum()
+    local challengeText = self._csbNode:getSubNodeByName("Text_challenge_num")
+    challengeText:setString(tostring(fightNum))
+end
+
+function SelectBattlePVPMatchLayer:_initRefreshNum()
+    self._csbNode:updateLabel("Text_refresh_left_count_title",{
+        text = G_lang.get("lang_select_battle_free_refresh_tip"),
+        --outlineColor = true,
+        color = G_Colors.COLOR_SCENE_TIP,
+    })
+    self._csbNode:updateLabel("Text_refresh_left_count",{
+        --outlineColor = true,
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+    })
+    local numPosX = self._csbNode:getSubNodeByName("Text_refresh_left_count"):getPositionX()
+    self._csbNode:getSubNodeByName("Text_refresh_left_count"):setPositionX(numPosX + 60)
+    self:_updateRefreshNum()
+end
+
+function SelectBattlePVPMatchLayer:_updateRefreshNum()
+    local refreshNum = G_Me.selectBattleData:getRefreshNum()
+    local nodeRefreshNum = self._csbNode:getSubNodeByName("Node_refresh_left_count")
+    local resRefreshCost = self._csbNode:getSubNodeByName("node_res_refresh_cost")
+    nodeRefreshNum:setVisible(refreshNum > 0)
+    resRefreshCost:setVisible(refreshNum <= 0)
+    if refreshNum > 0 then
+        self._csbNode:updateLabel("Text_refresh_left_count", G_lang.get("common_text_sel_num",{num = refreshNum}))
+    else
+        UpdateNodeHelper.updateCommonFullResNode(resRefreshCost,{
+            type 			= TypeConverter.TYPE_GOLD,
+            value 			= 0,
+            size 			= SelectBattleHelper.getRefreshCost(G_Me.selectBattleData:getRefreshBuyNum()),
+            desc 			= G_lang.get("common_refresh_cost"),
+            amountColor 	= G_Colors.COLOR_SCENE_TIP,
+            descColor 		= G_Colors.COLOR_SCENE_TIP,
+            outlineColor    = false,
+        })
+    end
+end
+
+function SelectBattlePVPMatchLayer:onFightClick( sender )
+    if not self:actionCheck() then
+        return
+    end
+    local fightNum = G_Me.selectBattleData:getFightNum()
+    if fightNum <= 0 then
+        local buyedCount = G_Me.selectBattleData:getFightBuyNum()
+        local maxBuyNum,_,_ = CommonBuyCount.getFuncCostValues(G_VipConst.FUNC_TYPE_SELECT_BATTLE_FIGHT)
+        local canBuyCount = maxBuyNum - buyedCount
+        if canBuyCount > 0 then --有购买次数打开购买弹框
+            SelectBattleHelper.buyFightNumHandle()
+        else
+            G_Popup.tip(G_lang.get("common_challenge_count_not_enough"))
+        end
+        return
+    end
+    if self:_checkIsEmpty() then
+        return
+    end
+    G_HandlersManager.selectBattleHandler:sendMatchFight()
+end
+
+--检查攻击阵容是否没有上阵胚子
+function SelectBattlePVPMatchLayer:_checkIsEmpty()
+    local userData = G_Me.selectBattleData:getPlayerInfo(self._fightType)
+    local buffList = userData.buffList
+    if SelectBattleHelper.checkBuffListEmpty(buffList) then  --没有上阵胚子，给玩家上阵确认提示
+        require("app.common.ConfirmAlert").createConfirmWithCheckBoxByKey(
+            nil,
+            G_lang.get("lang_select_battle_attack_empty"),
+            function()
+                G_HandlersManager.selectBattleHandler:sendMatchFight()
+            end,
+            handler(self,self._selfBuffClick),
+            "select_battle_attack_empty_sure"
+        )
+        return true
+    end
+    return false
+end
+
+function SelectBattlePVPMatchLayer:actionCheck()
+    if G_Me.selectBattleData:isInTheGame(self._fightType) == false then
+        G_Popup.tip(G_lang.get("lang_select_battle_battle_over1"))
+        return false
+    end
+    if G_Me.selectBattleData:isExpired() then
+        G_Popup.tip(G_lang.get("common_data_expired"))
+        self:_resetTick()
+        self._curMatchState = nil
+        G_HandlersManager.selectBattleHandler:sendGetSelectBattleInfo()
+        return false
+    end
+    return true
+end
+
+return SelectBattlePVPMatchLayer

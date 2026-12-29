@@ -1,0 +1,294 @@
+--
+-- 须弥灵域噩梦挑战
+-- by StarX
+-- 2019.09.05
+--
+local IllusoryLandConst = require("app.const.IllusoryLandConst")
+
+local IllusoryLandIncubiLayer = class("IllusoryLandIncubiLayer", function()
+    return display.newLayer()
+end)
+
+function IllusoryLandIncubiLayer:ctor(params)
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+    self._buffView = nil
+    self._buffArr = {}
+    self:_initData(params)
+end
+
+function IllusoryLandIncubiLayer:_initData(data)
+    self._talentChosenStateMap = {}                     --所有天赋的选择状态
+    if type(data) == "table" then
+        self._stageId = rawget(data, "stage_id") or 0
+        self._talentIds = rawget(data, "talent_id") or {}  --刷出来的所有挑战天赋
+        self._chosenIds = rawget(data, "chosen_id") or {}  --玩家已经选择的天赋
+        self._refreshCount = rawget(data, "refresh_count") or 0
+    end
+end
+
+function IllusoryLandIncubiLayer:onEnter()
+    self:_initUI()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ILLUSORY_LAND_ELITE_CHOOSE_BUFF,self._updateChosenState,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ILLUSORY_LAND_ELITE_CHALLENGE,self._onBattleResult,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ILLUSORY_LAND_REFRESH_BUFF,self._onRefreshBuff,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ILLUSORY_LAND_GET_INFO,self._onGetInfo,self)
+
+    require("app.common.ChatFloatingHelper").setFloatingVisible(false)
+
+	if not G_Me.illusoryLandData:hasCachedData() then
+		G_HandlersManager.illusoryLandHandler:sendIllusoryLandGetInfo()
+	else
+		self:_onGetInfo()
+	end
+end
+
+function IllusoryLandIncubiLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent()
+        self._csbNode = nil
+    end
+    self._buffArr = {}
+    require("app.common.ChatFloatingHelper").setFloatingVisible(true)
+end
+
+function IllusoryLandIncubiLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("IllusoryLandEliteLayer","illusoryLand"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    local panelBuff = self._csbNode:getSubNodeByName("Panel_buff")
+    panelBuff:setCascadeOpacityEnabled(true)
+    panelBuff:setOpacity(0)
+    panelBuff:setScale(0.5)
+    panelBuff:runAction(cc.Spawn:create(
+        cc.EaseBackOut:create(
+            cc.ScaleTo:create(0.3, 1)
+        ),
+        cc.FadeIn:create(0.1)
+    ))
+
+    self._buffView = panelBuff:getSubNodeByName("Panel_buff_view")
+    local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_illusory_land01",alignType=display.CENTER})
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_illusory_land02",false,0,40)--5.8.0优化，使用代码创建-须弥灵域精英关卡界面
+	self._csbNode:getSubNodeByName("Image_title_text"):setVisible(false)
+    self._csbNode:getSubNodeByName("Image_title_bg"):setVisible(false)
+
+    self._csbNode:updateButton("Button_back", function()
+        self:_sendChooseBuff()
+		G_ModuleDirector:popModule()
+	end)
+	self._csbNode:updateButton("Button_help",function()
+		self:_openHelpPop()
+    end)
+    self._csbNode:updateButton("Button_refresh", function ()
+        self:_sendRefreshBuff()
+    end)
+    self:updateLabel("Text_button_label", {
+        text = G_lang.get("mission_challenge_word")
+    })
+    self:updateLabel("Text_buff_tips", {
+        text = G_lang.get("lang_illusory_land_buff_tips",
+                            {
+                                num = IllusoryLandConst.CHOSEN_BUFF_MAX
+                            }),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+    self:updateLabel("Text_refresh", {
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+    self._csbNode:getSubNodeByName("ProjectNode_battle"):updateButton("Button_big", {
+		callback = function ()
+			self:_onClickBattle()
+		end
+    })
+end
+
+function IllusoryLandIncubiLayer:_onGetInfo(data)
+    if type(data) == "table" then
+        local eliteData = G_Me.illusoryLandData:getIncubiData()
+        self:_initData(eliteData)
+    end
+    if self._stageId <= 0 then
+        return
+    end
+    self:_initChosenState()
+    self:_showRoleInfo()
+    self:_showBossInfo()
+    self:_updateBuffView(true)
+end
+
+--boss节点
+function IllusoryLandIncubiLayer:_showBossInfo()
+    local chapterInfo = G_ConfigHelper.get("illusory_land_nightmare_stage",self._stageId)
+	local bossParam = {
+        bossId = chapterInfo.res,
+        bossName = chapterInfo.name,
+        color = chapterInfo.color,
+        isVirtual = false,
+        hideTalk = true
+    }
+	local bossNode = require("app.scenes.illusoryLand.IllusoryLandBossNode").new(bossParam)
+	self._csbNode:getSubNodeByName("Node_monster"):addChild(bossNode)
+end
+
+--玩家节点
+function IllusoryLandIncubiLayer:_showRoleInfo()
+    local CommonSmallKnightNode = require("app.scenes.common.CommonSmallKnightNode")
+    local heroKnight = CommonSmallKnightNode.new(GlobalFunc.parseSimpleUser(nil,true))
+    heroKnight:setScale(0.9)
+    heroKnight:updateView()
+    self._csbNode:getSubNodeByName("Node_hero"):addChild(heroKnight)
+end
+
+--选择buff
+function IllusoryLandIncubiLayer:_sendChooseBuff()
+    self._chosenIds = {}
+    for k, v in pairs(self._talentChosenStateMap) do
+        if v then
+            table.insert(self._chosenIds, k)
+        end
+    end
+    --G_Me.illusoryLandData:updateIncubiChosenId(self._chosenIds)
+    if #self._chosenIds > 0 then
+        G_HandlersManager.illusoryLandHandler:sendChooseIncubiBuff(self._chosenIds)
+    end
+end
+
+--刷新buff
+function IllusoryLandIncubiLayer:_sendRefreshBuff()
+    local limitTimes = tonumber(G_ConfigHelper.getParameterValue(IllusoryLandConst.REFRESH_COUNT_PARAM_ID))
+    local leftCount = limitTimes - self._refreshCount
+    if leftCount <= 0 then
+        G_Popup.tip(G_lang.get("lang_game_helper_no_script22"))
+        return
+    end
+    if self._stageId ~= 0 then
+        G_HandlersManager.illusoryLandHandler:sendIncubiRefreshBuff(self._stageId)
+    end
+end
+function IllusoryLandIncubiLayer:_initChosenState()
+    self._talentChosenStateMap = {}
+    for i = 1, #self._talentIds do
+        local talentId = self._talentIds[i]
+        self._talentChosenStateMap[talentId] = false
+    end
+    for i = 1, #self._chosenIds do
+        local chosenId = self._chosenIds[i]
+        if self._talentChosenStateMap[chosenId] ~= nil then
+            self._talentChosenStateMap[chosenId] = true
+        end
+    end
+end
+
+--更新选择状态
+function IllusoryLandIncubiLayer:_updateChosenState(params)
+    if params and params.talentId ~= nil
+            and params.state ~= nil
+            and self._talentChosenStateMap[params.talentId] ~= nil then
+        local state = params.state == 0 and true or false
+        self._talentChosenStateMap[params.talentId] = state
+    end
+    self._chosenIds = {}
+    for k, v in pairs(self._talentChosenStateMap) do
+        if v then
+            table.insert(self._chosenIds, k)
+        end
+    end
+    G_Me.illusoryLandData:updateIncubiChosenId(self._chosenIds)
+end
+
+function IllusoryLandIncubiLayer:_onClickBattle()
+    if self._stageId ~= 0 then
+        if #self._chosenIds < IllusoryLandConst.CHOSEN_BUFF_MAX then
+            G_Popup.tip(G_lang.get("lang_illusory_land_buff_empty",
+                                    {
+                                        num = IllusoryLandConst.CHOSEN_BUFF_MAX
+                                    }))
+            return
+        end
+        G_Me.illusoryLandData:setBattleBuff(self._talentChosenStateMap)
+        G_HandlersManager.illusoryLandHandler:sendChallengeIncubi(self._stageId, self._chosenIds)
+    end
+end
+
+--更新选择buff视图
+function IllusoryLandIncubiLayer:_updateBuffView(needRemove)
+    if needRemove then
+        self._buffView:removeAllChildren()
+        self._buffArr = {}
+        local contentSize = self._buffView:getContentSize()
+        local height = contentSize.height
+        local buffNum = #self._talentIds
+        local spacingY = 0
+        local IllusoryLandIncubiBuffNode = require("app.scenes.illusoryLand.IllusoryLandIncubiBuffNode")
+        for i = 1, buffNum do
+            local talentId = self._talentIds[i]
+            local buffNode = IllusoryLandIncubiBuffNode.new(talentId, self._talentChosenStateMap[talentId])
+            if spacingY <= 0 then
+                spacingY = height / (buffNum + 1)
+            end
+            self._buffView:addChild(buffNode)
+            buffNode:setPosition(IllusoryLandConst.BUFF_CELL_POSITION_X, height - i * spacingY)
+            self._buffArr[#self._buffArr + 1] = buffNode
+        end
+    else
+        for i = 1, #self._buffArr do
+            local talentId = self._talentIds[i]
+            local buffNode = self._buffArr[i]
+            if talentId ~= nil then
+                buffNode:setVisible(true)
+                buffNode:updateBuffNode(talentId, self._talentChosenStateMap[talentId])
+            else
+                buffNode:setVisible(false)
+            end
+        end
+    end
+    --self._csbNode:updateButton("Button_refresh", {visible = buffNum < IllusoryLandConst.MAX_BUFF_NUM})
+    local limitTimes = tonumber(G_ConfigHelper.getParameterValue(IllusoryLandConst.REFRESH_COUNT_PARAM_ID))
+    local leftCount = limitTimes - self._refreshCount
+    self:updateLabel("Text_refresh", {
+        text = G_lang.get("lang_fierce_refresh").."("..leftCount.."/"..limitTimes..")",
+    })
+end
+
+--战斗返回
+function IllusoryLandIncubiLayer:_onBattleResult(data)
+	data = data or {}
+	local battleReport = rawget(data, "battle_report") or nil
+    if battleReport then
+        G_ModuleDirector:replaceModuleWithAni(nil,function ()
+            return require("app.scenes.illusoryLand.IllusoryLandBattleScene").new(data, nil, IllusoryLandConst.INCUBI)
+        end)
+    end
+end
+
+function IllusoryLandIncubiLayer:_onRefreshBuff(data)
+    if type(data.talent_id) == "table" then
+        self._talentIds = data.talent_id
+        self._refreshCount = G_Me.illusoryLandData:getIncubiRefreshCount()
+        self._chosenIds = {}
+        self:_initChosenState()
+        self:_updateBuffView()
+    end
+end
+
+--帮助页
+function IllusoryLandIncubiLayer:_openHelpPop()
+	local subtitles = {}
+	local contents = {}
+
+	local desc = require("app.scenes.illusoryLand.IllusoryLandHelper").getSignetDesc()
+	local strRule = G_lang.get("lang_illusory_land_help_content4", {rule=desc})
+	table.insert(subtitles,G_lang.get("lang_illusory_land_help_title1"))
+	table.insert(contents, strRule)
+	G_Popup.newHelpPopupWithSubTitle(nil, subtitles, contents)
+end
+
+return IllusoryLandIncubiLayer

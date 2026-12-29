@@ -1,0 +1,267 @@
+--[[
+	Author:			shuihuo
+	Data:			2019年6月27日
+	Description:	血月妖界boss攻打界面
+	Version:		4.0.0
+]]
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local BloodDemonHelper = require("app.scenes.bloodDemon.BloodDemonHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+
+local BloodDemonBossLayer = class("BloodDemonBossLayer",function()
+	return display.newLayer()
+end)
+
+function BloodDemonBossLayer:ctor() 
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._handler = nil
+	self._progressEffect = nil
+	self._progressBar = nil
+	self._lastScore = 0
+	self._nodeBoss = nil
+	self._mapBuffNode = {} --buffid为key，node为value
+end
+
+function BloodDemonBossLayer:onEnter()
+	-- body
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BLOOD_DEMON_ATTACK_BOSS,self._onAttackBoss,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_CROSS_BATTLE_RANK, self._updateBloodInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BLOOD_DEMON_GET_INFO,self._updateBloodInfo,self)
+	self:_initUI()
+end
+
+function BloodDemonBossLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._nodeBoss ~= nil then
+		self._nodeBoss:setGray(false)
+		self._nodeBoss = nil
+	end
+	self:_stoptHandler()
+	if self._csbNode then
+		self._csbNode:removeFromParent(true)
+	    self._csbNode = nil
+	end
+	self._mapBuffNode = {} --buffid为key，node为value
+	self._progressEffect = nil
+	self._progressBar = nil
+end
+
+function BloodDemonBossLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("BloodDemonBossLayer","bloodDemon"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_netherword_devil01",alignType=display.CENTER})
+	self._csbNode:getSubNodeByName("Node_rank_info"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_monster"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	local info = BloodDemonHelper.getCurThemeInfo()
+	self._csbNode:updateLabel("Text_score_tag1",G_lang.get("lang_blood_demon_score_season"))
+	self._csbNode:updateLabel("Text_score_tag2",G_lang.get("lang_blood_demon_score_label",{name=info.name}))
+	self._csbNode:updateLabel("Text_stage_rank_tag",G_lang.get("lang_blood_demon_theme_rank",{name=info.name}))
+	--self._csbNode:updateImageView("Image_title_text", G_Url:getText_system(info.chapter_name))
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,info.chapter_name,false)--5.8.0优化，使用代码创建-血月妖界首领
+
+	local nodeKnight = self._csbNode:getSubNodeByName("Node_enemy")
+    nodeKnight:removeAllChildren(true)
+    local TypeConverter = require("app.common.TypeConverter")
+    local param = {spineId = info.res_id, spineType = TypeConverter.TYPE_KNIGHT}
+    self._nodeBoss = UpdateNodeHelper.updateCommonSpineImg(nodeKnight, param)
+    nodeKnight:setScale(1.3)
+
+    self._progressBar = self._csbNode:getSubNodeByName("LoadingBar_blood")
+    self._progressEffect = require("app.effect.EffectNode").new("effect_guildboss_shengji")
+    self._progressEffect:play()
+    self._progressEffect:setPosition(-28,15)
+    self._progressBar:addChild(self._progressEffect)
+
+    self._csbNode:updatePanel("Panel_attack",{callback = function()
+        self:_onBossClick()
+    end})
+
+	self:_initButton()
+	self:_initBuffInfo()
+	self:_updateBloodInfo()
+	self:_updateResNodeInfo()
+	self:_addSceneEffect()
+	self:_startHandler()
+end
+
+function BloodDemonBossLayer:_initButton()
+	self._csbNode:updateButton("Button_back", function()
+		G_ModuleDirector:popModule()
+	end)
+	self._csbNode:updateButton("Button_help",function()
+		BloodDemonHelper.showHelpInfo()
+	end)
+	self._csbNode:updateButton("Button_score_help",function()
+		BloodDemonHelper.showScoreInfo()
+	end)
+	local nodeShop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(nodeShop,{
+		texture = G_Url:getUI_icon("icon_lv1_shop"),
+		callback = handler(self, self._openShop),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").BLOOD_DEMON_SHOP),
+	})
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._openRankPopup),
+		text = G_lang.get("common_title_rank"),
+	})
+	local btnChallenge = self._csbNode:getSubNodeByName("ProjectNode_challenge")
+	UpdateButtonHelper.updateBigButton(btnChallenge,{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_challenge"),
+		callback = handler(self, self._onBossClick)
+	})
+end
+
+function BloodDemonBossLayer:_initBuffInfo()
+	local themeId = G_Me.bloodDemonData:getCurThemeId()
+	if themeId > 0 then
+		local info = G_ConfigHelper.get("blood_demon_chapter", themeId)
+		local BloodDemonBuffNode = require("app.scenes.bloodDemon.BloodDemonBuffNode")
+		for i=1,2 do
+			local buffId = info["buff_id"..i]
+			local nodeBuff = self._csbNode:getSubNodeByName("Node_buff_"..i)
+			if buffId > 0 then
+				local buffNode = BloodDemonBuffNode.new(buffId,handler(self,self._updateBuffInfo))
+		        nodeBuff:addChild(buffNode)
+		        self._mapBuffNode[buffId] = buffNode
+		    end
+		    nodeBuff:setVisible(buffId > 0)
+		end
+	end
+end
+
+--更新buff弹出信息
+function BloodDemonBossLayer:_updateBuffInfo(buffId)
+	for k,v in pairs(self._mapBuffNode) do
+		if k ~= buffId then
+			v:onShowTalk(false)
+		end
+	end
+end
+
+-- 场景特效
+function BloodDemonBossLayer:_addSceneEffect()
+	if G_GameSetting:isEffectEnabled() then
+		local nodeBgEffect = self._csbNode:getSubNodeByName("Node_bg_effect")
+		local bgEffect = require("app.effect.EffectNode").new("effect_zbqh_yun")
+		bgEffect:play()
+		nodeBgEffect:addChild(bgEffect)
+	end
+end
+
+function BloodDemonBossLayer:_startHandler()
+	--boss消失倒计时
+    local leftTime = G_Me.bloodDemonData:getBossLeftTime()
+    if self._handler == nil and leftTime > 0 then
+    	self._handler = GlobalFunc.addTimer(1, handler(self,self._updateSchedule))
+    end
+    self:_updateSchedule()
+end
+
+function BloodDemonBossLayer:_stoptHandler()
+    if self._handler ~= nil then
+    	GlobalFunc.removeTimer(self._handler)
+        self._handler = nil
+    end
+end
+
+----------更新类函数-------------------
+--更新资源信息
+function BloodDemonBossLayer:_updateResNodeInfo()
+	local resNode = self._csbNode:getSubNodeByName("ProjectNode_res")
+	BloodDemonHelper.updateResInfo(resNode)
+end
+
+function BloodDemonBossLayer:_updateBloodInfo()
+	local leftNum = G_Me.bloodDemonData:getAttackBossNum()
+	self._csbNode:updateLabel("Text_challenge_num", G_lang.get("common_leave_pk_count",{count = leftNum}))
+
+	local node = self._csbNode:getSubNodeByName("Node_rank_info")
+	BloodDemonHelper.updateBloodInfo(node)
+end
+
+function BloodDemonBossLayer:_updateSchedule()
+    local leftTime,totalTime = G_Me.bloodDemonData:getBossLeftTime()
+    local percent = 0
+    if leftTime >= 0 then
+    	percent = totalTime > 0 and leftTime*100/totalTime or 0
+    else
+    	self:_stoptHandler()
+    end
+	if leftTime <= 0 and self._nodeBoss ~= nil then
+		self._nodeBoss:setGray(true)
+		self._nodeBoss:stopAni()
+	end
+    local eTime = G_ServerTime:getLeftHMSFormatShortNoDay(G_ServerTime:getTime()+leftTime)
+    self._csbNode:updateLabel("Text_left_time", eTime)
+    self._progressBar:setPercent(percent)
+    local barWidth = self._progressBar:getContentSize().width
+    self._progressEffect:setPositionX(percent/100*barWidth-30)
+end
+
+-------------------------消息返回----------------------------------
+--	Destription:挑战回调
+function BloodDemonBossLayer:_onAttackBoss(data)
+	data = data or {}
+	local report = rawget(data,"battle_report")
+	if report == nil then return end
+	--进入战斗场景
+	G_ModuleDirector:pushModuleWithAni(nil, function()
+        return require("app.scenes.bloodDemon.BloodDemonBattleScene").new(data,true,self._lastScore)
+    end)
+end
+----------按钮触发类函数----------------
+--商店
+function BloodDemonBossLayer:_openShop()
+	local ShopConst = require("app.const.ShopConst")
+	G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.BLOOD_DEMON_SHOP)
+	end)
+end
+
+--排行榜
+function BloodDemonBossLayer:_openRankPopup()
+	G_Popup.newPopup(function ()
+		return require("app.scenes.bloodDemon.BloodDemonRankPop").new()
+	end)
+end
+
+--点击boss挑战
+function BloodDemonBossLayer:_onBossClick()
+	local leftTime,_,isBossOpen = G_Me.bloodDemonData:getBossLeftTime()
+	if not isBossOpen then
+		G_Popup.tip(G_lang.get("lang_blood_demon_boss_no_open"))
+		return
+	end
+
+	if leftTime <= 0 then
+		G_Popup.tip(G_lang.get("lang_blood_demon_boss_has_dis"))
+		return
+	end
+
+	local leftNum = G_Me.bloodDemonData:getAttackBossNum()
+	if leftNum <= 0 then
+		G_Popup.tip(G_lang.get("lang_blood_demon_boss_no_challenge"))
+		return
+	end
+
+	if not G_Me.bloodDemonData:isAchieveMaxStage() then
+		G_Popup.tip(G_lang.get("lang_blood_demon_stage_boss_limit"))
+		return
+	end
+
+	if BloodDemonHelper.checkConditionOk() and BloodDemonHelper.checkFightOk() then
+		self._lastScore = G_Me.bloodDemonData:getBossScore()
+		G_HandlersManager.bloodDemonHandler:sendBloodDemonAttackBoss()
+	end
+end
+
+return BloodDemonBossLayer

@@ -1,0 +1,750 @@
+--[[
+	Author:			shuihuo
+	Data:			2019.3.11
+	Description:	须弥幻境关卡界面
+	Version:		3.7.0
+]]
+
+local IllusoryLandStageLayer = class("IllusoryLandStageLayer",function()
+	return display.newLayer()
+end)
+
+--local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local IllusoryLandHelper = require("app.scenes.illusoryLand.IllusoryLandHelper")
+
+--boss虚影索引
+IllusoryLandStageLayer.VIRTUAL_NUM1 = 1
+IllusoryLandStageLayer.VIRTUAL_NUM2 = 2
+IllusoryLandStageLayer.VIRTUAL_NUM = 2
+IllusoryLandStageLayer.TAG_NUM = 5  --五行印记数量
+IllusoryLandStageLayer.MAX_WAVE = 5 --最大波数
+
+function IllusoryLandStageLayer:ctor(params)
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._layerColor = nil  --防止操作界面
+
+	self._canBattle = true --是否可攻打
+	self._lastReport = nil --挑战战报
+	self._bossVirtuals = {} --boss虚影对象
+	self._isBattleReturn = false --是否战斗返回
+
+	--是否隐藏挑战,提前缓存(在onEnter后data会修改数据)
+	self._stageId = rawget(params, "stage_id") or 1 --章节id
+	local hasChallenge = self._stageId <= G_Me.illusoryLandData:getMaxChapter()
+	local isReach = G_Me.illusoryLandData:hasReachHideAward(self._stageId)
+	self._isHideChallenge = hasChallenge and not isReach
+
+	self:_initData(params)
+end
+
+function IllusoryLandStageLayer:_initData(curData)
+	curData = curData or {}
+	self._stageId = rawget(curData, "stage_id") or 1 --章节id
+	self._virtualTags = rawget(curData, "signet") or {} --boss虚影携带的印记标识数组
+	self._hasProcess = rawget(curData, "wave") ~= nil --是否有上次进度
+	self._curWave = rawget(curData, "wave") or 1 --回合数
+	self._monsterTeamIds = rawget(curData, "monster") or {} --boss虚影teamid
+	self._bossImprints = rawget(curData, "boss_signets") or {} --boos获得五行印记
+	self._roleImprints = rawget(curData, "user_signets") or {} --角色获得五行印记
+	self._bossScore = rawget(curData, "boss_scores") or 0 --boss得分
+	self._userScore = rawget(curData, "user_scores") or 0 --玩家得分
+	local initCount = tonumber(G_ConfigHelper.getParameterValue(1556))
+	local refreshCount = rawget(curData, "refresh_count")
+	self._leftCount = refreshCount and initCount - refreshCount or initCount  --剩余次数
+end
+
+function IllusoryLandStageLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ILLUSORY_LAND_CHALLENGE,self._onBattleResult,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ILLUSORY_LAND_REFRESH,self._onRefreshImprint,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ILLUSORY_LAND_GIVE_UP,self._onGiveUp,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ILLUSORY_LAND_GET_INFO,self._onGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ILLUSORY_LAND_QUICK,self._onGetInfo,self)
+
+	self:_initUI()
+	require("app.common.ChatFloatingHelper").setFloatingVisible(false)
+
+	--没有缓存过数据
+	if not G_Me.illusoryLandData:hasCachedData() then
+		--拉取信息
+		G_HandlersManager.illusoryLandHandler:sendIllusoryLandGetInfo()
+	else
+		self:_onGetInfo()
+	end
+end
+
+function IllusoryLandStageLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._bossVirtuals = {}
+	require("app.common.ChatFloatingHelper").setFloatingVisible(true)
+end
+
+function IllusoryLandStageLayer:_onGetInfo(data)
+	--获取是否隐藏挑战
+	if type(data) == "table" then
+		local stageData = G_Me.illusoryLandData:getStageData()
+		self:_initData(stageData)
+	end
+
+	self._canBattle = true
+	self:_showBossInfo()
+	self:_showRoleInfo()
+	self:_showMainNodeVis(false)
+	self:_showGameStart()
+	self:_updateScoreInfo()
+end
+
+function IllusoryLandStageLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("IllusoryLandStageLayer","illusoryLand"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_illusory_land01",alignType=display.CENTER})
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_illusory_land",false)--5.8.0优化，使用代码创建-须弥灵域普通关卡界面
+	self._csbNode:getSubNodeByName("Image_title_text"):setVisible(false)
+	self._csbNode:getSubNodeByName("Image_title_bg"):setVisible(false)
+
+	self._csbNode:getSubNodeByName("Node_top"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_bottom"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:updateLabel("Text_left_title", G_lang.get("lang_illusory_land_refresh_num"))
+	self._csbNode:updateLabel("Text_boss_title", G_lang.get("lang_illusory_land_boss_score"))
+
+	self._csbNode:updateLabel("Text_select_quick", {
+		text = G_lang.get("lang_illusory_land_quick_set"),
+		outlineColor = true
+	})
+	self._csbNode:updatePanel("Panel_sel_quick", {callback = handler(self,self._selectQuick)})
+	self._checkQuick = self._csbNode:getSubNodeByName("CheckBox_quick")
+	local quickSet = G_Me.userBehaviorData:getLocalCommonCheck("illusory_land_quick_battle")
+	self._checkQuick:setSelected(quickSet)
+
+	self._csbNode:updateLabel("Text_give_up", {
+		text = G_lang.get("common_btn_give_up"),
+		outlineColor = true
+	})
+	self._csbNode:updateButton("Button_back", function()
+		G_ModuleDirector:popModule()
+	end)
+	self._csbNode:updateButton("Button_help",function()
+		self:_openHelpPop()
+	end)
+	self._csbNode:updateButton("Button_giveup",function()
+		self:_onGiveUpClick()
+	end)
+	self:_addSceneEffect()
+end
+
+--正式流程开始
+function IllusoryLandStageLayer:_showGameStart()
+	--首次进入弹出提示框
+	if not G_Me.userBehaviorData:getCommonTipSetting("illusoryLandOnceTip") then
+		local bossId = G_ConfigHelper.get("illusory_land_stage",self._stageId).boss_res
+		local onceTip = G_lang.get("lang_illusory_land_onece_tip")
+		G_Popup.newPopup(function ()
+			return require("app.scenes.illusoryLand.IllusoryLandOnceTip").new(bossId, onceTip, function()
+				self:_showWaveEffect(handler(self, self._updateVirTualInfo))
+			end)
+		end)
+	else
+		--上一波过来的
+		if self._lastReport ~= nil and not self._hasProcess then
+			self._canBattle = false
+			if self._curWave > IllusoryLandStageLayer.MAX_WAVE then
+				self:_layerColorInit(true)
+			end
+			self:_updateBattleResult()
+			self:_updateLeftCount()
+		--上次玩法进度
+		elseif self._hasProcess then
+			self:_updateVirTualInfo(false)
+		else
+			self:_showWaveEffect(handler(self, self._updateVirTualInfo))
+		end
+		self._hasProcess = false
+	end
+end
+
+-- 场景特效
+function IllusoryLandStageLayer:_addSceneEffect()
+	if G_GameSetting:isEffectEnabled() then
+		local nodeBgEffect = self._csbNode:getSubNodeByName("Node_lightning")
+		local bgEffect = require("app.effect.EffectNode").new("effect_illusory_land_bg")
+		bgEffect:play()
+		nodeBgEffect:addChild(bgEffect)
+	end
+end
+
+--波数特效
+function IllusoryLandStageLayer:_showWaveEffect(callFun)
+	local waveStr = self._curWave.."/"..IllusoryLandStageLayer.MAX_WAVE
+	G_Popup.newPopup(function()
+        return require("app.scenes.temple.TempleBattlePreNode").new(function()
+			if type(callFun) == "function" then
+				callFun()
+			end
+        end, waveStr, 2)
+    end,false,0.5,false)
+end
+
+--更新中心节点挑战次数和五行标识
+function IllusoryLandStageLayer:_updateVirTualInfo(showEffect)
+	self:_showMainNodeVis(true)
+	self:_updateLeftCount()
+	self:_updateVirtualTags(self._lastReport == nil and showEffect ~= false)
+end
+
+function IllusoryLandStageLayer:_showGameEnd()
+	--test
+	self:_layerColorInit(false)
+	local stageData = G_Me.illusoryLandData:getStageData()
+	local userScore = rawget(stageData, "user_scores") or 0
+	local bossScore = rawget(stageData, "boss_scores") or 0
+	local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+	local result = {
+		isWin = userScore > bossScore,
+		isNotShowDetail = true,
+		report = self._lastReport,
+		bossImprints = self._bossImprints,
+		roleImprints = self._roleImprints,
+		isHideChallenge = self._isHideChallenge
+	}
+	--显示详细打掉boss信息
+    local resultPanel = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_ILLUSORY_LAND_DETIAL,result,function()
+		G_ModuleDirector:replaceModule(nil, function()
+			return require("app.scenes.illusoryLand.IllusoryLandScene").new()
+		end)
+	end)
+    display.getRunningScene():addToPopupLayer(resultPanel)
+end
+
+function IllusoryLandStageLayer:_showMainNodeVis(vis)
+	vis = vis or self._lastReport ~= nil
+	self._csbNode:getSubNodeByName("Node_center"):setVisible(vis)
+end
+
+--显示boos信息
+function IllusoryLandStageLayer:_showBossInfo()
+	local chapterInfo = G_ConfigHelper.get("illusory_land_stage",self._stageId)
+	local bossId = chapterInfo.boss_res
+	local bossName = chapterInfo.boss_name
+	local nodeBossBase = self._csbNode:getSubNodeByName("Node_boss")
+	if not nodeBossBase:getChildByName("battle_boss_node") then
+		local bossParam = {bossId = bossId, bossName = bossName, color = chapterInfo.color, isVirtual = false}
+		local bossNode = require("app.scenes.illusoryLand.IllusoryLandBossNode").new(bossParam)
+		bossNode:setName("battle_boss_node")
+		nodeBossBase:addChild(bossNode)
+	end
+	--boss虚影信息
+	for index=1,IllusoryLandStageLayer.VIRTUAL_NUM do
+		local monsterRes = bossId
+		local color = chapterInfo.color
+		local monsterName = bossName
+		local teamId = self._monsterTeamIds[index]
+		local monsterInfo = self:_getMonsterInfoByTeamId(teamId)
+		if monsterInfo then
+			color = monsterInfo.color
+			monsterName = monsterInfo.name
+			monsterRes = monsterInfo.resId
+		end
+		local bossVirtualParam = {bossId = monsterRes, bossName = monsterName, color = color, isVirtual = true, pos = index}
+		local bossVirtual = require("app.scenes.illusoryLand.IllusoryLandBossNode").new(bossVirtualParam, handler(self, self._onBattleClick))
+		local nodeBossVirtual = self._csbNode:getSubNodeByName("Node_boos_virtual"..index)
+		nodeBossVirtual:removeAllChildren()
+		nodeBossVirtual:addChild(bossVirtual)
+		self._bossVirtuals[index] = bossVirtual
+
+		local btnRefresh = self._csbNode:getSubNodeByName("Button_refresh"..index)
+		local desc = G_lang.get("lang_illusory_land_refresh_imprint")
+		btnRefresh:updateLabel("Text_refresh",{text=desc, outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+		self._csbNode:updateButton("Button_refresh"..index,function()
+			self:_refreshClick(index)
+		end)
+	end
+	self:_updateVirtualTags()
+	self:_updateRoleOrBossImprints(false)
+end
+
+--显示主角信息
+function IllusoryLandStageLayer:_showRoleInfo()
+	local nodeRole = self._csbNode:getSubNodeByName("Node_role")
+	if not nodeRole:getChildByName("role_hero_knight") then
+		local CommonSmallKnightNode = require("app.scenes.common.CommonSmallKnightNode")
+		local heroKnight = CommonSmallKnightNode.new(GlobalFunc.parseSimpleUser(nil,true))
+		heroKnight:setScale(0.85)
+		heroKnight:updateView()
+		heroKnight:setName("role_hero_knight")
+		nodeRole:addChild(heroKnight)
+	end
+	self:_updateRoleOrBossImprints(true)
+end
+
+--通过teamid获取monst信息
+function IllusoryLandStageLayer:_getMonsterInfoByTeamId(teamId)
+	--如果有teamid则去阵位第5个monster，取name，color, res_id
+	local monsterParams = nil
+	if teamId then
+		local monster5 = G_ConfigHelper.get("monster_team", teamId, 1).monster_5
+		if monster5 > 0 then
+			local monsterInfo = G_ConfigHelper.get("monster_info", monster5)
+			monsterParams = {
+				color = monsterInfo.color,
+				name = monsterInfo.name,
+				resId = monsterInfo.res_id
+			}
+			return monsterParams
+		end
+	end
+
+	return monsterParams
+end
+
+--更新刷新次数信息
+function IllusoryLandStageLayer:_updateLeftCount(active)
+	local leftNum = self._csbNode:getSubNodeByName("Text_left_num")
+	if active then
+		leftNum:updateTxtValue(self._leftCount)
+	else
+		leftNum:setString(tostring(self._leftCount))
+	end
+end
+
+--boss虚影携带的印记标识
+function IllusoryLandStageLayer:_updateVirtualTags(showEffect, pos, isUpdate)
+	if self._virtualTags == nil then return end
+	if pos then
+		if self._bossVirtuals[pos] then
+			self._bossVirtuals[pos]:updateBossImprint(showEffect, self._virtualTags[pos], true)
+		end
+	else
+		--k代表虚影位置，v代表五行印记
+		for i=1,#self._virtualTags do
+			if self._bossVirtuals[i] then
+				local monsterParams = nil
+				if isUpdate then
+					local teamId = self._monsterTeamIds[i]
+					monsterParams = self:_getMonsterInfoByTeamId(teamId)
+				end
+				self._bossVirtuals[i]:updateBossImprint(showEffect, self._virtualTags[i], false, monsterParams)
+			end
+		end
+	end
+end
+
+--更新角色或boss获得印记
+--isRole 是否角色
+--isNewOne 是否最新的一条,默认全部
+function IllusoryLandStageLayer:_updateRoleOrBossImprints(isRole, isNewOne)
+
+	local imprints = isRole and self._roleImprints or self._bossImprints
+	if #imprints < 1 then return end
+
+	local imprintName = isRole and "Node_imprint2" or "Node_imprint1"
+	local imprintNode = self._csbNode:getSubNodeByName(imprintName)
+	--防止数据超出上限
+	local imprintsLen = math.min(IllusoryLandStageLayer.TAG_NUM, #imprints)
+
+	-- local playImprintsEffect = function(smallNode, texture)
+	-- 	if not smallNode then return end
+	-- 	smallNode:updateImageView("Image_imprint",{texture=texture, visible=true})
+
+	-- 	smallNode:removeChildByName("effect_soulrefining_small")
+	-- 	local lightEffect = require("app.effect.EffectNode").new("effect_purplegold_icon")
+	-- 	lightEffect:play()
+	-- 	lightEffect:setName("effect_soulrefining_small")
+	-- 	local size = smallNode:getContentSize()
+	-- 	lightEffect:setPosition(size.width * 0.5,size.height * 0.5)
+	-- 	smallNode:addChild(lightEffect)
+	-- end
+
+	if isNewOne then
+		local texture,tagIdList = self:_getSameImprint(imprints, imprintsLen)
+		local smallNode = imprintNode:getSubNodeByName("Node_small"..imprintsLen)
+		--playImprintsEffect(smallNode, texture)
+		smallNode:updateImageView("Image_imprint",{texture=texture, visible=true})
+		--有相同的前面png也需要变化
+		for i=1,#tagIdList do
+			local tagId = math.min(IllusoryLandStageLayer.TAG_NUM, tagIdList[i])
+			local otherNode = imprintNode:getSubNodeByName("Node_small"..tagId)
+			local otherTexture = G_Url:getUIUrl("illusory_land","illusory_land_0"..imprints[tagId].."a")
+			otherNode:updateImageView("Image_imprint",{texture=otherTexture, visible=true})
+		end
+	else
+		for i=1,imprintsLen do
+			local texture = self:_getSameImprint(imprints, i)
+			local smallNode = imprintNode:getSubNodeByName("Node_small"..i)
+			--playImprintsEffect(smallNode, texture)
+			smallNode:updateImageView("Image_imprint",{texture=texture, visible=true})
+		end
+	end
+end
+
+--获取是否相同贴图，还有相同数组集
+function IllusoryLandStageLayer:_getSameImprint(imprints, idx)
+	local tag = imprints[idx]
+	local strImg = "illusory_land_0"..tag
+	local tagIdList = {}
+	for i=1,#imprints do
+		if imprints[i] == tag and idx ~= i then
+			tagIdList[#tagIdList+1] = i
+		end
+	end
+	strImg = #tagIdList > 0 and strImg .. "a" or strImg
+	local texture = G_Url:getUIUrl("illusory_land", strImg)
+	return texture, tagIdList
+end
+
+
+function IllusoryLandStageLayer:_getImprintActionFun(endPos, callFun, callEnd)
+	local sequence = cc.Sequence:create(cc.DelayTime:create(0.1),
+        cc.Spawn:create(cc.MoveTo:create(0.30,endPos),cc.ScaleTo:create(0.20,0.8)),
+        cc.CallFunc:create(function ()
+			if type(callFun) == "function" then
+				callFun()
+			end
+        end),
+        cc.ScaleTo:create(0.1,0.95),
+        cc.DelayTime:create(0.1),
+        cc.ScaleTo:create(0.1,0.8),
+        cc.DelayTime:create(0.25),
+		cc.CallFunc:create(function ()
+			if type(callEnd) == "function" then
+				callEnd()
+			end
+		end),
+        cc.RemoveSelf:create()
+    )
+	return sequence
+end
+
+function IllusoryLandStageLayer:_updateBattleResult()
+	local lastData = self._lastReport or {}
+	local isWin = false
+	--是否成功
+	local battleReport = rawget(lastData, "battle_report") or nil
+    if battleReport then
+		isWin = rawget(battleReport, "is_win")
+    end
+    --攻打目标印记
+	local monsterPos = rawget(lastData, "monster_pos") or 1
+	local tag1 = self._virtualTags[monsterPos]
+	--未攻打目标印记
+	local otherPos = monsterPos == IllusoryLandStageLayer.VIRTUAL_NUM1 and IllusoryLandStageLayer.VIRTUAL_NUM2 or IllusoryLandStageLayer.VIRTUAL_NUM1
+	local tag2 = self._virtualTags[otherPos]
+
+	--获取两个虚影印记世界坐标
+	local bossVirtual1 = self._bossVirtuals[monsterPos]
+	local startPos1 = bossVirtual1:getSubNodeByName("Image_imprint"):convertToWorldSpace(cc.p(0,0))
+
+	local bossVirtual2 = self._bossVirtuals[otherPos]
+	local startPos2 = bossVirtual2:getSubNodeByName("Image_imprint"):convertToWorldSpace(cc.p(0,0))
+
+	--获取boss将得到印记的小node坐标
+	local bossIndex = math.min(IllusoryLandStageLayer.TAG_NUM, #self._bossImprints+1)
+	local bossTagNode = self._csbNode:getSubNodeByName("Node_imprint1")
+	local bossSmallNode = bossTagNode:getSubNodeByName("Node_small"..bossIndex)
+	local bossSamllPos = bossSmallNode:convertToWorldSpace(cc.p(0,0))
+
+	--更新印记
+	local stageData = G_Me.illusoryLandData:getStageData()
+	self._virtualTags = rawget(stageData, "signet") or {}
+	--更新monsterid
+	self._monsterTeamIds = rawget(stageData, "monster") or {} --boss虚影teamid
+
+	--胜利获得选中印记，boss获得未选中印记；失败则不获得，boss获得选中的印记
+	if isWin then
+		--获取角色将得到印记的小node坐标
+		local roleIndex = math.min(IllusoryLandStageLayer.TAG_NUM, #self._roleImprints+1)
+		local roleTagNode = self._csbNode:getSubNodeByName("Node_imprint2")
+		local roleSmallNode = roleTagNode:getSubNodeByName("Node_small"..roleIndex)
+		local roleSmallPos = roleSmallNode:convertToWorldSpace(cc.p(0,0))
+
+		self._roleImprints[#self._roleImprints+1] = tag1
+		local imgRoleTag = display.newSprite(G_Url:getUIUrl("illusory_land","illusory_land_0"..tag1))
+		imgRoleTag:setScale(0.8)
+		imgRoleTag:setPosition(startPos1)
+		self._csbNode:addChild(imgRoleTag)
+		local action = self:_getImprintActionFun(roleSmallPos, function()
+			self:_updateRoleOrBossImprints(true, true)
+		end)
+		imgRoleTag:runAction(action)
+	end
+	self:_playBossImprintAction(bossSamllPos, startPos2, tag2)
+end
+
+--boss印记动画播放
+function IllusoryLandStageLayer:_playBossImprintAction(bossSamllPos, pos, tag)
+	self._bossImprints[#self._bossImprints+1] = tag
+	local imgBossTag = display.newSprite(G_Url:getUIUrl("illusory_land","illusory_land_0"..tag))
+	imgBossTag:setScale(0.8)
+	imgBossTag:setPosition(pos)
+	self._csbNode:addChild(imgBossTag)
+	local action = self:_getImprintActionFun(bossSamllPos, function()
+		self:_updateRoleOrBossImprints(false, true)
+	end, handler(self, self._getImprintsAndByWave))
+	imgBossTag:runAction(action)
+end
+
+--获得印记后播放波数信息
+function IllusoryLandStageLayer:_getImprintsAndByWave()
+	if self._curWave <= IllusoryLandStageLayer.MAX_WAVE then
+		self:_showWaveEffect(function ()
+			--更新新一波boss虚影印记
+			self:_showMainNodeVis(true)
+			self:_updateVirtualTags(true, nil, true)
+			self:_playImprintAnimalEnd()
+		end)
+	else
+		self._csbNode:getSubNodeByName("Node_center"):setVisible(false)
+		self:_playImprintAnimalEnd()
+	end
+end
+
+--印记获取动画完成
+function IllusoryLandStageLayer:_playImprintAnimalEnd()
+	self._canBattle = true
+	if self._curWave > IllusoryLandStageLayer.MAX_WAVE then
+		self:_playEndMoveingEffect()
+	end
+end
+
+--播放敌我双方档次(需求变动，废除)
+function IllusoryLandStageLayer:_playImprintRankResult()
+
+	local sequenceFun = function(endPos, callFun)
+		local sequence = cc.Sequence:create(cc.DelayTime:create(0.1),
+			cc.Spawn:create(cc.MoveTo:create(0.55,endPos)),
+			cc.ScaleTo:create(0.3, 1.2),
+			cc.DelayTime:create(0.3),
+			cc.CallFunc:create(function ()
+				if type(callFun) == "function" then
+					callFun()
+				end
+			end),
+			cc.RemoveSelf:create()
+		)
+		return sequence
+	end
+	local startPos1 = self._csbNode:getSubNodeByName("Node_role"):convertToWorldSpace(cc.p(0,0))
+	local startPos2 = self._csbNode:getSubNodeByName("Node_boss"):convertToWorldSpace(cc.p(0,0))
+	local posy1 = startPos1.y + 100
+	local posy2 = startPos2.y
+	local stageData = G_Me.illusoryLandData:getStageData()
+	local userScore = rawget(stageData, "user_scores") or 0
+	local bossScore = rawget(stageData, "boss_scores") or 0
+
+	local roleRank = cc.CSLoader:createNode(G_Url:getCSB("IllusoryLandOnceNode","illusoryLand"))
+	roleRank:setPosition(cc.p(220, posy1))
+	self._csbNode:addChild(roleRank)
+	IllusoryLandHelper.updateSignetRankNode(roleRank, userScore)
+	roleRank:updateLabel("Text_title", {color = G_Colors.getColor(2), outlineColor = G_Colors.getColorOutline(2)})
+	roleRank:runAction(sequenceFun(cc.p(220, display.height*0.5-150)))
+
+	local bossRank = cc.CSLoader:createNode(G_Url:getCSB("IllusoryLandOnceNode","illusoryLand"))
+	bossRank:setPosition(cc.p(220, posy2))
+	self._csbNode:addChild(bossRank)
+	IllusoryLandHelper.updateSignetRankNode(bossRank, bossScore)
+	bossRank:updateLabel("Text_title", {color = G_Colors.getColor(6), outlineColor = G_Colors.getColorOutline(6)})
+	bossRank:runAction(sequenceFun(cc.p(220, display.height*0.5+150), handler(self,self._playEndMoveingEffect)))
+end
+
+--播放结束moveeffect特效
+function IllusoryLandStageLayer:_playEndMoveingEffect()
+	self._csbNode:getSubNodeByName("Node_imprint1"):setVisible(false)
+	self._csbNode:getSubNodeByName("Node_imprint2"):setVisible(false)
+
+	local movingNode = require("app.effect.EffectMovingNode").new("moving_illusory_land_balance", function(effect)
+		if string.find(effect,"var") ~= nil then
+			local index = tonumber(string.sub(effect,4,-1))
+			if index <= IllusoryLandStageLayer.TAG_NUM then
+				local node = cc.CSLoader:createNode(G_Url:getCSB("IllusoryLandImprintNode","illusoryLand"))
+				if self._roleImprints[index] then
+					local texture = self:_getSameImprint(self._roleImprints, index)
+					node:updateImageView("Image_imprint",{texture=texture, visible=true})
+				end
+
+				local imprintNode = self._csbNode:getSubNodeByName("Node_imprint2")
+				local startPos = imprintNode:getSubNodeByName("Node_small"..index):convertToWorldSpace(cc.p(0,0))
+				node:setPosition(startPos)
+
+				return node
+			elseif index > IllusoryLandStageLayer.TAG_NUM and index <= IllusoryLandStageLayer.TAG_NUM*2 then
+				local index2 = index-IllusoryLandStageLayer.TAG_NUM
+				local node = cc.CSLoader:createNode(G_Url:getCSB("IllusoryLandImprintNode","illusoryLand"))
+				if self._bossImprints[index2] then
+					local texture = self:_getSameImprint(self._bossImprints, index2)
+					node:updateImageView("Image_imprint",{texture=texture, visible=true})
+				end
+
+				local imprintNode = self._csbNode:getSubNodeByName("Node_imprint1")
+				local startPos = imprintNode:getSubNodeByName("Node_small"..index2):convertToWorldSpace(cc.p(0,0))
+				node:setPosition(startPos)
+
+				return node
+			end
+			return display.newNode()
+		elseif effect == "effect_illusory_land_balance" then
+			local effectNode = require("app.effect.EffectNode").new("effect_illusory_land_balance")
+			effectNode:play()
+			return effectNode
+		else
+			return display.newNode()
+		end
+	end, handler(self, self._onEffectEvent))
+	self._csbNode:addChild(movingNode)
+	movingNode:center()
+	movingNode:play()
+	movingNode:setAutoRelease(true)
+end
+
+function IllusoryLandStageLayer:_onEffectEvent(event)
+	if event == "finish" then
+        self:_showGameEnd()
+	end
+end
+
+--帮助
+function IllusoryLandStageLayer:_openHelpPop()
+	local subtitles = {}
+	local contents = {}
+
+	local desc = IllusoryLandHelper.getSignetDesc()
+	local strRule = G_lang.get("lang_illusory_land_help_content3", {rule=desc})
+	table.insert(subtitles,G_lang.get("lang_illusory_land_help_title3"))
+	table.insert(contents, strRule)
+	G_Popup.newHelpPopupWithSubTitle(nil, subtitles, contents)
+end
+
+--勾选跳过战斗
+function IllusoryLandStageLayer:_selectQuick()
+	local isSel = self._checkQuick:isSelected()
+	self._checkQuick:setSelected(not isSel)
+	G_Me.userBehaviorData:setLocalCommonCheck("illusory_land_quick_battle", not isSel)
+end
+
+--攻打按钮
+function IllusoryLandStageLayer:_onBattleClick(index)
+	if self._curWave > IllusoryLandStageLayer.MAX_WAVE or not self._canBattle then
+		return
+	end
+	self._canBattle = false
+	G_HandlersManager.illusoryLandHandler:sendIllusoryLandChallenge(index)
+end
+
+--放弃按钮
+function IllusoryLandStageLayer:_onGiveUpClick()
+	if not self._canBattle then return end
+	require("app.common.ConfirmAlert").createConfirmCustom(
+		G_lang.get("lang_illusory_land_back_title"),
+		G_lang.get("lang_illusory_land_back_con"),
+		function ()
+			G_HandlersManager.illusoryLandHandler:sendIllusoryLandGiveUp()
+		end
+	)
+end
+
+--刷新按钮
+function IllusoryLandStageLayer:_refreshClick(index)
+	if not self._canBattle then return end
+
+	if self._leftCount <= 0 then
+		G_Popup.tip(G_lang.get("lang_illusory_land_refresh_no"))
+		return
+	end
+
+	G_HandlersManager.illusoryLandHandler:sendIllusoryLandRefresh(index)
+end
+
+function IllusoryLandStageLayer:_layerColorInit(state)
+    if self._layerColor == nil then
+        self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+        -- 然后屏蔽事件击穿
+        self._layerColor:setTouchEnabled(true)
+        self._layerColor:setVisible(state)
+        self._layerColor:registerScriptTouchHandler(function(event)
+            if event == "began" then
+                return true
+            end
+        end)
+        display.getRunningScene():addToPopupLayer(self._layerColor)
+    end
+    self._layerColor:setTouchEnabled(state)
+end
+
+----------------协议返回处理--------------
+--刷新印记
+function IllusoryLandStageLayer:_onRefreshImprint(data)
+	if data == nil then return end
+
+	self._leftCount = self._leftCount - 1
+	self._virtualTags = rawget(data, "signet") or self._virtualTags
+	local monsterPos = rawget(data, "monster_pos") or 1
+	self:_updateLeftCount(true)
+	self:_updateVirtualTags(false, monsterPos)
+end
+
+--战斗返回
+function IllusoryLandStageLayer:_onBattleResult(data)
+	data = data or {}
+	local battleReport = rawget(data, "battle_report") or nil
+	self._curWave = self._curWave + 1
+
+	local stageData = rawget(data, "illusory_land") or {}
+	self._bossScore = rawget(stageData, "boss_scores") or self._bossScore --刷新boss得分
+	self._userScore = rawget(stageData, "user_scores") or self._userScore --刷新玩家得分
+	self._lastReport = data
+    --未设置跳过战斗，且有战报进入战斗
+	if not self._checkQuick:isSelected() and battleReport then
+		self._isBattleReturn = true
+		--攻打的印记
+		local monsterPos = rawget(data, "monster_pos") or 1
+		local imprint = self._virtualTags[monsterPos]
+		G_ModuleDirector:pushModuleWithAni(nil, function()
+			return require("app.scenes.illusoryLand.IllusoryLandBattleScene").new(data, imprint, require("app.const.IllusoryLandConst").NORMAL)
+		end)
+    else
+    	--战斗胜利失败提示
+    	if battleReport then
+    		local isWin = rawget(battleReport,"is_win")
+    		if isWin then
+    			G_Popup.langTip("common_text_battle_success")
+    		else
+    			G_Popup.langTip("common_text_battle_fail")
+    		end
+    	end
+    	--G_tip里回调延时等候太久，用当前performWithDelay触发
+    	self:performWithDelay(function()
+    		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_ILLUSORY_LAND_QUICK, nil, false)
+    	end,0.5)
+    end
+end
+
+function IllusoryLandStageLayer:_onGiveUp()
+	G_ModuleDirector:replaceModule(nil, function()
+		return require("app.scenes.illusoryLand.IllusoryLandScene").new()
+	end)
+end
+
+-- 更新分数
+function IllusoryLandStageLayer:_updateScoreInfo()
+	local nodeTop = self._csbNode:getSubNodeByName("Node_top")
+	local nodeBottom = self._csbNode:getSubNodeByName("Node_bottom")
+	if self._isBattleReturn then
+		local textBossNum = nodeTop:getSubNodeByName("Text_boss_num")
+		local textUserNum = nodeBottom:getSubNodeByName("Text_score_num")
+		textBossNum:updateTxtValue(self._bossScore)
+		textUserNum:updateTxtValue(self._userScore)
+		self._isBattleReturn = false
+	else
+		nodeTop:updateLabel("Text_boss_num", self._bossScore)
+		nodeBottom:updateLabel("Text_score_num", self._userScore)
+	end
+end
+
+return IllusoryLandStageLayer

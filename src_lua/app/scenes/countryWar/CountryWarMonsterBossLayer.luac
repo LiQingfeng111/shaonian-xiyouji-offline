@@ -1,0 +1,1085 @@
+--CountryWarMonsterBossLayer.lua
+
+--[[
+    妖神封印场景层
+    author: li_j
+    date: 2018-1-16
+]]
+
+local CountryWarMonsterBossLayer=class("CountryWarMonsterBossLayer",function()
+	return cc.Layer:create()
+end)
+
+local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+local CountryWarConst = require("app.const.CountryWarConst")
+local CountryWarUIHelper = require("app.scenes.countryWar.CountryWarUIHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local EffectNode = require("app.effect.EffectNode")
+local SchedulerHelper = require("app.common.SchedulerHelper")
+local TextHelper = require("app.common.TextHelper")
+
+local QUIT_ROOM_TIME = 5
+
+function CountryWarMonsterBossLayer:ctor(cityId)
+
+	-- body
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+
+    self._cityId = cityId
+
+    self._progressBar = nil
+    self._progressEffect = nil
+
+    self._chatView = nil
+    self._listView = nil
+    self._monsterImg = nil
+    --底部房间联盟列表field_users
+    self._leagueList = {}
+
+    --怪物信息
+    self._monsterId = 0 --怪物id
+    self._monsterCfg = nil
+
+    self._monsterBlood = 0 --怪物当前血量
+    self._monsterTotalBlood = 0 --怪物总血量
+    self._monsterTime = 0 --怪物出现时间
+
+    --联盟和个人积分
+    self._leagueScore = 0 --联盟积分
+    self._maxLeagueScore = 0
+    self._myScore = 0 --个人积分
+    self._myMaxScore = 0
+
+    self._leagueHurt = 0 --联盟伤害
+    self._leagueRank = 0 --联盟排名
+    --上次乾坤值
+    local taskData = G_Me.dailyTaskData:getDataByRequireType(226) or {}
+    self._lastTaskValue = taskData and taskData.value or 0
+
+    self._effect = nil
+    self._handler = nil --攻击特效播放计时器
+    self._nextHurtTime = nil --下次播放伤害特效时间
+
+    self._countryId = G_Me.countryWarData:getMyCountryId()
+
+    self._timer = nil
+
+    self._bossDuration = 0
+
+    --怪物消失timer
+    self._dissapearTimer = nil
+
+    self._danMuNode = nil
+    self._fakeInfoNode = nil
+
+    self._monsterEffect = nil
+
+    self._isPlayBattle = false
+    self._isPlayEffect = false
+
+    self._sceneEffectNode = nil
+    self._hasAwards = false
+
+    self._checkBox = nil
+
+    --保存跳过战斗设置
+    self._isSkipBattle = false
+end
+
+function CountryWarMonsterBossLayer:onEnter( ... )
+    self:_clearAndInitData()
+    -- body
+    self:_initUI()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COUNTRY_WAR_GET_CITY_INFO,self._onGetCityInfo,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COUNTRY_WAR_BATTLE,self._onGetAttackInfo,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COUNTRY_WAR_CITY_INFO_UPDATE,self._onUpdateCityInfo,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COUNTRY_WAR_BUY_CHALLENGE,self._onGetBuyNumInfo,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COUNTRY_WAR_USR_TASK_UPDATE, self._onUpdateTaskInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_AWARD, self._updateAwardTip, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_UPDATE, self._updateAwardTip, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COUNTRY_WAR_BOSS_EFFECT_FINISH, self._resetEffect, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COUNTRY_WAR_AUTO_LOCATE_FINISH, self._onGetAutoLocateInfo, self)
+    --进入界面拉取数据，判断当前怪物是否消失
+
+    if self._cityId > 0 and self._cityId == G_Me.countryWarData:getMyCurAtCityId() then
+        local cityData = G_Me.countryWarData:getCentresNodeData(self._cityId)
+        if cityData and cityData:isAlive() and (self._monsterTime <= 0 or self._monsterTime == cityData:getStartTime()) then
+            --logWarn("_________________________CountryWarMonsterEventLayer:onEnter_______________"..self._monsterTime)
+            G_HandlersManager.countryWarHandler:sendCountryWarGetCityInfo(self._cityId)  
+        else
+            self:_showQuitPop()
+            --G_ModuleDirector:popModule()
+        end
+    end
+end
+
+function CountryWarMonsterBossLayer:onExit( ... )
+
+    uf_eventManager:removeListenerWithTarget(self)
+
+    self:_stopHandler()
+
+    self._isPlayEffect = false
+
+    if self._sceneEffectNode ~= nil then
+        self._sceneEffectNode:removeFromParent()
+        self._sceneEffectNode = nil
+    end
+    
+    if self._monsterEffect then
+        self._monsterEffect:removeFromParent(true)
+        self._monsterEffect = nil
+    end
+
+    if self._danMuNode then
+        self._danMuNode:removeFromParent()
+        self._danMuNode = nil
+    end
+
+    if self._fakeInfoNode then
+        self._fakeInfoNode:removeFromParent()
+        self._fakeInfoNode = nil
+    end
+    
+    if self._effect then
+        self._effect:removeFromParent(true)
+        self._effect = nil
+    end
+
+    self:_clearDissapearTimer()
+
+    if self._monsterImg then
+        self._monsterImg:removeFromParent(true)
+        self._monsterImg = nil
+    end
+
+    if self._chatView ~= nil then
+        self._chatView:removeFromParent()
+        self._chatView = nil
+    end
+
+    self._listView = nil
+
+     if self._sceneEffectNode ~= nil then
+        self._sceneEffectNode:removeFromParent()
+        self._sceneEffectNode = nil
+    end
+
+    -- body
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+    --退出场景保存跳过战斗设置
+    self:_updateLocalSkipSetting(self._isSkipBattle)
+end
+
+--[[
+message CountryWarCityBigMonster {
+    optional uint32 city_id = 1;
+    optional uint32 time = 2;  //出现时间
+    optional uint32 monster_id = 3; //怪物ID
+    repeated CountryWarCountryDamage countries_damage = 4; //每个联盟的伤害
+}
+message CountryWarCountryDamage {
+    optional CountryWarCountryInfo country = 1;
+    optional uint64 country_damage = 2;
+}
+message CountryWarCountryInfo {
+    optional uint32 country_id = 1;
+    optional uint32 country_icon = 2;
+    optional string country_name = 3;
+    optional uint32 country_exp = 4;
+    optional uint32 today_exp = 5;  //当日经验
+    repeated uint64 sids = 6; //同一个联盟的sid
+}
+]]
+
+function CountryWarMonsterBossLayer:_getTodayMaxScore()
+    local limitInfo = require("app.cfg.countrywar_integral_limit")
+    local curTime = G_ServerTime:getTime()
+    local wDay = G_ServerTime:getWeekDayByTimeTamp(curTime)
+    wDay = wDay == 0 and 7 or wDay
+    
+    local myMaxScore = 0
+    local leagueMaxScore = 0
+
+    for i=1,limitInfo.getLength() do
+        local info = limitInfo.indexOf(i)
+        if info.type == CountryWarConst.LIMIT_BOSS_PERSONAL and wDay == info.time then
+            leagueMaxScore = info.limit
+        elseif info.type == CountryWarConst.LIMIT_BOSS_LEAGUE and wDay == info.time then
+            myMaxScore = info.limit
+        end
+
+        if leagueMaxScore ~= 0 and myMaxScore ~= 0 then
+            break
+        end
+    end
+
+    return leagueMaxScore,myMaxScore
+end
+
+function CountryWarMonsterBossLayer:_clearAndInitData()
+    --底部房间玩家列表field_users
+    self._leagueList = {}
+
+    self._leagueHurt = 0
+    self._leagueRank = 0
+     --怪物信息
+    self._monsterId = 0 --怪物id
+
+    self._monsterBlood = 0 --怪物当前血量
+    self._monsterTotalBlood = 0 --怪物总血量
+    self._monsterTime = 0 --怪物消失时间
+     --联盟和个人积分
+    --self._leagueScore = G_Me.countryWarData:getLeagueScore() --联盟积分
+
+    self._maxLeagueScore,self._myMaxScore = self:_getTodayMaxScore()
+
+    self._myScore = 0 --个人积分
+
+    self._isPlayEffect = false
+end
+
+--UI界面初始化
+function CountryWarMonsterBossLayer:_initUI( ... )
+    local danMuNode = require("app.scenes.countryWar.CountryWarDanMuNode").new()
+    self:addChild(danMuNode,9999)
+    self._danMuNode = danMuNode
+	-- body
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("CountryWarMonsterBossLayer","countryWar"))
+    self:addChild(self._csbNode)
+
+    local fakeInfoNode = require("app.scenes.countryWar.CountryWarFakeTopInfoNode").new()
+    self:addChild(fakeInfoNode,9999)
+    self._fakeInfoNode = fakeInfoNode
+
+    self._csbNode:updateImageView("Image_bg_new", {texture = G_Url:getImage_battleBg("sc000014@range_640x1136@noshadow"), ignoreContentAdaptWithSize = false})
+
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+    local headLayer = self._csbNode:getSubNodeByName("ProjectNode_head")
+    headLayer:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(headLayer)
+    
+    local param = {
+        headType = CountryWarConst.BIG_MONSTER_MAIN_VIEW,
+        centresId = self._cityId
+    }
+    CountryWarUIHelper.updateSimpleHeadLayer(headLayer,param)
+
+    local nodeRank = headLayer:getSubNodeByName("ProjectNode_rank")
+    UpdateNodeHelper.updateUIBigButton(nodeRank,
+    {
+        text = G_lang.get("lang_countrywar_boss_rank"),
+        callback = function ()
+            self:_onRankClicked() 
+        end
+    })
+
+    --self._csbNode:updateButton("Button_help",handler(self,self._onHelpClicked))
+
+    self._csbNode:updateButton("Button_back",handler(self,self._onBackClicked))
+
+    --添加聊天信息面板
+    self._chatView = require("app.scenes.chat.ChatBottomView").new(require("app.const.ChatConst").TAB_CROSS)
+    self:addChild(self._chatView)
+
+    local awardPreview = self._csbNode:getSubNodeByName("ProjectNode_preview")
+    UpdateNodeHelper.updateUIBigButton(awardPreview,
+    {
+        texture = G_Url:getUI_icon("icon_lv1_jiangli"),
+        callback = handler(self, self._onAwardPreview),
+        text = G_lang.get("common_btn_award"),
+    })
+
+    --顶部信息描边
+    local panelTopInfo = self._csbNode:getSubNodeByName("Panel_left_top")
+    panelTopInfo:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+    panelTopInfo:updateLabel("Text_info1",{
+        text = G_lang.get("countrywar_boss_info1")
+    })
+    panelTopInfo:updateLabel("Text_info2",{
+        text = G_lang.get("countrywar_boss_info2")
+    })
+    panelTopInfo:updateLabel("Text_info3",{
+        text = G_lang.get("countrywar_boss_info3")
+    })
+    panelTopInfo:updateLabel("Text_info4",{
+        text = G_lang.get("countrywar_boss_info4")
+    })
+
+    --怪物信息描边
+    local nodeMonster = self._csbNode:getSubNodeByName("Node_monster")
+    nodeMonster:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+    --提示信息描边
+    local nodeInfo = self._csbNode:getSubNodeByName("Node_info_tip")
+    nodeInfo:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+    self._progressBar = self._csbNode:getSubNodeByName("LoadingBar_blood")
+    self._progressEffect = EffectNode.new("effect_guildboss_shengji")
+    self._progressEffect:play()
+    self._progressEffect:setPositionY(15)
+    self._progressBar:addChild(self._progressEffect)
+
+    local attackPanel = self._csbNode:getSubNodeByName("Panel_attack")
+    attackPanel:addTouchEventListener(function(sender,state)
+        if state == ccui.TouchEventType.began then
+            return true
+        elseif state == ccui.TouchEventType.ended then
+            --1表示攻打怪物
+            if G_Me.countryWarData:isExpired() then
+                G_Me.countryWarData:resetData()
+            end
+            
+            local leftCount = G_Me.countryWarData:getLeftCount()
+            if leftCount > 0 then
+                self:_sendAttackInfo()
+            else
+                self:_showBuyFightCount()
+            end
+        end
+    end)
+
+     --背包
+    local nodeBag = self._csbNode:getSubNodeByName("ProjectNode_bag")
+    UpdateNodeHelper.updateUIBigButton(nodeBag,
+    {
+        texture = G_Url:getUI_icon("main_lv2_baoguo"),
+        text = G_lang.get("lang_country_war_bag_title"),
+        callback = handler(self,self._onBagClick)
+    })
+
+    self._csbNode:updateButton("Button_add",function ( ... )
+        self:_showBuyFightCount()
+    end)
+
+    --优化:跳过战斗动画
+    local checkBoxNode = self._csbNode:getSubNodeByName("CheckBox_skip")
+    checkBoxNode:addEventListener(handler(self, self._onSelectBox))
+    self._checkBox = checkBoxNode
+    --初始跳过选择框状态
+    self:_initSkipBattleState()
+
+    self._csbNode:updateLabel("Text_skip_tip",G_lang.get("lang_country_war_skip_battle_tip"))
+
+    self:_initMonsterInfo()
+    --self:_updateMonsterInfo()
+    --初始玩家列表
+    self:_updateleagueListView()
+    self:_updateTipInfo()
+
+    self:_updateRedPoint()
+    self:_updateAwardTip()
+
+    self:_checkBattleState()
+    self:_updateTopInfo()
+
+    --播放获取道具特效
+    self:_playPackGetItemEffect()
+end
+
+function CountryWarMonsterBossLayer:_addMonsterEffect()
+    if not self._monsterEffect then
+        local nodeEffect = self._csbNode:getSubNodeByName("Node_effect")
+        self._monsterEffect = EffectNode.new("effect_qkzz_06")
+        self._monsterEffect:setScaleY(0.6)
+        self._monsterEffect:play()
+        nodeEffect:addChild(self._monsterEffect)
+    end
+end
+
+function CountryWarMonsterBossLayer:_updateAwardTip( ... )
+    local awardPreview = self._csbNode:getSubNodeByName("ProjectNode_preview")
+    UpdateNodeHelper.updateUIBigButton(awardPreview,
+    {
+        redPoint = G_Me.countryWarData:checkCanGetAnyAward()
+    })
+end
+
+function CountryWarMonsterBossLayer:_updateRedPoint()
+    local nodeTask = self._csbNode:getSubNodeByName("ProjectNode_task")
+    UpdateNodeHelper.updateUIBigButton(nodeTask,{
+        redPoint = G_Me.countryWarData:hasRedPointInTask()
+    })
+end
+
+function CountryWarMonsterBossLayer:_onUpdateTaskInfo()
+    self:_updateRedPoint()
+end
+
+
+function CountryWarMonsterBossLayer:_onRankClicked( ... )
+    G_Popup.newPopup(function ( ... )
+        return require("app.scenes.countryWar.CountryWarMonsterDamageRankPop").new(self._leagueList,self._monsterId)
+    end)
+end
+
+function CountryWarMonsterBossLayer:_onBackClicked()
+    -- G_Me.countryWarData:clearStorageDamageRank()
+    -- G_ModuleDirector:popModule()
+    self:_quitCity()
+end
+
+--奖励预览
+function CountryWarMonsterBossLayer:_onAwardPreview()
+    G_Popup.newPopup(function ( ... )
+        return require("app.scenes.countryWar.CountryWarMonsterBossAwardPop").new()
+    end)
+    --self:_showQuitPop()
+end
+
+function CountryWarMonsterBossLayer:_showQuitPop()
+    local rankData = G_Me.countryWarData:getStorageDamageRank()
+
+    local param = {
+        resultType = CountryWarConst.CENTRES_TYPE_BIG_MONSTER,
+        title = G_lang.get("countrywar_monster_boss_disappear_tip"),
+        rankData = rankData,
+        callback = handler(self,self._onBackClicked),
+    }
+    G_Popup.newPopup(function ( ... )
+        return require("app.scenes.countryWar.CountryWarMonsterQuitPop").new(param)
+    end)
+end
+
+function CountryWarMonsterBossLayer:_updateleagueListView()
+    --固定显示前4名
+    for i=1,4 do
+        local data = self._leagueList[i]
+        if data == nil then
+            self:_updateRankInfo(i)
+        else
+            local countryInfo = rawget(data,"country") or {}
+            local damage = TextHelper.getAmountText(rawget(data,"country_damage") or 0) 
+            local leagueName = rawget(countryInfo,"country_name") or ""
+            local countryId = rawget(countryInfo,"country_id") or 0
+            self:_updateRankInfo(i, leagueName, countryId, damage)
+        end
+    end
+end
+
+function CountryWarMonsterBossLayer:_updateRankInfo( index, name, countryId, score )
+    local node = self._csbNode:getSubNodeByName("Node_info" .. index)
+    if name == nil then
+        node:setVisible(false)
+        return
+    end
+
+    local isSelfLeague = countryId == G_Me.countryWarData:getMyCountryId()
+    local color = isSelfLeague and 2 or 6
+
+    node:setVisible(true)
+    node:updateLabel("Text_rank", {text = G_lang.get("lang_guild_boss_rank_no", {rank = index}), color = G_Colors.COLOR_SCENE_DESC_NORMAL})
+    node:updateLabel("Text_name", {text = name, color = G_Colors.getColor(color)})
+    node:updateLabel("Text_score", {text = score, color = G_Colors.COLOR_SCENE_DESC_NORMAL})
+end
+
+
+function CountryWarMonsterBossLayer:_startHandler( ... )
+    if self._handler == nil then
+        self._handler = SchedulerHelper.newSchedule(handler(self,self._updateSchedule),1)
+        self:_updateSchedule()
+    end
+end
+
+function CountryWarMonsterBossLayer:_stopHandler( ... )
+    if self._handler ~= nil then
+        SchedulerHelper.cancelSchedule(self._handler)
+        self._handler = nil
+    end
+end
+
+function CountryWarMonsterBossLayer:_updateSchedule( dt )
+    --self:_playMonsterHurt()
+    self:_updateAppearState()
+    --self:_requestInfo()
+end
+
+-- 播放BOSS受击特效
+-- function CountryWarMonsterBossLayer:_playMonsterHurt( ... )
+--     local nowTime = G_ServerTime:getTime()
+
+--     -- 每2-5秒，播放一次
+--     if self._nextHurtTime == nil then
+--         self._nextHurtTime = nowTime + math.random(2,5)
+
+--     elseif nowTime > self._nextHurtTime then
+--         self:_playMonsterHurtEffect()
+--         self._nextHurtTime = nowTime + math.random(2,5)
+--     end
+-- end
+function CountryWarMonsterBossLayer:_resetEffect()
+    self._isPlayEffect = false
+end
+
+function CountryWarMonsterBossLayer:_playMonsterHurtEffect()
+    if self._isPlayEffect then return end
+    -- if self._monsterImg then
+    --     self._monsterImg:playHurt()
+    -- end
+    G_AudioManager:playSoundById(9165)
+    local nodeKnight = self._csbNode:getSubNodeByName("Node_npc")
+    if self._effect == nil then
+        self._effect = EffectNode.new("effect_guildboss_hit",function (event, ... )
+            if event == "finish" then
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_COUNTRY_WAR_BOSS_EFFECT_FINISH, nil, false)
+            end
+        end)
+        self._effect:setPositionY(80)
+        self._effect:setRotation(120)
+        --self._effect:setScale(0.8)
+        nodeKnight:addChild(self._effect, 1)
+    end
+
+    self._effect:play()
+
+    self._isPlayEffect = true
+    self:_playMonsterHurtAction()
+end
+
+function CountryWarMonsterBossLayer:_playMonsterHurtAction( ... )
+    if self._monsterImg then
+        self._monsterImg:stopAllActions()
+        local scaleAct1 = cc.EaseBackIn:create(cc.ScaleTo:create(0.15, 1.3))
+        local scaleAct2 = cc.EaseBackOut:create(cc.ScaleTo:create(0.15, 1))
+        local easeSeq = cc.Sequence:create(scaleAct1, scaleAct2)
+        self._monsterImg:runAction(easeSeq)
+    end
+end
+
+function CountryWarMonsterBossLayer:_updateAppearState()
+    local disappearTime = self._monsterTime
+    local nowTime = G_ServerTime:getTime()
+    local bossDuration = self._bossDuration
+
+    local leftTime = G_ServerTime:getLeftSeconds(self._monsterTime)
+    local percent = (disappearTime - nowTime) / bossDuration * 100
+    --print("__________________CountryWarMonsterBossLayer:_updateAppearState________"..self._bossDuration.."_"..(disappearTime - nowTime).."_"..leftTime)
+
+    if percent >= 0 then
+        self._progressBar:setPercent(percent)
+        self._progressEffect:setPositionX(percent / 100 * 372 - 33)
+    else
+        self._progressEffect:setVisible(false)
+    end
+end
+
+function CountryWarMonsterBossLayer:_startDissapearTimer()
+    local leftTime = G_ServerTime:getLeftSeconds(self._monsterTime)
+    if leftTime > 0 then
+        self:_clearDissapearTimer()
+        --dump(self._timerList)
+        if self._dissapearTimer == nil then
+            self._dissapearTimer = GlobalFunc.addTimer(1,function ()
+                self:_updateDissapearTimer()
+            end)
+        end
+        self:_updateDissapearTimer(true)
+    end 
+end
+
+function CountryWarMonsterBossLayer:_clearDissapearTimer()
+    if self._dissapearTimer then
+        GlobalFunc.removeTimer(self._dissapearTimer)
+        self._dissapearTimer = nil
+    end
+end
+
+function CountryWarMonsterBossLayer:_updateDissapearTimer(isInstant)
+    --print("_______________CountryWarMonsterEventLayer:_updateDissapearTime____________"..self._monsterTime)
+    local disappearTime = self._monsterTime
+    self._csbNode:updateLabel("Text_dissapear_tip",{
+        text = G_lang.get("countrywar_monster_dissapear_cd",{time = G_ServerTime:getLeftSecondsString(disappearTime, true)})
+    })
+    local leftTime = G_ServerTime:getLeftSeconds(self._monsterTime)
+    if leftTime <= 0 then
+        self:_showQuitPop()
+        self:_clearDissapearTimer()
+    end
+end
+
+---------------------------------------怪物信息处理-------------------------------
+--初始化怪物血量，怪物消失cd
+function CountryWarMonsterBossLayer:_initMonsterInfo()
+    local monsterInfoNode = self._csbNode:getSubNodeByName("Node_monster")
+    monsterInfoNode:setVisible(false)
+end
+
+function CountryWarMonsterBossLayer:_updateMonsterInfo()
+    --形象名字消失时间等只要初始一次
+    if self._monsterId > 0 then
+        self:_addMonsterEffect()
+        local monsterInfoNode = self._csbNode:getSubNodeByName("Node_monster")
+        monsterInfoNode:setVisible(true)
+
+        self._monsterCfg = ConfigHelper.get("countrywar_monster",self._monsterId)
+        self._csbNode:updateLabel("Text_npc_name",{
+            text = self._monsterCfg.name,
+            color = G_Colors.getColor(self._monsterCfg.color)
+        })
+
+        self._csbNode:updateLabel("Text_dissapear_tip",{
+            text = G_lang.get("countrywar_monster_dissapear_cd",{time = G_ServerTime:getLeftMSFormat(self._monsterTime, true)})
+        })
+
+        if self._monsterImg then
+            self._monsterImg:removeFromParent(true)
+            self._monsterImg = nil
+        end
+
+        local nodeKnight = self._csbNode:getSubNodeByName("Node_npc")
+        local KnightImg = require("app.common.KnightImg")
+        self._monsterImg = KnightImg.new(self._monsterCfg.char)
+        --self._monsterImg:setScale(0.8)
+        nodeKnight:addChild(self._monsterImg)
+
+        self:_startDissapearTimer()
+        -- 启动定时器
+        self:_startHandler()
+
+        local dataList = G_Me.countryWarData:getDamageRankDataList(self._monsterCfg.color)
+        self._csbNode:updateLabel("Text_tip",{
+            text = G_lang.get("lang_countrywar_boss_rank_tip",{rank = #dataList})
+        })
+    end
+end
+
+--更新剩余攻打次数
+function CountryWarMonsterBossLayer:_updateTipInfo()
+    local leftCount = G_Me.countryWarData:getLeftCount()
+    self._csbNode:updateLabel("Text_challenge_num",{
+        text = G_lang.get("countrywar_monster_boss_attack_num",{time = leftCount}),
+    })
+end
+
+--更新顶部左边信息条
+function CountryWarMonsterBossLayer:_updateTopInfo()
+    local panelTopInfo = self._csbNode:getSubNodeByName("Panel_left_top")
+    panelTopInfo:updateLabel("Text_num4",{
+        text = self._leagueRank
+    })
+    panelTopInfo:updateLabel("Text_num3",{
+        text = TextHelper.getAmountText(self._leagueHurt)
+    })
+    
+    local percent = self._leagueScore/self._maxLeagueScore*100
+    local progressBar = self._csbNode:getSubNodeByName("LoadingBar_info1")
+    progressBar:setPercent(percent)
+    panelTopInfo:updateLabel("Text_num1",{
+        text = G_lang.get("countrywar_league_score_progress",{cur = self._leagueScore,target = self._maxLeagueScore})
+    })
+
+    self:_updateTaskValue()
+end
+
+--更新乾坤值
+function CountryWarMonsterBossLayer:_updateTaskValue()
+    local panelTopInfo = self._csbNode:getSubNodeByName("Panel_left_top")
+    local taskData = G_Me.dailyTaskData:getDataByRequireType(226) or {}
+
+    local taskValue =  self._isPlayBattle and (taskData.value or 0) or self._lastTaskValue
+    panelTopInfo:updateLabel("Text_num2",{
+        text = TextHelper.getAmountText(taskValue)
+    })
+end
+
+--协议内容
+--[[
+message S2C_CountryWarGetCityInfo {
+    required uint32 ret = 1;
+    required uint32 city_id = 2;
+    optional uint32 city_type = 3;
+    optional CountryWarCitySmallMonster small_city = 4;
+    optional CountryWarCityBigMonster big_city = 5;
+    optional CountryWarCityAttackCity attack_city = 6;
+    optional uint32 user_score = 7; //个人积分
+    optional uint32 country_score = 8; //联盟积分
+    optional uint32 country_win_count = 9; //今日联盟封印
+    optional uint32 user_battle_count = 10; //个人参与次数
+    optional uint32 today_win_count = 11; //今日个人封印
+}
+
+message CountryWarCityBigMonster {
+    optional uint32 city_id = 1;
+    optional uint32 time = 2;  //出现时间
+    optional uint32 monster_id = 3; //怪物ID
+    repeated CountryWarCountryDamage countries_damage = 4; //每个联盟的伤害
+}
+message CountryWarCountryDamage {
+    optional CountryWarCountryInfo country = 1;
+    optional uint64 country_damage = 2;
+}
+message CountryWarCountryInfo {
+    optional uint32 country_id = 1;
+    optional uint32 country_icon = 2;
+    optional string country_name = 3;
+    optional uint32 country_exp = 4;
+    optional uint32 today_exp = 5;  //当日经验
+    repeated uint64 sids = 6; //同一个联盟的sid
+}
+]]
+function CountryWarMonsterBossLayer:_onGetCityInfo(data)
+    local cityInfo = rawget(data,"big_city") or {}
+    self._leagueList = rawget(cityInfo,"countries_damage") or self._leagueList
+
+    self._monsterId = rawget(cityInfo,"monster_id") or self._monsterId
+    local appearTime = rawget(cityInfo,"time") or self._monsterTime
+
+    self._bossDuration = G_Me.countryWarData:getMonsterLiveTime(self._monsterId)
+    self._monsterTime = appearTime + self._bossDuration
+
+    --联盟和个人封印怪物信息
+    self._leagueScore = rawget(data,"country_score") or self._leagueScore --联盟积分
+    self._myScore = rawget(data,"user_score") or self._myScore --个人积分
+
+    self._cityId = rawget(data,"city_id") or self._cityId
+    --self._leagueScore = rawget(data,"country_win_count") or 0 --今日联盟积分
+
+    table.sort( self._leagueList, function (a,b)
+        return a.country_damage > b.country_damage
+    end )
+    
+     --找到自己联盟的信息
+    for i=1, #self._leagueList do
+        local countryInfo = rawget(self._leagueList[i],"country") or {}
+        if countryInfo.country_id == self._countryId then
+            local damage = rawget(self._leagueList[i],"country_damage") or 0
+            self._leagueHurt = damage
+            self._leagueRank = i
+            break
+        end
+    end
+
+    self:_updateleagueListView()
+    self:_updateTopInfo()
+    self:_updateMonsterInfo()
+end
+
+function CountryWarMonsterBossLayer:_onUpdateCityInfo(data)
+    local cityInfo = rawget(data,"big_city") or {}
+    self._leagueList = rawget(cityInfo,"countries_damage") or self._leagueList
+
+    self._monsterId = rawget(cityInfo,"monster_id") or self._monsterId
+    local appearTime = rawget(cityInfo,"time") or self._monsterTime
+
+    self._bossDuration = G_Me.countryWarData:getMonsterLiveTime(self._monsterId)
+    self._monsterTime = appearTime + self._bossDuration
+
+     table.sort( self._leagueList, function (a,b)
+        return a.country_damage > b.country_damage
+    end )
+    
+     --找到自己联盟的信息
+    for i=1, #self._leagueList do
+        local countryInfo = rawget(self._leagueList[i],"country") or {}
+        if countryInfo.country_id == self._countryId then
+            local damage = rawget(self._leagueList[i],"country_damage") or 0
+            self._leagueHurt = damage
+            self._leagueRank = i
+            break
+        end
+    end
+
+    self:_playMonsterHurtEffect()
+
+    self:_updateleagueListView()
+    self:_updateTopInfo()
+    self:_updateMonsterInfo()
+end
+--[[
+message CountryWarUser {
+    optional uint32 city_field = 1; //站位
+    optional uint32 attack_time = 2; //上次攻击时间
+    optional uint32 defend_time = 3; //上次被攻击时间
+    optional uint32 country_name = 3; //联盟名称
+    optional SimpleUser simple_user = 4;
+}
+]]
+
+--发送攻打信息
+--[[
+message C2S_CountryWarBattle {
+    required uint32 city_id = 1;
+    required uint32 battle_type = 2; //1:怪物，2:玩家
+    optional uint32 attack_field = 3; //攻击目标站位
+    optional uint64 attack_uid = 4; //目标id
+}
+]]
+function CountryWarMonsterBossLayer:_sendAttackInfo()
+    --print("_______________________CountryWarMonsterBossLayer:_sendAttackInfo___")
+    G_HandlersManager.countryWarHandler:sendCountryWarBattle(self._cityId,CountryWarConst.ATTACK_TYPE_MONSTER)
+
+end
+
+--显示购买挑战次数
+function CountryWarMonsterBossLayer:_showBuyFightCount( )
+   local leftBuyCount = G_Me.countryWarData:getLeftBuyCount()
+
+    if leftBuyCount <= 0 then --次数用完
+        G_Popup.tip(G_lang.get("lang_country_war_no_more_buy_count"))
+    else
+        local function onBuyChange(count)
+            return G_Me.countryWarData:getBuyCost(count)
+        end
+
+        local function onSureClick(count)
+            G_HandlersManager.countryWarHandler:sendCountryWarBuyChallengeCount(count)
+         end
+
+        require("app.common.ConfirmAlert").createCommonBuyCountMulti(G_lang.get("common_title_buy_count"),
+            leftBuyCount,onBuyChange,onSureClick)
+    end
+end
+
+
+--收到攻打信息
+--[[
+message S2C_CountryWarBattle {
+    required uint32 ret = 1;
+    optional BattleReport battle_report = 2;
+    repeated Award awards = 3;
+    optional uint32 add_score = 4;
+}
+]]
+function CountryWarMonsterBossLayer:_onGetAttackInfo(data)
+
+    local challengedCount = G_Me.countryWarData:getChallengCount()
+    G_Me.countryWarData:setChallengedNum(challengedCount + 1)
+    
+    local battleReport = rawget(data,"battle_report") or nil
+    local awards = rawget(data,"awards") or nil
+    local damage = rawget(data,"damage") or 0
+    local isWin = rawget(data,"is_win") or false
+    local addScore = rawget(data,"add_score") or 0
+
+    --是否获得道具
+    if type(awards) == "table" then
+        for i=1,#awards do
+            local award = awards[i]
+            if award and award.type == TypeConverter.TYPE_ITEM then
+                self._hasAwards = true
+            end
+        end
+    end
+
+    --检查是否跳过战斗
+    local isSkip = self:_checkSkipBattle()
+    if isSkip then
+        self:_handleSkipBattle(data)
+        return
+    end
+
+    --播放战斗
+    local battleData = {
+        damage = damage,
+        addScore = addScore,
+        isWin = isWin,
+        awards = awards, 
+        battleReport = battleReport,
+        summaryType = BattleSummaryLayer.TYPE_COUNTRYWAR_MONSTER,
+        report = battleReport
+    }
+
+    if battleReport then
+        self._isPlayBattle = true
+        G_ModuleDirector:pushModuleWithAni(nil, function()    
+            return require("app.scenes.countryWar.CountryWarMonsterBattleScene").new(battleData)
+        end)
+    else
+        self._isPlayBattle = false
+    end
+end
+
+function CountryWarMonsterBossLayer:_onGetBuyNumInfo()
+    local textChallenge = self._csbNode:getSubNodeByName("Text_challenge_num")
+    local leftCount = G_Me.countryWarData:getLeftCount()
+    textChallenge:setString(G_lang.get("countrywar_monster_boss_attack_num",{time = leftCount}))
+    G_Popup.tip(G_lang.get("lang_countrywar_buy_count_success"))
+end
+
+--检查战斗回来的事件
+function CountryWarMonsterBossLayer:_checkBattleState()
+    if self._isPlayBattle then
+        self:_playGetTaskValueEffect()
+    end
+    self._isPlayBattle = false
+end
+
+function CountryWarMonsterBossLayer:_playGetTaskValueEffect()
+    --播放获取物品光点特效
+    local nodeNum2 = self._csbNode:getSubNodeByName("Text_num2")
+    local panel = self._csbNode:getSubNodeByName("Panel_left_top")
+    local endPos = panel:convertToWorldSpace(cc.p(nodeNum2:getPosition()))
+
+    local startPos = cc.p(display.cx,display.cy)
+    self:_playGetResEffect(startPos,endPos,function ( ... )
+        nodeNum2:setString(0)
+        local taskData = G_Me.dailyTaskData:getDataByRequireType(226) or {}
+        nodeNum2:updateTxtValue(taskData.value or 0)
+        self._lastTaskValue = taskData.value or 0
+    end)
+end
+
+function CountryWarMonsterBossLayer:_quitCity()
+    G_Me.countryWarData:clearStorageDamageRank()
+    G_ModuleDirector:popModule()
+end
+
+function CountryWarMonsterBossLayer:_onBagClick()
+    G_Popup.newPopup(function()
+        return require("app.scenes.countryWar.CountryWarItemPackPop").new()
+    end)
+end
+
+function CountryWarMonsterBossLayer:_onGetAutoLocateInfo(cityId)
+    --已经在该据点内提示
+    if cityId == G_Me.countryWarData:getMyCurAtCityId() then
+        G_Popup.tip(G_lang.get("lang_countrywar_auto_locate_limit"))
+        return
+    end
+    G_Me.countryWarData:setAutoLocateId(cityId)
+    self:_quitCity()
+end
+
+
+function CountryWarMonsterBossLayer:_playGetResEffect(starPos,endPos,callback)
+    local SceneEffectHelper = require("app.common.SceneEffectHelper")
+
+    if self._sceneEffectNode ~= nil then
+        self._sceneEffectNode:removeFromParent()
+        self._sceneEffectNode = nil
+    end
+    --UpdateNodeHelper.updateCommonSysResNode(self._commonSysResNode,TypeConverter.TYPE_EQUIP_CURRENCY,0,oldValue,true)
+    self._sceneEffectNode = SceneEffectHelper.addNewResEffectByPos(starPos,endPos, nil,function ()
+        if type(callback) == "function" then
+            callback()
+        end
+    end)
+end
+
+function CountryWarMonsterBossLayer:_playPackGetItemEffect()
+    if not self._hasAwards then return end
+    --重置道具获得标记
+    self._hasAwards = false
+    --播放获取物品光点特效
+    local startPos = cc.p(display.width/2, display.height/2)
+    local nodePack = self._csbNode:getSubNodeByName("ProjectNode_bag")
+    local endPos = cc.p(nodePack:getPosition())
+    -- self:_playGetResEffect(startPos,endPos,function ( ... )
+    --     nodePack:setScale(1.5)
+    --     local actionScale= cc.ScaleTo:create(0.3,1)
+    --     actionScale = cc.EaseBackOut:create(actionScale)
+    --     nodePack:runAction(actionScale)
+    -- end)
+
+    local itemImg = display.newSprite(G_Url:getIcon_item(710014))
+    itemImg:setPosition(startPos)
+    itemImg:setScale(0.5)
+    self._csbNode:addChild(itemImg,10000)
+
+    local moveScaleAction = cc.Spawn:create(cc.ScaleTo:create(0.5,0),cc.MoveTo:create(0.5,endPos))
+
+    itemImg:runAction(cc.Sequence:create(moveScaleAction,cc.RemoveSelf:create(),cc.CallFunc:create(function ()
+        nodePack:setScale(1.5)
+        local actionScale= cc.ScaleTo:create(0.3,1)
+        actionScale = cc.EaseBackOut:create(actionScale)
+        nodePack:runAction(actionScale)
+    end)))
+end
+
+--复选框选择状态变化事件监听
+function CountryWarMonsterBossLayer:_onSelectBox(sender,eventType)
+
+    if eventType == ccui.CheckBoxEventType.selected then
+        self._checkBox:setSelected(true)
+        self._isSkipBattle = true
+    elseif eventType == ccui.CheckBoxEventType.unselected then
+        self._checkBox:setSelected(false)
+        self._isSkipBattle = false
+    end
+end
+
+--初始跳过选择框状态
+--保存选择状态在本地
+function CountryWarMonsterBossLayer:_initSkipBattleState( ... )
+    local storage = require("app.storage.storage")
+    local settingFilename = storage.rolePath("countrywar_skip_boss_setting")
+    local dataSetting = storage.load(settingFilename)
+    if dataSetting ~= nil and self._checkBox then
+        self._checkBox:setSelected(dataSetting["skipValue"])
+        self._isSkipBattle = dataSetting["skipValue"]
+    elseif self._checkBox then
+        self._checkBox:setSelected(self._isSkipBattle)
+    end
+end
+
+function CountryWarMonsterBossLayer:_updateLocalSkipSetting(boolValue)
+    if type(boolValue) ~= "boolean" then return end
+    local storage = require("app.storage.storage")
+    local settingFilename = storage.rolePath("countrywar_skip_boss_setting")
+    local dataSetting = {
+        skipValue = boolValue
+    }
+    storage.save(settingFilename, dataSetting)
+end
+
+--当前跳过状态
+function CountryWarMonsterBossLayer:_checkSkipBattle()
+    if self._checkBox then
+        return self._checkBox:isSelected()
+    end
+
+    return false
+end
+
+--跳过战斗处理:扣血飘字+攻打信息飘字+获得奖励弹窗
+function CountryWarMonsterBossLayer:_handleSkipBattle(decodeBuffer)
+    if self._cityId <= 0 or self._monsterId <= 0 or self._cityId ~= G_Me.countryWarData:getMyCurAtCityId() then 
+        return 
+    end
+    --更新挑战次数信息
+    self:_updateTipInfo()
+    --乾坤值更新飘光效
+    self:_playGetTaskValueEffect()
+
+    local awards = rawget(decodeBuffer,"awards") or {}
+    if #awards > 0 then
+        G_Popup.awardTips(awards,function ()
+            self:_playPackGetItemEffect()
+        end)
+        return
+    end
+    --没有获得物品飘攻打信息
+    local params = {}
+    
+    local cityCfg = require("app.common.ConfigHelper").get("countrywar_node_info",self._cityId)
+    local monsterCfg = ConfigHelper.get("countrywar_monster",self._monsterId)
+
+    local damage = rawget(decodeBuffer,"damage") or 0
+    local content = G_lang.get("lang_country_war_attack_monster_damage_tip",{
+        monster = G_lang.get("lang_country_war_big_monster_type"),
+        cityName = cityCfg.name,
+        cityColor = G_Colors.colorToNumber(G_Colors.COLOR_SCENE_TIP),
+        monsterColor = G_Colors.colorToNumber(G_Colors.getColor(monsterCfg.color)),
+        damage = TextHelper.getAmountText(damage)
+    })
+    
+    params[#params + 1] = {
+        content = content,
+        startPosition = cc.p(0,150),
+        group = 1
+    }
+    G_Popup.summary(params)
+end
+
+return CountryWarMonsterBossLayer

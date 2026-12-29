@@ -1,0 +1,1437 @@
+
+-- FireMountainBattleLayer.lua
+
+--[==========================[
+
+	大战火焰山战斗主界面
+
+]==========================]
+
+local Entry = require "app.scenes.battle.entry.Entry"
+local FireMountainFightKnightNode = require "app.scenes.fireMountain.FireMountainFightKnightNode"
+
+local EffectNode = require "app.effect.EffectNode"
+local EffectMovingNode = require "app.effect.EffectMovingNode"
+
+local FireMountainBattleLayer = class("FireMountainBattleLayer", function ( ... )
+	return display.newLayer()
+end)
+
+local FIRE_FIGHTING = 0
+local FIRE_OUT = 1
+local FIRE_RETIRE = 2
+
+local _tostring = tostring
+local tostring = function(s)
+    if s == 1 then return "1"
+    elseif s == 2 then return "2"
+    elseif s == 3 then return "3"
+    elseif s == 4 then return "4"
+    elseif s == 5 then return "5"
+    elseif s == 6 then return "6"
+    elseif s == 7 then return "7"
+    else
+        return _tostring(s)
+    end
+end
+
+-- 音频
+local AudioConst = {
+	KNIGHT_ENTER = 9137,		-- 入场
+	KNIGHT_VS = 9138,			-- VS
+	KNIGHT_NORMAL_SKILL = 9139,	-- 普通技能
+	KNIGHT_SUPER_SKILL = 9140,	-- 大技能（会死人的）
+	KNIGHT_DEAD_MAN = 9141,		-- 男性死亡音效
+	KNIGHT_DEAD_WOMEN = 9142,	-- 女性死亡音效
+	KNIGHT_FINISH = 9143,		-- 战斗后升空
+	KNIGHT_OUT = 9144,			-- 已击败或满三场
+	KNIGHT_BGM = 9145			-- 背景音乐
+}
+
+function FireMountainBattleLayer:ctor(data, isPlayback)
+
+	-- 是否是回放
+	self._isPlayback = isPlayback
+
+	-- 战报播放过程中的时间长度
+	self._delta = 0
+	-- 是否播放结束
+	self._isFinish = false
+	-- 战报播放队列
+	self._entryQueue = nil
+
+	self._attackKnight = nil
+	self._defenseKnight = nil
+
+	self._speed = G_Me.userBehaviorData:getFireLionSpeed()
+
+	self:setNodeEventEnabled(true)
+
+	-- 背景
+	local layer = cc.CSLoader:createNode(G_Url:getCSB("FireMountainBattleLayer", "fireMountain"))
+	layer:setContentSize(cc.size(display.width, display.height))
+	ccui.Helper:doLayout(layer)
+
+	self:addChild(layer)
+	self._csbNode = layer
+	if display.height > 1140 then
+		local bg = layer:getSubNodeByName('Image_4')
+		local bgSize = bg:getContentSize()
+		bg:setScale(display.height / bgSize.height)
+	end
+
+	-- 战场节点，用来显示战斗资源
+	self._battleField = layer:getSubNodeByName("Panel_battlefield")
+	-- 位置适配
+	self._battleField:setPositionY(-80)
+
+	self._speedBtn = layer:updateButton("Button_speed", {
+		callback = handler(self, self._onClickSpeedButton)
+	})
+
+	-- 初始化战报数据
+	self:_initBattleData(data)
+
+	--倍速按钮
+	self:_updateSpeedBtn()
+
+	-- 更新武将数值面板
+	self:_updateView()
+
+	-- skip
+    local skip = cc.MenuItemImage:create(
+       G_Url:getText_battle("battle_tiaoguo_01"),
+       G_Url:getText_battle("battle_tiaoguo_01")
+    )
+    skip:setPosition(cc.p(580, 30))
+    skip:registerScriptTapHandler(handler(self, self._onSkipClick))
+
+    skip:setVisible(CONFIG_BATTLE_DEBUG ~= nil and checkbool(CONFIG_BATTLE_DEBUG) or checkbool(self._isPlayback))
+
+    local menuItems = {skip}
+    local menu = cc.Menu:create(unpack(menuItems))
+    self:addChild(menu)
+    menu:setPosition(cc.p(0, 0))
+
+	-- 播放战报
+	self:_play()
+
+	G_AudioManager:playBGM(AudioConst.KNIGHT_BGM)
+
+end
+
+function FireMountainBattleLayer:onCleanup()
+
+	if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	self:_clearKnight()
+
+end
+
+-- 初始化战报数据，建立本地数据
+-- @param data 服务器的战报数据
+
+function FireMountainBattleLayer:_initBattleData(data)
+
+	-- 保存战斗数据
+	data = clone(data)
+	self._battleData = data
+
+	-- 如果是敌方为主角的战报，则要对敌我双方的数据进行交换
+	if data.battle_report.my_team == 2 then
+
+		data.battle_report.my_team = 1
+		-- 交换数据
+		local battleReport = data.battle_report
+
+		-- 敌我双方基本数据
+		battleReport.attack_members, battleReport.defense_members = battleReport.defense_members, battleReport.attack_members
+		-- -- 是否赢
+		battleReport.is_win = not battleReport.is_win
+		-- 回合数据
+		local reports = rawget(battleReport, "reports")
+		for i=1, #reports do
+			local report = reports[i]
+			-- 先手
+			report.first_order = report.first_order == 1 and 2 or 1
+			-- 出手人员
+			report.attack_member, report.defense_member = report.defense_member, report.attack_member
+			-- 是否赢
+			report.is_win = not report.is_win
+			local rounds = rawget(report, "rounds") or {}
+			for j=1, #rounds do
+				local round = rounds[j]
+				round.attack_type, round.attack_value, round.defense_type, round.defense_value = round.defense_type, round.defense_value, round.attack_type, round.attack_value
+			end
+		end
+
+	end
+
+ 	-- dumpTable("report", data)
+   --  dump("fmbattle2")
+  	-- dump(self._battleData.battle_report)
+
+	-- 更新武将数据
+	local knights = {
+		[1] = {},
+		[2] = {}
+	}
+
+	local function initMember(members, knights)
+		for i=1, #members do
+			local member = members[i]
+			local pos = assert(rawget(member, "pos"), "Invalid member pos !")
+			local newData = {
+				user = assert(rawget(member, "user"), "Invalid member user !"),
+				flame_title = rawget(member, "flame_title"),
+				state = i == 1 and FIRE_FIGHTING or nil,	-- 战斗状态，nil表示还没上场，0表示正在战斗，1表示战败，2表示满3场
+				score = 0,
+			}
+			knights[tostring(pos)] = newData
+		end
+	end
+
+	initMember(rawget(data.battle_report, "attack_members") or {}, knights[1])
+	initMember(rawget(data.battle_report, "defense_members") or {}, knights[2])
+
+	self._knights = knights
+
+	-- 更新武将icon显示
+	local parent = self:getSubNodeByName("Panel_hero")
+	self:_updateKnightNode(parent, knights[1])
+
+	local parent = self:getSubNodeByName("Panel_enemy")
+	self:_updateKnightNode(parent, knights[2])
+
+end
+
+function FireMountainBattleLayer:_getKnightData(identity, pos)
+
+	return self._knights[identity][tostring(pos)]
+
+end
+
+-- 更新某个武将的状态
+-- @param identity 身份标识，1是我方2是敌方；pos 位置，从1-5；state 状态 0在战斗，1战斗失败，2满三场；score 积分，增量
+
+function FireMountainBattleLayer:_updateKnight(identity, pos, state, score)
+
+	local knight = self:_getKnightData(identity, pos)
+	if knight then
+		knight.state = state
+		knight.score = knight.score + (score or 0)
+	end
+
+end
+
+-- 更新某个武将icon的显示
+-- @param parent icon的父节点；knights 某一方的武将数据；position 指定更新某个位置，可选
+
+function FireMountainBattleLayer:_updateKnightNode(parent, knights, position)
+
+	-- 总共5个位置
+	local total = 5
+	local step = not position and 1 or total
+
+	local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+	local TypeConverter = require "app.common.TypeConverter"
+
+	local stateImgs = {
+		G_Url:getText_signet("w_img8_signet04"),
+		G_Url:getText_signet("w_img8_signet05")
+	}
+
+	for pos=position or 1, total, step do
+
+		local node = parent:getSubNodeByName("ProjectNode_pos"..tostring(pos))
+		local knight = knights[tostring(pos)]
+
+		if knight then
+			-- 先更新通用的
+			UpdateNodeHelper.updateCommonIconNode(node, {
+				type = TypeConverter.TYPE_KNIGHT,
+				value = knight.user.base_id,
+				isDark = knight.state == FIRE_OUT or knight.state == FIRE_RETIRE,	-- 满三场或者已击败变灰,
+				iconDarkEffect = true,
+				nameDarkEffect = true,
+				darkPercent = 0.6,
+				iconScale = 0.9,
+				dressId = knight.user.dress_id,
+				avatar = knight.user.avatar,
+				uid = knight.user.uid,
+				sid = knight.user.sid,
+				userName = knight.user.name,
+			}, handler(self, self._onClickKnightIcon))
+			-- 然后是自己的
+			-- 名字要单独更新，updatenodehelper不支持更新其他主角的名字
+			node:updateLabel("Text_icon_name", {
+				text = knight.user.name,
+				visible = true,
+				ignoreContentSize = true
+			})
+			-- 是否出战中
+			node:updateLabel("Text_battle", {
+				text = G_lang.get("lang_firemountain_battle_fighting"),
+				visible = knight.state == FIRE_FIGHTING,
+				color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+			-- 出战选中框
+			node:updateLabel("Image_selected", {
+				visible = knight.state == FIRE_FIGHTING,
+			})
+			-- 是否已击败/满三场
+			local stateImg = node:getSubNodeByName("Image_state")
+			local lastIsVisibile = stateImg:isVisible()
+
+			if stateImgs[knight.state] ~= nil then
+				stateImg:ignoreContentAdaptWithSize(true)
+		        stateImg:loadTexture(stateImgs[knight.state], ccui.TextureResType.localType)
+		        stateImg:setVisible((stateImgs[knight.state] and stateImgs[knight.state] ~= 0) and true or false)
+		        -- 水印不受影响
+				stateImg:setCascadeColorEnabled(false)
+			end
+
+			-- 做动画，如果之前不可见，现在可见，说明是第一次变化，此时做动画
+			if not lastIsVisibile and stateImg:isVisible() then
+				stateImg:setScale(3)
+				stateImg:runAction(cc.EaseBounceOut:create(cc.ScaleTo:create(0.3, 1)))
+			end
+
+			-- vip
+			node:updateImageView("Image_vip", {
+				visible = knight.user.vip > 0
+			})
+			-- 位置序号
+			node:updateLabel("Text_pos", {
+				text = pos,
+				color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+		end
+
+	end
+
+end
+
+function FireMountainBattleLayer:_updateSpeedBtn()
+	self._speedBtn = self._csbNode:updateButton("Button_speed", {
+		normalTexture = G_Url:getUI_battle("battle_acc0"..self._speed),
+	})
+end
+
+function FireMountainBattleLayer:_onClickSpeedButton()
+	self._speed = self._speed + 1
+	if self._speed > 3 then
+		self._speed = 1
+	end
+	G_Me.userBehaviorData:setFireLionSpeed(self._speed)
+	self:_updateSpeedBtn()
+end
+
+function FireMountainBattleLayer:_updateView()
+
+	local TextHelper = require "app.common.TextHelper"
+
+	local function update(parent, knights)
+		for i=1, 5 do
+			local data = knights[tostring(i)]
+			assert(data, "Could not find the knightData with position: "..tostring(i))
+
+			local node = parent:getSubNodeByName("Panel_property"..tostring(i))
+			-- 战力
+			node:updateLabel("Text_power", {
+				text = G_lang.get("lang_firemountain_battle_power_desc"),
+				color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+			-- 战力数值
+			node:updateLabel("Text_power_num", {
+				text = TextHelper.getAmountText(data.user.power),
+				color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+			--3.2.6荣耀等级
+			local gloryLevel = rawget(data.user,"glory_level") or 0
+			-- 等级
+			node:updateLabel("Text_level", {
+				text = gloryLevel > 0 and G_lang.get("common_text_glory_level") or  G_lang.get("common_text_level1"),
+				color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+			-- 等级数值
+			node:updateLabel("Text_level_num", {
+				text = gloryLevel > 0 and gloryLevel or data.user.level,
+				color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+		end
+	end
+
+	local myPanel = self:getSubNodeByName("Panel_my_property")
+	local enemyPanel = self:getSubNodeByName("Panel_enemy_property")
+
+	myPanel:setVisible(false)
+	enemyPanel:setVisible(false)
+
+	update(myPanel, self._knights[1])
+	update(enemyPanel, self._knights[2])
+
+	self:updateButton("Button_my_property", function(sender)
+		myPanel:setVisible(not myPanel:isVisible())
+		if myPanel:isVisible() then
+			sender:setRotation(180)
+		else
+			sender:setRotation(0)
+		end
+	end)
+
+	self:updateButton("Button_enemy_property", function(sender)
+		enemyPanel:setVisible(not enemyPanel:isVisible())
+		if enemyPanel:isVisible() then
+			sender:setRotation(180)
+		else
+			sender:setRotation(0)
+		end
+	end)
+
+	self:updateButton("Button_help", function()
+
+		local title = G_lang.get("lang_firemountain_help_title")
+		local subTitles = {}
+		local contents = {}
+		for i=1,6 do
+			table.insert(subTitles,G_lang.get("lang_firemountain_help_sub" .. i))
+			table.insert(contents, G_lang.get("lang_firemountain_help_content" .. i))
+		end
+		G_Popup.newHelpPopupWithSubTitle(title, subTitles, contents)
+
+	end)
+
+end
+
+-- 更新方法
+
+function FireMountainBattleLayer:_update(dt)
+
+	local delta = 1/30
+
+	dt = dt or delta
+    self._delta = self._delta + dt
+
+    -- 计算实际上播放具体的一帧需要多少时间，根据倍率不同时间也不同
+    local actualInterval = delta
+    -- 计算累计多出来的时间够播多少帧，可能大于1帧
+    local frames = math.floor(self._delta / actualInterval)
+    local realFrames = math.min(frames, 3)
+    -- print(string.format("dt: %f, actualInterval: %f, self._delta: %f, frames: %d, realFrames: %d", dt, actualInterval, self._delta, frames, realFrames))
+
+    for s=1, realFrames do
+        -- 需要扣除每一帧的时间
+        self._delta = self._delta - actualInterval
+        -- 检查是否结束
+        if not self._isFinish then
+            if self._entryQueue:isDone() then
+            	self._isFinish = true
+            	self:_onBattleEnd()
+                return
+            end
+            -- 更新队列
+            self._entryQueue:updateEntry()
+        end
+    end
+
+end
+
+-- 播放特效
+
+function FireMountainBattleLayer:_play()
+
+	if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	local entry = Entry.new()
+	entry:retainEntry()
+
+	self._entryQueue = entry
+
+	self:unscheduleUpdate()
+	self:scheduleUpdateWithPriorityLua(handler(self, self._update), 0)
+
+	local reports = rawget(self._battleData.battle_report, "reports") or {}
+	local reportIndex = 0
+
+    local function loadReport()
+
+        reportIndex = reportIndex + 1
+
+        local report = reports[reportIndex]
+        if not report then return true end
+
+        -- 载入战报
+        self:_loadReport(report, reportIndex)
+        self:_addOnceEntryToQueue(loadReport)
+
+        return true
+    end
+
+    loadReport()
+
+end
+
+function FireMountainBattleLayer:_loadReport(report, index)
+
+	-- 先创建两个武将，保存起来
+
+	local attackMember = assert(rawget(report, "attack_member"), "Invalid attack member in report index: "..tostring(index))
+	local defenseMember = assert(rawget(report, "defense_member"), "Invalid defense member in report index: "..tostring(index))
+
+	local attackKnight = self:_getKnightData(1, attackMember.pos)
+	local defenseKnight = self:_getKnightData(2, defenseMember.pos)
+
+	local hero = self._heroKnight
+	if not hero then
+		hero = FireMountainFightKnightNode.new(attackKnight)
+		self._attackKnight = attackKnight
+		hero:retain()
+		self._heroKnight = hero
+	end
+
+	self._attackKnight = attackKnight
+	hero:setKnightData(attackKnight)
+	hero:setHP(attackMember.hp)
+	hero:setMaxHP(attackMember.max_hp)
+	hero:updateView()
+
+	local enemy = self._enemyKnight
+	if not enemy then
+		enemy = FireMountainFightKnightNode.new(defenseKnight, true)
+		enemy:retain()
+		self._enemyKnight = enemy
+	end
+
+	self._defenseKnight = defenseKnight
+	enemy:setKnightData(defenseKnight)
+	enemy:setHP(defenseMember.hp)
+	enemy:setMaxHP(defenseMember.max_hp)
+	enemy:updateView()
+
+	-- 然后开始战斗
+
+	-- 隐藏UI先
+	self:_addOnceEntryToQueue(self:_getUIVisibleEntry(false))
+	-- 入场
+	self:_addEntryToQueue(self:_getKnightEnterEntry(report, index, hero, enemy))
+	-- 入场完恢复UI显示
+	self:_addOnceEntryToQueue(self:_getUIVisibleEntry(true))
+	-- vs动画
+	self:_addEntryToQueue(self:_getVSEntry(report, index, attackKnight, defenseKnight))
+
+	-- 战斗
+	local rounds = rawget(report, "rounds") or {}
+	for i=1, #rounds do
+		local round = rounds[i]
+		-- 第x回合 飘字
+		self:_addEntryToQueue(self:_getRoundTipEntry(round, i))
+		-- UI隐藏
+		self:_addOnceEntryToQueue(self:_getUIVisibleEntry(false))
+		-- 战斗
+		self:_addEntryToQueue(self:_getBattleEntry(round, i, i == #rounds, hero, enemy))
+		-- UI恢复
+		self:_addOnceEntryToQueue(self:_getUIVisibleEntry(true))
+		-- 结算
+		self:_addEntrySetToQueue(
+			-- 冒血
+			self:_getHurtEntry(round, i, hero, enemy),
+			-- 死亡
+			i == #rounds and self:_getDeadEntry(report, index, hero, enemy) or nil
+		)
+	end
+
+	-- 最后结算
+	self:_addEntrySetToQueue(
+		-- icon更新
+		self:_getUpdateKnightIconEntry(report, index),
+		-- 飘字
+		self:_getRoundReportTipEntry(report, index, hero, enemy)
+	)
+
+	-- 退场？
+	self:_addEntryToQueue(self:_getBackEntry(report, index, hero, enemy))
+
+end
+
+function FireMountainBattleLayer:_addEntryToQueue(entry)
+
+	if type(entry) == "function" then
+		self._entryQueue:addEntryToQueue(nil, entry)
+	elseif type(entry) == "table" and entry.isEntry then
+		self._entryQueue:addEntryToQueue(entry, entry.updateEntry)
+	end
+
+end
+
+function FireMountainBattleLayer:_addOnceEntryToQueue(entry)
+
+	if type(entry) == "function" then
+		self._entryQueue:addOnceEntryToQueue(nil, entry)
+	elseif type(entry) == "table" and entry.isEntry then
+		self._entryQueue:addOnceEntryToQueue(entry, entry.updateEntry)
+	end
+
+end
+
+function FireMountainBattleLayer:_addEntrySetToQueue(...)
+
+	local entrySet = Entry.new()
+	self._entryQueue:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+	local entryArr = {...}
+	for i=1, #entryArr do
+		local entry = entryArr[i]
+		if type(entry) == "function" then
+			entrySet:addEntryToNewQueue(nil, entry)
+		elseif type(entry) == "table" and entry.isEntry then
+			entrySet:addEntryToNewQueue(entry, entry.updateEntry)
+		end
+	end
+
+end
+
+-- 入场动画
+
+function FireMountainBattleLayer:_getKnightEnterEntry(report, index, hero, enemy)
+
+	-- 播放一个moving
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new("moving_dazhan_ren", function(effect)
+				-- 敌方
+				if effect == "effect_dazhan_ren_1" then
+					if enemy:getKnightData().score == 0 then
+						local effectNode = EffectNode.new("effect_dazhan_ren_1")
+						effectNode:play()
+						return effectNode
+					else
+						return display.newNode()
+					end
+				-- 我方
+				elseif effect == "effect_dazhan_ren_2" then
+					if hero:getKnightData().score == 0 then
+						local effectNode = EffectNode.new("effect_dazhan_ren_1")
+						effectNode:play()
+						return effectNode
+					else
+						return display.newNode()
+					end
+				-- 敌方
+				elseif effect == "ren2" then
+					if enemy:getKnightData().score == 0 then
+						return self:_resetKnight(enemy)
+					else
+						return display.newNode()
+					end
+				-- 我方
+				elseif effect == "ren" then
+					if hero:getKnightData().score == 0 then
+						return self:_resetKnight(hero)
+					else
+						return display.newNode()
+					end
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			self:_relocateKnight(hero, enemy)
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- VS动画
+
+function FireMountainBattleLayer:_getVSEntry(report, index, heroKnightData, enemyKnightData)
+
+	local commonMovingNode = require("app.common.CommonMovingNode")
+	local isFinish = false
+	local leftSpine = FireMountainFightKnightNode.new(self._attackKnight)
+	local rightSpine = FireMountainFightKnightNode.new(self._defenseKnight,true)
+
+	leftSpine:updateView()
+	rightSpine:updateView()
+	local movingNode = commonMovingNode.createPVPLayerEffect(function()
+		self:_onEffectEvent("sound",nil,"moving_dazhan_vs")
+		isFinish = true
+	end, leftSpine, rightSpine, report.first_order)
+	self._battleField:addChild(movingNode,1)
+	return function()
+		-- if not movingNode then
+
+		-- 	movingNode = EffectMovingNode.new("moving_dazhan_vs", function(effect)
+		-- 		-- 我方
+		-- 		if effect == "m" then
+		-- 			local node = cc.CSLoader:createNode("csb/fireMountain/FireMountainVsLeftNode.csb")
+		-- 			self:_updateVsNode(node, heroKnightData)
+		-- 			return node
+		-- 		-- 敌方
+		-- 		elseif effect == "n" then
+		-- 			local node = cc.CSLoader:createNode("csb/fireMountain/FireMountainVsRightNode.csb")
+		-- 			self:_updateVsNode(node, enemyKnightData)
+		-- 			return node
+		-- 		elseif effect == "h" then
+		-- 			local layer = cc.LayerColor:create(cc.c4b(0, 0, 0, 255), display.width * 2, display.height * 2)
+		-- 			layer:ignoreAnchorPointForPosition(false)
+		-- 			return layer
+		-- 		elseif effect == "effect_jjcvs_5" then
+		-- 			local effectNode = EffectNode.new("effect_jjcvs_5")
+		-- 			effectNode:play()
+		-- 			return effectNode
+		-- 		elseif effect == "xianshou1" then
+		-- 			if report.first_order == 1 then
+		-- 				local effectNode = EffectNode.new("effect_jjcvs_2")
+		-- 				effectNode:play()
+		-- 				return effectNode
+		-- 			else
+		-- 				return display.newNode()
+		-- 			end
+		-- 		elseif effect == "xianshou2" then
+		-- 			if report.first_order == 2 then
+		-- 				local effectNode = EffectNode.new("effect_jjcvs_2")
+		-- 				effectNode:play()
+		-- 				return effectNode
+		-- 			else
+		-- 				return display.newNode()
+		-- 			end
+		-- 		end
+		-- 	end, handler(self, self._onEffectEvent))
+
+		-- 	self._battleField:addChild(movingNode)
+		-- 	movingNode:center()
+
+		-- 	movingNode:play()
+		-- 	movingNode:setDouble(self._speed)
+
+		-- end
+
+		-- if movingNode:isDone() then
+		-- 	movingNode:removeFromParent()
+		-- 	isFinish = true
+		-- end
+		if isFinish then
+			if movingNode then
+				movingNode:removeFromParent(true)
+			end
+		end
+		return isFinish
+
+	end
+
+end
+
+function FireMountainBattleLayer:_getRoundTipEntry(report, index)
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new("moving_dazhan_zi_1", function(effect)
+				if effect == "z" then
+					return display.newSprite(G_Url:getText_system("txt_sys_firemountain_round0"..tostring(index)))
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+function FireMountainBattleLayer:_getRoundReportTipEntry(report, index, hero, enemy)
+
+	local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new("moving_dazhan_zi_2", function(effect)
+
+				if effect == "zimu" then
+
+					local winner = report.is_win and hero or enemy
+					local someBodyRetire = winner:getKnightData().score >= 3
+
+					local positions = {30, -30}
+					if someBodyRetire then
+						positions = {60, 0, -60}
+					end
+
+					local rootNode = display.newNode()
+
+					local texts = {
+						G_lang.get("lang_firemountain_battle_report_killer_title1"),
+						G_lang.get("lang_firemountain_battle_report_killer_title2"),
+						G_lang.get("lang_firemountain_battle_report_killer_title3"),
+					}
+					-- 一剑封侯
+					local text = ccui.Text:create(texts[winner:getKnightData().score] or winner:getKnightData().score,G_Path.getNormalFont(),34)
+					text:setColor(G_Colors.getColor(6))
+					text:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+					rootNode:addChild(text)
+					text:setPositionY(positions[1])
+
+					-- xxx斩杀了
+					local node = display.newNode()
+					rootNode:addChild(node)
+					node:setPositionY(positions[2])
+					local texts = {
+						hero:getKnightData().user.name,
+						G_lang.get("lang_firemountain_battle_report_tip1"),
+						enemy:getKnightData().user.name
+					}
+					if not report.is_win then
+						texts[1], texts[3] = texts[3], texts[1]
+					end
+					local textNodes = {}
+					for i=1, #texts do
+						local text = ccui.Text:create(texts[i],G_Path.getNormalFont(),26)
+						text:setColor(i == 2 and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_SPECIAL_NOTE)
+						text:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+						node:addChild(text)
+						textNodes[#textNodes + 1] = text
+					end
+					UpdateNodeHelper.updateNodeAlign(textNodes, UpdateNodeHelper.ALIGN_CENTER)
+
+					-- xxx已达满三场
+					if someBodyRetire then
+						local node = display.newNode()
+						rootNode:addChild(node)
+						node:setPositionY(positions[3])
+						local texts = {
+							winner:getKnightData().user.name,
+							G_lang.get("lang_firemountain_battle_report_tip2")
+						}
+						local textNodes = {}
+						for i=1, #texts do
+							local text = ccui.Text:create(texts[i],G_Path.getNormalFont(),26)
+							text:setColor(i == 2 and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_SPECIAL_NOTE)
+							text:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+							node:addChild(text)
+							textNodes[#textNodes + 1] = text
+						end
+						UpdateNodeHelper.updateNodeAlign(textNodes, UpdateNodeHelper.ALIGN_CENTER, 20)
+					end
+
+					return rootNode
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- 战斗
+
+function FireMountainBattleLayer:_getBattleEntry(round, index, isEnd, hero, enemy)
+
+	-- 播放一个moving
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new(isEnd and "moving_dazhan_2" or "moving_dazhan_1", function(effect)
+				-- 我方
+				if effect == "ren" then
+					return self:_resetKnight(hero)
+				-- 敌方
+				elseif effect == "ren2" then
+					return self:_resetKnight(enemy)
+				elseif effect == "effect_dazhan_a" then
+					local effectNode = EffectNode.new(isEnd and "effect_dazhan_b_5" or "effect_dazhan_a")
+					effectNode:play()
+					return effectNode
+				elseif effect == "effect_dazhan_a" or effect == "effect_dazhan_a2" then
+					local effectNode = EffectNode.new("effect_dazhan_b_5")
+					effectNode:play()
+					return effectNode
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+		end
+
+		local isFinish = false
+		if movingNode:isDone() then
+			self:_relocateKnight(hero, enemy)
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- 伤害
+
+function FireMountainBattleLayer:_getHurtEntry(round, index, hero, enemy)
+
+	local CustomNumber = require "app.ui.number.CustomNumber"
+
+	local subFnt = "num_battle_hit"
+	local addFnt = "num_battle_heal"
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			local attackType, attackValue = rawget(round, "attack_type"), rawget(round, "attack_value")
+			local defenseType, defenseValue = rawget(round, "defense_type"), rawget(round, "defense_value")
+
+			local attackDamageType, attackDamageValue = attackType or 2, attackValue or 0
+			local defenseDamageType, defenseDamageValue = defenseType or 2, defenseValue or 0
+
+			movingNode = EffectMovingNode.new("moving_hurt", function(effect)
+				-- 我方
+				if effect == "txt1" then
+					return CustomNumber.create(
+						attackDamageType == 2 and subFnt or addFnt,
+						attackDamageType == 2 and attackDamageValue * -1 or attackDamageValue,
+						false
+					)
+				elseif effect == "txt2" then
+					return CustomNumber.create(
+						defenseDamageType == 2 and subFnt or addFnt,
+						defenseDamageType == 2 and defenseDamageValue * -1 or defenseDamageValue,
+						false
+					)
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+			-- 更新血量
+			hero:addHP(attackDamageType == 2 and attackDamageValue * -1 or attackDamageValue)
+			enemy:addHP(defenseDamageType == 2 and defenseDamageValue * -1 or defenseDamageValue)
+
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- 死亡
+
+function FireMountainBattleLayer:_getDeadEntry(report, index, hero, enemy)
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			local loser = report.is_win and enemy or hero
+			loser:setIsDead(true)
+			local position = self._battleField:convertToNodeSpace(loser:convertToWorldSpace(cc.p(0, 0)))
+
+			movingNode = EffectMovingNode.new("moving_dazhan_die", function(effect)
+				if effect == "effect_dazhan_b" then
+					local effectNode = EffectNode.new("effect_dazhan_die")
+					effectNode:play()
+					return effectNode
+				elseif effect == "effect_dazhan_b_4" then
+					local effectNode = EffectNode.new("effect_dazhan_die_4")
+					effectNode:play()
+					return effectNode
+				elseif effect == "ren2" then
+					return self:_resetKnight(loser)
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:setPosition(position)
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- 升天
+
+function FireMountainBattleLayer:_getBackEntry(report, index, hero, enemy)
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			-- 连赢3场才有退场
+			local winner = report.is_win and hero or enemy
+			if winner:getKnightData().score < 3 then return true end
+
+			local position = winner:convertToWorldSpace(cc.p(0, 0))
+
+			movingNode = EffectMovingNode.new("moving_dazhan_3", function(effect)
+				-- 我方
+				if effect == "effect_dazhan_c" then
+					local effectNode = EffectNode.new("effect_dazhan_c")
+					effectNode:play()
+					return effectNode
+				elseif effect == "ren" then
+					return self:_resetKnight(winner)
+				end
+			end, handler(self, self._onEffectEvent))
+
+			-- 升天的在最上层
+			self:addChild(movingNode)
+			movingNode:setPosition(position)
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+function FireMountainBattleLayer:_resetKnight(knight)
+
+	if knight:getParent() then
+		knight:removeFromParent()
+	end
+
+	return knight
+
+end
+
+function FireMountainBattleLayer:_clearKnight()
+
+	if self._heroKnight then
+		self._heroKnight:release()
+		self._heroKnight = nil
+	end
+
+	if self._enemyKnight then
+		self._enemyKnight:release()
+		self._enemyKnight = nil
+	end
+
+end
+
+function FireMountainBattleLayer:_relocateKnight(hero, enemy)
+
+	-- 将人物摆放到battlefield上
+	if hero then
+		local heroPosition = self._battleField:convertToNodeSpace(hero:convertToWorldSpace(cc.p(0, 0)))
+		local hero = self:_resetKnight(hero)
+		self._battleField:addChild(hero, 0)
+		hero:setPosition(heroPosition)
+	end
+
+	if enemy then
+		local enemyPosition = self._battleField:convertToNodeSpace(enemy:convertToWorldSpace(cc.p(0, 0)))
+		local enemy = self:_resetKnight(enemy)
+		self._battleField:addChild(enemy, 0)
+		enemy:setPosition(enemyPosition)
+	end
+
+end
+
+function FireMountainBattleLayer:_getUpdateKnightIconEntry(report, index)
+
+	return function()
+
+		-- 更新武将数据
+		local attackMember = assert(rawget(report, "attack_member"), "Invalid attack member in report index: "..tostring(index))
+		local defenseMember = assert(rawget(report, "defense_member"), "Invalid defense member in report index: "..tostring(index))
+
+		local parent1 = self:getSubNodeByName("Panel_hero")
+		local parent2 = self:getSubNodeByName("Panel_enemy")
+
+		-- 先更新输的一方
+		local loserIdentity = report.is_win and 2 or 1
+		local loserPos = report.is_win and defenseMember.pos or attackMember.pos
+		-- 更新当前
+		self:_updateKnight(loserIdentity, loserPos, FIRE_OUT)
+		self:_updateKnightNode(report.is_win and parent2 or parent1, self._knights[loserIdentity], loserPos)
+
+		G_AudioManager:playSoundById(AudioConst.KNIGHT_OUT)
+
+		-- 下一位
+		self:_updateKnight(loserIdentity, loserPos + 1, FIRE_FIGHTING)
+		self:_updateKnightNode(report.is_win and parent2 or parent1, self._knights[loserIdentity], loserPos + 1)
+
+		-- 然后是赢的一方，只有是满三场才需要更新
+		local winnerIdentity = report.is_win and 1 or 2
+		local winnerPos = report.is_win and attackMember.pos or defenseMember.pos
+		-- 积分+1
+		self:_updateKnight(winnerIdentity, winnerPos, FIRE_FIGHTING, 1)
+
+		local knightData = self:_getKnightData(winnerIdentity, winnerPos)
+		if knightData.score >= 3 then
+			-- 更新当前
+			self:_updateKnight(winnerIdentity, winnerPos, FIRE_RETIRE)
+			self:_updateKnightNode(report.is_win and parent1 or parent2, self._knights[winnerIdentity], winnerPos)
+
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_OUT)
+
+			-- 下一位
+			self:_updateKnight(winnerIdentity, winnerPos + 1, FIRE_FIGHTING)
+			self:_updateKnightNode(report.is_win and parent1 or parent2, self._knights[winnerIdentity], winnerPos + 1)
+		end
+
+		return true
+	end
+
+end
+
+function FireMountainBattleLayer:_getUIVisibleEntry(visible)
+
+	return function()
+		if self._heroKnight then
+			self._heroKnight:setUIVisible(visible)
+			--self._heroKnight:setVisible(isVisibleKnight)
+		end
+		if self._enemyKnight then
+			self._enemyKnight:setUIVisible(visible)
+			--self._enemyKnight:setVisible(isVisibleKnight)
+		end
+		return true
+	end
+
+end
+
+function FireMountainBattleLayer:_updateVsNode(node, knightData)
+
+	-- 头像
+	local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+	local TypeConverter = require "app.common.TypeConverter"
+
+	UpdateNodeHelper.updateCommonIconNode(node, {
+		type = TypeConverter.TYPE_KNIGHT,
+		value = knightData.user.base_id,
+		dressId = knightData.user.dress_id,
+		avatar = knightData.user.avatar,
+		disableTouch = true,
+	})
+
+	-- 名字
+	node:updateLabel("Text_name", {
+		text = knightData.user.name,
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	local TextHelper = require "app.common.TextHelper"
+
+	-- 战力
+	node:updateLabel("Text_power", {
+		text = TextHelper.getAmountText(knightData.user.power),
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+end
+
+function FireMountainBattleLayer:_onSkipClick()
+
+	-- 立即计算战斗最后结果
+	local data = self._battleData
+
+	-- 重新计算武将数据
+	local knights = {
+		[1] = {},
+		[2] = {}
+	}
+
+	local function initMember(members, knights)
+		for i=1, #members do
+			local member = members[i]
+			local pos = assert(rawget(member, "pos"), "Invalid member pos !")
+			local newData = {
+				user = assert(rawget(member, "user"), "Invalid member user !"),
+				flame_title = rawget(member, "flame_title"),
+				state = i == 1 and FIRE_FIGHTING or nil,	-- 战斗状态，nil表示还没上场，0表示正在战斗，1表示战败，2表示满3场
+				score = 0,
+			}
+			knights[tostring(pos)] = newData
+		end
+	end
+
+	initMember(rawget(data.battle_report, "attack_members") or {}, knights[1])
+	initMember(rawget(data.battle_report, "defense_members") or {}, knights[2])
+
+	local reports = rawget(self._battleData.battle_report, "reports")
+
+	for i=1, #reports do
+
+		local report = reports[i]
+
+		local winnerMember = report.is_win and report.attack_member or report.defense_member
+		local loserMember = report.is_win and report.defense_member or report.attack_member
+
+		local winnerKnight = knights[report.is_win and 1 or 2][tostring(winnerMember.pos)]
+		winnerKnight.score = winnerKnight.score + 1
+		if winnerKnight.score >= 3 then
+			winnerKnight.state = FIRE_RETIRE
+		end
+
+		local loserKnight = knights[report.is_win and 2 or 1][tostring(loserMember.pos)]
+		loserKnight.state = FIRE_OUT
+
+	end
+
+	self._knights = knights
+
+	-- 更新武将icon显示
+	local parent = self:getSubNodeByName("Panel_hero")
+	self:_updateKnightNode(parent, knights[1])
+
+	local parent = self:getSubNodeByName("Panel_enemy")
+	self:_updateKnightNode(parent, knights[2])
+
+	self:_onBattleEnd()
+
+end
+
+function FireMountainBattleLayer:_onBattleEnd()
+
+	self:unscheduleUpdate()
+
+	if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	self:_clearKnight()
+
+	self._battleField:removeAllChildren()
+
+	local function onBattleResult(event)
+		if event == G_Popup.EVENT_POPUP_TOUCH_ENDED then
+			-- 战斗结算
+			local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+
+			local params = {
+				baseScoreAward = self._battleData.add_score_award or 0,
+				extraScorePercent = self._battleData.add_coe or 0,
+				fireAward = self._battleData.add_fire_award or 0,
+				spiritAward = self._battleData.add_fire_soul_award or 0,
+				leftCount = G_Me.fireMountainData:getLeftCount(),
+				isWin = self._battleData.battle_report.is_win,
+				isTimeLimit = self._battleData.is_two or false,
+				dropAward = self._battleData.buddhism_book or {},		--掉落的修行道具,
+				report = self._battleData.battle_report,
+				isAwardDouble = self._battleData.is_award_doubled or false,
+				isNotShowDetail = true
+			}
+
+			local layer = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_FIRE_MOUNTAIN, params, function()
+				G_ModuleDirector:popModule()
+			end)
+
+			display.getRunningScene():addToPopupLayer(layer)
+
+			-- 屏蔽点击，同时计时，等动画完成后自动弹出，不考虑卡顿的情况
+			if self:_isAutoReady() then
+				local layer = cc.Layer:create()
+				layer:setTouchEnabled(true)
+	    		layer:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+	    		layer:registerScriptTouchHandler(function(event)
+	    			return true
+	    		end)
+	    		layer:performWithDelay(function()
+	    			G_ModuleDirector:popModule()
+	    		end, 1.2)
+	    		display.getRunningScene():addToPopupLayer(layer)
+	    	end
+		end
+	end
+
+	local function onBattleResultPlayback(event)
+		if event == G_Popup.EVENT_POPUP_TOUCH_ENDED then
+			G_ModuleDirector:popModule()
+		end
+	end
+
+	if self:_isAutoReady() then
+
+		G_Popup.newPopup(function()
+			local FireMountainBattleDetailPopup = require("app.scenes.fireMountain.FireMountainBattleDetailPopup")
+			local layer = FireMountainBattleDetailPopup.new(self._knights, self._battleData.battle_report.is_win, function(event, resultLayer)
+				if event == FireMountainBattleDetailPopup.EVENT_ACTION_FINISH then
+					resultLayer:removeFromParent()
+					onBattleResult(G_Popup.EVENT_POPUP_TOUCH_ENDED)
+				end
+			end)
+			return layer
+		end)
+
+	else
+
+		G_Popup.newPopupWithTouchEnd(function()
+			local FireMountainBattleDetailPopup = require("app.scenes.fireMountain.FireMountainBattleDetailPopup")
+			local layer = FireMountainBattleDetailPopup.new(self._knights, self._battleData.battle_report.is_win)
+			return layer, not self._isPlayback and onBattleResult or onBattleResultPlayback
+		end)
+
+	end
+
+end
+
+function FireMountainBattleLayer:_onClickKnightIcon(iconNode, param)
+
+	G_HandlersManager.subtitleHandler:sendGetCrossBattleTeam(param.sid, param.uid, param.userName)
+
+end
+
+function FireMountainBattleLayer:_onEffectEvent(event, _, effect, ...)
+
+	if event == "sound" then
+
+		local effectName = nil
+		if type(effect) == "string" then
+			effectName = effect
+		else
+			effectName = effect:getEffectName()
+		end
+
+		if effectName == "moving_dazhan_ren" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_ENTER)
+		elseif effectName == "moving_dazhan_vs" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_VS)
+		elseif effectName == "moving_dazhan_1" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_NORMAL_SKILL)
+		elseif effectName == "moving_dazhan_2" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_SUPER_SKILL)
+		elseif effectName == "moving_dazhan_die" then
+			local loser = self._heroKnight:isDead() and self._heroKnight or self._enemyKnight
+			local baseId = loser:getKnightData().user.base_id
+			local ConfigHelper = require "app.common.ConfigHelper"
+			local info = ConfigHelper.get("knight_info", baseId)
+			G_AudioManager:playSoundById(info.sex == 1 and AudioConst.KNIGHT_DEAD_MAN or AudioConst.KNIGHT_DEAD_WOMEN)
+		elseif effectName == "moving_dazhan_3" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_FINISH)
+		end
+
+	end
+
+end
+
+function FireMountainBattleLayer:_isAutoReady()
+
+	-- 如果是回放就不是自动准备
+	if self._isPlayback then return false end
+
+	return not G_Me.fireMountainData:isCaptain() and G_Me.fireMountainData:isAutoReady()
+
+end
+
+return FireMountainBattleLayer

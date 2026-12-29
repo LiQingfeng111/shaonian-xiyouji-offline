@@ -1,0 +1,317 @@
+--[[
+	Author:			Mol
+	Date:			2019.04.09
+	Description:	一键炼魂
+	Version:		3.7.5
+]]
+local TeamZhuLingOneKeyPop = class("TeamZhuLingOneKeyPop",function()
+	return display.newNode("TeamZhuLingOneKeyPop")
+end)
+
+local UpdateButtonHelper 		= require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper 			= require("app.common.UpdateNodeHelper")
+local TeamUtils 				= require("app.scenes.team.TeamUtils")
+local TeamConst 				= require("app.const.TeamConst")
+
+local knight_zhuling_info 		= require("app.cfg.knight_zhuling_info")
+
+function TeamZhuLingOneKeyPop:ctor( knightId )
+	self._knightId = knightId
+
+	self:setNodeEventEnabled(true)
+	self._csbNode 			= nil
+	self._allMaxCount 		= 0 		--这个最大值是限制的最大值
+	self._maxCount 			= 0 		--这个最大值是当前选择下的最大值
+	self._count 			= 0
+	self._curLevel 			= 0
+	self._fragList 			= {}
+	self._selectIndex 		= 0			--当前选择消耗哪一种
+	self._curSize 			= 0			--当前已经炼魂了多少碎片
+	self._selectList 		= {}		--当前已经炼魂了多少碎片
+
+	self._commonSelectNumNode = nil 	--选择数量的控件
+
+	self:_initData()
+end
+
+function TeamZhuLingOneKeyPop:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_ONEKEY_ZHULING, self._onCloseClick, 		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_SELECT_CONFIRM, self._onChangeSelect, 	self)
+	self:_initUI()
+end
+
+-->>Function
+--	Destription:	初始化炼魂数据
+function TeamZhuLingOneKeyPop:_initData()
+	self._curLevel = G_Me.darkGoldKnightData:getZhuLingRank(self._knightId)
+	--进入这里说明一定没有满
+	local curCfg 				= knight_zhuling_info.get(self._curLevel + 1)
+	local cfg 					= curCfg
+
+	--当前拥有多少经验（这个当前指的是这一阶段所有属性）
+	local curAttr 	= G_Me.darkGoldKnightData:getCurZhuLingAttrs(self._knightId)
+	local curSize 	= 0
+	for id,size in pairs(curAttr) do
+		curSize = curSize + math.div(size,cfg["attr_"..id.."_per"])
+	end
+	self._curSize = curSize
+
+	--升满所所需要碎片，一共计算的是升满所有阶所有属性
+	local needSize = 0
+	for i = 1,TeamConst.KNIGHT_ZHULING_ATTR_NUM do
+		needSize = needSize + math.div(cfg["attr_"..i.."_size"],cfg["attr_"..i.."_per"])
+	end
+
+	self._allMaxCount = needSize - curSize
+	--策划的需求是 1-3 1-6 1-9 1-12
+	for i = 1,4 do
+		self._selectList[i] = {
+			desc = G_lang.get("lang_zhuling_fragment_"..i.."_"..curCfg.cost_color),
+			index = i,
+		}
+		local framents = {}
+		--迭代i期神将
+		for j = 1,i do
+			local batchCfg = G_ConfigHelper.get("knight_batch_divide", j, curCfg.cost_color)
+			--每一批有三个
+			for k = 1,3 do
+				local fragId = G_ConfigHelper.get("knight_info",batchCfg["knight_id"..k]).fragment_id
+				framents[#framents + 1] = fragId
+			end
+		end
+		self._selectList[i].framents = framents
+	end
+	--策划调整需求，永远选择金将1-12
+	self._selectIndex = 4
+	self:_caculateFragment()
+end
+
+function TeamZhuLingOneKeyPop:_initUI()
+	self:center()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TeamZhuLingOneKeyPop","team"))
+	self:addChild(self._csbNode)
+
+	UpdateNodeHelper.updateCommonNormalPop(
+		self,
+		G_lang.get("lang_zhuling_onekey"),
+		handler(self,self._onCloseClick)
+	)
+
+	local nodeBtnCancel = self._csbNode:getSubNodeByName("ProjectNode_cancel")
+	local nodeBtnSure = self._csbNode:getSubNodeByName("ProjectNode_sure")
+
+	UpdateButtonHelper.updateNormalButton(nodeBtnCancel,{
+		desc = G_lang.get("common_btn_cancel"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = handler(self,self._onCloseClick)
+	})
+
+	UpdateButtonHelper.updateNormalButton(nodeBtnSure,{
+		desc = G_lang.get("common_btn_sure"),
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		callback = handler(self,self._onZhulingClick)
+	})
+
+	--------------------------------------------------------------------------------
+	local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	if knightData == nil then return end
+
+	self:_addKnightImg(knightData)
+
+	self._allMaxCount = math.max(1,self._allMaxCount)
+
+	local imgArrow = self._csbNode:getSubNodeByName("Image_arrow_add")
+	TeamUtils.playBlinkEffect(imgArrow)
+
+	local nodeName = self._csbNode:getSubNodeByName("ProjectNode_name")
+	nodeName:updateLabel("Text_item_name", {
+		text = knightData.cfgData.name,
+		color = G_Colors.getColor(knightData.cfgData.color),
+		outlineSize = 2,
+		outlineColor = G_Colors.getColorOutline(knightData.cfgData.color),
+	})
+	--需求提示
+	local curCfg = knight_zhuling_info.get(self._curLevel + 1)
+	self._csbNode:updateLabel("Text_title_cost", G_lang.get("lang_zhuling_choose_frament", {
+		color = G_lang.get("common_color_desc_"..curCfg.cost_color)
+	}))
+	--总计需求
+	self._csbNode:updateLabel("Text_eat_need",G_lang.get("lang_zhuling_fragment_pop_need",{count = self._allMaxCount}))
+	--描边
+	self._csbNode:getSubNodeByName("Node_level"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2,true)
+	--级别
+	self._csbNode:updateLabel("Text_curr_level",self._curLevel)
+	--选择器
+	self._commonSelectNumNode = require("app.common.CommonSelectNumNode").new(handler(self,self._onCountChange),self._maxCount)
+	self._csbNode:addChild(self._commonSelectNumNode)
+	self._commonSelectNumNode:setPosition(30,-40)
+	--下拉框
+	self._commonSelectDrop = self._csbNode:getSubNodeByName("ProjectNode_selectdrop")
+	self._commonSelectDrop:updateLabel("Text_select_name",{
+		text = self._selectList[self._selectIndex].desc
+	})
+	self._commonSelectDrop:updateButton("Button_select",handler(self,self._onSelectDropClick))
+end
+
+function TeamZhuLingOneKeyPop:_addKnightImg(knightData)
+	local nodeSpine = self._csbNode:getSubNodeByName("Node_spine")
+
+	local dressInfo = nil
+	if knightData.cfgData.type == 1 then
+		dressInfo = require("app.common.DressResHelper").getMainDressRes()
+	end
+	local rankResID = TeamUtils.getKnightResIDByKnightData(knightData)
+	local resID = dressInfo ~= nil and dressInfo.resId or rankResID
+	local knightSpine = require("app.common.KnightImg").new(resID,false,false,nil,nil,dressInfo ~= nil)
+	knightSpine:scale(0.5)
+
+	nodeSpine:addChild(knightSpine)
+end
+
+-->>Function
+--	Destription:	计算当前选择下的碎片（这里只计算个数）
+function TeamZhuLingOneKeyPop:_caculateFragment()
+	local chooseFragment 	= self._selectList[self._selectIndex].framents
+	local totalHas 			= 0
+	for _,fragId in pairs(chooseFragment) do
+		totalHas = totalHas + G_Me.fragmentData:getFragNumByID(fragId)
+	end
+	if totalHas == 0 then
+		self:_tipNoFrament()
+	end
+	self._maxCount = math.min(totalHas,self._allMaxCount)
+end
+
+-->>Function
+--	Destription:	更新级别
+function TeamZhuLingOneKeyPop:_updateLevel( )
+	-- 根据目前选择了多少碎片来确定级别
+
+	local totalCount 	= self._count + self._curSize
+	local curCfg 		= knight_zhuling_info.get(self._curLevel + 1)
+	local cfg 			= curCfg
+	local levelUp 		= 0
+	while totalCount > 0 do
+		for i = 1,TeamConst.KNIGHT_ZHULING_ATTR_NUM do
+			totalCount = totalCount - math.div(cfg["attr_"..i.."_size"],cfg["attr_"..i.."_per"])
+		end
+		if totalCount >= 0 then
+			levelUp = levelUp + 1
+			cfg = knight_zhuling_info.get(cfg.level + 1)
+		end
+	end
+	local nodeUp = self._csbNode:getSubNodeByName("Node_up")
+	nodeUp:setVisible(levelUp > 0)
+	if levelUp > 0 then
+		nodeUp:updateLabel("Text_next_level",self._curLevel + levelUp)
+		nodeUp:updateLabel("Text_add_level",levelUp)
+		TeamUtils.playFloatEffect(nodeUp:getSubNodeByName("Image_arrow_add"))
+	end
+end
+
+function TeamZhuLingOneKeyPop:_onCountChange( count )
+	self._count = count
+	self:_updateLevel()
+end
+
+function TeamZhuLingOneKeyPop:_onCloseClick( )
+	self:removeSelf()
+end
+
+-->>Function
+--	Destription:	点击下拉框
+function TeamZhuLingOneKeyPop:_onSelectDropClick()
+	local curCfg = knight_zhuling_info.get(self._curLevel + 1)
+	local dataList 			= self._selectList
+	local loopCount 		= #dataList
+	local chooseList 		= {}
+	for i = 1,loopCount do
+		chooseList[i] = dataList[i].index ~= self._selectIndex
+	end
+	chooseList["selectType"] = 1
+	G_Popup.newPopup(function()
+        return require("app.common.CommonSelectPop").new(
+        	G_lang.get("lang_zhuling_fragment_pop_title", {
+				color = G_lang.get("common_color_desc_"..curCfg.cost_color)
+			}),
+        	G_lang.get("lang_zhuling_fragment_pop_tip"),
+        	dataList,
+        	chooseList,
+        	false,
+        	nil,
+        	true
+        )
+    end,nil,nil,true)
+end
+
+--切换选择
+function TeamZhuLingOneKeyPop:_onChangeSelect( data )
+	local excludeTypeIndexs = data or {}
+	for id,isSelect in pairs(excludeTypeIndexs) do
+		if isSelect == false then
+			self._selectIndex = id
+			break
+		end
+	end
+	self._commonSelectDrop:updateLabel("Text_select_name",{
+		text = self._selectList[self._selectIndex].desc
+	})
+	--重新计算
+	self:_caculateFragment()
+	self._commonSelectNumNode:updateMaxCount(self._maxCount,true)
+	--更新显示
+	self:_updateLevel( )
+end
+
+--点击炼魂
+function TeamZhuLingOneKeyPop:_onZhulingClick(  )
+	self:_chooseFragement()
+	if table.nums(self._fragList) == 0 then
+		self:_tipNoFrament()
+		return
+	end
+	G_HandlersManager.darkGoldKnightHandler:sendKnightZhuLingFast(self._knightId,self._fragList)
+end
+
+--点击炼魂后开始计算实际消耗的碎片是哪些
+function TeamZhuLingOneKeyPop:_chooseFragement(  )
+	self._fragList = {}
+	local TypeConverter = require("app.common.TypeConverter")
+	local chooseSize = self._commonSelectNumNode:getSelectCount()
+	local chooseFragment = self._selectList[self._selectIndex].framents
+	for _,fragId in pairs(chooseFragment) do
+		local fragOwnCount = G_Me.fragmentData:getFragNumByID(fragId)
+		if fragOwnCount > 0 then
+			--没有碎片就不算了
+			if fragOwnCount < chooseSize then
+				self._fragList[#self._fragList + 1] = {
+					type 	= TypeConverter.TYPE_FRAGMENT,
+					value 	= fragId,
+					size 	= fragOwnCount,
+				}
+				chooseSize = chooseSize - fragOwnCount
+			else
+				self._fragList[#self._fragList + 1] = {
+					type 	= TypeConverter.TYPE_FRAGMENT,
+					value 	= fragId,
+					size 	= chooseSize,
+				}
+				break
+			end
+		end
+	end
+end
+
+function TeamZhuLingOneKeyPop:_tipNoFrament( )
+	G_Popup.tip(G_lang.get("lang_zhuling_fragment_pop_no_frament",{desc = self._selectList[self._selectIndex].desc}))
+end
+
+function TeamZhuLingOneKeyPop:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+return TeamZhuLingOneKeyPop

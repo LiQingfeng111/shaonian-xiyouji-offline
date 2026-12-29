@@ -1,0 +1,790 @@
+--
+-- Author: ywj
+-- Date: 2024.9.9
+--
+
+local LayerBase = require("app.common.LayerBase")
+local ToTheWestMagicMainLayer=class("ToTheWestMagicMainLayer",LayerBase)
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local KnightImg = require("app.common.MagicImg")
+local knight_info = require("app.cfg.magic_info")
+-- local knight_rank_info = require("app.cfg.knight_rank_info")
+local ToTheWestConst = require("app.const.ToTheWestConst")
+local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local storage = require("app.storage.storage")
+ToTheWestMagicMainLayer.ON_TIME_SEND_MSG = 2 --指定秒数发送消息
+ToTheWestMagicMainLayer.MATCH_FAILD_TIME = 6 --超过该秒则失败退出
+ToTheWestMagicMainLayer.SPINE_NORAML_SCALE = 0.65
+
+local TOP_BTN_INFO =
+{
+	[1] = {
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv1_buzhen"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        text = G_lang.get("common_icon_formation"),
+	},
+	[2] = {
+		img =  G_Url:getUIUrl("uiicon/icon","icon_activity_xitianqujing_shop"),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").TO_THE_WEST_SHOP),
+	},
+	[3] = {
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv1_rank"),
+		text = G_lang.get("lang_to_west_btn2"),
+	},
+	[4] ={
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv1_boss"),
+		text = G_lang.get("lang_to_west_btn1"),
+	},
+	[5] ={
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv1_parade_qy"),
+		text = G_lang.get("lang_to_west_btn5"),
+	},
+}
+
+function ToTheWestMagicMainLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._pvpPlayerNode = nil -- 玩家显示节点
+	self._intervalTime = 0
+	self._updateOtherPlayerTime = 0
+	self._lastServerTime = 0 --上一次记录的服务器时间戳
+	self._usedTime = 0
+	self._errorMatch = false
+	self._knightImg1 = nil
+	self._knightImg2 = nil
+	--等待服务器数据(1为左，2为右)
+	self._knightId1 = 0
+	self._knightId2 = 0
+	self._bossNotice = false --是否已经加载了提示
+	self._id = {} --问题id
+	self._questionRedPoint = false  --西天取经奇遇
+	self._clickedMeet = false
+end
+
+------------------------------------------------------------------------------------------------------------------------------
+function ToTheWestMagicMainLayer:onEnter()
+	-- 进入主界面后 主动发送西天奇遇的获取请求
+	-- G_HandlersManager.toTheWestHandler:sendGetAnecdoteInfo()
+
+	-- 判断本地是否有存储的西天小妖玩法内容
+	local hasChosen = storage.load(storage.rolePath(ToTheWestConst.TO_THE_WEST_MAGIC_SAVE)) or false
+	if hasChosen == true then
+		G_ModuleDirector:replaceModule(nil,function ()
+			return require("app.scenes.toTheWest.westMagic.ToTheWestMagicStageScene").new(true)
+		end)
+		self:onExit()
+	else
+		G_HandlersManager.toTheWestHandler:sendGetToTheWestMagicInfo()
+		self:_initUI()
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TOWEST_MAGIC_DATA_INFO,self._updateMainlayer,self)
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TOWEST_MAGIC_CHOSE_CARD,self._onChoseUpdateFormation,self)
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TOWEST_MAGIC_REFRESH_CARD,self._updateMainlayerNoChange,self)
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TOWEST_MAGIC_FIGHT,self._onChallengeStage,self)
+		--奇遇事件选择返回，暂无
+		-- uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TOWEST_ANECDOTE_ADD,self._onAnecdoteMeet,self)
+		-- 取消奇遇事件
+		-- uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TOWEST_ANECDOTE_INFO,self._updateAnecdoteMeetRed,self)
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TOWEST_REFRESH_TOKEN_RECHARGE_SUCCESS,self._onUpdateTakenBtn,self)
+		G_HandlersManager.toTheWestHandler:sendWesternStageActivityInfo()
+	end
+
+end
+
+function ToTheWestMagicMainLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	self:_stoptHandler()
+	--清理csb文件
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._pvpPlayerNode = nil
+	self._knightImg1 = nil
+	self._knightImg2 = nil
+end
+------------------------------------------------------------------------------------------------------------------------------
+
+function ToTheWestMagicMainLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ToTheWestMagicMainLayer","toTheWest"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	-- 设置背景和标题
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	local imgUrl = "bg_xtqj_01"
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl=imgUrl,alignType=display.CENTER})
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_xtqj_01",false)
+    --返回按钮
+	local nodeBack = self._csbNode:getSubNodeByName("ProjectNode_back")
+	local btnBack = nodeBack:getSubNodeByName("Button_back")
+
+	local hasChosen = storage.load(storage.rolePath(ToTheWestConst.TO_THE_WEST_MAGIC_SAVE)) or false
+	btnBack:addClickEventListenerEx(function()
+		if hasChosen then
+			-- G_ModuleDirector:popModule(2)
+			G_ModuleDirector:popModule()
+	 	else
+			G_ModuleDirector:popModule()
+			-- G_ModuleDirector:pushModule(nil,function ()
+			-- 	return require("app.scenes.adventureNew.AdventureNewScene").new(4)
+			-- end)
+			-- G_ModuleDirector:replaceModule(G_FunctionConst.FUNC_TO_THE_WEST,function ()
+			-- 	return require("app.scenes.toTheWest.ToTheWestTypeChooseScene").new()
+			-- end)
+	 	end
+	end)
+
+	-- 赛季结束文字提示
+	self._csbNode:getSubNodeByName("Text_endInfo1"):setVisible(false)
+	self._csbNode:getSubNodeByName("Text_endInfo2"):setVisible(false)
+
+	--帮助文案
+	local btnHelp  = self._csbNode:getSubNodeByName("ProjectNode_help"):getSubNodeByName("Button_help")
+	btnHelp:addClickEventListenerEx(handler(self,self._onHelpBtn))
+
+	-- 法术spine显示节点
+	self._panelPlayer = self._csbNode:getSubNodeByName("KnightNode_1")
+	self._panelPlayer2 = self._csbNode:getSubNodeByName("KnightNode_2")
+
+	-- 设置 重新开始按钮
+	local posY = self._csbNode:getSubNodeByName("Panel_info"):getPositionY()
+	self._csbNode:getSubNodeByName("Button_give_up"):setPositionY(posY-133)
+	self._csbNode:getSubNodeByName("Button_give_up"):addClickEventListenerEx(handler(self,self._giveUpConfirm))
+
+	--文字描边设置
+	-- 已上阵法术
+    self._csbNode:updateLabel("Text_team",  { 
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+	-- 法术选择 下方文字提示
+	for i =1,2 do
+		self._csbNode:updateLabel("Text_got"..i,  { 
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	end
+
+	-- 设置可刷新次数文字
+	local costNum = G_Me.toTheWestData:getMagicCostRefreshNum()
+	self._csbNode:updateLabel("Text_refresh",  {
+		text = G_lang.get("lang_to_west_fresh_times",{times = costNum}),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+	local posX = self._csbNode:getSubNodeByName("Text_refresh"):getPositionX()
+	self._csbNode:getSubNodeByName("Text_refresh"):setPositionX(posX - 10)
+
+	-- 设置消耗元宝数量
+	local costPrice = G_Me.toTheWestData:getMagicRefreshPrice()
+	self._csbNode:updateLabel("Text_team_1",  {
+		text = G_lang.get("lang_to_west_fresh_price",{num = costPrice}),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+
+	-- 暂时隐藏 西天奇遇事件按钮
+	self._csbNode:getSubNodeByName("Button_top5"):setVisible(false)
+
+	-----------------------
+	self:_initBtns()
+	self:_initTopInfo()
+	self:_onUpdateFormation()
+end
+
+--战令更新
+function ToTheWestMagicMainLayer:_onUpdateTakenBtn()
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_token"), {
+		texture = G_Url:getUI_icon("icon_activity_fund_02"),
+		text = G_lang.get("lang_to_the_west_token_title"),
+		callback = handler(self,self._onTokenClicked),
+		redPoint = G_Me.toTheWestData:isCanGetAward(),
+		visible = G_Me.toTheWestData:getTokenIsOpen()
+	})
+end
+
+-- 放弃按钮
+function ToTheWestMagicMainLayer:_giveUpConfirm( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.toTheWest.westMagic.ToTheWestMagicGiveUpPop").new()
+	end)
+end
+
+-- 更新倒计时定时器
+function ToTheWestMagicMainLayer:_startHandler( ... )
+	local leftTime = G_Me.toTheWestData:getMagicServerEndTime() - G_ServerTime:getTime()
+    if self._handler == nil and leftTime > 0 then
+    	self._handler = GlobalFunc.addTimer(1, handler(self,self._updateSchedule))
+    end
+    self:_updateSchedule()
+end
+
+--停止定时器
+function ToTheWestMagicMainLayer:_stoptHandler( ... )
+    if self._handler ~= nil then
+    	GlobalFunc.removeTimer(self._handler)
+        self._handler = nil
+    end
+end
+
+-- 更新定时器
+function ToTheWestMagicMainLayer:_updateSchedule()
+    --结束时间
+    local endTime = G_Me.toTheWestData:getMagicServerEndTime()
+    local leftTime = endTime - G_ServerTime:getTime()
+    if leftTime < 0 then
+    	self._csbNode:updateLabel("Text_info2_num", G_lang.get("activity_text_is_over"))
+    else
+    	local eTime = G_ServerTime:getLeftTianHMSFormat(G_ServerTime:getTime()+leftTime)
+		self._csbNode:updateLabel("Text_info2_num", eTime)
+    end
+    if not G_Me.toTheWestData:isAtMagicOpenTime() then
+    	self:_stoptHandler()
+    end
+end
+
+-- 更新中间卡牌玩法变化
+function ToTheWestMagicMainLayer:_updateMainlayerNoChange( data )
+	self._knightId1 = G_Me.toTheWestData:getLeftMagicChooseCard() or 0
+	self._knightId2 = G_Me.toTheWestData:getRightMagicChooseCard() or 0
+	local costNum = G_Me.toTheWestData:getMagicCostRefreshNum()
+	self._csbNode:updateLabel("Text_refresh",  {
+		text = G_lang.get("lang_to_west_fresh_times",{times = costNum}),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+
+	self:_updatePVPPlayer()
+	self:_refreshOtherPlayer()
+	self:_initTopInfo()
+	self:_initBtns()
+
+	self:_startHandler()
+end
+
+--更新中间卡牌玩法初始化信息
+function ToTheWestMagicMainLayer:_updateMainlayer( data )
+	self._knightId1 = G_Me.toTheWestData:getLeftMagicChooseCard() or 0
+	self._knightId2 = G_Me.toTheWestData:getRightMagicChooseCard() or 0
+	local costNum = G_Me.toTheWestData:getMagicCostRefreshNum()
+	self._csbNode:updateLabel("Text_refresh",  {
+		text = G_lang.get("lang_to_west_fresh_times",{times = costNum}),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+
+	self:_onUpdateFormation()
+	self:_updatePVPPlayer()
+	self:_refreshOtherPlayer()
+	self:_initTopInfo()
+	self:_initBtns()
+
+	self:_startHandler()
+end
+
+-- 更新中间玩法的法术spine
+--local magicImg = require("app.common.MagicImg").new(magicUnit.baseId)
+-- magicImg:setScale(0.8)
+-- local posY = magicCfg.spine_y
+-- magicImg:setPositionY(posY)
+-- magicNode:addChild(magicImg)
+function ToTheWestMagicMainLayer:_updatePVPPlayer( ... )
+	self._knightImg1 = nil
+	local knightNode = self._panelPlayer
+	knightNode:removeAllChildren(true)
+	local knightInfo = knight_info.get(self._knightId1)
+	-- local knightRankInfo = knight_rank_info.get(self._knightId1,1)
+	self._knightImg1 = KnightImg.new(knightInfo.id)
+	-- self._knightImg1:showFabao(true)
+	-- self._knightImg1:showShaddow(true,0.6)
+	self._knightImg1:setScale(0.6)
+	knightNode:addChild(self._knightImg1, -1)
+	local starsNum = self:_getStarsFromBagsById(self._knightId1)
+	self._csbNode:updateLabel("Text_got1",{
+		text = starsNum ~= nil and G_lang.get("lang_to_west_desc_got_1",{num = starsNum}) or G_lang.get("lang_to_west_desc_got_2"),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+end
+
+--获取上阵背包法术星级 根据ID
+function ToTheWestMagicMainLayer:_getStarsFromBagsById(knightId)
+	local bagData = G_Me.toTheWestData:getMagicBagCards()
+	for i = 1,#bagData do
+		if knightId == bagData[i].Id then
+			return bagData[i].StarLv
+		end
+	end
+end
+
+--初始化按钮
+function ToTheWestMagicMainLayer:_initBtns()
+	--顶部按钮
+	for i = 1, 5 do
+		local imgPath = TOP_BTN_INFO[i].img
+		local button = self._csbNode:updateButton("Button_top"..i, {
+			normalTexture = imgPath,
+			callback = handler(self, self.onTopBtnClick)
+		})
+		local labelText = TOP_BTN_INFO[i].text
+
+		button:updateLabel("Text_button_title", {
+			text = labelText,
+			color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	end
+
+	local isMaxStage = G_Me.toTheWestData:getMagicIsMaxStage()
+	if isMaxStage == true then
+		-- 西天小妖玩法
+		self._csbNode:updateButton("Button_top4",{
+			normalTexture =  G_Url:getUIUrl("uiicon/icon","icon_lv1_devilboss_new2"),
+		})
+		self._csbNode:getSubNodeByName("Button_top4"):updateLabel("Text_button_title", {
+			text = G_lang.get("lang_to_west_magic_btn1"),
+			color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	end
+
+	local autoBattleIsOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_TO_THE_WEST_MAGIC)
+	-- 选择是否跳过战斗
+	local checkNode = self._csbNode:getSubNodeByName("Node_checkBox"):setVisible(autoBattleIsOpen)
+	local curStage = G_Me.toTheWestData:getMagicCurrentStage()
+	local hasChosen = G_Me.toTheWestData:getMagicHasChosen(curStage)
+
+	local isSelect = G_Me.toTheWestData:getMagicAutoBattle()
+	checkNode:updateCheckBox("CheckBox_auto_battle", {
+        callback = handler(self,self._onClickCheckBox),
+        select = G_Me.toTheWestData:getMagicAutoBattle(),
+	})
+	checkNode:getSubNodeByName("CheckBox_auto_battle"):setSelected(isSelect)
+	checkNode:updateLabel("Text_auto_battle_tip",{
+		text = G_lang.get("lang_to_west_escape_battle"),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+
+	--刷新按钮
+	self._csbNode:updateButton("Button_refresh", {
+		callback = handler(self, self._onRefreshBtnClick),
+	})
+
+	self._csbNode:updateLabel("Text_refresh_name",{
+		text = G_lang.get("lang_to_west_fresh_name"),
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	--第一个法术选择按钮
+	self._csbNode:getSubNodeByName("Node_choose1"):setVisible(true)
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_choose1"), {
+		state = (isMaxStage or hasChosen) and UpdateButtonHelper.STATE_GRAY or UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_to_west_choose_txt"),
+		callback = handler(self,self._onChooseLeftClick),
+	})
+
+	--第二个法术选择按钮
+	self._csbNode:getSubNodeByName("Node_choose2"):setVisible(true)
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_choose2"), {
+		state = (isMaxStage or hasChosen) and UpdateButtonHelper.STATE_GRAY or UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_to_west_choose_txt"),
+		callback = handler(self,self._onChooseRightClick),
+	})
+
+	if isMaxStage == true then
+		self._csbNode:getSubNodeByName("Button_top4"):updateLabel("Text_button_title", {
+			text = G_lang.get("lang_to_west_magic_btn1"),
+			color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	else
+		self._csbNode:getSubNodeByName("Button_top4"):updateLabel("Text_button_title", {
+			text = G_lang.get("lang_to_west_magic_btn1_1"),
+			color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	end
+
+	--设置法术
+	self._knightId1 = G_Me.toTheWestData:getLeftMagicChooseCard() or 0
+	self._knightId2 = G_Me.toTheWestData:getRightMagicChooseCard() or 0
+	local knightInfo = knight_info.get(self._knightId1)
+	local nodeKnightName = self._csbNode:getSubNodeByName("Text_knight_name_1")
+	local posY = self._csbNode:getSubNodeByName("Panel_middle"):getPositionY()
+	nodeKnightName:setPositionY(posY+50)
+	if knightInfo ~= nil then
+		nodeKnightName:updateLabel("Text_knight_name_1", {
+			text = knightInfo.name,
+			color = G_Colors.getColor(knightInfo.color),
+			outlineColor = G_Colors.getColorOutline(knightInfo.color),
+			outlineSize = 2,
+			fontSize = 30,
+		})
+	end
+	local knightInfo2 = knight_info.get(self._knightId2)
+	local nodeKnightName2 = self._csbNode:getSubNodeByName("Text_knight_name_2")
+	local posY = self._csbNode:getSubNodeByName("Panel_middle"):getPositionY()
+	nodeKnightName2:setPositionY(posY+50)
+	if knightInfo2 ~= nil then
+		nodeKnightName2:updateLabel("Text_knight_name_2", {
+			text = knightInfo2.name,
+			color = G_Colors.getColor(knightInfo2.color),
+			outlineColor = G_Colors.getColorOutline(knightInfo2.color),
+			outlineSize = 2,
+			fontSize = 30,
+		})
+	end
+	
+	--战令按钮
+	self:_onUpdateTakenBtn()
+
+end
+
+--选择返回处理
+function ToTheWestMagicMainLayer:_onChoseUpdateFormation()
+	G_Me.toTheWestData:setMagicChangeTeam(false)
+	self:_onUpdateFormation(true)
+end
+
+-- 点击战令弹窗
+function ToTheWestMagicMainLayer:_onTokenClicked()
+	G_Popup.newPopup(
+		function ()
+			local pop = require("app.scenes.toTheWest.westMagic.ToTheWestMagicTokenMainPopup").new()
+			pop:setAnchorPoint(cc.p(0.5,0.5))
+			pop:setPosition(display.width / 2 ,display.height / 2)
+			return pop 
+		end,nil,nil,true)
+
+end
+
+--更新上阵法术列表
+function ToTheWestMagicMainLayer:_onUpdateFormation(Chose)
+	local curStage = G_Me.toTheWestData:getMagicCurrentStage() or 1
+	local isChangeTeam = G_Me.toTheWestData:getMagicChangeTeam()
+	local isChose = Chose or false
+	local formation = isChose and G_Me.toTheWestData:getMagicChoseCards() or G_Me.toTheWestData:getMagicFormationCards()
+	if isChangeTeam == true then
+		formation = G_Me.toTheWestData:getMagicFormationCards()
+	end
+	local formationData = {}
+	if formation == nil then
+		local bottomNode = self._csbNode:getSubNodeByName("Node_bottom_icon")
+		bottomNode:removeAllChildren()
+		return
+	end
+	for i=1,#formation do
+		local knightData = formation[i]
+		if knightData ~=nil then
+			local item = {}
+			item.knight_id = knightData.MagicId or 0
+			item.star = knightData.MagicLevel or 0
+			item.pos = knightData.position or 0
+			table.insert(formationData,item)
+		end
+	end
+	local bottomNode = self._csbNode:getSubNodeByName("Node_bottom_icon")
+    bottomNode:setLocalZOrder(2)
+    bottomNode:removeAllChildren()
+    local iconNum = 0
+    local iconWidth = 90
+    for i = 1,#formation do
+        local id = i <= #formationData and formationData[i].knight_id or 0
+        local knight = nil
+		local star = formation[i].MagicLevel
+        if id ~= nil and id > 0 then
+            iconNum = iconNum + 1
+            knight = require("app.scenes.toTheWest.westMagic.ToTheWestMagicIconNode").new()
+            knight:updateIcon(id,star)
+            knight:setPositionX((iconNum-0.85)*iconWidth)
+            knight:setScale(ToTheWestConst.SPINE_NORAML_SCALE)
+            bottomNode:addChild(knight)
+            knight:setPositionY(-3)
+        end
+    end
+end
+
+--初始化时间
+function ToTheWestMagicMainLayer:_initTopInfo(data)
+	local isMaxStage = G_Me.toTheWestData:getMagicIsMaxStage() or data
+	local endTime = G_Me.toTheWestData:getMagicServerEndTime()
+	local timeStr = G_ServerTime:getLeftTianHMSFormat(endTime)
+	local topInfoText = {}
+	topInfoText[2] = G_lang.get("lang_to_west_txt_title1")
+	topInfoText[3] = G_lang.get("lang_to_west_txt_title2")
+	self._csbNode:updateLabel("Text_info2_num", {
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		text = timeStr,
+	})
+	self._csbNode:getSubNodeByName("Text_info2_num"):setPositionX(190)
+	local curStage = G_Me.toTheWestData:getMagicCurrentStage()
+	local stageInfos = require("app.cfg.western_magic_stage_info")
+    local totalStage = stageInfos.getLength() - 1
+	self._csbNode:updateLabel("Text_info3_num", {
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		text = G_lang.get("lang_to_west_txt_title2_1",{stage = (isMaxStage and curStage - 1 or curStage) ,total = totalStage}),
+	})
+	for i=2, 3 do
+		self._csbNode:updateLabel("Text_info"..i, {
+			text =  topInfoText[i],
+			color = G_Colors.COLOR_SCENE_TIP,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2
+		})
+	end
+	if isMaxStage == true then
+		self._csbNode:updateLabel("Boss_notice", {
+			text =  G_lang.get("lang_to_west_boss_notice"),
+			color = G_Colors.COLOR_QUALITY[9],
+			outlineColor = G_Colors.COLOR_BUTTON_BIG_OUTLINE,
+			outlineSize = 2
+		})
+		self._csbNode:getSubNodeByName("Boss_notice"):setScale(0.95)
+		self._csbNode:getSubNodeByName("Boss_notice"):setPosition(120,820)
+		self._bossNotice = true
+		self._csbNode:getSubNodeByName("Boss_notice"):setVisible(true)
+	else
+		self._csbNode:getSubNodeByName("Boss_notice"):setVisible(false)
+	end
+end
+
+-- 设置自动挑战勾选
+function ToTheWestMagicMainLayer:_onClickCheckBox( sender, state )
+	G_Me.toTheWestData:setMagicAutoBattle(state == 0)
+end
+
+--点击选择第一个
+function ToTheWestMagicMainLayer:_onChooseLeftClick()
+	local pos = self._knightId1
+	G_HandlersManager.toTheWestHandler:sendWesternMagicChoice(pos)
+	local isAutoBattle = G_Me.toTheWestData:getMagicAutoBattle()
+	local isMaxStage = G_Me.toTheWestData:getMagicIsMaxStage() or false
+	if isAutoBattle == false or isMaxStage == true then
+		local hasChosen = true
+		local userPath = storage.rolePath(ToTheWestConst.TO_THE_WEST_MAGIC_SAVE)
+		storage.save(userPath, hasChosen)
+		G_ModuleDirector:replaceModule(nil,function ()
+			return require("app.scenes.toTheWest.westMagic.ToTheWestMagicStageScene").new()
+		end)
+	else
+		local stage = G_Me.toTheWestData:getMagicCurrentStage()
+		G_HandlersManager.toTheWestHandler:sendWesternMagicBattle(stage)
+	end
+end
+
+--点击选择第二个
+function ToTheWestMagicMainLayer:_onChooseRightClick()
+	local pos = self._knightId2
+	G_HandlersManager.toTheWestHandler:sendWesternMagicChoice(pos)
+	local isAutoBattle = G_Me.toTheWestData:getMagicAutoBattle()
+	local isMaxStage = G_Me.toTheWestData:getMagicIsMaxStage() or false
+	if isAutoBattle == false or isMaxStage == true then
+		local hasChosen = true
+		local userPath = storage.rolePath(ToTheWestConst.TO_THE_WEST_MAGIC_SAVE)
+		storage.save(userPath, hasChosen)
+		G_ModuleDirector:replaceModule(nil,function ()
+			return require("app.scenes.toTheWest.westMagic.ToTheWestMagicStageScene").new()
+		end)
+	else
+		local stage = G_Me.toTheWestData:getMagicCurrentStage()
+		G_HandlersManager.toTheWestHandler:sendWesternMagicBattle(stage)
+	end
+end
+
+-- 刷新按钮点击事件
+function ToTheWestMagicMainLayer:_onRefreshBtnClick()
+	--刷新暂时只有付费刷新类型2
+	local freshType = 2
+	local costNum = G_Me.toTheWestData:getMagicCostRefreshNum()
+	local curStage = G_Me.toTheWestData:getMagicCurrentStage()
+	local isMaxStage = G_Me.toTheWestData:getMagicIsMaxStage() 
+	if costNum <= 0 then
+		G_Popup.tip(G_lang.get("lang_to_west_lock_fresh"))
+		return
+	elseif isMaxStage == true then
+		G_Popup.tip(G_lang.get("lang_to_west_lock_fresh2"))
+		return
+	end
+	G_HandlersManager.toTheWestHandler:sendWesternMagicRefresh(freshType,curStage)
+end
+
+--奇遇事件返回处理
+function ToTheWestMagicMainLayer:_onAnecdoteMeet(data)
+	local anecdoteInfo = rawget(data, "western_anecdote_info") or nil
+	local fromType = 1
+	G_Popup.newPopup(function ()
+		local ToTheWestMagicAnswerPopup = require("app.scenes.toTheWest.westMagic.ToTheWestMagicAnswerPopup")
+		return ToTheWestMagicAnswerPopup.new(anecdoteInfo.id,fromType)
+	end,nil,nil,true)
+end
+
+-- 西天取经 奇遇事件
+function ToTheWestMagicMainLayer:_updateAnecdoteMeetRed(decodeBuffer)
+	local anecdoteInfo = rawget(decodeBuffer, "western_anecdote_info_list") or {}
+	for i =1,#anecdoteInfo do
+		if anecdoteInfo[i].answer == 0 then
+			self._questionRedPoint = true
+			break
+		end
+	end
+	if self._questionRedPoint == true then
+		self._csbNode:getSubNodeByName("Button_top5"):updateImageView("Image_red_dot", {visible = true})
+	else
+		self._csbNode:getSubNodeByName("Button_top5"):updateImageView("Image_red_dot", {visible = false})
+	end
+
+	if #anecdoteInfo > 0 and self._clickedMeet == true then
+		G_Popup.newPopup(function ()
+			local ToTheWestMagicAnswerPopup = require("app.scenes.toTheWest.westMagic.ToTheWestMagicAnswerPopup")
+			return ToTheWestMagicAnswerPopup.new()
+		end,nil,nil,true)
+	elseif self._clickedMeet == true then
+		G_Popup.tip(G_lang.get("lang_to_west_answer_no_meet"))
+		return
+	end
+	
+end
+
+--战斗返回
+function ToTheWestMagicMainLayer:_onChallengeStage(data)
+	local battleReport = rawget(data, "battle_report") or nil
+	local isCurrentWin = rawget(battleReport,"is_win")
+	local curStage = rawget(data, "stage_pos") or 0
+	G_Me.toTheWestData:setMagicCurrentStage(curStage)
+	--有战报进入战斗
+	if battleReport then
+		local descriptions = {{content = G_lang.get("lang_to_west_magic_battle_success")}}
+		local battleResultLayer  = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_TO_THE_WEST,{
+			isWin       = rawget(battleReport,"is_win"),
+			awards      = rawget(data, "awards") or {},
+			desc        = descriptions,
+			tips        = {G_lang.get("lang_to_west_battle_fail")},
+			-- battleField = self._battleLayer,
+			report      = battleReport
+		},
+		function(node)
+			node:removeFromParent()
+			if self._enemyKnight ~= nil then
+				self._enemyKnight:removeFromParent()
+				self._enemyKnight = nil
+			end
+		end)
+		G_Popup.newPopup(function()
+			return battleResultLayer
+		end,nil,0)
+	end
+	for i =1,2 do
+		UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_choose"..i), {
+			state = isCurrentWin and UpdateButtonHelper.STATE_NORMAL or UpdateButtonHelper.STATE_GRAY,
+			desc = G_lang.get("lang_to_west_choose_txt"),
+			-- callback = handler(self,self._onChooseLeftClick),
+		})
+	end
+	self:_updateMainlayerNoChange()
+end
+
+--刷新对手玩家信息
+function ToTheWestMagicMainLayer:_refreshOtherPlayer()
+	self._knightImg2 = nil
+	local knightNode = self._panelPlayer2
+	knightNode:removeAllChildren(true)
+	local knightInfo = knight_info.get(self._knightId2)
+	-- local knightRankInfo = knight_rank_info.get(self._knightId2,1)
+
+	self._knightImg2 = KnightImg.new(knightInfo.id)
+	-- self._knightImg2:showFabao(true)
+	-- self._knightImg2:showShaddow(true,0.6)
+	self._knightImg2:setScale(0.6)
+	knightNode:addChild(self._knightImg2, -1)
+	local starsNum = self:_getStarsFromBagsById(self._knightId2)
+	self._csbNode:updateLabel("Text_got2",{
+		text = starsNum ~= nil and G_lang.get("lang_to_west_desc_got_1",{num = starsNum}) or G_lang.get("lang_to_west_desc_got_2"),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+	local posY = self._csbNode:getSubNodeByName("Text_got1"):getPositionY()
+	self._csbNode:getSubNodeByName("Text_got2"):setPositionY(posY)
+end
+
+--顶部事件按钮点击事件
+function ToTheWestMagicMainLayer:onTopBtnClick(sender)
+	 if sender:getName() == "Button_top2" then --奖励弹窗
+		local ShopConst = require("app.const.ShopConst")
+		G_ModuleDirector:pushModule(nil, function()
+			return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.TO_THE_WEST_SHOP)
+		end)
+	 end
+
+	 if sender:getName() == "Button_top3" then --排行榜
+	 	G_Popup.newPopup(function ( ... )
+			return require("app.scenes.toTheWest.westMagic.ToTheWestMagicRankPopup").new()
+		end)
+	end
+
+	 if sender:getName() == "Button_top4" then --BOSS界面
+		local curStage = G_Me.toTheWestData:getMagicCurrentStage()
+		local hasChosen = G_Me.toTheWestData:getMagicHasChosen(curStage)
+		local isMaxStage = G_Me.toTheWestData:getMagicIsMaxStage() or false
+		if hasChosen == false and isMaxStage == false then
+			G_Popup.tip(G_lang.get("lang_to_west_lock_challenge"))
+			return
+		end
+		local fromMainLayer = true
+		G_HandlersManager.toTheWestHandler:sendGetToTheWestMagicInfo()
+		G_ModuleDirector:replaceModule(nil,function ()
+			return require("app.scenes.toTheWest.westMagic.ToTheWestMagicStageScene").new(fromMainLayer)
+		end)
+	 end
+	if sender:getName() == "Button_top1" then --布阵界面
+		local hasChosen = storage.load(storage.rolePath(ToTheWestConst.TO_THE_WEST_MAGIC_SAVE)) or false
+		G_ModuleDirector:pushModule(nil,function ()
+			return require("app.scenes.toTheWest.westMagic.ToTheWestMagicTeamScene").new()
+		end)
+	end
+	-- 暂无 西天取经 奇遇
+	-- if sender:getName() == "Button_top5" then --西天奇遇弹窗
+	-- 	G_HandlersManager.toTheWestHandler:sendGetAnecdoteInfo()
+	-- 	self._clickedMeet = true
+	-- end
+end
+
+-- 帮助按钮
+function ToTheWestMagicMainLayer:_onHelpBtn( ... )
+	local title = G_lang.get("lang_to_west_help_title")
+	local subtitles = {}
+	local contents = {}
+	for i = 1,6 do
+		subtitles[i] = G_lang.get("lang_to_west_help_subtitle_"..i)
+		contents[i] = G_lang.get("lang_to_west_help_content_"..i)
+	end
+	G_Popup.newHelpPopupWithSubTitle(title, subtitles, contents)
+end
+
+
+-- 红点更新
+function ToTheWestMagicMainLayer:_updateBtnRedPoint( btn, redShow )
+	btn:updateImageView("Image_red_dot", {visible = redShow})
+end
+
+-- function ToTheWestMagicMainLayer:_updateLogRedPoint()
+-- 	local btnTemp = self._csbNode:getSubNodeByName("Button_top1")
+-- 	self:_updateBtnRedPoint(btnTemp, G_Me.magicMountainData:isLogRed())
+-- end
+
+-- -- 商店按钮红点更新
+-- function ToTheWestMagicMainLayer:_updateShopRedPoint( ... )
+-- 	local btnTemp = self._csbNode:getSubNodeByName("Button_top2")
+-- 	self:_updateBtnRedPoint(btnTemp, G_Me.magicMountainData:isShopRed())
+-- end
+
+-- ---收到服务端的红点刷新消息
+-- function ToTheWestMagicMainLayer:_onRedPointUpdate()
+--     self:_updateLogRedPoint()
+-- 	self:_updateShopRedPoint()
+-- end
+
+return ToTheWestMagicMainLayer

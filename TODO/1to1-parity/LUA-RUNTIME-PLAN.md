@@ -42,10 +42,11 @@
 - 入仓：`tools/sync_original_lua.py` 按真实依赖闭包同步 1469 份原版明文 Lua 到 `src_lua/`（33MB，非整包 128MB）
 - 验收：`tools/lua_runtime_e2e.html` **8/8**；`node tools/lua_probe.js --scan` **369/369**；`--new app.scenes.mainCity.MainCityLayer` 成功返回 table
 
-### P2 · 原版 Lua 驱动真实 UI 渲染
-- 目标：把 `cc.Layer` / `cc.Sprite` / `cc.LabelView` / `cc.Button` / `GUIReader` 桥接到已完成的 `csb-render.js` + `csb-scene.js`
-- 动作：原版 `MainCityLayer:ctor()` / `_initUI()` 直接创建并挂载原版 CSB 节点树；`UpdateButtonHelper` 走原版按钮绑定；`PopupAction` / `UpdateAniHelper` / `EffectNode` 走已直译的 `cocos-action-presets.js` / `effect-player.js`
-- 验收：主城与 32 屏真机基准逐屏对齐；主城 `ctor` 由原版 Lua 执行而非手写 JS
+### P2 · 原版 Lua 驱动真实 UI 渲染（已完成）
+- 实现：`runtime/lua-dom-bridge.js` 把原版 Lua `cc.Node` 树按 Cocos 左下原点与 z-order 实时同步为 640×1138 DOM；迭代队列 + Lua 注册表引用避免 C 栈溢出；DOM 点击直接调用原版 `clickListener` 并同步 `CocosAction` 解释器播放的 `runAction`。
+- 引擎桥接全部按真实报错逐项落位，业务 Lua 一字未改：`cc.CSLoader` + `ProjectNode` 外链递归、`cc.LayerColor`、`cc.TableView`、`cc.TextureCache`、`cc.XMLHttpRequest`、`ccui.RichElement*`、`cc.Director:setTimeScale/getNotificationNode`、`cc.Node:getPosition() -> x,y` / `clone` / `convertToWorldSpace` / `getVirtualRendererSize` 等 40+ 标准 Cocos 方法；`runtime/offline-stub.lua` 补服务端 `play_info` 与空活动列表。
+- 入仓：`tools/sync_original_lua.py --all` 全量同步 6429 份原版明文 Lua（131MB），消灭依赖闭包遗漏。
+- 验收：`tools/lua_p2_e2e.html` 11/11（主城原版按钮 `_openMore` → `cc.EaseBackOut(cc.ScaleTo)` 真实展开）；`tools/lua_all_scenes_e2e.html` **13/13**（主城/阵容/背包/商城/神将/帮派/副本/冒险/任务/活动/图鉴/七日，构造 + `onEnter()` + DOM 渲染全部通过）；`node tools/lua_scenes_probe.js` 253 个原版场景 **248 构造成功 + 2 个 Helper（非场景）+ 3 个热更包内确实缺失的模块**（见 `GAPS.md` #13）；截图 `TODO/1to1-parity/screenshots/lua_*_p2*.png`。
 
 ### P3 · 表现层补齐（动态 / 特效 / Spine）
 - 目标：消灭「静帧 + 近似」的最后残留

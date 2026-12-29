@@ -1,0 +1,587 @@
+--[[
+	4.6.0
+	Author:567
+	宝物赤炼界面
+]]
+local TreasureRedGoldLayer = class("TreasureRedGoldLayer",function()
+	return display.newLayer("TreasureRedGoldLayer")
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local TreasureUIHelper = require("app.scenes.treasure.TreasureUIHelper")
+local TreasureCommon = require("app.scenes.treasure.TreasureCommon")
+local UpdateNodeHelper = require ("app.common.UpdateNodeHelper")
+
+-- @treasureId, 宝物自增id（后端），阵位位置
+function TreasureRedGoldLayer:ctor(treasureId,posId)
+	self:setNodeEventEnabled(true)
+
+	--G_DebugTool.clearLuaCache("treasure","TreasureRedGoldLayer")
+
+	self._csbNode = nil
+
+	self._treasureId = treasureId
+
+	self._posId = posId
+
+	--当前赤炼等级
+	self._curLevel = 0
+
+	--当前阶级
+	self._curStage = 0
+
+	self._curRedGoldStage = 0
+
+	self._lastPower = 0
+
+	self._lastAttrTable = nil		 --养成影响战斗力属性表
+
+	--是否在播特效
+	self._isPlayLvUpEffect = false
+
+	self._treasureData = nil
+
+	self._stoveNode = nil
+
+	self._stoveFireNode = nil
+
+	self._nodeEffects = {}
+
+	--5.5.5 自动养成优化
+	self._redGoldBtn = nil
+	self._autoBtn = nil
+	self._stopBtn = nil
+	self._isAuto = false
+end
+
+function TreasureRedGoldLayer:_initData()
+	self._treasureData = G_Me.treasureData:getTreasureByID(self._treasureId)
+	self._curLevel = self._treasureData.redGoldLevel
+	if self._baseId ~= self._treasureData.base_id then
+		self._baseId = self._treasureData.base_id
+		self._treasureCfgData = G_ConfigHelper.get("treasure_info",self._baseId)
+	end
+	self._curRedGoldStage = self:_getCurStage()
+	self._curStage = self._curRedGoldStage
+end
+
+function TreasureRedGoldLayer:onEnter()
+	self:_initData()
+	self._lastPower = G_Me.userData.power
+
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_REDGOLD, self._onRedGoldSuccess, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_EFFECT_FINISH, self._onEffectFinished, self)
+end
+
+--初始化UI界面
+function TreasureRedGoldLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureRedGoldLayer","treasure"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	local btnPreview = self._csbNode:updateButton("Button_preview", handler(self, self._onPreview))
+
+	btnPreview:updateLabel("Text_preview_btn",{
+		text = G_lang.get("lang_redgold_treasure_redgold_talent"),
+		outlineColor = true
+	})
+	self._csbNode:updateLabel("Text_title_redgold_material", {
+		text = G_lang.get("lang_redgold_treasure_redgold_material"),
+		outlineColor = true
+	})
+	self._csbNode:updateLabel("Text_no_redgold_tip", G_lang.get("lang_redgold_treasure_not_redgold_tip1"))
+	self._csbNode:updateLabel("Text_reach_max_level", G_lang.get("common_text_level_not_open"))
+	self._csbNode:updateLabel("Text_need_condition",{
+		visible = false
+	})
+
+	self._csbNode:updateLabel("Text_need_condition_auto",{
+		text = G_lang.get("common_text_unlock_level", {level = G_Responder.getFunctionLevel(G_FunctionConst.FUNC_AUTO_TREASURE_RED_GOLD)}),
+		visible = not G_Responder.funcIsOpened(G_FunctionConst.FUNC_AUTO_TREASURE_RED_GOLD)
+	})
+
+	self._redGoldBtn = self._csbNode:getSubNodeByName("ProjectNode_redgold")
+	UpdateButtonHelper.updateBigButton(self._redGoldBtn,{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_redgold_treasure_redgold_btn"),
+		callback = handler(self,self._onRedGoldClick)
+	})
+	self._autoBtn = self._csbNode:getSubNodeByName("ProjectNode_auto")
+	UpdateButtonHelper.updateBigButton(self._autoBtn,{
+		state = G_Responder.funcIsOpened(G_FunctionConst.FUNC_AUTO_TREASURE_RED_GOLD) and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_GRAY,
+		desc = G_lang.get("lang_redgold_treasure_redgold_btn_auto"),
+		callback = handler(self,self._onAutoClick)
+	})
+	self._stopBtn = self._csbNode:getSubNodeByName("ProjectNode_stop")
+	UpdateButtonHelper.updateBigButton(self._stopBtn,{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_stop"),
+		callback = handler(self,self._onStopClick),
+		visible = false
+	})
+
+
+	-- 火焰节点
+	local TreasureRedGoldNode = require("app.scenes.treasure.TreasureRedGoldNode")
+	for i = 1,TreasureCommon.REDGOLD_BIG_NODE do
+		self._nodeEffects[i] = self._csbNode:getSubNodeByName("Node_effect"..i)
+		local treasureRedGoldNode = TreasureRedGoldNode.new()
+		treasureRedGoldNode:setName("Node_treasure_redgold")
+		self._nodeEffects[i]:addChild(treasureRedGoldNode)
+		EquipCommon.playFloatEffect(self._nodeEffects[i])
+	end
+
+	-- 炉子特效
+	local stoveNode = self._csbNode:getSubNodeByName("Node_stove")
+	local effectStr = "effect_ui_chilian"
+	self._stoveNode = require("app.effect.EffectNode").new(effectStr)
+	self._stoveNode:play()
+	stoveNode:addChild(self._stoveNode)
+
+	self:updateView()
+end
+
+--刷新界面数据
+function TreasureRedGoldLayer:updateView(treasureId)
+	if type(treasureId) == "number" and treasureId ~= self._treasureId then
+		self._treasureId = treasureId
+		self:_initData()
+	end
+	local haveRedGold = G_Me.treasureData:isHaveRedGoldById(self._treasureData.base_id)
+	if haveRedGold then
+		self:_updateView()
+	end
+	self._csbNode:getSubNodeByName("Node_empty"):setVisible(not haveRedGold)
+	self._csbNode:getSubNodeByName("Panel_content"):setVisible(haveRedGold)
+	self._csbNode:getSubNodeByName("Button_preview"):setVisible(haveRedGold)
+
+	for i = 1, TreasureCommon.REDGOLD_BIG_NODE do
+		self._nodeEffects[i]:setVisible(haveRedGold)
+	end		
+
+	self:_updateAttrView()
+	self:_updateTreasureView()
+	self:_onStopClick()
+end
+
+function TreasureRedGoldLayer:_updateView()
+	self:_updateSmallNode()
+	self:_updateSkillDesc()
+	self:_updateCostMaterialView()
+end
+
+function TreasureRedGoldLayer:_updateStoveNode()
+	if self._stoveFireNode == nil then
+		local effectStr = "effect_ui_chilian_xiaohuo"
+		local stoveNodeParent = self._csbNode:getSubNodeByName("Node_stove")
+		self._stoveFireNode = require("app.effect.EffectNode").new(effectStr)
+		stoveNodeParent:addChild(self._stoveFireNode)
+	end
+	self._stoveFireNode:play()
+end
+
+
+function TreasureRedGoldLayer:_updateSmallNode()
+	local rightCfg = self:_getRedGoldCfg(self._curLevel + 1)
+	local isRightCfgNil = rightCfg == nil
+	for i = 1, TreasureCommon.REDGOLD_BIG_NODE do
+		local treasureRedGoldNode = self._nodeEffects[i]:getChildByName("Node_treasure_redgold")
+		if treasureRedGoldNode ~= nil then
+			treasureRedGoldNode:updateNode(self._curLevel,i,isRightCfgNil)
+		end
+	end	
+end
+
+function TreasureRedGoldLayer:_updateTreasureName( )
+	if not self._treasureData then return end
+
+	local strAfter = ""
+	if self._treasureData.refine_level > 0 then
+		strAfter = "+"..tostring(self._treasureData.refine_level)
+	end
+	local treasureNameText = self._csbNode:getSubNodeByName("Text_treasureName")
+	local cfg = self._treasureCfgData
+	UpdateNodeHelper.updateQualityLabel(treasureNameText,cfg.color, cfg.name..strAfter, 26)
+end
+
+function TreasureRedGoldLayer:_updateAttrView()
+	if self._isPlayLvUpEffect then return end
+	local leftCfg  = self:_getRedGoldCfg(self._curLevel)
+	local rightCfg = self:_getRedGoldCfg(self._curLevel + 1)
+	local attrList = TreasureCommon.getRedGoldAttrList(self._treasureId,rightCfg,true)
+	self:_updateAttrPanel(self._csbNode:getSubNodeByName("Panel_attr_lf"),leftCfg,attrList,true)
+	local rightPanel = self._csbNode:getSubNodeByName("Panel_attr_rt")
+	if rightCfg then
+		rightPanel:setVisible(true)
+		self:_updateAttrPanel(rightPanel,rightCfg,attrList,false)
+	else
+		rightPanel:setVisible(false)
+	end
+	self._csbNode:getSubNodeByName("Text_reach_max_level"):setVisible(rightCfg == nil)
+
+	if self._isAuto then
+		local cfg = self:_getRedGoldCfg(self._curLevel + 1)
+		if cfg == nil then
+			self._isAuto = false
+			self._redGoldBtn:setVisible(true)
+			self._autoBtn:setVisible(false)
+			self._stopBtn:setVisible(false)
+			return
+		end
+
+		self:_redGoldCheck(handler(self, self._sendRedGold), function ( ... )
+			self._isAuto = false
+			self._redGoldBtn:setVisible(true)
+			self._autoBtn:setVisible(cfg ~= nil)
+			self._stopBtn:setVisible(false)
+			G_Popup.langTip("lang_redgold_treasure_onekey_no_material_tip")
+		end)
+	end
+end
+
+function TreasureRedGoldLayer:_updateAttrPanel(attrPanel,cfg,attrList,isLeft)
+	local nodeName = TreasureCommon.getRedGoldNodeName(cfg)
+	attrPanel:updateLabel("Text_title_attr",{
+		text = nodeName,
+		visible = cfg ~= nil
+	})
+	local attrName,attrValue,addValue,posX
+	for i = 1,TreasureCommon.REDGOLD_ATTR_SHOW_NUM do
+		local attr = attrList[i]
+		if attr == nil then
+			attrName  = ""
+			attrValue = ""
+		else
+			attrValue = not isLeft and attr.attrValue or (attr.attrValue - attr.addValue)
+			attrName,attrValue = GlobalFunc.getAttrDesc(attr.attrType,attrValue)
+		end
+		attrPanel:updateLabel("Text_title_"..i,attrName.."：")
+		local numText = attrPanel:getSubNodeByName("Text_num_"..i)
+		numText:updateTxtValue(attrValue)
+		if not isLeft then
+			local posX1 = numText:getPositionX() + numText:getContentSize().width + 30
+			if posX == nil or posX1 > posX then
+				posX = posX1
+			end
+			local arrowImg = attrPanel:getSubNodeByName("Image_arrow"..i)
+			arrowImg:setVisible(attr.addValue > 0)
+			arrowImg:setPositionX(posX)
+			attrName,addValue = GlobalFunc.getAttrDesc(attr.attrType,attr.addValue)
+			local addText = attrPanel:updateLabel("Text_num_add_"..i,{
+				text = addValue,
+				visible = attr.addValue > 0
+			})
+			addText:setPositionX(posX + arrowImg:getContentSize().width / 2 + 5)
+		end
+	end
+	if not isLeft then
+		for i = 1,TreasureCommon.REDGOLD_ATTR_SHOW_NUM do
+			local arrowImg = attrPanel:getSubNodeByName("Image_arrow"..i)
+			arrowImg:setPositionX(posX)
+			attrPanel:getSubNodeByName("Text_num_add_"..i):setPositionX(posX + arrowImg:getContentSize().width / 2 + 5)
+		end
+	end
+end
+
+function TreasureRedGoldLayer:_updateCostMaterialView()
+	local cfg = self:_getRedGoldCfg(self._curLevel + 1)
+	self._csbNode:getSubNodeByName("Panel_canNotRedGold"):setVisible(cfg == nil)
+	self._autoBtn:setVisible(cfg ~= nil and not self._isAuto)
+	self._csbNode:getSubNodeByName("Node_cost"):setVisible(cfg ~= nil)
+	if cfg == nil then return end
+	local TypeConverter = require("app.common.TypeConverter")
+	local TeamUIHelper  = require("app.scenes.team.TeamUIHelper")
+	local costMaterialNode
+	local j = 1
+	for i = 1,TreasureCommon.REDGOLD_COST_TYPE_NUM do
+		local costType = cfg["cost_type"..i]
+		local costValue = cfg["cost_value"..i]
+		if costType > 0 then
+			local itemNumOwn = G_Responder.getNumByTypeAndValue(costType,costValue)
+			local params = TypeConverter.convert({
+				type = costType,
+				value = costValue,
+				size = cfg["cost_size"..i],
+				nameVisible = false,
+				sizeVisible = false,
+				levelVisible = false,
+			})
+			costMaterialNode = self._csbNode:getSubNodeByName("ProjectNode_cost"..j)
+			costMaterialNode:setVisible(true)
+			--更新材料2
+			TeamUIHelper.updateIconTupoCost(costMaterialNode,params,function()
+				if itemNumOwn >= cfg["cost_size"..i] then
+					G_Popup.showBaseInfo(costType,costValue)
+				else
+					--弹出获取弹窗
+					G_Popup.newPopup(function ()
+						return require("app.scenes.common.guiderPop.ItemGuiderPop").new(costType,costValue)
+					end)
+				end
+			end)
+			j = j + 1
+		end
+	end
+	for i = j,TreasureCommon.REDGOLD_COST_TYPE_NUM do
+		self._csbNode:getSubNodeByName("ProjectNode_cost"..j):setVisible(false)
+	end
+end
+
+function TreasureRedGoldLayer:_updateSkillDesc()
+	local redGoldBaseId = G_Me.treasureData:getTreasureRedGoldBaseId(self._baseId)
+	local Info = require("app.cfg.treasure_redgold_info")
+	local len = Info.getLength()
+	local redGoldLevel = 1
+	local cfg
+	local stage = 0
+	while redGoldLevel <= len do
+		cfg = Info.get(redGoldBaseId,redGoldLevel)
+		if cfg == nil then break end
+		--大节点,每阶最后节点
+		if self:_isBigActive(cfg) then
+			stage = stage + 1
+		end
+		if stage == self._curStage then
+			break
+		end
+		redGoldLevel = redGoldLevel + 1
+	end
+	if cfg then
+		local nodeName = TreasureCommon.getRedGoldNodeName(cfg)
+		self._csbNode:updateLabel("Text_skill_desc",G_lang.get("lang_redgold_treasure_next_talent_desc",{
+			level = nodeName,
+			talentName = cfg.talent_des
+		}))
+	end
+	self._csbNode:getSubNodeByName("Text_skill_desc"):setVisible(cfg ~= nil)
+end
+
+--更新宝物
+function TreasureRedGoldLayer:_updateTreasureView()
+	local treasureImg = self._csbNode:updateImageView("Image_treasure",G_Url:getImage_treasure(self._treasureCfgData.res_id))
+   
+  	treasureImg:stopAllActions()
+	EquipCommon.playFloatEffect(treasureImg)
+
+	--宝物特效
+	TreasureUIHelper.playGildEffect(treasureImg,self._treasureCfgData,self._treasureData)
+	treasureImg:setScale(0.8)
+
+	self:_updateTreasureName()
+end
+
+function TreasureRedGoldLayer:_getCurStage()
+	local redGoldBaseId = G_Me.treasureData:getTreasureRedGoldBaseId(self._baseId)
+	local Info = require("app.cfg.treasure_redgold_info")
+	local redGoldLevel = 1
+	local stage = 1
+	while redGoldLevel <= self._curLevel do
+		local cfg = Info.get(redGoldBaseId,redGoldLevel)
+		if cfg == nil then break end
+		--大节点,且不是最后节点
+		if self:_isBigActive(cfg) and cfg.id == cfg.base_id then
+			stage = stage + 1
+		end
+		redGoldLevel = redGoldLevel + 1
+	end
+	return stage
+end
+
+--赤炼成功处理
+function TreasureRedGoldLayer:_onRedGoldSuccess( decodeBuffer )
+	if decodeBuffer.ret == 1 then
+		self:_initData()
+		local treasureData = self._treasureData
+		local cfg = self:_getRedGoldCfg(treasureData.redGoldLevel)
+		local isBigActive = self:_isBigActive(cfg)
+		if isBigActive then
+			self:_openRedGoldResultLayer()
+		else
+			self:_updateView()
+			self._isPlayLvUpEffect = false
+			self:_showAttrsChangeTips()
+		end
+	else
+		self._isPlayLvUpEffect = false
+	end
+end
+
+
+function TreasureRedGoldLayer:_onEffectFinished()
+	self._isPlayLvUpEffect = false
+	self._curStage = self:_getCurStage()
+	self:_updateView()
+	self:_updateTreasureView()
+	self:_showAttrsChangeTips()
+end
+
+function TreasureRedGoldLayer:_getAddAttrs(redGoldLevel)
+	local cfg = self:_getRedGoldCfg(redGoldLevel)
+	local attrs = {}
+	for i = 1,TreasureCommon.REDGOLD_ATTR_SHOW_NUM do
+		local attrType = cfg["attr_type"..i]
+		if attrType > 0 then
+			attrs[#attrs + 1] = {
+				attrType = attrType,
+				attrValue = cfg["attr_size"..i]
+			}
+		end
+	end
+	return attrs
+end
+
+function TreasureRedGoldLayer:_openRedGoldResultLayer()
+	local resultLayer = require("app.scenes.treasure.TreasureRedGoldResultLayer").new(self._treasureId,function()
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_KNIGHT_EFFECT_FINISH,nil,false)
+	end,self._isAuto)
+	display.getRunningScene():addToTopLayer(resultLayer)
+end
+
+--飘字
+function TreasureRedGoldLayer:_showAttrsChangeTips()
+	local redGoldLevel = self._treasureData.redGoldLevel	
+	local attrs = self:_getAddAttrs(redGoldLevel)
+	GlobalFunc.sortAttrList1(attrs)
+
+	local endY = display.cy
+
+	if #attrs > 0 then
+		local startPosition = cc.p(0,110)
+		local params = {}
+		for i = 1,#attrs do
+			local attr = attrs[i]
+			local attrName,attrValue = GlobalFunc.getAttrDesc(attr.attrType,attr.attrValue)
+			local attrLabel = self._csbNode:getSubNodeByName("Text_num_"..i)
+			local dst = attrLabel:convertToWorldSpace(cc.p(0.5,0.5))
+
+			params[#params + 1] = {
+				dstPosition = cc.p(dst.x + 20,dst.y), 
+				content = G_lang.get("team_txt_knight_attr_add",{attrName = attrName,attrValue = attrValue}),
+				startPosition = startPosition,
+				group = 1,
+				finishCallback = handler(self,self._updateAttrView)
+			}
+		end
+		display:getRunningScene():clearTextSummary()
+		endY = G_Popup.summary(params)
+	end
+
+	self:_showPowerChange(endY)
+end
+
+function TreasureRedGoldLayer:setParent(parent)
+	self._parentLayer = parent
+end
+
+function TreasureRedGoldLayer:_showPowerChange(endY)
+	if self._posId > 0 then
+		local lastPower = self._lastPower
+		local nowPower = G_Me.userData.power
+		local difPower = nowPower - lastPower
+		
+		if difPower > 0 then
+			G_Popup.newPowerAddEffect(difPower,endY + 150)
+		end
+	end
+end
+
+function TreasureRedGoldLayer:_getRedGoldCfg(curLevel)
+	local redGoldBaseId = G_Me.treasureData:getTreasureRedGoldBaseId(self._baseId)
+	local Info = require("app.cfg.treasure_redgold_info")
+	return Info.get(redGoldBaseId,curLevel)
+end
+
+--赤炼按钮点击
+function TreasureRedGoldLayer:_onRedGoldClick()
+	self:_redGoldCheck(handler(self, self._sendRedGold))
+end
+
+function TreasureRedGoldLayer:_sendRedGold( ... )
+	if self._posId > 0 then
+		local knightData =  G_Me.teamData:getKnightDataByPos(self._posId)
+		self._lastAttrTable = G_Me.teamData:getKnightTreasureAttrsByID(knightData.serverData.id)
+	end
+	self._isPlayLvUpEffect = true
+	G_AudioManager:playSoundById(9074)
+	self:_updateStoveNode()
+	self._lastPower = G_Me.userData.power
+	G_HandlersManager.treasureHandler:sendRedGoldTreasure(self._treasureId)
+end
+
+function TreasureRedGoldLayer:_onAutoClick( ... )
+	if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_AUTO_TREASURE_RED_GOLD) then
+		G_Popup.langTip("lang_redgold_treasure_onekey_not_open", {level = G_Responder.getFunctionLevel(G_FunctionConst.FUNC_AUTO_TREASURE_RED_GOLD)})
+		return
+	end
+
+	self:_redGoldCheck(function ( ... )
+		local tipStr = G_lang.get("lang_redgold_treasure_onekey_tip")
+		require("app.common.ConfirmAlert").createConfirmText(nil,tipStr,function()
+			self._isAuto = true
+			self:_onRedGoldClick()
+			self._redGoldBtn:setVisible(false)
+			self._autoBtn:setVisible(false)
+			self._stopBtn:setVisible(true)
+		end,nil, true)
+	end)
+end
+
+function TreasureRedGoldLayer:_redGoldCheck( redGoldFunc, notEnoughFunc )
+	if self._isPlayLvUpEffect then return end
+	self:stopAllActions()
+
+	if self._curStage ~= self._curRedGoldStage then
+		self:_initData()
+		self:_updateView()
+	end
+	local cfg = self:_getRedGoldCfg(self._curLevel + 1)
+	if cfg == nil then
+		G_Popup.tip(G_lang.get("lang_redgold_treasure_full_redgold_tip"))
+		return
+	end
+
+	local costMaterials = {}
+	for i = 1,TreasureCommon.REDGOLD_COST_TYPE_NUM do
+		if cfg["cost_type"..i] > 0 then
+			costMaterials[i] = {
+				type  = cfg["cost_type"..i],
+				value = cfg["cost_value"..i],
+				size  = cfg["cost_size"..i]
+			}
+		end
+	end
+	G_Responder.enoughGoods(costMaterials, redGoldFunc, notEnoughFunc)
+end
+
+function TreasureRedGoldLayer:_onStopClick( ... )
+	self._isAuto = false
+	self._redGoldBtn:setVisible(true)
+	local cfg = self:_getRedGoldCfg(self._curLevel + 1)
+	self._autoBtn:setVisible(cfg ~= nil)
+	self._stopBtn:setVisible(false)
+end
+
+function TreasureRedGoldLayer:_onPreview()
+	local info = G_ConfigHelper.get("treasure_info",self._baseId)
+	TreasureUIHelper.openRedGoldTalentPreviewPop(self._treasureId,info.color ~= TreasureCommon.COLDGOLD_TREASURE_COLOR)
+end
+
+-- 是否是有天赋的节点
+function TreasureRedGoldLayer:_isBigActive( cfg )
+	return cfg.node_size == 2
+end
+
+function TreasureRedGoldLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	display:getRunningScene():clearTextSummary()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._isPlayLvUpEffect = false
+end
+
+return TreasureRedGoldLayer

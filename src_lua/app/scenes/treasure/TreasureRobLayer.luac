@@ -1,0 +1,421 @@
+--TreasureRobLayer.lua
+
+--[====================[
+
+	夺宝选择对手面板
+	
+]====================]
+
+local TreasureRobLayer = class("TreasureRobLayer", require("app.common.ModalLayer"))
+
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+local ParameterInfo = require("app.cfg.parameter_info")
+--local TypeConverter = require("app.common.TypeConverter")
+--local EffectNode = require("app.effect.EffectNode")
+
+function TreasureRobLayer:ctor(fragmentId, parentNode)
+
+    TreasureRobLayer.super.ctor(self)
+
+    self._parentNode = parentNode
+
+    self._fragmentId = fragmentId or 0
+
+	self._userList = {}   --抢夺玩家列表
+
+	self._refreshButton = nil   --刷新按钮
+    
+    self._refershCD = 0   --刷新倒计时
+
+    self._refreshSuccess = false
+
+	self._listView = nil
+
+    self._timeLabel = nil 
+
+    self._timerHandler = nil  --计时器
+
+    --单次抢夺消耗精力  	
+    local parameter = ParameterInfo.get(83)  --treasure_energy_cost
+    self._costSpiritOnce = tonumber(parameter.content)
+
+    self:setNodeEventEnabled(true)
+end
+
+function TreasureRobLayer:onEnter()
+
+	self:_initWidgets()
+
+    self:_initBtnEvents()
+
+    self:_stopTimer()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_ROB_LIST, self._onRobList, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_ROB_RESULT, self._onRobResult, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO, self._updateSpiritLabel, self)
+    
+	self:_updateView()
+
+    self._userList = G_Me.treasureFragmentData:getRobUserList()
+    
+    --只需要请求一次 从战斗结面返回 不需请求
+	if #self._userList == 0 then
+        self:performWithDelay(function ()
+            G_HandlersManager.treasureRobHandler:sendRobList(self._fragmentId)
+        end, 0.1)
+    else
+        self:_updateListView()
+    end
+
+end
+
+function TreasureRobLayer:_stopTimer( ... )
+    -- body
+
+    self._refershCD = 0 
+    self._refreshSuccess = false
+    
+    if self._timerHandler then
+        GlobalFunc.removeTimer(self._timerHandler)
+        self._timerHandler = nil
+    end
+
+
+end
+
+function TreasureRobLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+
+    self:_stopTimer()
+
+    if self._mainLayer ~= nil then
+		self._mainLayer:removeFromParent(true)
+		self._mainLayer = nil
+	end
+
+end
+
+
+function TreasureRobLayer:_initBtnEvents( ... )
+    
+    UpdateButtonHelper.updateBigButton(self._refreshButton, 
+        {   
+            desc = G_lang.get("treasure_btn_refresh"),
+            state = UpdateButtonHelper.STATE_ATTENTION,
+            callback = function() 
+                self:_sendRefresh()
+            end
+        })
+
+end
+
+function TreasureRobLayer:_initWidgets()
+
+	self._mainLayer = cc.CSLoader:createNode(G_Url:getCSB("TreasureRobLayer","treasure"))
+	self:addChild(self._mainLayer)
+	self._mainLayer:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._mainLayer)
+
+    UpdateNodeHelper.updateCommonBackgroundImg(self._mainLayer)
+
+    UpdateNodeHelper.updateCommonFullListLayer(
+        self._mainLayer:getSubNodeByName("ProjectNode_bg"),
+        G_lang.get("treasure_title_choose"),
+        function (sender)
+            self:_onClose()
+        end)
+
+	self._refreshButton = self:getSubNodeByName("Button_refresh")
+
+	self:_initListView()
+end
+
+--初始化默认listview
+function TreasureRobLayer:_initListView()
+
+	--listview父节点
+	local listViewPanel = self._mainLayer:getSubNodeByName("Panel_con")
+
+	local viewW = listViewPanel:getContentSize().width
+	local viewH = listViewPanel:getContentSize().height
+	local cellW = 586   --cell ccb 设定size
+	local cellH = 192
+
+	self._listView = require("app.ui.WListView").new(
+		viewW, viewH, cellW, cellH, true)
+
+    self._listView:setTouchEnabled(false)
+
+    -- 设置一个名字，新手引导会用到
+    self._listView:setName("ListView_rob_objects")
+	
+	self._listView:setCreateCell(function(list,index)
+    	local cell = require("app.scenes.treasure.TreasureRobCell").new(self._fragmentId, handler(self, self._sendRobFragment),
+    		handler(self, self._sendRobFive))
+    	return cell
+	end)
+
+	self._listView:setUpdateCell(function(list,cell,index)
+    	if cell and index < #self._userList then
+    		cell:updateData(index, self._userList[index+1])
+    	end
+	end)
+    listViewPanel:setPositionX(27)
+    self._listView:setFirstCellPaddigTop(6)
+
+	listViewPanel:addChild(self._listView)
+
+	self._listView:setCellNums(#self._userList, true)
+
+end
+
+
+--刷新listview
+function TreasureRobLayer:_updateListView()
+
+	--dump(self._userList[1])
+    --self._listView:setTouchEnabled(true)
+
+	if self._listView then
+		self._listView:setCellNums(#self._userList, true, 0, function()
+            -- 弹框动画结束，发送新手引导递进事件
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+        end)
+	end
+
+    --延迟开启触摸，解决列表动画还没播放完滑动会导致位置错乱的问题
+    self:performWithDelay(function ( ... )
+        self._listView:setTouchEnabled(true)
+    end, 0.5)
+end
+
+
+--更新精力数量
+function TreasureRobLayer:_updateSpiritLabel()
+
+	local maxSpirit = require("app.cfg.basic_figure_info").get(2).time_limit
+	self:updateLabel("Text_totalSpirit", {
+        text = G_lang.get("treasure_total_spirit"),
+        color=G_Colors.COLOR_SCENE_TIP, outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize=2, fontSize=20 })
+
+    self:updateLabel("Text_totalSpirit_num", {
+        text = G_lang.get("treasure_total_spirit_num", {num = G_Me.userData.spirit, maxNum = maxSpirit}), 
+        outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+        color = G_Colors.COLOR_SCENE_DESC_NOTE})
+
+	self:updateLabel("Text_costSpirit", {text=G_lang.get("treasure_cost_spirit"),
+        color=G_Colors.COLOR_SCENE_TIP, outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize=2, fontSize=20 })
+
+    self:updateLabel("Text_costSpirit_num", {
+        text = G_lang.get("treasure_cost_spirit_num", {num = self._costSpiritOnce}), 
+        outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+        color = G_Colors.COLOR_SCENE_DESC_NOTE})
+
+end
+
+function TreasureRobLayer:_updateView()
+
+	self:_updateSpiritLabel()
+
+end
+
+--刷新换对手
+function TreasureRobLayer:_onRefreshListTimer()
+
+    if self._refershCD > 0 then
+    
+        UpdateButtonHelper.updateBigButton(self._refreshButton, 
+            {   
+                desc = tostring(self._refershCD),
+                state = UpdateButtonHelper.STATE_GRAY,
+            }) 
+
+        self._refershCD = self._refershCD - 1
+
+    else
+       UpdateButtonHelper.updateBigButton(self._refreshButton, 
+			{   
+				desc = G_lang.get("treasure_btn_refresh"),
+			    state = UpdateButtonHelper.STATE_ATTENTION,
+			})
+
+       self:_stopTimer()
+
+    end
+
+
+    -- if G_ServerTime:getLeftSeconds(G_Me.userData.forbid_battle_time) > 0 then
+    --     self._timeLabel:setVisible(true)
+    --     local timeString = G_ServerTime:getLeftSecondsString(G_Me.userData.forbid_battle_time)
+    --     self._timeLabel:setText(G_lang:get("treasure_mianzhan_left_time",{time=timeString}))
+    -- else
+    --     self._timeLabel:setVisible(false)
+    -- end
+end
+
+--抢夺一次
+function TreasureRobLayer:_sendRobFragment( index )
+
+	--判断精力是否满足
+    if not G_Responder.enoughSpirit(self._costSpiritOnce) then
+        return
+    end
+
+    --发送抢夺请求时
+    local robFunc = function()
+        G_widgets:getTopBar():pauseWidget()
+        G_HandlersManager.treasureRobHandler:sendRobFragment(index)
+    end
+
+    local user = self._userList[index+1]
+
+    --改成机器人不删免战状态
+    local forbid_time = G_ServerTime:getLeftSeconds(G_Me.userData.forbid_battle_time)
+    if forbid_time > 0 and not user.is_robot then
+        require("app.common.ConfirmAlert").createConfirmText(nil, G_lang.get("treasure_tip_in_mianzhan"),
+        	function ()
+            	robFunc() 
+           	end)
+        return
+    end
+   
+    robFunc()
+
+end
+
+--抢夺五次
+function TreasureRobLayer:_sendRobFive( index, name )
+
+	--判断精力是否满足 
+    if not G_Responder.enoughSpirit(self._costSpiritOnce) then
+        return
+    end
+
+    local isRobFiveUnlock, errMsg = G_Responder.funcIsOpened(G_FunctionConst.FUNC_ROB_TREASURE_FIVE) 
+
+    local needLevel = require("app.scenes.treasure.TreasureCommon").TREASURE_ROB_FIVE_VIP2_LEVEL
+
+    if not isRobFiveUnlock then
+        --print(errMsg) --也必须要达到18级
+        isRobFiveUnlock, errMsg = G_Responder.vipFuncIsOpened(G_VipConst.FUNC_TYPE_ROB_TREASURE_FIVE) 
+
+        isRobFiveUnlock = isRobFiveUnlock and G_Me.userData.level >= needLevel
+
+    end
+
+    if isRobFiveUnlock then
+        local layer = require("app.scenes.treasure.TreasureRobFiveLayer").new(index, name, self._fragmentId, self._parentNode)
+        display.getRunningScene():addToPopupLayer(layer)
+        self:removeFromParent(true)
+    else
+        if not G_Responder.vipTimeOutCheck(G_VipConst.FUNC_TYPE_ROB_TREASURE_FIVE, {
+                usedTimes = 0,
+                tips = ""
+            }) then
+            G_Popup.tip(G_lang.get("common_text_role_open",{level=needLevel}))
+        end
+    end
+
+end
+
+--刷新
+function TreasureRobLayer:_sendRefresh( )
+	
+	if self._refershCD == 0 then
+        self._refreshSuccess = true
+    	G_HandlersManager.treasureRobHandler:sendRobList(self._fragmentId)
+    end
+end
+
+--获取抢夺列表
+function TreasureRobLayer:_onRobList(data)
+  
+    if type(data) ~= "table" then return end
+
+    if self._refreshSuccess then
+
+        self:_stopTimer()
+
+        self._timerHandler = GlobalFunc.addTimer(1, function()
+            self:_onRefreshListTimer() 
+        end)
+
+        self._refershCD = tonumber(ParameterInfo.get(84).content)  --treasure_change_time
+
+        --G_Popup.tip(G_lang.get("treasure_get_rob_list"))   --不弹提示了 策划说的。。。。
+        UpdateButtonHelper.updateBigButton(self._refreshButton, 
+    	{   
+    		desc = tostring(self._refershCD+1),
+    	    state = UpdateButtonHelper.STATE_GRAY,
+    	}) 
+
+    end
+
+    --抢夺玩家列表
+    self._userList = G_Me.treasureFragmentData:getRobUserList()
+
+    --dump(self._userList)
+
+    --抢夺列表排序
+    table.sort(self._userList, function (a, b)
+        if a.is_robot ~= b.is_robot then
+            return not a.is_robot
+        --玩家
+        elseif not a.is_robot then
+            if a.simple_user.level ~= b.simple_user.level then
+                return a.simple_user.level < b.simple_user.level  
+            else
+                return a.simple_user.power < b.simple_user.power
+            end
+
+        else  --机器人只按等级排序算了
+            return a.simple_user.level < b.simple_user.level    
+        end
+    end)
+
+    self:_updateListView()
+end
+
+
+function TreasureRobLayer:_onClose()
+
+	if self._parentNode then 
+        self._parentNode:setVisible(true)
+    end
+
+    self:removeFromParent(true)
+
+end
+
+
+--夺宝回调
+function TreasureRobLayer:_onRobResult(battleData)
+
+    if type(battleData) ~= "table" then return end
+
+    local fragmentId = self._fragmentId
+    
+    G_ModuleDirector:pushModuleWithAni(nil, function()
+
+        G_Me.treasureFragmentData:setRobFragmentId(fragmentId)
+
+        self:removeFromParent(true)  --先关掉自己
+
+        return require("app.scenes.treasure.TreasureRobBattleScene").new(battleData, fragmentId)
+    end)
+
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+
+end
+
+
+
+
+return TreasureRobLayer

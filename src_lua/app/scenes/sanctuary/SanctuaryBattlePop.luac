@@ -1,0 +1,261 @@
+--[[
+    [6.2.0]-圣境迷途打怪弹窗
+    by:lg
+    date:2022.05.17
+]]
+
+local SanctuaryBattlePop = class("SanctuaryBattlePop",function()
+    return display.newNode()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local WidgetTools = require("app.common.WidgetTools")
+local TypeConverter = require("app.common.TypeConverter")
+local ResTypeConst = require("app.const.ResTypeConst")
+
+function SanctuaryBattlePop:ctor(cell,posFuncHandler,cancelHandler,isBoss)
+    self:setNodeEventEnabled(true)
+	self._cell 				= cell
+	self._posFuncHandler 	= posFuncHandler
+    self._cancelHandler     = cancelHandler
+    self._isBoss            = isBoss
+    self._csbNode = nil
+    self._monsterSpine = nil
+end
+
+function SanctuaryBattlePop:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SEASON_TOWER_CHALLENGE_STAGE,self._onCloseClick,self)
+    self:_initUI()
+end
+
+function SanctuaryBattlePop:_initUI()
+    self:center()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SeasonTowerBattlePop","seasonTower"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(self._csbNode)
+    local conHeight = self._csbNode:getSubNodeByName("Panel_holder"):getContentSize().height
+    self._csbNode:setPositionY(conHeight-display.cy)
+
+    self._csbNode:updateButton("btn_close",handler(self,self._onCloseClick))
+    -- 剩余挑战次数
+    local canChallenge = G_Me.sanctuaryData:getCellCanOperableByPos({x = self._cell:getCellX(),y = self._cell:getCellY()})
+    local stutas = G_Me.sanctuaryData:getStrongholdsStatusByPos({x = self._cell:getCellX(),y = self._cell:getCellY()})
+    if canChallenge and stutas == 0 then
+        self._csbNode:updateLabel("txt_left_count", G_lang.get("lang_sanctuary_battle_pop_can"))
+    else
+        self._csbNode:updateLabel("txt_left_count", G_lang.get("lang_sanctuary_battle_pop_donot_can"))
+    end
+    --挑战按钮
+    if self._isBoss then
+        local playerInfo = G_Me.sanctuaryData:getPlayerInfo()
+        local attack_times = 0
+		if playerInfo then
+			attack_times = playerInfo.attack_times
+        end
+        UpdateButtonHelper.updateChallengeButton(self:getSubNodeByName("btn_challenge"),{
+            callback = handler(self, self._onChallengeClick),
+            state = (attack_times > 0) and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_GRAY,
+        })
+    else
+        UpdateButtonHelper.updateChallengeButton(self:getSubNodeByName("btn_challenge"),{
+            callback = handler(self, self._onChallengeClick),
+            state = (canChallenge and stutas == 0) and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_GRAY,
+        })
+    end
+    --放弃
+    UpdateButtonHelper.updateBigButton(self:getSubNodeByName("btn_giveup"),{
+        desc = G_lang.get("common_btn_cancel"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = handler(self, self._onCloseClick),
+    })
+    --布阵
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("node_embattle"),{
+        texture 	= G_Url:getUI_icon("icon_lv1_buzhen"),
+        callback 	= handler(self, self._onEmbattleClick),
+        text 		= G_lang.get("common_icon_formation"),
+        color 		= G_Colors.COLOR_SCENE_DESC_NORMAL
+    })
+
+    --快捷挑战
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("node_skip_battle"),{
+        texture 	= G_Url:getUI_icon("icon_lv1_auto"),
+        callback 	= handler(self, self._onSkipBattle),
+        text 		= G_lang.get("common_challenge_setting"),
+        color 		= G_Colors.COLOR_SCENE_DESC_NORMAL,
+        visible		= G_Responder.funcIsVisible(G_FunctionConst.FUNC_SEASON_TOWER)
+    })
+    --处理怪物和奖励相关的信息
+    local mosterNum = G_Me.sanctuaryData:getMosterInfoByPosid(self._cell:getCellPosId())
+    if self._isBoss then
+        mosterNum = require("app.const.SanctuaryConst").BOSSTEAMNUMBER
+    end
+
+    local monsterTeamInfo = G_ConfigHelper.tryGet("monster_team",mosterNum or 0,1)
+    if monsterTeamInfo then
+        local firstMonstId = monsterTeamInfo.monster_5
+        local monsterData = G_ConfigHelper.tryGet("monster_info",firstMonstId) or {}
+
+        self._csbNode:updateLabel("txt_monster_name",monsterData.name)
+
+        local resId = monsterData.res_id or 59003
+        if self._isBoss then
+            self:_addSpine(resId,1)
+        else
+            self:_addSpine(resId)
+        end
+    end
+
+    local blockCfg = G_ConfigHelper.tryGet("sanctuary_block", self._cell:getCellBlockId())
+    if self._isBoss then
+        self._csbNode:updateLabel("txt_chapter_name",G_lang.get("lang_sanctuary_boss_name"))
+    else
+        self._csbNode:updateLabel("txt_chapter_name",blockCfg.name)
+    end
+
+    if self._isBoss then
+        self._csbNode:updateLabel("txt_title_award",G_lang.get("lang_sanctuary_boss_win_awards"))
+    else
+        self._csbNode:updateLabel("txt_title_award",G_lang.get("lang_sanctuary_win_awards"))
+    end
+    self._csbNode:updateLabel("txt_monster_buff","")
+
+
+    -- 挑战奖励
+    local panel = self._csbNode:getSubNodeByName("panel_item")
+    local awards = {}
+    if self._isBoss then
+        local playerInfo = G_Me.sanctuaryData:getPlayerInfo()
+		if playerInfo then
+			local attack_times = playerInfo.attack_times or 0
+			if attack_times > 0 then
+				self._csbNode:updateLabel("txt_left_count", G_lang.get("lang_sanctuary_battle_number",{num = attack_times}))
+			else
+				self._csbNode:updateLabel("txt_left_count", G_lang.get("lang_sanctuary_battle_not_enough"))
+			end
+		end
+        local sanctuary_boss_award_info = require("app.cfg.sanctuary_boss_award_info")
+        local cfg = sanctuary_boss_award_info.indexOf(10)
+        for i=1,4 do
+            if cfg["beat_type" .. i] ~= 0 then
+                local award = {
+                    type = cfg["beat_type" .. i],
+                    value = cfg["beat_value" .. i],
+                    size = 0,
+                }
+                awards[#awards + 1] = award
+            end
+        end
+        for i=1,#awards do
+            if awards[i] and awards[i].type == TypeConverter.TYPE_NEW_RES and awards[i].value == ResTypeConst.SANCTUARY_PRESTIGE then
+                table.remove(awards,i)
+            end
+        end
+    else
+        local id = math.floor((mosterNum - 7010001) / 6) + 1
+        local monsterCfg = G_ConfigHelper.tryGet("sanctuary_monster",id)
+        awards = GlobalFunc.getDropItems(monsterCfg.drop_id)
+        for i=1,#awards do
+            if awards[i] and awards[i].type == TypeConverter.TYPE_NEW_RES and awards[i].value == ResTypeConst.SANCTUARY_PRESTIGE then
+                table.remove(awards,i)
+            end
+        end
+    end
+    panel:removeAllChildren()
+    WidgetTools.createIconsInPanel(panel, {
+        awards 		= awards,
+        showName 	= false,
+        sizeVisible = true,
+        leftMargin 	= 0,
+        sizeDefault = self._isBoss and false or true,
+    })
+end
+
+--关闭
+function SanctuaryBattlePop:_onCloseClick()
+    if self._cancelHandler then
+        self._cancelHandler()
+    end
+    self:removeSelf()
+end
+
+-- 创建一个玩家的spine
+function SanctuaryBattlePop:_addSpine(resId,type)
+    --角色形象
+    if self._monsterSpine == nil then
+        if type == nil then
+            self._monsterSpine = require("app.common.KnightImg").new(resId)
+            self._csbNode:getSubNodeByName("panel_rival"):addChild(self._monsterSpine)
+            self._monsterSpine:setPosition(100,25)
+            self._monsterSpine:showFabao(true,true)
+            self._monsterSpine:resumeAni()
+        else
+            self._monsterSpine = require("app.common.KnightImg").new(resId)
+            self._csbNode:getSubNodeByName("panel_rival"):addChild(self._monsterSpine)
+            self._monsterSpine:setScale(0.8)
+            self._monsterSpine:setPosition(100,25)
+            self._monsterSpine:showFabao(true,true)
+            self._monsterSpine:resumeAni()
+            -- self._monsterSpine = require("app.common.PetImg").new(resId, 0, false)
+            -- self._csbNode:getSubNodeByName("panel_rival"):addChild(self._monsterSpine)
+            -- self._monsterSpine:setSimple(true)
+            -- self._monsterSpine:setPosition(100, 30)
+            -- self._monsterSpine:setAnchorPoint(cc.p(0, 0))
+        end
+    end
+end
+
+--挑战
+function SanctuaryBattlePop:_onChallengeClick()
+    if G_Me.sanctuaryData:isExpired() then
+        G_Popup.tip(G_lang.get("common_data_expired"))
+        G_HandlersManager.sanctuaryHandler:sanctuaryGetInfo()
+        self:_onCloseClick()
+    else
+        if self._posFuncHandler then
+            self._csbNode:updateLabel("txt_left_count", G_lang.get("lang_sanctuary_battle_pop_donot_can"))
+            --挑战按钮
+            UpdateButtonHelper.updateChallengeButton(self:getSubNodeByName("btn_challenge"),{
+                state = UpdateButtonHelper.STATE_GRAY,
+            })
+            self._posFuncHandler()
+            self:removeSelf()
+        else
+            G_HandlersManager.sanctuaryHandler:sanctuaryAttackMonster({x = self._cell:getCellX(),y = self._cell:getCellY()})
+            self:removeSelf()
+        end
+    end
+end
+
+--布阵
+function SanctuaryBattlePop:_onEmbattleClick()
+    G_Popup.newPopup(function()
+        return require("app.scenes.team.lineup.LineUpPop").new(self._params)
+    end)
+end
+
+--快捷挑战
+function SanctuaryBattlePop:_onSkipBattle()
+    local params = {
+        checkkey = "sanctuary_battle_skip_setting",
+        tips = G_lang.get("mission_skip_tips"),
+        content = G_lang.get("common_text_pvp_skip_content"),
+        title = G_lang.get("common_challenge_setting"),
+        callback = nil,
+    }
+    G_Popup.newPopup(function()
+        return require("app.scenes.common.CommonCheckConfirmPop").new(params)
+    end)
+end
+
+function SanctuaryBattlePop:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+    self._monsterSpine = nil
+end
+
+return SanctuaryBattlePop

@@ -1,0 +1,300 @@
+--
+-- 排行榜弹框
+local DigTreasureRankPopup = class("DigTreasureRankPopup", function ( ... )
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TabButtonsHelper = require("app.common.TabButtonsHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+
+local SchedulerHelper = require("app.common.SchedulerHelper")
+
+local WListView = require("app.ui.WListView")
+local DigTreasureRankCell = require("app.scenes.digTreasure.DigTreasureRankCell")
+local DigTreasureRewardCell = require("app.scenes.digTreasure.DigTreasureRewardCell")
+
+-- 页签定义
+DigTreasureRankPopup.TAB_INDEX_RANK = 1
+DigTreasureRankPopup.TAB_INDEX_REWARD = 2
+
+function DigTreasureRankPopup:ctor(digType,index)
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil 		-- 布局
+	self._lastViewIndex = index or 1 	--上次的列表ID
+	self._viewList = {} 		-- 列表的列表
+
+	self._topRankList = nil 	-- 排行数据
+	self._tabBtns = nil 		-- 页签
+	self._refreshBtn = nil		-- 刷新按钮
+	self._handler = nil			-- 定时器
+
+	-- 排行榜进入积分条件
+	self._topScore = G_Me.digTreasureData:getNeedScoreToRankByType(digType)
+	self._digType = digType
+end
+
+function DigTreasureRankPopup:onEnter( ... )
+	self:_initUI()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIG_TREASURE_GET_RANK,self._onGetRank,self)
+end
+
+function DigTreasureRankPopup:onExit( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	-- 列表去除
+	self._viewList = {}
+	self._tabBtns = nil
+	self._refreshBtn = nil
+
+	if self._handler ~= nil then
+		SchedulerHelper.cancelCountdown(self._handler)
+		self._handler = nil
+	end
+
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+-- 初始化
+function DigTreasureRankPopup:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("DigTreasureRankPopup","digTreasure"))
+	self:addChild(self._csbNode)
+	self:center()
+
+	self._refreshBtn = self._csbNode:getSubNodeByName("ProjectNode_refresh")
+	UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+	{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_to_refresh"),
+		callback = handler(self, self._onRefreshBtn),
+	})
+
+	-- 通用接口更新
+	UpdateNodeHelper.updateCommonFullPop(self,G_lang.get("common_title_rank"))
+
+	local tabs = {}
+	for i=1,2 do
+		tabs[i] = {text = G_lang.get("lang_dig_rank_tab" .. i)}
+	end
+
+	local nodeTabButtons = self._csbNode:getSubNodeByName("ProjectNode_tab_buttons")
+	local params = {
+        tabs = tabs,
+        defaultIndex = self._lastViewIndex,
+        isBig = false,
+        bgWidth = 596,
+        --scrollRect = cc.rect(10, 5, 550, 0)
+    }
+
+    -- 更新页签
+    self._tabBtns = TabButtonsHelper.updateTabButtons(nodeTabButtons,params,handler(self,self._showPanel))
+
+    -- 豪华版积分条件
+    self:_updateTopInfo()
+
+    -- 更新排名积分
+    self:_updateRank()
+    self:_updateScore()
+end
+
+-- 更新排名
+function DigTreasureRankPopup:_updateRank()
+	local rank = G_Me.digTreasureData:getRankByType(self._digType)
+	local score = G_Me.digTreasureData:getTotalScoreByType(self._digType)
+
+	-- 0，未上榜
+	if rank == 0 then
+		self._csbNode:updateLabel("Text_my_rank", G_lang.get("common_text_no_rank"))
+	else
+		-- 只有积分大于阀值，才显示排行榜
+		if score >= self._topScore then
+			self._csbNode:updateLabel("Text_my_rank", rank)
+
+		-- 否则，还是未上榜
+		else
+			self._csbNode:updateLabel("Text_my_rank", G_lang.get("common_text_no_rank"))
+		end
+	end
+end
+
+-- 更新积分
+function DigTreasureRankPopup:_updateScore( ... )
+	self._csbNode:updateLabel("Text_my_score", G_Me.digTreasureData:getTotalScoreByType(self._digType))
+end
+
+-- 更新进入排行提示
+function DigTreasureRankPopup:_updateTopInfo( ... )
+	local infoText = ""
+	local posX = -144
+	-- 排行榜
+	if self._lastViewIndex == self.TAB_INDEX_RANK then
+		infoText = G_lang.get("lang_dig_top_enter")
+
+	-- 奖励
+	elseif self._lastViewIndex == self.TAB_INDEX_REWARD then
+		infoText = G_lang.get("lang_dig_top_reward")
+		posX = -180
+	end
+
+	local titleUI = self._csbNode:getSubNodeByName("Text_top_title")
+	local scoreUI = self._csbNode:updateLabel("Text_top_score", self._topScore)
+	local infoUI = self._csbNode:updateLabel("Text_top_info", infoText)
+
+	titleUI:setPositionX(posX)
+	scoreUI:setPositionX(titleUI:getPositionX() + titleUI:getContentSize().width)
+	infoUI:setPositionX(scoreUI:getPositionX() + scoreUI:getContentSize().width)
+
+end
+
+
+-- 更新排行榜，基本同上
+function DigTreasureRankPopup:_updateTopRankList( ... )
+	if self._viewList[self.TAB_INDEX_RANK] == nil then
+		local panel = self._csbNode:getSubNodeByName("Panel_list")
+		local listView = WListView.new(panel:getContentSize().width,panel:getContentSize().height - 35,548,105)
+		listView:setPositionY(10)
+		--listView:setFirstCellPaddigTop(5)
+		panel:addChild(listView)
+
+		listView:setCreateCell(function ( view, idx )
+			return DigTreasureRankCell.new()
+		end)
+
+		self._viewList[self.TAB_INDEX_RANK] = listView
+	end
+
+	local listView = self._viewList[self.TAB_INDEX_RANK]
+
+	listView:setUpdateCell(function ( view,cell,idx )
+		cell:setInfo(self._topRankList[idx + 1],idx)
+	end)
+
+	listView:setCellNums(100)
+
+	self._csbNode:updateLabel("Text_info", {visible = true})
+	self._refreshBtn:setVisible(true)
+end
+
+-- 更新豪华榜奖励
+function DigTreasureRankPopup:_updateTopRewardList( ... )
+	if self._viewList[self.TAB_INDEX_REWARD] == nil then
+		local panel = self._csbNode:getSubNodeByName("Panel_list")
+		local listView = WListView.new(panel:getContentSize().width,panel:getContentSize().height - 35,548,105)
+		listView:setPositionY(10)
+		panel:addChild(listView)
+
+		listView:setCreateCell(function ( view, idx )
+			return DigTreasureRewardCell.new()
+		end)
+
+		self._viewList[self.TAB_INDEX_REWARD] = listView
+	end
+
+	local topRankReward = G_Me.digTreasureData:getRankAwardCfgsByType(self._digType)
+
+	local listView = self._viewList[self.TAB_INDEX_REWARD]
+
+	listView:setUpdateCell(function ( view,cell,idx )
+		local score = G_Me.digTreasureData:getTotalScoreByType(self._digType)
+		cell:setInfo(topRankReward[idx + 1],score)
+	end)
+
+	listView:setCellNums(#topRankReward)
+
+	self._csbNode:updateLabel("Text_info", {visible = true})
+	self._refreshBtn:setVisible(false)
+end
+
+-- 显示面板
+function DigTreasureRankPopup:_showPanel( tabIndex )
+	-- 上次面板隐藏
+	if self._viewList[self._lastViewIndex] then
+		self._viewList[self._lastViewIndex]:setVisible(false)
+	end
+	-- 这次面板显示
+	if self._viewList[tabIndex] then
+		self._viewList[tabIndex]:setVisible(true)
+	end
+	-- index赋值
+	self._lastViewIndex = tabIndex
+
+	-- 根据列表更新
+	if tabIndex == self.TAB_INDEX_RANK then
+		if self._topRankList == nil then
+			G_HandlersManager.digTreasureHandler:sendGetGemDrawRank(self._digType)
+		else
+			self:_updateTopRankList()
+		end
+	elseif tabIndex == self.TAB_INDEX_REWARD then
+		self:_updateTopRewardList()
+	end
+
+	self:_updateRank()
+	self:_updateScore()
+	self:_updateTopInfo()
+end
+
+function DigTreasureRankPopup:_onRefreshBtn()
+	if not G_Me.digTreasureData:isAtOpenTimeByType(self._digType) then
+		G_Popup.tip(G_lang.get("lang_dig_expired"))
+		return
+	end
+	
+	G_HandlersManager.digTreasureHandler:sendGetGemDrawRank(self._digType)
+
+	self._handler = SchedulerHelper.newCountdown(1,1,function ( time, remainDuration, key )
+		UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+		{
+			state = UpdateButtonHelper.STATE_GRAY,
+			desc = tostring(math.ceil(remainDuration))
+		})
+	end,
+	function ( ... )
+		UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+		{
+			state = UpdateButtonHelper.STATE_NORMAL,
+			desc = G_lang.get("common_btn_to_refresh")
+		})
+
+		self._handler = nil
+	end)
+
+	UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+	{
+		state = UpdateButtonHelper.STATE_GRAY,
+		desc = 1,
+	})
+end
+
+-- 获取到排行
+function DigTreasureRankPopup:_onGetRank( decodeBuffer )
+	self._topRankList = {}
+	local rankList = decodeBuffer.ranks
+	for i,data in ipairs(rankList) do
+		local user = data.user
+		local item = {}
+		item.id = user.uid
+		item.rank = data.rank
+		item.score = data.score
+		item.baseId = user.base_id
+		item.name = user.name
+		item.title = user.title
+		if user.uid == G_Me.userData.id then
+			G_Me.digTreasureData:updateRankByDigType(self._digType,data.rank)
+		end
+
+		-- 积分达到要求，进入豪华榜
+		if item.score >= self._topScore then
+			table.insert(self._topRankList, item)
+		end
+	end
+	-- 显示
+	self:_showPanel(self._lastViewIndex)
+end
+
+return DigTreasureRankPopup

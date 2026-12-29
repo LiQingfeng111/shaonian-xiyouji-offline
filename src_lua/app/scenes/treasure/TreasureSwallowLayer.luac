@@ -1,0 +1,657 @@
+--[[
+	金色宝物吞噬页面
+	author: li_j
+	date: 2017-7-19
+]]
+
+local TreasureSwallowLayer=class("TreasureSwallowLayer",function()
+	return cc.Layer:create()
+end)
+
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TreasureCommon = require("app.scenes.treasure.TreasureCommon")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+
+function TreasureSwallowLayer:ctor( treasureId, posId )
+	-- body
+	self:setNodeEventEnabled(true)
+	
+	self._treasureId = treasureId or 0
+	self._treasureData = nil
+  	self._lastExp = nil
+  	self._lastLevel = nil
+
+    self._iconScrollView = nil
+    self._parentLayer = nil 
+
+    self._expMatirialPanel = nil
+    self._expPreLoadingBar = nil
+    self._expCurLoadingBar = nil
+    self._redTreasureExp = ConfigHelper.get("parameter_info",1294)
+end
+
+--UI界面初始化
+function TreasureSwallowLayer:_initUI( ... )
+	-- body
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureSwallowLayer","treasure"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	local swallowButton = self._csbNode:getSubNodeByName("ProjectNode_swallow")
+	UpdateButtonHelper.updateNormalButton(swallowButton,{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("treasure_btn_swallow"),
+		callback = function()
+			self:_onSwallowClick()
+		end
+	})
+
+	self._treasureImage = self._csbNode:getSubNodeByName("Image_treasure")
+	self._treasureImage:setScale(TreasureCommon.TREASURE_NORMAL_SCALE)
+	self._treasureImage:setSwallowTouches(false)
+	self._treasureImage:setTouchEnabled(true)
+	self._treasureImage:addTouchEventListenerEx(handler(self, self._onTreasureTouched))
+
+	--local treasurePanel = self._csbNode:getSubNodeByName("Panel_treasure")
+
+	--local nameTitlePanel = self._csbNode:getSubNodeByName("Panel_nameTitle")
+	--nameTitlePanel:updateLabel("")
+
+	--local attributePanel = self._csbNode:getSubNodeByName("Panel_attribute")
+
+	self._iconScrollView = self._csbNode:getSubNodeByName("ScrollView_treasure")
+	--获取红色宝物列表
+	local redTreasureList = TreasureCommon.getTreasureListByColor(6)
+	self._swallowIconList = {}
+	for i=1,#redTreasureList do
+		local icon = require("app.scenes.treasure.TreasureSwallowIcon").new(redTreasureList[i].id,
+			handler(self,self._addTreasureExp),handler(self,self._delTreasureExp),handler(self,self._treasureNotEnough))
+		icon:setPosition(50+(i-1)*100,50)
+		self._iconScrollView:addChild(icon)
+		self._swallowIconList[#self._swallowIconList+1] = icon
+	end
+	self._iconScrollView:setInnerContainerSize(cc.size(#self._swallowIconList*100,90))
+
+	self._expPreLoadingBar = self._csbNode:getSubNodeByName("LoadingBar_exp_preview")
+	self._expCurLoadingBar = self._csbNode:getSubNodeByName("LoadingBar_exp_current")
+	self._progressBarPos = self._expCurLoadingBar:convertToWorldSpace(cc.p(150,20))
+
+	self._worldExpPos = self._csbNode:getSubNodeByName("Text_get_exp"):convertToWorldSpace(cc.p(60,0))
+	--更新一些静态标题、提示、箭头动画等
+	self._expMatirialPanel = self._csbNode:getSubNodeByName("Node_bottom_con")
+	self._expMatirialPanel:updateLabel("Text_swallow_level_title",{
+		text = G_lang.get("common_label_title_level"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+	
+	local strDesc = G_lang.get("treasure_swallow_tip_desc",{num = self._redTreasureExp.content})
+	local richText = ccui.RichText:createWithContent(strDesc)
+	richText:setPosition(display.cx,15)
+	--richText:setAnchorPoint(0.5,0)
+	self._expMatirialPanel:addChild(richText)
+
+	for i=1,TreasureCommon.SWALLOW_ATTR_NUM do
+		local addArrowImg = self._csbNode:getSubNodeByName("Image_next_arrow_"..i)
+		TeamUtils.playBlinkEffect(addArrowImg)
+	end
+
+	self:_addSceneEffects()
+end
+
+function TreasureSwallowLayer:_updateView( ... )
+	if not self._treasureData or not self._treasureCfgData then return end
+	self._lastLevel = self._treasureData.swallow_level
+	self._lastExp = self._treasureData.swallow_exp
+
+	self._selectTreasureList = {}
+	--更新宝物徐福图标
+	self:_updateTreasureImage()
+	--更新吞噬红色宝物列表
+	self:_updateIconView()
+	--更新属性面板
+	self:_updateAttributePanel()
+
+	--更新经验材料面板
+	self:_updateExpMaterialPanel()
+
+	--更新宝物名称信息
+	self:_updateTreasureNamePanel()
+end
+
+function TreasureSwallowLayer:_updateIconView()
+	for i=1,#self._swallowIconList do
+		local icon = self._swallowIconList[i]
+		icon:updateView()
+	end
+end
+--[[
+	更新宝物悬浮图标
+]]
+function TreasureSwallowLayer:_updateTreasureImage()
+	self._csbNode:updateImageView("Image_treasure",
+		G_Url:getImage_treasure(self._treasureCfgData.res_id))
+
+	--播放悬浮动画
+	self._treasureImage:stopAllActions()
+	EquipCommon.playFloatEffect(self._treasureImage)
+end
+
+--[[
+	更新属性面板
+	1.当前属性
+	2.下阶属性
+]]
+function TreasureSwallowLayer:_updateAttributePanel()
+	local curLevel = self._treasureData.swallow_level
+	local attrs = {}
+	if curLevel == 0 then
+		local firstAttrs = TreasureCommon.getGoldAttrsDescription(self._treasureId,"swallow",curLevel+1)
+
+		for i=1,TreasureCommon.SWALLOW_ATTR_NUM do 
+			table.insert(attrs,{
+				type = firstAttrs[i].type,
+            	type_suffix = firstAttrs[i].type_suffix,
+            	value = 0,
+            	value_suffix = firstAttrs[i].value_suffix,
+			})
+		end
+	else
+		attrs = TreasureCommon.getGoldAttrsDescription(self._treasureId,"swallow",curLevel)
+	end
+		
+	self:_updateCurAttrPanel(attrs,false)
+	self:_updateNextAttrPanel(attrs)
+
+	self:_updateForbidSwallowTips()
+end
+--更新当前属性
+function TreasureSwallowLayer:_updateCurAttrPanel(attrs, showAni)
+	self._csbNode:updateLabel("Text_cur_title",{
+		text = G_lang.get("treasure_text_swallow_level",{level = self._treasureData.swallow_level}),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		fontSize = 26
+	})
+
+	for i=1,TreasureCommon.SWALLOW_ATTR_NUM do
+		--更新属性名
+		self._csbNode:updateLabel("Text_cur_attr_"..i,{
+			text = attrs[i].type..attrs[i].type_suffix or "",
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			fontSize = 24
+		})
+		--更新属性值
+		self._csbNode:updateLabel("Text_cur_value_"..i,{
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			fontSize = 24
+		})
+
+		if showAni then
+			self._csbNode:getSubNodeByName("Text_cur_value_"..i):updateTxtValue(
+				tostring(attrs[i].value)..attrs[i].value_suffix)
+		else
+			self._csbNode:updateLabel("Text_cur_value_"..i,{
+					text = tostring(attrs[i].value)..attrs[i].value_suffix
+			})
+		end
+	end
+end
+--更新下级属性
+function TreasureSwallowLayer:_updateNextAttrPanel(attrs)
+	local curAttrs = attrs
+	local curLevel = self._treasureData.swallow_level
+	local maxSwallowLevel = G_Me.treasureData:getMaxSwallowLevel()
+	local nextSwallowLevel = G_Me.treasureData:getNextSwallowLevel(self._treasureData)
+	local nextAttrs = TreasureCommon.getGoldAttrsDescription(self._treasureId, "swallow", nextSwallowLevel)
+
+	if curLevel < maxSwallowLevel then
+		self._csbNode:updateLabel("Text_next_title",{
+			text = G_lang.get("treasure_text_swallow_level",{level = nextSwallowLevel}),
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			fontSize = 26
+		})
+
+		--更新下一等级属性
+		local nextAttrNum = math.min(table.nums(nextAttrs),TreasureCommon.SWALLOW_ATTR_NUM)
+		for i=1,TreasureCommon.SWALLOW_ATTR_NUM do
+			--更新属性名
+			self._csbNode:updateLabel("Text_next_attr_"..i,{
+				text = nextAttrs[i].type..nextAttrs[i].type_suffix or "",
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2,
+				visible = nextAttrNum >= i,
+				fontSize = 24
+			})
+			--更新属性值
+			self._csbNode:updateLabel("Text_next_value_"..i,{
+				text = tostring(nextAttrs[i].value)..nextAttrs[i].value_suffix,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				visible = nextAttrNum >= i,
+				outlineSize = 2,
+				fontSize = 24
+			})
+
+			--增加属性值
+			self._csbNode:updateLabel("Text_add_value_"..i,{
+				text = "+"..tostring(nextAttrs[i].value - curAttrs[i].value)..nextAttrs[i].value_suffix,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				visible = nextAttrNum >= i,
+				outlineSize = 2,
+				fontSize = 24
+			})
+
+			self._csbNode:updateImageView("Image_next_arrow_"..i,{visible= nextAttrNum>=i})
+		end
+	else
+		self._csbNode:getSubNodeByName("Panel_attr_next"):setVisible(false)
+	end
+end
+--更新条件未达到提示信息
+function TreasureSwallowLayer:_updateForbidSwallowTips()
+	local maxSwallowLevel = G_Me.treasureData:getMaxSwallowLevel()
+	local curLevel = self._treasureData.swallow_level
+	--达到最高级提示
+	self._csbNode:updateLabel("Text_reach_max_level",{
+		text = G_lang.get("treasure_swallow_is_max"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		visible = curLevel == maxSwallowLevel,
+		outlineSize = 2,
+		fontSize = 24
+	})
+	--不能吞噬提示
+	self._csbNode:updateLabel("Text_can_not_swallow",{
+		--text = G_lang.get(""),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		visible = false,
+		outlineSize = 2,
+		fontSize = 24
+	})
+
+	self._csbNode:updateLabel("Text_level_limit",{
+		--text = G_lang.get(""),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		visible = false,
+		outlineSize = 2,
+		fontSize = 24
+	})
+
+end
+--[[
+	更新吞噬经验材料面板
+	1.尚未装备和尚未养成的红色宝物列表
+	2.当前等级经验和预览
+]]
+function TreasureSwallowLayer:_updateExpMaterialPanel( ... )
+	local curLevel = self._treasureData.swallow_level
+	local nextSwallowLevel = G_Me.treasureData:getNextSwallowLevel(self._treasureData)
+
+	local nextLevelInfo = ConfigHelper.get("goldtreasure_swallow_info",nextSwallowLevel)
+
+	local curSwallowExp = self._treasureData.swallow_exp
+	local nextLevelExp = nextLevelInfo.exp
+	--更新当前等级
+	self._expMatirialPanel:updateLabel("Text_swallow_level",{
+		text = tostring(curLevel),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+	--显示进度条经验
+	self._csbNode:updateLabel("Text_get_exp",{
+		text = G_lang.get("treasure_exp_progress",{curr=curSwallowExp,need=nextLevelExp}),
+		-- outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		-- outlineSize = 2
+	})
+
+	self._csbNode:updateLabel("Text_swallow_level_add",{
+		visible = false
+	})
+	self._expCurLoadingBar:setPercent(curSwallowExp/nextLevelExp*100)
+	self._expPreLoadingBar:setPercent(0)
+
+end
+
+--更新宝物名称信息
+function TreasureSwallowLayer:_updateTreasureNamePanel()
+	local treasureLevel= ""
+	if self._treasureData.swallow_level > 0 then
+		treasureLevel = "+"..tostring(self._treasureData.swallow_level)
+	end
+
+	local treasureNameLabel = self._csbNode:getSubNodeByName("Text_treasure_name")
+	UpdateNodeHelper.updateQualityLabel(treasureNameLabel,self._treasureCfgData.color,
+		self._treasureCfgData.name..treasureLevel, 26)
+end
+
+--添加场景特效
+function TreasureSwallowLayer:_addSceneEffects( ... )
+	local platformImage = self._csbNode:getSubNodeByName("Image_platform")
+	local platformSize = platformImage:getContentSize()
+	TeamUtils.playEffect("effect_bwqh_zhen1", {x=platformSize.width/2, y=platformSize.height*0.93},
+		platformImage)
+end
+
+function TreasureSwallowLayer:_treasureNotEnough( treasureBaseId )
+	local TypeConverter = require("app.common.TypeConverter")
+	G_Popup.newPopup(function()
+		return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_TREASURE,treasureBaseId)
+	end)
+end
+
+--更新吞噬经验预览
+function TreasureSwallowLayer:_updateExpPriview( ... )
+	local preExp = 0
+	if self._selectTreasureList == nil or self._treasureData == nil then return end
+	for _,v in pairs(self._selectTreasureList) do
+		preExp = preExp + v.num*self._redTreasureExp.content
+	end
+
+	local nextSwallowLevel = G_Me.treasureData:getNextSwallowLevel(self._treasureData)
+	local nextLevelInfo = ConfigHelper.get("goldtreasure_swallow_info",nextSwallowLevel)
+
+	local targetLevel, levelAdd, leftExp = self:_getSwallowPreLevel(preExp)
+	local targetLevelInfo = ConfigHelper.get("goldtreasure_swallow_info",targetLevel)
+	assert(targetLevelInfo.exp>0,"TreasureSwallowLayer,goldtreasure_swallow_info exp <= 0 level = "..targetLevel)
+
+	local percent = (levelAdd > 0 and leftExp == 0) and 100 or leftExp/targetLevelInfo.exp*100
+	
+	self._expPreLoadingBar:setPercent(percent)
+
+	self._csbNode:updateLabel("Text_swallow_level_add",{
+		text = "+"..tostring(levelAdd),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		visible = levelAdd > 0,
+		outlineSize = 2,
+	})
+
+	TeamUtils.playBlinkEffect(self._expPreLoadingBar)
+
+	if preExp > 0 then
+		self._csbNode:updateLabel("Text_get_exp",{
+			text = G_lang.get("treasure_earn_exp",{num = preExp}),
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2
+		})
+	else
+		self._csbNode:updateLabel("Text_get_exp",{
+			text = G_lang.get("treasure_exp_progress",{curr=self._treasureData.swallow_exp,need=nextLevelInfo.exp}),
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2
+		})
+	end
+
+
+	return targetLevel
+end
+
+function TreasureSwallowLayer:_getSwallowPreLevel(preExp)
+	local levelAdd = 0
+	local targetLevel = 0
+	local curLevel = self._treasureData.swallow_level
+	local maxLevel = G_Me.treasureData:getMaxSwallowLevel()
+	local leftExp = preExp + self._treasureData.swallow_exp
+
+	if curLevel == maxLevel then return maxLevel, levelAdd, 0 end
+
+	local nextLevel =  G_Me.treasureData:getNextSwallowLevel(self._treasureData)
+	for i=nextLevel,maxLevel do
+		local nextLevelInfo = ConfigHelper.get("goldtreasure_swallow_info",i)
+		local temp = leftExp - nextLevelInfo.exp
+		if temp >= 0 then
+			levelAdd = levelAdd + 1
+			leftExp = temp
+			if i == maxLevel then
+				leftExp = 0
+			end
+		else
+			break
+		end
+	end
+
+	targetLevel = math.min(curLevel + levelAdd + 1,maxLevel)
+
+	return targetLevel, levelAdd, leftExp
+end
+
+function TreasureSwallowLayer:_delTreasureExp(treasureId)
+	local key = tostring(treasureId)
+	local selectData = self._selectTreasureList[key]
+	if selectData ~= nil then
+		selectData.num = 0
+	end
+
+	self:_updateExpPriview()
+end
+
+
+function TreasureSwallowLayer:_addTreasureExp(treasureId, iconUrl, sender)
+	local key = tostring(treasureId)
+	local selectData = self._selectTreasureList[key]
+	if selectData == nil then
+		selectData = {id = treasureId, num = 1}
+		self._selectTreasureList[key] = selectData
+	else
+		selectData.num = 1
+	end
+
+	local targetLevel = self:_updateExpPriview()
+
+	if iconUrl == nil or sender == nil then return end
+	local startPos = sender:convertToWorldSpace(cc.p(0,0))
+	local targetPos = self._progressBarPos
+
+	local sp = cc.Sprite:create(iconUrl)
+	self._csbNode:addChild(sp)
+	sp:setScale(0.5)
+	sp:setPosition(startPos.x,startPos.y)
+
+	--播放吞噬动画
+	local spawn = cc.Spawn:create(cc.MoveTo:create(0.3,cc.p(targetPos.x, targetPos.y)),cc.ScaleTo:create(0.3,0))
+	local seq = cc.Sequence:create(spawn,cc.RemoveSelf:create(true))
+	sp:runAction(seq)
+
+	local effect = require("app.effect.EffectNode").new("effect_ssyc_b")
+    effect:play()
+    effect:setDouble(3)
+    effect:setAutoRelease(true)
+    self:addChild(effect)
+    effect:setPosition(self._worldExpPos.x+5,self._worldExpPos.y+5)
+end
+
+function TreasureSwallowLayer:onEnter( ... )
+
+	self:_initData()
+
+	self:_initUI()
+
+	self:_updateView()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_SWALLOW, self._onSwallowSuccess, self)
+end
+
+function TreasureSwallowLayer:_initData()
+	local treasureInfo = require("app.cfg.treasure_info")
+	self._treasureData = G_Me.treasureData:getTreasureByID(self._treasureId)
+	assert(self._treasureData, "TreasureSwallowLayer:getTreasureByID error id = "..self._treasureId)
+
+	self._treasureCfgData = treasureInfo.get(self._treasureData.base_id)
+	assert(self._treasureCfgData, "TreasureSwallowLayer: getTreasureInfo error id = "..self._treasureData.base_id)
+
+end
+
+function TreasureSwallowLayer:onExit( ... )
+	uf_eventManager:removeListenerWithTarget(self)
+
+	if(self._csbNode ~= nil)then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+	self._lastExp = nil
+  	self._lastLevel = nil
+
+  	self._treasureCfgData = nil
+  	self._treasureData = nil
+
+    self._iconScrollView = nil
+    self._parentLayer = nil 
+
+    self._expMatirialPanel = nil
+    self._expPreLoadingBar = nil
+    self._expCurLoadingBar = nil
+
+end
+
+--点击吞噬发送吞噬协议
+function TreasureSwallowLayer:_onSwallowClick()
+	if self._selectTreasureList == nil or self._treasureData == nil then return end
+	local curLevel = self._treasureData.swallow_level
+	if curLevel == G_Me.treasureData:getMaxSwallowLevel() then
+		G_Popup.tip(G_lang.get("treasure_swallow_is_max"))
+		return
+	end
+	local treasureList = {}
+	for _,v in pairs(self._selectTreasureList) do
+	 	if v.num > 0 then
+	 		treasureList[#treasureList+1] = v.id
+	 	end
+	end
+
+	if #treasureList > 0 then
+		G_HandlersManager.treasureHandler:sendSwallowTreasure(self._treasureId,treasureList)
+	else
+		G_Popup.tip(G_lang.get("treasure_swallow_material_no_select"))
+	end
+end
+
+function TreasureSwallowLayer:_onSwallowSuccess(decodeBuff)
+	--local swallow_level = rawget(decodeBuff,"swallow_lv") or 0
+	--local swallow_exp = rawget(decodeBuff,"swallow_exp") or 0
+
+	--重新拉取数据
+	self:_initData()
+
+	local curLevel = self._treasureData.swallow_level
+	local curExp = self._treasureData.swallow_exp
+
+	local levelAdded = curLevel - self._lastLevel
+	--print("-------TreasureSwallowLayer:_onSwallowSuccess----  "..swallow_exp.."  "..swallow_level)
+
+	if levelAdded > 0 then
+		self:_playLevelUpEffect()
+		self:_showAttrChangeTips(self._lastLevel, curLevel)
+	else
+		self:_onExpAddSuccess(self._lastExp, curExp)
+	end
+	self:_updateView()
+end
+
+function TreasureSwallowLayer:_showAttrChangeTips(lastLevel, newLevel)
+	local newLevelAttr = TreasureCommon.getGoldAttrsDescription(self._treasureId,"swallow",newLevel)
+	local lastLevelAttr = {}
+	if lastLevel == 0 then
+		local firstAttrs = TreasureCommon.getGoldAttrsDescription(self._treasureId,"swallow",lastLevel+1)
+
+		for i=1,TreasureCommon.SWALLOW_ATTR_NUM do 
+			table.insert(lastLevelAttr,{
+				type = firstAttrs[i].type,
+            	type_suffix = firstAttrs[i].type_suffix,
+            	value = 0,
+            	value_suffix = firstAttrs[i].value_suffix,
+			})
+		end
+	else
+		lastLevelAttr = TreasureCommon.getGoldAttrsDescription(self._treasureId,"swallow",lastLevel)
+	end
+
+	local summaryList = {}
+
+    local isNewLevel = false
+    local levelAdded = newLevel - lastLevel
+    -- if self._posId > 0 then
+    --     newLevel = self:_playMasterEffect(summaryList)
+    -- end
+
+    local titleText = G_lang.get("treasure_text_swallow_title",
+    	{--name=self._treasureCfgData.name,
+    	--color = G_Colors.colorToNumber(G_Colors.getColor(self._treasureCfgData.color)), 
+    	level = levelAdded }) --self._treasureData.refine_level})
+
+    table.insert(summaryList, {content = titleText, group= isNewLevel and 2 or 1} )
+
+	for i=1, TreasureCommon.SWALLOW_ATTR_NUM do
+        
+        local attrLabel = self._csbNode:getSubNodeByName("Text_cur_value_"..i)
+        local dst = attrLabel:convertToWorldSpace(cc.p(0.5,0.5))
+
+        local addValue = 0
+
+        addValue = newLevelAttr[i].value - lastLevelAttr[i].value
+
+        local summary = G_lang.get("equip_text_property_add",
+            {   
+                type = newLevelAttr[i].type,
+                value = addValue..newLevelAttr[i].value_suffix,
+            })
+
+        table.insert(summaryList, {group = newLevel and 2 or 1, content = summary, dstPosition = cc.p(dst.x+20, dst.y)
+            --finishCallback = handler(self, self.updateView)} )
+        	--finishCallback = (i==1) and handler(self, self._playAttrNumberChangeAni) or nil
+        })
+
+    end
+
+    --战力计算
+    -- if self._posId > 0 then
+
+    --     local lastPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 2, self._lastAttrTable)
+    --     local nowPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 0)
+    --     local difPower = nowPower - lastPower
+    --     G_Popup.newPowerAddEffect(difPower,display.height*0.58, 0.5)
+    --     -- print("ddddddddd refine lastPower= "..lastPower.."   nowPower ="..nowPower)
+    -- end
+
+    G_Popup.textSummary(summaryList)
+end
+
+function TreasureSwallowLayer:_onExpAddSuccess(lastExp, curExp, callback)
+	local expAdded = curExp - lastExp
+
+	local strDesc = G_lang.get("common_text_property_add",{property= G_lang.get("treasure_text_swallow_exp"),amount=expAdded})
+	local params = {{content = strDesc,dstPosition=self._worldExpPos,finishCallback = function()
+		if callback ~= nil then callback() end
+	end}}
+	G_Popup.summary(params)
+end
+
+function TreasureSwallowLayer:_playLevelUpEffect()
+	-- body
+	local panelTreasure = self._csbNode:getSubNodeByName("Panel_treasure")
+	local pos = panelTreasure:convertToWorldSpace(cc.p(320,0))
+    local effect = require("app.effect.EffectNode").new("effect_ssyc_c")
+    effect:play()
+    effect:setScale(1.2)
+    effect:setAutoRelease(true)
+    effect:setPosition(pos.x,pos.y)
+    self._csbNode:addChild(effect)
+    --升级音效
+    G_AudioManager:playSoundById(9130)
+end
+
+function TreasureSwallowLayer:_onTreasureTouched( ... )
+	-- body
+end
+
+function TreasureSwallowLayer:setParent(parent)
+	self._parentLayer = parent
+end
+
+return TreasureSwallowLayer

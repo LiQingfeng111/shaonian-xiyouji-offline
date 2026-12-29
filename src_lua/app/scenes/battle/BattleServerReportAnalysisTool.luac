@@ -1,0 +1,965 @@
+--
+-- Author: Mol
+-- Date: 2019-10-23 14:42:32
+-- 后端战报分析工具，将后端的战报分析成任何人都能看懂的文字描述便于确认是否是后端问题
+
+local BattleServerReportAnalysisTool = class("BattleServerReportAnalysisTool")
+
+local BattleHelper 		= require("app.scenes.battle.BattleHelper")
+local BattleFieldConst 	= require("app.scenes.battle.BattleFieldConst")
+
+BattleServerReportAnalysisTool.ORDER_LENGTH 	= 100 -- 类别长度，用途看调用处，一般来说不用扩展
+BattleServerReportAnalysisTool.SPILT_CAHR 		= "@" -- 截断符，遇到后换行
+BattleServerReportAnalysisTool.LINK_CAHR 		= "," -- 拼接符，连接两个json文件
+
+
+function BattleServerReportAnalysisTool:ctor( battleField,rounds )
+
+	self._battleField 		= battleField 		-- 战场引用
+	self._rounds 			= rounds 			-- 后端战报
+	self._report 			= {} 				-- 解析后的战报
+	self._hurtReport 		= {} 				-- 解析后的伤害信息
+	self._curReport 		= {} 				-- 当前解析的这一条数据
+end
+
+--[[
+	<<--Function-->>
+	@messages		analysis 返回的table
+	@parentSize		parentSize 父容器
+	@return			node
+]]
+--	Destription:	获取创建的描述文本
+
+function BattleServerReportAnalysisTool:getDescNode( messages,parentSize )
+
+	local node 		= display.newNode()
+    local height    = 0
+
+    --dump(txts,"txts")
+    for i = BattleServerReportAnalysisTool.ORDER_LENGTH, 1, -1 do
+        local message = messages[i]
+        if message then
+            local txts = string.split(message,BattleServerReportAnalysisTool.SPILT_CAHR)
+            for j = #txts,1,-1 do
+                local txt = txts[j]
+                if txt then
+                    local richText = ccui.RichText:create()
+                    txt = "["..txt.."]"
+                    xpcall(function ( )
+	                   	richText:setRichTextWithJson(txt)
+                    end, function ( err )
+                    	--self._battleField:assertError(nil,err.."\n"..txt)
+                    	richText:setRichTextWithJson(
+                    		G_lang.get("lang_battle_log_json_error",{
+                    			color = G_Colors.getNumberColor(6,true),
+                    		}))
+                    end)
+                    richText:formatText()
+                    local _size = richText:getVirtualRendererSize()
+                    local txtHeight = _size.height
+                    if _size.width > parentSize.width then
+                        txtHeight = math.ceil(_size.width  / parentSize.width) * (_size.height)
+                    end
+                    local realSize = cc.size(parentSize.width,txtHeight)
+
+                    richText:setContentSize(realSize)
+                    richText:ignoreContentAdaptWithSize(false)
+                    richText:formatText()
+                    height = height + txtHeight
+                    richText:pos(realSize.width/2, height - txtHeight / 2)
+                    node:addChild(richText)
+                end
+            end
+        end
+    end
+
+    return node,height
+end
+
+--[==[
+	-->>Function
+	--	Destription:	分析一组数据转成汉语表达
+
+	当前有一个最大的问题就是前端不支持结构体（不然这个工具好做的不行）
+
+	针对后端同样的battlememberpos前端无法自动识别，现在前端将这个结构体归类为battleMemberPos
+]==]
+
+function BattleServerReportAnalysisTool:analysis( round,attack,isHurts )
+
+	local indexKey = round.."_"..attack
+
+	-- 先不缓存了，有名字问题，如果速度卡再考虑打开缓存
+	--if self._report[indexKey] == nil then
+
+	xpcall(
+		function (  )
+			-- 清空之前的解析数据
+			self._curReport = {nil}
+
+			local attackData = self._rounds[round].attacks[attack]
+			local attackpos  = attackData.attack_pos
+
+			-- 分析出手信息 或者 attack_infos
+			if isHurts then
+				if attackData.attack_infos then
+					self:_analysisWords(attackData.attack_infos,"attacks",attackpos)
+				end
+			else
+				self:_analysisWords(attackData,"attack_data",attackpos)
+			end
+		end,
+		function ( msg )
+			self._curReport = {""}
+			logError("analysis Error = "..indexKey.."\n"..msg)
+		end
+	)
+
+	return self._curReport
+end
+
+-->>Function
+--	Destription:	分析
+function BattleServerReportAnalysisTool:_analysisWords( data,key,attackpos,parentData )
+
+	if type(data) == "table" and table.nums(data) == 0 then
+		return
+	end
+
+	package.loaded["app.cfg.battle_word_map"] = nil
+	local cfg = G_ConfigHelper.tryGet("battle_word_map",key)
+
+	--dump(data,"分析"..type(key).."  ________   "..key)
+
+	if type(key) ~= "number" and cfg == nil then
+		-- 一些淘汰的或者最新加入的字段直接显示table的内容
+		self:_showOriginalWord(data,key)
+	else
+		--如果这是一个可以直接翻译的内容
+		if cfg and cfg.is_to_word then
+			--有时候不得不从父层级寻求数据
+			self:_analysisOneWord(cfg,data,attackpos,parentData)
+		else
+			-- 如果这个table必须被进一步解析，那就去拆解
+			for _key,_wordData in pairs(data) do
+				self:_analysisWords( _wordData, _key,attackpos,data )
+			end
+		end
+	end
+end
+
+-->>Function
+--	Destription:	将当前分析好的table转成string
+function BattleServerReportAnalysisTool:_combineTostring(indexKey)
+
+--	dump(self._curReport,"self._curReport")
+
+	self._report[indexKey] = self._curReport
+
+end
+
+-- 直接显示table
+function BattleServerReportAnalysisTool:_showOriginalWord( wordData,wordKey )
+
+
+	local function _toKey( str,isEqual )
+		return "【"..tostring(str).."】"..(isEqual and "=" or "")
+	end
+
+	local result = self._json(_toKey(wordKey,true).."{")
+	local blank = "        "
+
+
+	-- 添加到输出table
+	local function addToDumpTable( data,depth )
+		-- 设置缩进
+		local _blank = blank
+		for _ = 1,depth do
+			_blank = _blank .. blank
+		end
+
+		for _key,_data in pairs(data) do
+			--进一步拆解表
+			if type(_data) == "table" then
+				if table.nums(_data) > 0 then
+					--屏蔽这些内容
+					if _key ~= "test_skill_param" then
+						result = result..self._linkJson(_blank.._toKey(_key,true).."{",nil,true)
+						addToDumpTable(_data,depth + 1)
+						result = result..self._linkJson(_blank.."}",nil,true)
+					end
+				end
+			else
+				-- 直接显示值
+				result = result..self._linkJson(_blank.._toKey(_key,true),nil,true)
+				result = result..self._linkJson(tostring(_data),G_Colors.colorToNumber(G_Colors.COLOR_SCENE_DESC_NORMAL))
+			end
+		end
+	end
+	if type(wordData) == "table" then
+		addToDumpTable(wordData,0)
+	else
+		-- 直接显示值
+		result = result..self._linkJson(tostring(wordData),G_Colors.colorToNumber(G_Colors.COLOR_SCENE_DESC_NORMAL))
+	end
+
+	result = result..self._linkJson("}",nil,true)
+	--根据位置来插入
+	self:_addReport(BattleServerReportAnalysisTool.ORDER_LENGTH,result)
+end
+
+--解析二级索引，这一定是一个可以翻译的单词
+function BattleServerReportAnalysisTool:_analysisOneWord( cfg,word,attackpos,parentData )
+
+	local result = ""
+
+	-- 如果有二级索引直接去关联二级的描述
+	if cfg.config ~= "" then
+		local desc = cfg.desc
+		local name = self:_paraseConfig(cfg.config,word)
+
+		result = self._json(desc)..self._linkJson(name,G_Colors.getNumberColor(4))
+	else
+		-- 针对后端的repeat类型字段，没有发东西就不翻译
+		if type(word) == "table" and table.nums(word) == 0 then
+			return
+		end
+		-- 常规解析
+		if self[cfg.type.."ToWord"] then
+			if cfg.desc ~= "" then
+				result = self._addLinkTail(self._json(cfg.desc),cfg.is_to_line)
+			end
+			result = result .. self[cfg.type.."ToWord"](self,word,attackpos,parentData)
+		else
+			assert(nil,"未翻译的信息"..cfg.type)
+		end
+	end
+
+	-- 根据位置来插入
+
+	self:_addReport(cfg.order,result)
+end
+
+-- 将解析结果插入显示战报
+function BattleServerReportAnalysisTool:_addReport( order,result )
+	if result == "" then
+		return
+	end
+	self._curReport[order] = self._curReport[order] and self._curReport[order]..","..result or result
+end
+
+-- 解析二级索引
+function BattleServerReportAnalysisTool:_paraseConfig( cfg,word )
+	return G_lang.get("lang_battle_log_config",{
+		name = G_ConfigHelper.get(cfg,word).name,
+		id = word
+	})
+end
+
+--解析一些非常不重要的就屏蔽了
+function BattleServerReportAnalysisTool:omitToWord(  )
+	return ""
+end
+
+--直接解析unti32 类型 Value
+function BattleServerReportAnalysisTool:valueToWord( serverData )
+	local value = checknumber(serverData)
+	return self._json(value)
+end
+
+--解析attackInofs
+--[==[
+	这个东西直接用递归解析阅读起来很麻烦，只能手动拆解
+]==]
+function BattleServerReportAnalysisTool:attackInfosToWord( serverData,attackpos )
+
+	local result = ""
+	for _,data in pairs(serverData) do
+
+		result = self._addLinkTail(result,true)
+
+		--后端参数统计优先级最高
+		local test_skill_param = rawget(data, "test_skill_param")
+		if test_skill_param then
+			result = result .. G_lang.get("lang_battle_log_test_skill_param_formula",{
+				formula 	= rawget(test_skill_param, "formula") or "",
+				formula_str = rawget(test_skill_param, "formula_str") or "",
+				color 		= G_Colors.getNumberColor(5)
+			})
+			result = self._addLinkTail(result,true)
+		end
+
+		local hurtColor = G_Colors.getNumberColor(6,true)
+		local hurtType 	= data.type
+		local eleType = rawget(data, "element_type") or 0
+
+		if hurtType == BattleFieldConst.cs.BATTLE_ENUM_ADD or hurtType == BattleFieldConst.cs.BATTLE_ENUM_ADD_LIMIT then
+			hurtColor = G_Colors.getNumberColor(2,true)
+		end
+		if hurtType then
+
+			local target = self:memberToWord( data.defense_member )
+			local memberType = checknumber(rawget(data, "member_type"))
+			if memberType > 0 then
+				target = target..self._linkJson(G_lang.get("lang_battle_log_hurt_membertype"..memberType))
+			end
+			-- A 对 B 造成了 X点 普通伤害 ，Y点混沌伤害，Z点真实伤害
+			-- 施加
+			result = result .. G_lang.get("lang_battle_log_hurt",{
+				from 	= self:memberToWord( attackpos ),
+				to 		= target,
+				value 	= checknumber(data.value),
+				color 	= hurtColor
+			})
+			if eleType > 0 then
+				result = result .. self._link(G_lang.get("lang_battle_log_hurt"..(eleType + 10)))
+			else
+				result = result .. self._link(G_lang.get("lang_battle_log_hurt"..hurtType))
+			end
+			--混沌，真实
+			if data.value_witchcraft then
+				result = result .. self._link(G_lang.get("lang_battle_log_hurtmagic",{
+					value = checknumber(data.value_witchcraft),
+					color = G_Colors.getNumberColor(3,true)
+				}))
+			end
+			if data.value_real then
+				result = result .. self._link(G_lang.get("lang_battle_log_hurtreal",{
+					value = checknumber(data.value_real),
+					color = G_Colors.getNumberColor(5,true)
+				}))
+			end
+			--穿透伤害
+			if data.value_holy then
+				result = result .. self._link(G_lang.get("lang_battle_log_hurtholy",{
+					value = checknumber(data.value_holy),
+					color = G_Colors.getNumberColor(7,true)
+				}))
+			end
+		else
+			result = result .. self._json(" ")
+		end
+		-- 附加了什么样的伤害效果
+		local hurtInfos = rawget(data, "hurt_infos") or {}
+		result = self:handlerHurtInfo( hurtInfos,result  )
+	end
+	return result
+end
+
+function BattleServerReportAnalysisTool:handlerHurtInfo( hurtInfos,result  )
+
+	for _,hurtInfo in pairs(hurtInfos) do
+		local id = rawget(hurtInfo, "id")
+		if id then
+			local info = G_ConfigHelper.get("battle_hurt_info",id)
+			-- 附加
+			result = result .. self._link(G_lang.get("lang_battle_log_hurtinfo_1"))
+			--	X点
+			local value = rawget(hurtInfo,"value") or 0
+			if value > 0 then
+				result = result .. self._link(G_lang.get("lang_battle_log_hurtinfo_2",{
+					value = value,
+					color = G_Colors.getNumberColor(5,true)
+				}))
+			end
+			-- 来自XXX的
+			local pos = rawget(hurtInfo, "pos")
+			if pos then
+				result = result .. self._link(G_lang.get("lang_battle_log_hurtinfo_3",{
+					pos = self:memberToWord( pos ),
+				}))
+			end
+			--效果
+			result = result .. self._linkJson(info.name,G_Colors.getNumberColor(4,true))
+		end
+	end
+	return result
+end
+
+--解析印记
+function BattleServerReportAnalysisTool:stampToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+
+		result = self._addLinkTail(result,true)
+
+		local stampInfo = G_ConfigHelper.get("battle_mark_info",data.stamp_type)
+
+		-- 施加
+		result = result .. G_lang.get("lang_battle_log_stampToWord"..data.stamp_op,{
+			name = self:memberToWord( data.member ),
+			stamp = stampInfo.mark_name,
+			num = data.stamp_num,
+			color = G_Colors.getNumberColor(4)
+		})
+	end
+	return result
+end
+
+-->>Function
+--	Destription:	星君登场
+function BattleServerReportAnalysisTool:unitposToWord( serverData,attackpos )
+	if checknumber(serverData) > 0 then
+
+		local order = attackpos.order or math.floor(attackpos.indicate / 100)
+
+		return self:memberToWord( {
+			order = order,
+			pos = serverData,
+		} )
+	end
+	return  ""
+end
+
+-->>Function
+--	Destription:	星君登场
+function BattleServerReportAnalysisTool:starknightToWord( serverData,attackpos )
+	if serverData == true then
+
+		return G_lang.get("lang_battle_log_starknightToWord",{
+			name = self:memberToWord( attackpos ),
+		})
+	end
+	return  ""
+end
+
+-->>Function
+--	Destription:	死亡
+function BattleServerReportAnalysisTool:deadToWord( serverData,attackpos )
+	if serverData == true then
+		return G_lang.get("lang_battle_log_deadToWord",{
+			name = self:memberToWord( attackpos ),
+			color = G_Colors.getNumberColor(6,true),
+		})
+	end
+	return ""
+end
+
+-->>Function
+--	Destription:	DOT数据
+function BattleServerReportAnalysisTool:buffeffectsToWord( serverData,attackpos )
+
+	local result = ""
+	for _,data in pairs(serverData) do
+
+		result = self._addLinkTail(result,true)
+
+		-- 回合开始前神将X触发BuffID = %s的DOT效果，造成X点X，附加X,附加X，
+		-- 出手后
+		local name = nil
+		if data.member and data.member ~= {} then
+			name = self:memberToWord(data.member)
+		else
+			name = self:memberToWord(attackpos)
+		end
+		local showType = rawget(data, "show_type") or 0
+		local dotType = rawget(data, "type") or 0
+
+		local buffID = rawget(data, "id") or 0
+		local src = nil
+		if buffID > 0 then
+			src = G_lang.get("lang_battle_log_dotToWord_src",{
+				buff = buffID,
+				color = G_Colors.getNumberColor(4)
+			})
+		else
+			src = G_lang.get("lang_battle_log_dotToWord_src2")
+		end
+		result = result .. G_lang.get("lang_battle_log_dotToWord",{
+			pre = G_lang.get("lang_battle_log_dotToWord_pre"..showType),
+			name = name,
+			src = src,
+			color = (dotType == 2 or dotType == 3) and G_Colors.getNumberColor(2,true) or G_Colors.getNumberColor(6,true),
+			dotType = G_lang.get("lang_battle_log_dotToWord_type"..dotType),
+			value = rawget(data, "value") or 0
+
+		})
+		--额外效果1
+		if rawget(data, "is_holy_crit") then
+			result = result .. self._linkJson(G_lang.get("lang_battle_log_dotToWord_is_holy_crit"))
+		end
+		--额外效果2
+		if rawget(data, "is_crit") then
+			result = result .. self._linkJson(G_lang.get("lang_battle_log_dotToWord_is_crit"))
+		end		--额外效果2
+		if rawget(data, "is_holy_defend_crit") then
+			result = result .. self._linkJson(G_lang.get("lang_battle_log_dotToWord_is_holy_defend_crit"))
+		end
+		local hurtInfos = rawget(data, "hurt_infos")
+		if hurtInfos then
+			self:handlerHurtInfo( hurtInfos,result )
+		end
+	end
+	return result
+end
+
+-->>Function
+--	Destription:	怒气变化
+function BattleServerReportAnalysisTool:angerToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+
+		result = self._addLinkTail(result,true)
+
+		-- 施加
+		result = result .. G_lang.get("lang_battle_log_angerToWord"..data.type,{
+			name = self:memberToWord( data.member ),
+			num = data.value,
+		})
+		--额外效果1
+		if rawget(data, "stype") and rawget(data, "stype") > 0 then
+			result = result .. self._linkJson(G_lang.get("lang_battle_log_angerToWord_stype"..data.stype))
+		end
+		--额外效果2
+		if rawget(data, "effect_type") and rawget(data, "effect_type") > 0 then
+			result = result .. self._linkJson(G_lang.get("lang_battle_log_angerToWord_effect_type"..data.effect_type))
+		end
+	end
+	return result
+end
+
+-->>Function
+--	Destription:	能量变化
+function BattleServerReportAnalysisTool:energyToWord( serverData )
+	local result = ""
+
+	for _,data in pairs(serverData) do
+
+		result = self._addLinkTail(result,true)
+
+		-- 变化
+		result = result .. G_lang.get("lang_battle_log_energyToWord"..data.type,{
+			name = self:memberToWord( data.member ),
+			num = data.value,
+		})
+		--额外效果
+		if rawget(data, "change_type") and rawget(data, "change_type")> 0 then
+			result = result .. self._linkJson(G_lang.get("lang_battle_log_energyToWord_stype"..data.change_type))
+		end
+	end
+	return result
+end
+
+--解析battlemember
+function BattleServerReportAnalysisTool:memberToWord( memberPos )
+
+	local color = G_Colors.getNumberColor(8)
+	if memberPos == nil then
+		return self._json(G_lang.get("lang_battle_unknown"),color)
+	end
+    if rawget(memberPos, "indicate") then
+        local indicate = memberPos.indicate
+        memberPos.order, memberPos.pos = BattleHelper.getOrderAndPosByIndicate(indicate)
+    end
+
+	if memberPos.order == 1 then
+		color = G_Colors.getNumberColor(3)
+	elseif memberPos.order == 2 then
+		color = G_Colors.getNumberColor(6)
+	end
+
+	-- 这里有一个非常非常恶心的问题，预览时不知道当时战场上的是什么，所以会导致name是当前播放战报时场上的东西
+
+	local card = self._battleField:getKnightByIdAndPos(memberPos.order, memberPos.pos)
+	local indicate = memberPos.indicate or BattleHelper.getIndicate(memberPos.order,memberPos.pos)
+	local name = card and card:getCardName() or string.format("[%s]",indicate)
+
+	return self._json(name,color)
+end
+--属性返还
+function BattleServerReportAnalysisTool:attrbackToWord( serverData )
+
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+		local attrInfo = G_ConfigHelper.get("attribute_info",data.type)
+		-- 存在被吸取人
+		if data.defense_pos then
+
+			local toTypeInfo = attrInfo
+			if checknumber(data.attack_attr_type) > 0 then
+				toTypeInfo = G_ConfigHelper.get("attribute_info",data.attack_attr_type)
+			end
+
+			result = result .. G_lang.get("lang_battle_log_attrbackToWord_steal",{
+				from 		= self:memberToWord( data.defense_pos ),
+				to 			= self:memberToWord( data.attack_pos ),
+				fromType 	= attrInfo.cn_name,
+				fromValue	= checknumber(data.attack_value),
+				toType 		= toTypeInfo.cn_name,
+				toValue 	= checknumber(data.defense_value),
+				fromColor 	= G_Colors.getNumberColor(6,true),
+				toColor 	= G_Colors.getNumberColor(2,true),
+			})
+
+		else
+			result = result .. G_lang.get("lang_battle_log_attrbackToWord_add",{
+				src = self:memberToWord( data.attack_pos ),
+				type = attrInfo.cn_name,
+				value =  checknumber(data.defense_value),
+				color = G_Colors.getNumberColor(2,true),
+			})
+		end
+	end
+	return result
+end
+
+--属性
+function BattleServerReportAnalysisTool:attrToWord( serverData )
+
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+		local attrInfo = G_ConfigHelper.get("attribute_info",data.type)
+		-- 存在被吸取人
+		if data.defense_pos and data.defense_pos.indicate then
+
+			local toTypeInfo = attrInfo
+			if checknumber(data.attack_attr_type) > 0 then
+				toTypeInfo = G_ConfigHelper.get("attribute_info",data.attack_attr_type)
+			end
+
+			result = result .. G_lang.get("lang_battle_log_attrToWord_steal",{
+				from 		= self:memberToWord( data.defense_pos ),
+				to 			= self:memberToWord( data.attack_pos ),
+				fromType 	= attrInfo.cn_name,
+				fromValue	= checknumber(data.defense_value),
+				toType 		= toTypeInfo.cn_name,
+				toValue 	= checknumber(data.attack_value),
+				fromColor 	= G_Colors.getNumberColor(6,true),
+				toColor 	= G_Colors.getNumberColor(2,true),
+			})
+
+		else
+			result = result .. G_lang.get("lang_battle_log_attrToWord_add",{
+				src = self:memberToWord( data.attack_pos ),
+				type = attrInfo.cn_name,
+				value =  checknumber(data.attack_value),
+				color = G_Colors.getNumberColor(2,true),
+			})
+		end
+	end
+	return result
+end
+
+--临时护甲护盾
+function BattleServerReportAnalysisTool:tempshieldToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+
+		result = result .. G_lang.get("lang_battle_log_tempshieldToWord",{
+			value = checknumber(data.cur_shield_value),
+			name = self:memberToWord( data.member ),
+			color = G_Colors.getNumberColor(4),
+		})
+		-- 提前表现
+		if data.first_show then
+			result = result ..  self._linkJson(G_lang.get("lang_battle_log_tempshieldToWord_firstshow"))
+		end
+
+	end
+	return result
+end
+
+--真实护甲
+function BattleServerReportAnalysisTool:realshieldToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+		result = result .. G_lang.get("lang_battle_log_realshieldToWord",{
+			value = checknumber(data.cur_shield_value),
+			name = self:memberToWord( data.member ),
+			color = G_Colors.getNumberColor(4),
+		})
+	end
+	return result
+end
+
+--清盾
+function BattleServerReportAnalysisTool:immortalshieldToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+		result = result .. G_lang.get("lang_battle_log_immortalshieldToWord",{
+			value = checknumber(data.cur_shield_value),
+			name = self:memberToWord( data.member ),
+			color = G_Colors.getNumberColor(4),
+		})
+	end
+	return result
+end
+
+--霞盾
+function BattleServerReportAnalysisTool:muddyshieldToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+		result = result .. G_lang.get("lang_battle_log_muddyshieldToWord",{
+			value = checknumber(data.cur_shield_value),
+			name = self:memberToWord( data.member ),
+			color = G_Colors.getNumberColor(4),
+		})
+	end
+	return result
+end
+
+--五行盾
+function BattleServerReportAnalysisTool:fiveshieldToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+		result = result .. G_lang.get("lang_battle_log_fiveshieldToWord",{
+			value = checknumber(data.cur_shield_value),
+			name = self:memberToWord( data.member ),
+			color = G_Colors.getNumberColor(4),
+		})
+	end
+	return result
+end
+
+--灵火
+function BattleServerReportAnalysisTool:ling_huosToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+		result = result .. G_lang.get("lang_battle_log_linghuosToWord",{
+			value = checknumber(data.value),
+			name = self:memberToWord( data.member ),
+			color = G_Colors.getNumberColor(4),
+		})
+	end
+	return result
+end
+
+
+--神将重生
+function BattleServerReportAnalysisTool:rebornknightToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+		result = result .. G_lang.get("lang_battle_log_rebornKnightToWord",{
+			value = checknumber(data.hp),
+			name = self:memberToWord( data.reborn_pos ),
+			color = G_Colors.getNumberColor(4),
+		})
+	end
+	return result
+end
+
+--护盾/护甲
+function BattleServerReportAnalysisTool:shieldToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+
+		local shieldInfo = G_ConfigHelper.tryGet("battle_shield_info",data.sub_type)
+
+		result = result .. G_lang.get("lang_battle_log_shieldToWord"..checknumber(data.type),{
+			value = checknumber(data.cur_shield_value),
+			shield = shieldInfo and shieldInfo.shield_name or "Unknown",
+			name = self:memberToWord( data.member ),
+			color = G_Colors.getNumberColor(4),
+		})
+	end
+	return result
+end
+
+--解析BattleBuff,删除时
+function BattleServerReportAnalysisTool:subtypeToWord( serverData )
+	local result = self._json(G_lang.get("lang_battle_log_subtypeToWord"..serverData))
+
+	return result
+end
+
+--解析BattleBuff,删除时
+function BattleServerReportAnalysisTool:delbuffToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+
+		result = result .. G_lang.get("lang_battle_log_delbuffToWord",{
+			ID = data.id,
+			color = G_Colors.getNumberColor(4),
+			src = self:memberToWord( data.member ),
+		})
+
+	end
+	return result
+end
+--解析BattleBuff，添加时
+function BattleServerReportAnalysisTool:buffToWord( serverData )
+
+	local result = ""
+	for _,data in pairs(serverData) do
+
+		result = self._addLinkTail(result,true)
+
+		if checknumber(data.buff_id) > 0 then
+			local buffType = G_ConfigHelper.get("buff_info",data.buff_id).buff_type
+			local buffName = G_ConfigHelper.get("buff_type_info",buffType).buff_name
+
+
+			-- 施加
+			result = result .. G_lang.get("lang_battle_log_buffToWord",{
+				from 	= self:memberToWord( data.src_member ),
+				to 		= self:memberToWord( data.member ),
+				name 	= self._json(G_lang.get("lang_battle_log_config",{
+					name 	= buffName,
+					id 		= data.buff_id
+				}),G_Colors.getNumberColor(4)),
+				ID = data.id,
+			})
+			if checknumber(data.buff_round) > 0 then
+				result = result .. self._linkJson(G_lang.get("lang_battle_log_buffToWord_round",{
+					round = data.buff_round,
+				}))
+			end
+			-- 免疫
+			if data.is_resist then
+				local resistType = rawget(data, "resist_type") or 0
+				result = result ..  self._linkJson(G_lang.get("lang_battle_log_buffToWord_resist"..resistType))
+			end
+			-- 连接
+			local conn_poses = rawget(data, "conn_poses") or {}
+			for _,member in pairs(conn_poses) do
+				result = result ..  self._link(G_lang.get("lang_battle_log_buffToWord_conn",{
+					name = self:memberToWord( member ),
+				}))
+			end
+		end
+
+
+		--单一删除
+		if checknumber(data.remove_id) > 0 then
+			result = result .. self._link(G_lang.get("lang_battle_log_buffToWord_removeid",{
+				ID = data.remove_id,
+				color = G_Colors.getNumberColor(5,true),
+			}))
+		end
+
+		--效果移除
+
+		-- 全部删除列表
+		local list = ""
+		for _,v in pairs(data.remove_ids or {}) do
+			list = list..","..v
+		end
+
+		if list ~= ""  then
+			result = result .. self._link(G_lang.get("lang_battle_log_buffToWord_removeids",{
+				list = list,
+				color = G_Colors.getNumberColor(5,true),
+			}),true)
+		end
+		if checknumber(data.remove_type) > 0 then
+			result = result .. self._linkJson(G_lang.get("lang_battle_log_buffToWord_remove_type"..data.remove_type))
+		end
+		-- 单一更新
+		if data.id and checknumber(data.buff_round) > 0 then
+			result = result .. self._link(G_lang.get("lang_battle_log_buffToWord_updateround",{
+				ID = data.id,
+				round = data.buff_round,
+				color = G_Colors.getNumberColor(4)
+			}))
+		end
+	end
+	return result
+end
+
+-- 特殊技能效果
+function BattleServerReportAnalysisTool:extraSkillToWord( serverData,attackpos,parentData )
+	local type = rawget(parentData, "extra_skill_type") or 0
+	local result = G_lang.get("lang_battle_log_extraskillToWord"..type,{
+		name = self:memberToWord({indicate = serverData})
+	})
+	return result
+end
+
+-- 法宝法阵技能效果
+function BattleServerReportAnalysisTool:energyBuffsToWord( serverData )
+	local result = ""
+	for _,data in pairs(serverData) do
+		result = self._addLinkTail(result,true)
+
+		local order 	= checknumber(rawget(data, "index") )
+		local id 		= checknumber(rawget(data, "id") )
+		local isAdd 	= checkbool(rawget(data,"is_add"))
+
+		result = result .. G_lang.get("lang_battle_log_energyBuffsToWord"..(isAdd and 1 or 2),{
+			ID = id,
+			name = self._json( G_lang.get("lang_battle_order"..order), order == 1 and G_Colors.getNumberColor(3) or G_Colors.getNumberColor(6)),
+			value = checknumber(rawget(data,"value")),
+		})
+
+	end
+	return result
+
+end
+
+
+-- 后端调试血量
+function BattleServerReportAnalysisTool:serverdebugToWord( serverData )
+	local result = ""
+
+	local params = json.decode(serverData)
+
+	local function addHpInfo( order )
+		local serverHps = params[tostring(order)]
+		for i = 1,#serverHps do
+			result = self._addLinkTail(result,true)
+
+			local serverHp = serverHps[i]
+	    	local indicate = BattleHelper.getIndicate(order,i)
+	    	result = result .. G_lang.get("lang_battle_log_serverHp",{
+	    		src = self:memberToWord({indicate = indicate}),
+	    		value = serverHp
+	    	})
+
+	    end
+	end
+
+	addHpInfo(1)
+	addHpInfo(2)
+
+	return result
+
+end
+
+-->>Function
+--	Destription:	转成json
+function BattleServerReportAnalysisTool._json( txt,color )
+	color = color or G_Colors.colorToNumber(0xffffff)
+	local json = G_lang.get("lang_battle_log_json",{txt = txt,color = color})
+	return json
+end
+
+-->>Function
+--	Destription:	转成json并连接
+function BattleServerReportAnalysisTool._linkJson( txt,color,isLine )
+	return BattleServerReportAnalysisTool._getLinkChar( isLine ) .. BattleServerReportAnalysisTool._json(txt,color)
+end
+
+-->>Function
+--	Destription:	转成json并连接
+function BattleServerReportAnalysisTool._link( txt,isLine )
+	return BattleServerReportAnalysisTool._getLinkChar( isLine ) .. txt
+end
+
+-->>Function
+--	Destription:	增加末尾符
+function BattleServerReportAnalysisTool._addLinkTail( txt,isLine )
+
+	if txt ~= "" then
+		txt = txt..BattleServerReportAnalysisTool._getLinkChar( isLine )
+	end
+	return txt
+end
+
+-->>Function
+--	Destription:	末尾符
+function BattleServerReportAnalysisTool._getLinkChar( isLine )
+	return isLine and BattleServerReportAnalysisTool.SPILT_CAHR or BattleServerReportAnalysisTool.LINK_CAHR
+end
+
+return BattleServerReportAnalysisTool

@@ -1,0 +1,652 @@
+--[[
+    百万真充界面层
+    展示百万真充活动内容和处理用户交互
+]]
+
+local MillionRechargeLayer = class("MillionRechargeLayer", function()
+    return display.newLayer("MillionRechargeLayer")
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+
+local STATUS = {
+    LOCKED = 0,   -- 锁定状态
+    CAN_GET = 1,  -- 可领取状态
+    GOT = 2,      -- 已领取状态
+}
+
+function MillionRechargeLayer:ctor()
+    self._csbNode = nil
+    self._listView = nil
+    self._wListView = nil  -- WListView实例
+    self._dataList = {}
+    self._bubbleNode = nil -- 气泡节点
+    self._isBubbleOpen = false -- 气泡是否打开
+    self._privilegeIconSpacing = 0 -- ScrollView_items内特权奖励间距调整
+    
+    self:setNodeEventEnabled(true)
+end
+
+function MillionRechargeLayer:onEnter()
+    -- 注册事件监听
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MILLION_RECHARGE_GET_INFO, self._onGetInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MILLION_RECHARGE_GET_AWARD, self._onGetAward, self)
+    
+    -- 注册少年西游特权激活事件，用于同步更新特权奖励状态
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_YOUNG_WESTWARD_ACTIVATE, self._onPrivilegeActivated, self)
+    
+    self:_initUI()
+    
+    -- 直接初始化显示数据，不等待网络请求
+    self:_initRewardData()
+    self:_updateUI()
+    
+    -- 请求数据（在后台更新）
+    self:_requestInfo()
+end
+
+function MillionRechargeLayer:onExit()
+    -- 移除事件监听
+    uf_eventManager:removeListenerWithTarget(self)
+end
+
+-- 特权激活事件处理
+function MillionRechargeLayer:_onPrivilegeActivated(event)
+    -- 当少年西游活动中的特权状态发生变化时，刷新百万真充界面
+    -- 这样可以确保特权奖励的锁定状态能够及时更新
+    if self._listView then
+        self:_updateUI()
+    end
+end
+
+-- 初始化UI
+function MillionRechargeLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("MillionRealRecharge","activity/MillionRecharge"))
+    if self._csbNode then
+        self._csbNode:setContentSize(display.width, display.height)
+        ccui.Helper:doLayout(self._csbNode)
+        self:addChild(self._csbNode)
+        
+        -- 更新背景图片
+        UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {
+            imgUrl = "bg_activity2year_03", 
+            alignType = display.CENTER,
+            posx = display.cx,
+            posy = display.cy
+        })
+        
+        --self._csbNode:getSubNodeByName("Image_bg"):setVisible(false)
+
+        local bgL = self._csbNode:getSubNodeByName("Image_bar_bg1")
+        bgL:setVisible(false)
+        local bgR = self._csbNode:getSubNodeByName("Image_bar_bg2")
+        bgR:setVisible(false)
+
+        -- 添加百万真充标题
+        UpdateNodeHelper.addFuncImageTitle(self._csbNode, "txt_sys_activity_titlebig47", true, -10, display.cx - 120)
+
+        -- 添加帮助按钮、返回按钮
+        UpdateNodeHelper.addHelpAndBackNode(self._csbNode)
+        
+        -- 获取UI组件
+        self._listView = self._csbNode:getSubNodeByName("Panel_listView")
+        self._listView:setContentSize(self._listView:getContentSize().width, display.height - 410 - 100)
+        
+        -- 添加spine动画
+        self:_addSpineAnimation()
+        
+        -- 气泡提示
+        self._csbNode:updateLabel("Text_qipao_tips", G_ConfigHelper.get("monthlogin_version_info", 7).desc)
+        local imgQiPao = self._csbNode:getSubNodeByName("Image_qipao")
+        imgQiPao:setVisible(true)
+        imgQiPao:setPosition(display.cx, 150)
+    
+        -- 隐藏时间文本节点
+        local nodeText = self._csbNode:getSubNodeByName("Node_text")
+        if nodeText then nodeText:setVisible(false) end
+    end
+end
+
+-- 帮助按钮点击
+function MillionRechargeLayer:_onHelpClick()
+	-- local subtitles = {}
+	-- local contents = {}
+	-- for i=1,4 do
+	-- 	table.insert(subtitles, G_lang.get("lang_blood_demon_help_title" .. i))
+	-- 	table.insert(contents, G_lang.get("lang_blood_demon_help_content" .. i))
+	-- end
+	-- G_Popup.newHelpPopupWithSubTitle(nil, subtitles, contents)
+end
+
+
+-- 请求百万真充信息
+function MillionRechargeLayer:_requestInfo()
+    G_HandlersManager.millionRechargeHandler:sendGetInfo()
+end
+
+-- 领取奖励
+function MillionRechargeLayer:_requestAward(questId)
+    G_HandlersManager.millionRechargeHandler:sendGetAward(questId)
+end
+
+-- ==================
+-- 事件处理
+-- ==================
+
+-- 获取信息成功
+function MillionRechargeLayer:_onGetInfo(event)
+    local data = event
+    local ret = rawget(data, "ret")
+    
+    if ret == G_NetMsgError.RET_OK then
+        self:_updateUI()
+    else
+        if G_flyAttribute then
+        G_flyAttribute.addNormalText("获取数据失败", Colors.uiColors.RED)
+        else
+            G_Popup.tip("获取数据失败")
+        end
+    end
+end
+
+-- 领取奖励成功
+function MillionRechargeLayer:_onGetAward(event)
+    -- 使用rawget获取数据，符合框架规范
+    local data = event
+    local ret = rawget(data, "ret")
+    local awards = rawget(data, "awards")
+    
+    -- 检查返回码
+    if ret == G_NetMsgError.RET_OK then
+        -- 刷新UI界面显示
+        self:_updateUI()
+        
+        -- 显示奖励
+        if awards and #awards > 0 then
+            G_Popup.awardTips(awards)
+        end
+    else
+        if G_flyAttribute then
+            G_flyAttribute.addNormalText("领取失败", Colors.uiColors.RED)
+        else
+            G_Popup.tip("领取失败")
+        end
+    end
+end
+
+-- 更新UI
+function MillionRechargeLayer:_updateUI()
+    -- 更新列表显示
+    self:_updateListView()
+end
+
+-- 初始化奖励数据 - 参考BattlePassData的_initRewards
+function MillionRechargeLayer:_initRewardData()
+    self._dataList = {}
+    
+    -- 从配置文件中获取所有奖励等级
+    local millionRechargeInfo = require("app.cfg.millionrecharge_info")
+    if millionRechargeInfo then
+        for i = 1, millionRechargeInfo.getLength() do
+            local config = millionRechargeInfo.indexOf(i)
+            if config then
+                local rewardData = {
+                    id = config.id,
+                    day = config.day,
+                    questId = config.id,
+                    title = string.format("登录%d天奖励", config.day),
+                    -- 三个奖励：免费奖励、少年特权奖励、西游特权奖励
+                    rewards = {
+                        -- 免费奖励
+                        {
+                            type = config.active_award_type_1,
+                            value = config.active_award_value_1,
+                            size = config.active_award_size_1,
+                            actType = G_Me.millionRechargeData.REWARD_TYPE.FREE,
+                        },
+                        -- 少年特权奖励
+                        {
+                            type = config.pay_award_type_1,
+                            value = config.pay_award_value_1,
+                            size = config.pay_award_size_1,
+                            actType = G_Me.millionRechargeData.REWARD_TYPE.TEEN,
+                        },
+                        -- 西游特权奖励
+                        {
+                            type = config.pay_award_type_2,
+                            value = config.pay_award_value_2,
+                            size = config.pay_award_size_2,
+                            actType = G_Me.millionRechargeData.REWARD_TYPE.WESTWARD,
+                        }
+                    },
+                }
+                table.insert(self._dataList, rewardData)
+            end
+        end
+    end
+    
+    -- 按等级排序
+    table.sort(self._dataList, function(a, b)
+        return a.day < b.day
+    end)
+end
+
+-- 更新列表视图
+function MillionRechargeLayer:_updateListView()
+    if not self._listView then
+        return
+    end
+    
+    -- 使用WListView来管理列表，参考战令和其他界面的实现
+    local WListView = require("app.ui.WListView")
+    
+    if not self._wListView then
+        -- 创建WListView实例
+        local viewSize = self._listView:getContentSize()
+        self._wListView = WListView.new(viewSize.width, viewSize.height, viewSize.width, 100, true)
+        self._listView:addChild(self._wListView)
+        self._wListView:setFirstCellPaddigTop(10)
+        
+        -- 设置创建Cell回调
+        self._wListView:setCreateCell(function(view, idx)
+            return self:_createListCell()
+        end)
+        
+        -- 设置更新Cell回调
+        self._wListView:setUpdateCell(function(view, cell, idx)
+            if self._dataList and self._dataList[idx + 1] then
+                self:_updateListCell(cell, self._dataList[idx + 1], idx)
+            end
+        end)
+        self._wListView:setCellNums(#self._dataList, false)
+    end
+    
+    self._wListView:updateCellNums(#self._dataList)
+end
+
+-- 创建列表Cell（WListView使用）
+function MillionRechargeLayer:_createListCell()
+    local cell = cc.TableViewCell:new()
+    local cellNode = cc.CSLoader:createNode(G_Url:getCSB("MillionRealRechargeCell","activity/MillionRecharge"))
+
+    if cellNode then
+        local line = cellNode:getSubNodeByName("Image_line")
+        line:setPositionX(288)
+        cell:addChild(cellNode)
+        cell._csbNode = cellNode
+    end
+    return cell
+end
+
+-- 更新列表Cell（WListView使用）- 参考五行战令的显示方式，显示三个奖励物品
+function MillionRechargeLayer:_updateListCell(cell, data, index)
+    if not cell or not cell._csbNode or not data then
+        return
+    end
+    
+    local csbNode = cell._csbNode
+    
+    -- 设置登录天数显示
+    local labelLevel = csbNode:getSubNodeByName("Text_index")
+    labelLevel:setString(tostring(data.day.."天"))
+    
+    local lockImagePath = G_Url:getUI_common("img_com_lock02")
+    local checkImagePath = G_Url:getUI_common("img_com_check01")
+
+    -- 免费奖励图标 - 参考BattlePassRewardCell的ProjectNode_reward
+    local freeRewardNode = csbNode:getSubNodeByName("ProjectNode_reward")
+    if freeRewardNode and data.rewards and data.rewards[1] then
+        local freeReward = {
+            type = data.rewards[1].type,
+            value = data.rewards[1].value,
+            size = data.rewards[1].size,
+            scale = 0.7,
+        }
+        UpdateNodeHelper.updateCommonIconItemNode(freeRewardNode, freeReward)
+
+        -- 未激活（时间未到）
+        local status = G_Me.millionRechargeData:getRewardStatus(data.questId, data.rewards[1].actType)
+        if status == 0 then
+            self:_itemAddGrayLayer(freeRewardNode, true, {
+                imgPath = lockImagePath,
+                scale = 1.43,
+            })
+        --待领取
+        elseif status == 1 then
+            self:_itemAddGrayLayer(freeRewardNode, false, nil)
+        --已领取
+        elseif status == 2 then
+            self:_itemAddGrayLayer(freeRewardNode, true, {
+                imgPath = checkImagePath,
+                scale = 0.8,
+                dim = false,
+            })
+        end
+    end
+    
+    -- 特权奖励（少年特权和西游特权）- 参考BattlePassRewardCell的ScrollView_items
+    local scrollView = csbNode:getSubNodeByName("ScrollView_items")
+    if scrollView and data.rewards then
+        scrollView:removeAllChildren(true)
+        scrollView:setSwallowTouches(false)
+        
+        -- 获取特权奖励（第2和第3个奖励）
+        local privilegeRewards = {}
+        for i = 2, 3 do
+            if data.rewards[i] and data.rewards[i].type > 0 then
+                table.insert(privilegeRewards, data.rewards[i])
+            end
+        end
+        
+        if #privilegeRewards > 0 then
+            local WidgetTools = require("app.common.WidgetTools")
+            -- 参考BattlePassRewardCell的initScrollView方法
+            local scrollIcons = WidgetTools.createIconsInPanel(scrollView, {
+                awards = privilegeRewards, 
+                scale = 0.7, 
+                leftMargin = 20, 
+                xOffset = 40
+            })
+            
+            -- 检查当前任务的特权奖励领取状态
+            for i = 1, #scrollIcons do
+                local status = G_Me.millionRechargeData:getRewardStatus(data.questId, data.rewards[i+1].actType)
+                
+                --已领取
+                if status == STATUS.GOT then
+                    self:_itemAddGrayLayer(scrollIcons[i], true, {  --显示完成标记
+                        imgPath = checkImagePath,
+                        scale = 0.8,
+                        dim = false,
+                    })
+                --未激活，显示锁定图标
+                elseif status == STATUS.LOCKED then
+                    self:_itemAddGrayLayer(scrollIcons[i], true, {
+                        imgPath = lockImagePath,
+                        scale = 1.43,
+                    })
+                else
+                    self:_itemAddGrayLayer(scrollIcons[i], false, nil)
+                end
+            end
+            
+            -- 设置滚动视图内容大小 - 参考BattlePassRewardCell第214-216行
+            local IconScale = 0.7
+            local IconSpace = self._privilegeIconSpacing or 10
+            local IconWidth = 100 * IconScale
+            local width = IconSpace * (#privilegeRewards + 1) + (#privilegeRewards) * IconWidth
+            local scrollViewWidth = scrollView:getContentSize().width
+            local scrollViewHeight = scrollView:getContentSize().height
+            local innerWidth = width > scrollViewWidth and width or scrollViewWidth
+            scrollView:setInnerContainerSize(cc.size(innerWidth, scrollViewHeight))
+            
+            -- 设置滚动视图
+            if #privilegeRewards > 2 then
+                scrollView:setBounceEnabled(true)
+                scrollView:setSwallowTouches(true)
+            else
+                scrollView:setBounceEnabled(false)
+            end
+        end
+    end
+    
+    -- 设置按钮状态
+    local btnGet = csbNode:getSubNodeByName("ProjectNode_get")
+    local imgGotten = csbNode:getSubNodeByName("Image_gotten")
+    
+    local collectStatus = STATUS.LOCKED
+    for i=1, 3 do
+        local status = G_Me.millionRechargeData:getRewardStatus(data.questId, data.rewards[i].actType)
+        if status == STATUS.GOT then
+            collectStatus = STATUS.GOT
+            break
+        end
+    end
+    for i=1, 3 do
+        local status = G_Me.millionRechargeData:getRewardStatus(data.questId, data.rewards[i].actType)
+        if status == 1 then
+            collectStatus = STATUS.CAN_GET      --有一个可领取就显示领取按钮
+            break
+        end
+    end
+
+    if btnGet and imgGotten then
+        if collectStatus == STATUS.GOT then
+            -- 已领取状态
+            btnGet:setVisible(false)
+            imgGotten:setVisible(true)
+        else
+            imgGotten:setVisible(false)
+            btnGet:setVisible(true)
+            
+            -- 根据状态设置按钮样式
+            local state = UpdateButtonHelper.STATE_ATTENTION -- 默认为可领取状态
+            local desc = "领取"
+            
+            if collectStatus == STATUS.CAN_GET then
+                state = UpdateButtonHelper.STATE_ATTENTION
+            elseif collectStatus == STATUS.LOCKED then
+                state = UpdateButtonHelper.STATE_GRAY
+            end
+            
+            UpdateButtonHelper.updateNormalButton(btnGet, {
+                state = state,
+                desc = desc,
+                callback = function()
+                    if collectStatus == STATUS.CAN_GET then
+                        self:_requestAward(data.questId)
+                    else
+                        G_Popup.tip("未达到领取条件")
+                    end
+                end
+            })
+        end
+    end
+    
+    -- 添加奖励特效 - 参考BattlePassRewardCell的_addIconEffect
+    if collectStatus == STATUS.CAN_GET then
+        self:_addRewardEffect(csbNode, data)
+    end
+    
+    -- 设置点击提示
+    local panelTouch = csbNode:getSubNodeByName("Panel_touch")
+    if panelTouch then 
+        panelTouch:setVisible(collectStatus == STATUS.LOCKED)
+        if collectStatus == STATUS.LOCKED then
+            panelTouch:addClickEventListenerEx(function()
+                G_Popup.tip(string.format("需签到%d天", data.day))
+            end)
+        end
+    end
+end
+
+-- ==================
+-- 按钮事件
+-- ==================
+
+-- 关闭按钮点击
+function MillionRechargeLayer:_onCloseClicked(sender, eventType)
+    if eventType == ccui.TouchEventType.ended then
+        self:removeFromParent()
+    end
+end
+
+-- 添加遮罩和标记 - 参考BattlePassRewardCell的_itemAddGrayLayer
+function MillionRechargeLayer:_itemAddGrayLayer(node, isGray, params)
+    if not node then
+        return
+    end
+
+    local grayLayout = node:getChildByName("Layout_gray")
+    local shouldDim = false
+
+    if isGray then
+        shouldDim = not (params and params.dim == false)
+    end
+
+    if grayLayout then
+        grayLayout:setVisible(shouldDim)
+    elseif shouldDim then
+        local iconBg = node.getSubNodeByName and node:getSubNodeByName("Image_icon_bg")
+        local size = nil
+        if iconBg and iconBg.getContentSize then
+            size = iconBg:getContentSize()
+        end
+        if not size then
+            size = node:getContentSize()
+        end
+
+        local width = (size and size.width or 0) - 12
+        local height = (size and size.height or 0) - 12
+        if width <= 0 or height <= 0 then
+            width = size and size.width or 90
+            height = size and size.height or 90
+        end
+
+        grayLayout = cc.LayerColor:create(cc.c4b(0, 0, 0, 255))
+        grayLayout:setOpacity(102)
+        grayLayout:setPosition(- width / 2, - height / 2)
+        grayLayout:setContentSize(width, height)
+        grayLayout:setVisible(true)
+        grayLayout:setName("Layout_gray")
+        node:addChild(grayLayout)
+    elseif grayLayout and not shouldDim then
+        grayLayout:setVisible(false)
+    end
+
+    local lockImage = node:getChildByName("Image_lock")
+    if params and params.imgPath then
+        if lockImage then
+            lockImage:setVisible(isGray)
+            lockImage:setTexture(params.imgPath)
+            if params.scale then
+                lockImage:setScale(params.scale)
+            end
+        elseif isGray then
+            lockImage = display.newSprite(params.imgPath)
+            lockImage:setName("Image_lock")
+            lockImage:setVisible(true)
+            lockImage:setScale(params.scale or 1)
+            node:addChild(lockImage)
+        end
+        if lockImage then
+            lockImage:setPosition(0, 0)
+        end
+    elseif lockImage then
+        lockImage:setVisible(isGray)
+    end
+end
+
+-- 添加奖励特效 - 参考BattlePassRewardCell的_addIconEffect
+function MillionRechargeLayer:_addRewardEffect(csbNode, data)
+    -- 获取配置中的流光效果设置
+    local millionRechargeConfig = G_ConfigHelper.get("millionrecharge_info", data.questId)
+    if not millionRechargeConfig then return end
+    
+    -- 免费奖励特效
+    local freeRewardNode = csbNode:getSubNodeByName("ProjectNode_reward")
+    local status = G_Me.millionRechargeData:getRewardStatus(data.questId, data.rewards[1].actType)
+    if status == 1 and millionRechargeConfig.active_award_effect_1 == 1 then
+        self:_playIconAnimation(freeRewardNode, true)
+    end
+    
+    -- 付费奖励特效
+    local scrollView = csbNode:getSubNodeByName("ScrollView_items")
+    if scrollView then
+        local status2 = G_Me.millionRechargeData:getRewardStatus(data.questId, data.rewards[2].actType)
+        local status3 = G_Me.millionRechargeData:getRewardStatus(data.questId, data.rewards[3].actType)
+        local children = scrollView:getChildren()
+        for i, child in ipairs(children) do
+            if i == 1 and status2 == 1 and millionRechargeConfig.pay_award_effect_1 == 1 then
+                self:_playIconAnimation(child, true)
+            elseif i == 2 and status3 == 1 and millionRechargeConfig.pay_award_effect_2 == 1 then
+                self:_playIconAnimation(child, true)
+            end
+        end
+    end
+end
+
+-- 播放图标动画 - 参考BattlePassRewardCell的_playIconAnimation
+function MillionRechargeLayer:_playIconAnimation(node, shouldPlay)
+    if not node then return end
+    
+    node:stopAllActions()
+    
+    if shouldPlay then
+        -- 创建流光特效
+        local RoundEffectHelper = require("app.common.RoundEffectHelper")
+        RoundEffectHelper.addCommonIconRoundEffect(node)
+    else
+        RoundEffectHelper.removeRoundEffect(node)
+    end
+end
+
+-- 添加spine动画
+function MillionRechargeLayer:_addSpineAnimation()
+    local cfg = G_ConfigHelper.get("monthlogin_version_info", 7)
+    local knightImage = UpdateNodeHelper.updateCommonSpineImg(self._csbNode:getSubNodeByName("Node_spine"), {
+        spineType = cfg.spinetype,--这个是标题旁边的人物动画
+        spineId = cfg.spineid,
+        scale = cfg.spinesize / 100,
+        posX = cfg.loc_x,
+        posY = cfg.loc_y,
+    })
+end
+
+-- 切换气泡显示状态
+function MillionRechargeLayer:_toggleBubble()
+    if not self._bubbleNode then return end
+    
+    self._isBubbleOpen = not self._isBubbleOpen
+    self:_animateBubble(self._isBubbleOpen)
+end
+
+-- 启动气泡循环动画 - 参考HomelandMainLayer的_openBubbleTips
+function MillionRechargeLayer:_startBubbleAnimation()
+    if not self._bubbleNode then return end
+    
+    self._isBubbleOpen = false
+    
+    -- 延迟2秒后开始第一次显示
+    self._bubbleNode:performWithDelay(function()
+        self:_animateBubble(true)
+    end, 2.0)
+end
+
+-- 气泡动画 - 参考HomelandMainLayer的_openBubbleTips
+function MillionRechargeLayer:_animateBubble(show)
+    if not self._bubbleNode then return end
+    
+    self._bubbleNode:stopAllActions()
+    
+    local action = nil
+    if show then
+        -- 显示动画 - 弹出效果
+        action = cc.ScaleTo:create(0.35, 1)
+        action = cc.EaseBackOut:create(action)
+        action = cc.Sequence:create(
+            action,
+            cc.DelayTime:create(6), -- 显示6秒
+            cc.CallFunc:create(function()
+                self:_animateBubble(false) -- 自动隐藏
+            end)
+        )
+    else
+        -- 隐藏动画 - 缩小效果
+        action = cc.ScaleTo:create(0.2, 0)
+        action = cc.EaseExponentialOut:create(action)
+        action = cc.Sequence:create(
+            action,
+            cc.DelayTime:create(6), -- 隐藏6秒
+            cc.CallFunc:create(function()
+                self:_animateBubble(true) -- 自动显示，形成循环
+            end)
+        )
+    end
+    
+    self._bubbleNode:runAction(action)
+end
+
+return MillionRechargeLayer
+

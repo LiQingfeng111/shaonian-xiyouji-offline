@@ -1,0 +1,527 @@
+--
+-- Author: Mol
+-- Date: 2020-06-08 11:57:43
+-- 据点
+
+local ThreeGroupConst 		= require("app.const.ThreeGroupConst")
+local ThreeGroupUIHelper    = require("app.scenes.threeGroup.ThreeGroupUIHelper")
+local ThreeGroupHelper      = require("app.scenes.threeGroup.ThreeGroupHelper")
+local UpdateNodeHelper 		= require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper    = require "app.common.UpdateButtonHelper"
+
+local ThreeGroupFortPop = class("ThreeGroupFortPop",
+    require("app.scenes.threeGroup.ThreeGroupFortBornPop")
+)
+
+function ThreeGroupFortPop:ctor(id,cell,mapType,statusFunc)
+
+    ThreeGroupFortPop.super.ctor(self,id)
+    self._type          = ThreeGroupConst.CELL_TYPE.FORT
+    self._teamCount     = 0
+    self._enemyCount    = 0
+    self._cell          = cell
+    self._sData         = nil
+    self._serverUsers   = nil
+    self._behaviorType  = 0
+    self._mapType       = mapType
+    self._statusFunc    = statusFunc
+    self._hasMonster    = false
+end
+
+function ThreeGroupFortPop:_addEventLisenter()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_SINGLE_FORT_DATA, self._onGetFortInfo,            self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_ALL_FORT_DATA,    self._onGetFortInfos,           self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_CHOOSE_BUFF,             self._onChooseBuff,             self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_MAP_PLAYER_MOVE,         self._onUpdateButtonStatus,     self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_ATTACK_GVG_FORT_RET,     self._onAttackMonster,          self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_INSERT_FLAG,             self._onGetInsertFlag,          self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_GROUP_INFO,       self._onFlagUpdate,             self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_TOPBAR2,          self._onUpdateCost,             self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_RECV_RECOVER_INFO,       self._onUpdateCost,             self)
+end
+
+function ThreeGroupFortPop:_initData(...)
+
+    ThreeGroupFortPop.super._initData(self,...)
+	self._cfgData = G_ConfigHelper.get("threegroup2_build_info",self._id)
+end
+
+function ThreeGroupFortPop._getCSBUrl()
+    return G_Url:getCSB("ThreeGroupFortPop","threeGroup")
+end
+
+-->>Function
+--    Destription:    更新界面显示
+function ThreeGroupFortPop:_updateView()
+
+    if DEBUG_FPS then
+        self._csbNode:updateButton("Button_test",function (  )
+            G_HandlersManager.threeGroupHandler:sendThreeGroupTestBlink(self._mapType,self._cell)
+            self:removeSelf()
+        end):show()
+
+        self._csbNode:updateButton("Button_test2",function (  )
+            G_HandlersManager.threeGroupHandler:sendThreeGroupTestOccupyFort(self._id)
+            self:removeSelf()
+        end):show()
+    end
+
+    self._csbNode:updateButton("Button_view",function (  )
+        G_Popup.newPopup(function (  )
+            return require("app.scenes.threeGroup.ThreeGroupFortMemeberPop").new(self._id,self._teamCount,self._enemyCount)
+        end)
+    end)
+
+    --挑战按钮
+    UpdateButtonHelper.updateChallengeButton(self._csbNode:getSubNodeByName("ProjectNode_challenge"),{
+        callback = handler(self, self._onChallengeClick),
+    })
+    -- 前往
+    UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_goto"),{
+        callback = handler(self,self._onMoveClick),
+        desc = G_lang.get("common_btn_go_to"),
+        state = UpdateButtonHelper.STATE_NORMAL
+    })
+    -- 选择
+    UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_choose"),{
+        callback = handler(self,self._onChooseClick),
+        desc = G_lang.get("lang_3g_fort_choose_buff"),
+        state = UpdateButtonHelper.STATE_NORMAL
+    })
+    -- 集火
+    local isFlag = self._id == G_Me.threeGroupData:getGroupFlag()
+    local attackBtn = self._csbNode:getSubNodeByName("ProjectNode_flag")
+    UpdateNodeHelper.updateUISmallButton(attackBtn,
+    {
+        texture = G_Url:getUI_icon("icon_lv1_guild_crystal03"),
+        text = G_lang.get("lang_3g_fort_flag_target"),
+        callback = handler(self, self._onFlagClick),
+        visible = G_Me.threeGroupData:getPlayerIsLeader() and not isFlag
+    })
+    local effectNode = self._csbNode:getSubNodeByName("Node_build")
+    ThreeGroupUIHelper.updateFortFlag( effectNode,isFlag)
+
+    self:_onUpdateCost()
+
+    self:_updateChooseBuff(false,true)
+    G_HandlersManager.threeGroupHandler:sendThreeGroupGetFortInfo(self._id)
+end
+
+-->>Function
+--    Destription:    通过服务器的数据更新据点
+function ThreeGroupFortPop:_updateChooseBuff(isSelected,isNeutral)
+
+    local canChoose = true
+    if self._cfgData.buff_group == 0 then
+        -- 自动选择的Buff
+        canChoose = false
+    end
+    canChoose = canChoose and self._groupId == G_Me.threeGroupData:getPlayerGroup() and not isNeutral
+    self._csbNode:updateNodeEx("ProjectNode_choose",{visible = canChoose and not isSelected})
+    self._csbNode:updateNodeEx("Sprite_choose",{visible = canChoose and isSelected})
+end
+
+-->>Function
+--    Destription:    通过服务器的数据更新据点
+function ThreeGroupFortPop:_updateFortServerData(sData)
+
+    self._sData = sData
+    self._groupId = rawget(sData,"group_id") or 0
+    ThreeGroupUIHelper.updateGroupSignet( self._csbNode,"Sprite_group",self._groupId )
+
+    local isNeutral     = self._groupId == ThreeGroupConst.GROUP_NEUTRAL
+    local percent       = 0
+    local curHp         = rawget(sData, "monster_hp") or 0
+    local hasMonster    = curHp > 0
+    local defenceValue = G_Me.threeGroupData:getDefenceRealValue(self._cfgData.defence_value)
+    if hasMonster then
+        -- 有怪物
+        curHp = rawget(sData, "monster_hp") or 0
+        local count = math.ceil(curHp / 1000)
+        percent = (curHp % 1000) / 1000
+        -- 整管的时候
+        if curHp % 1000 == 0 and curHp ~= 0 then percent = 1 end
+        self._csbNode:updateLabel("Text_hp_counts", "x"..count)
+    else
+        -- 没有怪物
+        curHp = rawget(sData, "fort_hp") or 0
+        percent = curHp / defenceValue
+    end
+
+    self._csbNode:updateNodeEx("Sprite_hp", {visible = hasMonster})
+    self._csbNode:updateNodeEx("Text_hp_counts", {visible = hasMonster})
+    self._csbNode:updateLabel("Text_hp_name", G_lang.get(hasMonster and "lang_3g_fort_hp_title_monster" or "lang_3g_fort_hp_title_group"))
+
+    local percent,strPercent = GlobalFunc.getNumberPercent( percent )
+    self._csbNode:getSubNodeByName("LoadingBar_hp"):setPercent(percent)
+    self._csbNode:getSubNodeByName("Sprite_bar_board"):setScale(hasMonster and 1.2 or 1.4)
+    self._csbNode:updateLabel("Text_hp_counts_per", hasMonster and strPercent or curHp.."/".. defenceValue)
+        :setPositionX(hasMonster and 274 or 290)
+
+    -- 更新双方人数
+    local users = rawget(sData, "user_counts") or {}
+    self._teamCount = 0
+    self._enemyCount = 0
+    for k,intMap in pairs(users) do
+        local groupId = intMap.Key
+        local isTeammates = groupId == G_Me.threeGroupData:getPlayerGroup()
+        if isTeammates then
+            self._teamCount = intMap.Value
+        else
+            self._enemyCount = self._enemyCount + intMap.Value
+        end
+    end
+
+    local limit = self._cfgData.station_limit
+    local limitStr = limit == 0 and "" or "/"..limit
+
+    self._csbNode:updateLabel("Text_us_member", self._teamCount ..limitStr.. G_lang.get("common_text_people_count"))
+    self._csbNode:updateLabel("Text_emeny_member", self._enemyCount ..limitStr.. G_lang.get("common_text_people_count"))
+
+    local is_first_occupation = rawget(sData,"is_first_occupation") or {}
+    local hasGottenFirstAward = false
+    for _,IntMap in pairs(is_first_occupation) do
+        if IntMap.Key == G_Me.threeGroupData:getPlayerGroup() then
+            hasGottenFirstAward = IntMap.Value == 1
+            break
+        end
+    end
+    self._csbNode:updateSprite("Sprite_first", G_Url:getText_signet(hasGottenFirstAward and "w_img4_signet00q" or "w_img4_signet00r"))
+
+    -- 判断当前玩家选择的Buff
+    local buffChoosen = false
+    local buffs = G_Me.threeGroupData:getMapBuffs()
+    for k,v in pairs(buffs) do
+        if v == self._cfgData.buff_id then
+            buffChoosen = true
+            break
+        end
+    end
+    self:_updateChooseBuff(buffChoosen,isNeutral)
+
+
+    local behaviorType = self:_checkPlayerBehavior(hasMonster)
+    self._behaviorType = behaviorType
+    self._hasMonster = hasMonster
+    -- 判断当前前往据点的行为
+    UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_goto"),{
+        desc = G_lang.get("lang_3g_fort_behavior"..behaviorType)
+    })
+    self:_onUpdateButtonStatus()
+end
+
+-->>Function
+--    Destription:    更新Icon
+function ThreeGroupFortPop:_checkPlayerBehavior(hasMonster)
+    local TYPE = ThreeGroupConst.TYPE_BEHAVIOR
+    --[[
+        GOTO    = 1,
+        ATTACK  = 2,
+        DEFENS  = 3,
+        SIEGE   = 4,
+    ]]
+    if self._groupId == G_Me.threeGroupData:getPlayerGroup() then
+        -- 我方直接驻守
+        return TYPE.DEFENS
+    else
+        -- 中立有怪物就前往
+        if self._groupId == 0 then
+            if hasMonster then
+                return TYPE.GOTO
+            else
+                -- 没怪物就拆除
+                return TYPE.SIEGE
+            end
+        else
+            -- 其他势力
+            if self._enemyCount > 0 then
+                return TYPE.ATTACK
+            else
+                return TYPE.SIEGE
+            end
+        end
+    end
+end
+
+-->>Function
+--    Destription:    更新Icon
+function ThreeGroupFortPop:_updateIcons()
+
+    local panel = self._csbNode:getSubNodeByName("ScrollView_awards")
+    --奖励
+    local WidgetTools = require("app.common.WidgetTools")
+    local awards = {}
+    -- 首占
+    local playerGroup = G_Me.threeGroupData:getPlayerGroup()
+    awards[1] = {
+        type    = self._cfgData["first_type"..playerGroup],
+        value   = self._cfgData["first_value"..playerGroup],
+        size    = self._cfgData["first_size"..playerGroup],
+    }
+    -- 每日结算
+    local dailyCounts = 0
+    if self._cfgData.settlement_reward_type ~= 0 then
+        dailyCounts = dailyCounts + 1
+        awards[#awards + 1] =  {
+            type    = self._cfgData.settlement_reward_type,
+            value   = self._cfgData.settlement_reward_value,
+            size    = self._cfgData.settlement_reward_size,
+        }
+    end
+    -- 功勋
+    if self._cfgData.settlement_reward_type ~= 0 then
+        dailyCounts = dailyCounts + 1
+        awards[#awards + 1] =  {
+            type    = ThreeGroupConst.SCORE.type,
+            value   = ThreeGroupConst.SCORE.value,
+            size    = self._cfgData.end_add_score,
+        }
+    end
+    for i = 1,dailyCounts do
+        self._csbNode:updateNodeEx("Sprite_daily"..i, {visible = true})
+    end
+
+    -- 占领
+    for i = 1,2 do
+        local _type = self._cfgData["hold"..i.."_type"..playerGroup]
+        if _type ~= 0 then
+            awards[#awards + 1] =  {
+                type    = _type,
+                value   = self._cfgData["hold"..i.."_value"..playerGroup],
+                size    = self._cfgData["hold"..i.."_size"..playerGroup],
+            }
+        end
+    end
+    panel:removeAllChildren()
+    WidgetTools.createIconsInPanel(panel, {
+        awards      = awards,
+        showName    = false,
+        sizeVisible = true,
+        leftMargin  = 0,
+        scale       = 0.8
+    })
+end
+
+-->>Function
+--  Destription:     选择Buff
+function ThreeGroupFortPop:_onChooseClick( )
+
+    local onSend = function (  )
+        G_HandlersManager.threeGroupHandler:sendThreeGroupSelectBuff(self._id)
+    end
+    -- 选择过同组的则提示替换
+    local buffs = G_Me.threeGroupData:getMapBuffs()
+    local confictId = ThreeGroupHelper.checkRepeateBuff(buffs,self._id)
+    if confictId then
+        local strCon = G_lang.get("lang_3g_fort_choose_buff_repeate_tip",{
+            name = G_ConfigHelper.get("threegroup_science_info",confictId).name
+        })
+        require("app.common.ConfirmAlert").createRichConfirmWithCheckBoxToday( nil, strCon, onSend, nil, "threegroup_choose_buff_repeated_tip", true)
+    else
+        onSend()
+    end
+end
+
+
+-->>Function
+--  Destription:     插旗
+function ThreeGroupFortPop:_onFlagClick( )
+    G_HandlersManager.threeGroupHandler:sendThreeGroupInsertFlag(self._id)
+end
+
+-->>Function
+--  Destription:     移动
+function ThreeGroupFortPop:_onMoveClick(  )
+    -- 后端目前发不了玩家状态
+    local excute = function (  )
+        G_HandlersManager.threeGroupHandler:sendMove(self._mapType,self._cell,self._behaviorType)
+        self:removeSelf()
+    end
+    self:_excute( nil,function (  )
+        excute()
+    end, false,self._behaviorType == ThreeGroupConst.TYPE_BEHAVIOR.GOTO)
+end
+
+-->>Function
+--  Destription:     挑战
+function ThreeGroupFortPop:_onChallengeClick( )
+    self:_excute( nil,function (  )
+        G_HandlersManager.threeGroupHandler:sendThreeGroupAttackFort(self._id)
+    end ,true,false )
+end
+
+
+-->>Function
+--  Destription:     执行命令
+function ThreeGroupFortPop:_excute( cost,func,needAtPos,needAwayPos )
+    cost = cost or {
+        type    = ThreeGroupConst.ACT_POINT.type,
+        size    = ThreeGroupConst.race2_gvg_action_power_cost,
+    }
+    local groupLimit = self._nodeCfg.belong_race
+    local belongGroup = G_Me.threeGroupData:getFortBelongById(self._nodeCfg.node_value)
+    local myGroup = G_Me.threeGroupData:getPlayerGroup()
+    local otherOccupying = false
+    if belongGroup ~= myGroup then
+        if self._serverUsers then
+            for i = 1, #self._serverUsers do
+                local user = self._serverUsers[i]
+                if user and user.group_id ~= myGroup and user.group_id ~= belongGroup then
+                    G_Popup.langTip("lang_3g_map_move_other_occupying")
+                    otherOccupying = true
+                    break
+                end
+            end
+        end
+    end
+
+    if not otherOccupying then
+        if groupLimit ~= 0 and groupLimit ~= myGroup then
+            G_Popup.langTip("lang_3g_map_move_moving_group_limit",{
+                group = G_Me.threeGroupData:getGroupName( groupLimit )
+            })
+        elseif self._statusFunc.isMoving() then
+            G_Popup.langTip("lang_3g_map_move_moving_error")
+        elseif needAwayPos and self._statusFunc.isAtPos(self._cell) then
+            G_Popup.langTip("lang_3g_map_move_atpos_error")
+        elseif needAtPos and not self._statusFunc.isAtPos(self._cell) then
+            G_Popup.langTip("lang_3g_map_move_atpos_error2")
+        else
+            G_Responder.enoughGoods({cost},func,ThreeGroupHelper.openBuyActPointPop,false)
+        end
+    end
+end
+
+-- server BACK -----------
+
+-->>Function
+--    Destription:    攻打怪物回调
+function ThreeGroupFortPop:_onAttackMonster(decodeBuffer)
+    local battleReport = rawget(decodeBuffer, "battle_report")
+    --有战报进入战斗
+    if battleReport then
+        G_ModuleDirector:pushModuleWithAni(nil, function()
+            return require("app.scenes.threeGroup.ThreeGroupBattleMapMonsterScene").new(decodeBuffer,self._mapType)
+        end)
+    end
+end
+
+-- 插旗结果
+function ThreeGroupFortPop:_onGetInsertFlag( decodeBuffer )
+
+    local id = rawget(decodeBuffer, "fort_id")
+    local isFlag = id == self._id
+    if isFlag then
+        G_Popup.langTip("lang_3g_fort_set_flag_tip",{
+            name = self._resCfg.build_name
+        })
+    end
+    local effectNode = self._csbNode:getSubNodeByName("Node_build")
+    ThreeGroupUIHelper.updateFortFlag( effectNode,isFlag )
+    self._csbNode:updateNodeEx("ProjectNode_flag",{visible = not isFlag and G_Me.threeGroupData:getPlayerIsLeader()})
+end
+
+
+-->>Function
+--    Destription:    更新消耗
+function ThreeGroupFortPop:_onUpdateCost()
+    local costMobility = {
+        type = ThreeGroupConst.ACT_POINT.type,
+        size =  ThreeGroupConst.race2_gvg_action_power_cost,
+    }
+    UpdateNodeHelper.updateCommonCostMiniNode(self._csbNode:getSubNodeByName("ProjectNode_cost"),costMobility)
+
+end
+
+-->>Function
+--    Destription:    flag更新
+function ThreeGroupFortPop:_onFlagUpdate()
+    local isFlag = G_Me.threeGroupData:getGroupFlag() == self._id
+    local effectNode = self._csbNode:getSubNodeByName("Node_build")
+    ThreeGroupUIHelper.updateFortFlag( effectNode,isFlag )
+    self._csbNode:updateNodeEx("ProjectNode_flag",{visible = not isFlag and G_Me.threeGroupData:getPlayerIsLeader()})
+end
+
+
+-->>Function
+--    Destription:    选择BUFF回调
+function ThreeGroupFortPop:_onChooseBuff(decodeBuffer)
+    local fort_id = rawget(decodeBuffer, "fort_id")
+    G_Popup.langTip("lang_3g_choose_buff_tip")
+    self:_updateChooseBuff(fort_id == self._id,false)
+end
+-->>Function
+--    Destription:    更新按钮状态
+function ThreeGroupFortPop:_onUpdateButtonStatus()
+
+    -- 这里有一定概率当服务器数据未返回就抛回来移动结果
+    if self._sData == nil then
+        return
+    end
+
+    local isAtPos = self._statusFunc.isAtPos(self._cell)
+    local status1,status2 = ThreeGroupUIHelper.checkFortPlayerStatus( {
+        sData = self._sData,
+        users = self._serverUsers,
+        openTime = G_Me.threeGroupData:getFortDataById( self._id ).openTime
+    },true)
+    local doNothing = false
+    if status1 == ThreeGroupConst.FORT_STATUS.SAFE then
+        -- 如果建筑物未开启，那就直接水印
+        doNothing = false
+    elseif self._groupId ~= G_Me.threeGroupData:getPlayerGroup() and
+        status2 ~= ThreeGroupConst.FORT_STATUS.BATTLE
+    then
+        doNothing = true
+    else
+        doNothing = status2 == ThreeGroupConst.FORT_STATUS.NONE
+    end
+    local isChallenge = self._hasMonster and isAtPos
+    self._csbNode:updateNodeEx("ProjectNode_challenge",{visible = isChallenge and doNothing})
+    self._csbNode:updateNodeEx("ProjectNode_goto",{visible = not isChallenge and doNothing})
+
+    local signet = self._csbNode:updateSprite("Sprite_doing", {visible = not doNothing})
+    if status2 == ThreeGroupConst.FORT_STATUS.BATTLE then
+        signet:setTexture(G_Url:getText_signet("w_img10b_signet02"))
+    elseif status2 == ThreeGroupConst.FORT_STATUS.DEFENS then
+        signet:setTexture(G_Url:getText_signet("w_img10b_signet01"))
+    else
+        signet:setTexture(G_Url:getText_signet("w_img2_signet16"))
+    end
+    self._csbNode:updateNodeEx("ProjectNode_cost",{visible = doNothing})
+end
+
+-->>Function
+--    Destription:    收到据点信息
+function ThreeGroupFortPop:_onGetFortInfo(decodeBuffer)
+    local fort_info = rawget(decodeBuffer,"fort_info")
+    if fort_info then
+        if fort_info.id == self._id then
+            self._serverUsers = rawget(fort_info, "users") or {}
+            self:_updateFortServerData(fort_info)
+        end
+    end
+end
+
+function ThreeGroupFortPop:_onGetFortInfos(decodeBuffer)
+    local fort_infos = rawget(decodeBuffer,"fort_infos")
+    if fort_infos then
+        for k,fort_info in pairs(fort_infos) do
+            if fort_info.id == self._id then
+                self:_updateFortServerData(fort_info)
+                break
+            end
+        end
+    end
+end
+
+function ThreeGroupFortPop:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+end
+
+return ThreeGroupFortPop

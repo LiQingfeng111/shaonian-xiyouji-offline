@@ -1,0 +1,262 @@
+--
+-- Author: hedl
+-- 
+
+local LayerBase = require("app.common.LayerBase")
+local BeGodPVPMatchLayer=class("BeGodPVPMatchLayer",LayerBase)
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local BeGodPVPKnightNode = require("app.scenes.beGod.BeGodPVPKnightNode")
+
+BeGodPVPMatchLayer.ON_TIME_SEND_MSG = 2 --指定秒数发送消息
+BeGodPVPMatchLayer.MATCH_FAILD_TIME = 6 --超过该秒则失败退出
+BeGodPVPMatchLayer.UPDATE_OTHER_PLAEYR_TIME = 0.25 --刷新机器人间隔时间
+
+function BeGodPVPMatchLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._pvpPlayerNode = nil -- 玩家显示节点
+	self._pvpOtherList = {} -- 对面玩家节点数据
+	self._lastServerTime = 0 --上一次记录的服务器时间戳
+    self._usedTime = 0
+	self._intervalTime = 0
+	self._updateOtherPlayerTime = 0
+	self._isContine = true
+end
+
+------------------------------------------------------------------------------------------------------------------------------
+function BeGodPVPMatchLayer:onEnter()
+    self:_initUI()
+
+	self:scheduleUpdateWithPriorityLua(handler(self,self._onUpdate), 0) 
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BEGOD_PVP_MATCH,			self._onGetMatchInfo,		self)
+end
+
+function BeGodPVPMatchLayer:_onGetMatchInfo(decodeBuffer)
+ 	if(decodeBuffer == nil)then return end
+
+	local matchUser = rawget(decodeBuffer, "match_user") or nil
+	local updateUser = G_Me.beGodData:converKingUserData(matchUser)
+	--按钮变成灰态
+	UpdateButtonHelper.updateBigButton(self._NodeBtnPVP, {
+		state = UpdateButtonHelper.STATE_GRAY,
+	})
+	self:_refreshOtherPlayer(updateUser)
+	--暂停时间更新
+	self:unscheduleUpdate()
+	self._isContine = false
+	G_Popup.newPopup(function()
+        return require("app.scenes.beGod.BeGodUIHelper").getBattleSummaryLayer(decodeBuffer)
+    end,nil,0)
+	-- local battleType = G_Me.beGodData:getBattleType()
+	-- local BeGodConst = require("app.const.BeGodConst")
+	-- --双将对抗直接弹框
+	-- if battleType == BeGodConst.BATTLE_TYPE_2V2 then
+	-- 	self._isContine = false
+	-- 	G_Popup.newPopup(function()
+ --            return require("app.scenes.beGod.BeGodUIHelper").getBattleSummaryLayer(decodeBuffer)
+ --        end,nil,0)
+	-- else
+	-- 	G_Popup.tip(G_lang.get("treasure_get_rob_list"))
+	-- 	self._panelContent:performWithDelay(function()
+	-- 		G_ModuleDirector:pushModuleWithAni(nil, function()
+	-- 			return require("app.scenes.beGod.BeGodBattleScene").new(decodeBuffer,false)
+	-- 		end)
+	-- 	end, 1)	
+	-- end
+	
+end
+
+--定时刷新出对手玩家
+function BeGodPVPMatchLayer:_onUpdate(dt)
+	if not self._isContine  then return end
+	local serverDt = 0 --服务器变化时间
+	if 0 == self._lastServerTime then
+		self._lastServerTime = G_ServerTime:getTime()
+	else
+		serverDt = G_ServerTime:getTime() - self._lastServerTime
+		if serverDt >= 1 then
+			self._lastServerTime = G_ServerTime:getTime()
+		end
+	end
+
+	if self._intervalTime >= 1 then
+		self._intervalTime = 0
+		self._usedTime = self._usedTime + 1
+		self:_updateTimeInfo()
+		
+		if self._usedTime == BeGodPVPMatchLayer.ON_TIME_SEND_MSG then
+			--TODO 发送协议
+			if G_Me.beGodData:isInTheGame() == false then
+                G_Popup.tip(G_lang.get("lang_be_god_over"))
+                return
+	        end
+			G_HandlersManager.beGodHandler:sendFightForKingMatch()
+			--logWarn("G_HandlersManager.beGodHandler:sendFightForKingMatch()")
+		end
+
+		if self._usedTime >= BeGodPVPMatchLayer.MATCH_FAILD_TIME then
+    		G_Popup.tip(G_lang.get("lang_be_god_level_rank_match_fail"))
+			self:unscheduleUpdate()
+			G_ModuleDirector:popModule()
+		end
+
+	end
+
+	if self._updateOtherPlayerTime > BeGodPVPMatchLayer.UPDATE_OTHER_PLAEYR_TIME then
+		self:_updateOtherPlayer()
+		self._updateOtherPlayerTime = 0
+	end
+	self._intervalTime = self._intervalTime + serverDt
+	self._updateOtherPlayerTime = self._updateOtherPlayerTime + dt
+end
+
+
+function BeGodPVPMatchLayer:onExit()
+	self:unscheduleUpdate()
+	uf_eventManager:removeListenerWithTarget(self)
+	--清理csb文件
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+end
+------------------------------------------------------------------------------------------------------------------------------
+
+function BeGodPVPMatchLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("BeGodPVPMatchLayer","beGod") )
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	self._panelContent = self._csbNode:getSubNodeByName("Panel_conent")
+
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	local BeGodConst = require("app.const.BeGodConst")
+	local imgUrl = G_Me.beGodData:getBattleType() == BeGodConst.BATTLE_TYPE_2V2 and "bg_begod03" or "bg_begod02"
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl=imgUrl,alignType=display.CENTER})
+
+	self._pvpOtherList = G_Me.beGodData:getRobotRandomList()
+
+	--流光待机特效
+	local lightEffectNode = require("app.effect.EffectNode").new("effect_daiji01_changjing_tydj")
+	lightEffectNode:play()
+	lightEffectNode:setAutoRelease(true)
+	self._csbNode:getSubNodeByName("Node_effect"):addChild(lightEffectNode)
+    self._csbNode:getSubNodeByName("Image_circle"):setVisible(false)
+	-----------------------
+	self:_initBtns()
+	self:_initLabels()
+	self:_updatePVPPlayer()
+    self:_updateOtherPlayer()
+end
+
+function BeGodPVPMatchLayer:_updatePVPPlayer( ... )
+
+	local knightNode = self._csbNode:getSubNodeByName("KnightNode_1")
+	
+	local userData = G_Me.beGodData:getPlayerInfo()
+    local MyPlayer = knightNode:getChildByName("MyPlayer")
+	if MyPlayer == nil then
+		MyPlayer = BeGodPVPKnightNode.new()
+		knightNode:addChild(MyPlayer)
+        MyPlayer:setName("MyPlayer")
+	end
+	MyPlayer:setInfo(userData,true,true)
+end
+
+--刷新对手玩家信息
+function BeGodPVPMatchLayer:_refreshOtherPlayer( userData )
+	local knightNode = self._csbNode:getSubNodeByName("KnightNode_2")
+	local OtherPlayer = knightNode:getChildByName("OtherPlayer")
+	if OtherPlayer then
+		OtherPlayer:removeFromParent(true)
+		OtherPlayer = nil
+	end
+	if OtherPlayer == nil then
+		OtherPlayer = BeGodPVPKnightNode.new()
+		knightNode:addChild(OtherPlayer)
+		OtherPlayer:setName("OtherPlayer")
+	end
+	OtherPlayer:setInfo(userData)
+end
+
+--定时器更新随机出的玩家信息
+function BeGodPVPMatchLayer:_updateOtherPlayer()
+	if #self._pvpOtherList > 0 then
+		local userData = self._pvpOtherList[1]
+		local knightNode = self._csbNode:getSubNodeByName("KnightNode_2")
+		
+		local OtherPlayer = knightNode:getChildByName("OtherPlayer")
+		if OtherPlayer then
+			OtherPlayer:removeFromParent(true)
+			OtherPlayer = nil
+		end
+		if OtherPlayer == nil then
+			OtherPlayer = BeGodPVPKnightNode.new()
+			knightNode:addChild(OtherPlayer)
+			OtherPlayer:setName("OtherPlayer")
+		end
+		OtherPlayer:setInfo(userData, nil, nil, true)
+
+		table.remove(self._pvpOtherList,1)
+	else
+		--没player数据了从头来过
+		self._pvpOtherList = G_Me.beGodData:getRobotRandomList()
+	end
+end
+
+--初始化按钮
+function BeGodPVPMatchLayer:_initBtns()
+	--底部按钮
+	self._NodeBtnPVP = self._csbNode:getSubNodeByName("Node_btn_PVP")
+	UpdateButtonHelper.updateBigButton(self._NodeBtnPVP, {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_be_god_battle_match_cancel"),
+		callback = handler(self,self.onPVPMatchClick)
+	})
+
+end
+
+--初始化时间
+function BeGodPVPMatchLayer:_initLabels()
+    self._csbNode:updateLabel("Text_match_desc", {
+        text = G_lang.get("lang_be_god_level_rank_match"),
+        color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+    })
+
+    local usedTimeStr = G_lang.get("lang_be_god_level_used_time",{sec = self._usedTime})
+    self._csbNode:updateLabel("Text_time_used", {
+			color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			text = usedTimeStr, 
+		})	
+end
+
+function BeGodPVPMatchLayer:_updateTimeInfo()
+	local pointStr = "."
+	local pointNum = self._usedTime > BeGodPVPMatchLayer.MATCH_FAILD_TIME and BeGodPVPMatchLayer.MATCH_FAILD_TIME or self._usedTime
+	for i=1, pointNum do
+		pointStr = pointStr .. "."
+	end
+
+    local usedTimeStr = G_lang.get("lang_be_god_level_used_time",{sec = self._usedTime})
+    self._csbNode:updateLabel("Text_time_used", {
+			text = usedTimeStr, 
+	})
+
+    self._csbNode:updateLabel("Text_match_desc", {
+        text = G_lang.get("lang_be_god_level_rank_match")..pointStr,
+    })	
+end
+
+function BeGodPVPMatchLayer:onPVPMatchClick( sender )
+       G_ModuleDirector:popModule()
+end
+
+
+
+return BeGodPVPMatchLayer

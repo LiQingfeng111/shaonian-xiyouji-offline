@@ -1,0 +1,317 @@
+-- @Author: wangqiang
+-- @Date:   2017-05-08 17:48:00
+--[[
+	宝石强化大师
+]]
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local TextHelper = require "app.common.TextHelper"
+local TypeConverter = require("app.common.TypeConverter")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+
+
+local DiamondMasterPop = class("DiamondMasterPop",function()
+    return display.newNode()
+end)
+
+local SLOT_KEY  = "slot_"    --与teamdata里定义一致
+local MAX_COUNT = 10    --能够镶嵌宝石的最大数量
+
+function DiamondMasterPop:ctor( )
+
+	self._tabIndex = 1
+
+	self._csbNode = nil
+
+	self._itemNodes = {} 
+
+	self._oneKeyBtn = nil        --一键强化按钮
+	self._itemDatas = {}         --当前数据
+	self._enhanceTargetLevel = 0 --强化目标等级
+	self._enhanceCostAll = 0     --强化总消耗
+	self._enhanceIndex = 0       --当前强化的序号
+	self._lastMasterLevel = 0    --上一次强化大师等级
+	self._lastPower = 0
+
+	self._itemCount = 4  --最多4项
+	self:setNodeEventEnabled(true)
+	self._panelCon = nil
+end
+
+function DiamondMasterPop:_initUI( ... )
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("DiamondMasterPop","diamond"))
+    self:addChild(self._csbNode)
+    ccui.Helper:doLayout(self._csbNode)
+	self:setPosition(display.cx,display.cy)
+
+	UpdateNodeHelper.updateCommonFullPop(self,G_lang.get("lang_diamond_master_name"))
+
+	--底图隐藏
+	self._csbNode:updateImageView("Image_1", {visible=false})  
+
+	--scrollView
+	self._panelCon = self._csbNode:getSubNodeByName("Panel_top")
+    local panelSize = self._panelCon:getContentSize()
+	self._scrollView = ccui.ScrollView:create() ----滑动条    
+    self._scrollView:setBounceEnabled(true)
+    self._scrollView:setDirection(ccui.ScrollViewDir.vertical)
+    self._scrollView:setTouchEnabled(true)
+    self._scrollView:setNodeEventEnabled(true)
+    self._scrollView:setContentSize(cc.size(panelSize.width, panelSize.height))
+    self._scrollView:setPosition(cc.p(0,0))
+    self._panelCon:addChild(self._scrollView)
+
+	self:_updateView()
+end
+
+--更新属性面板，返回属性个数
+function DiamondMasterPop:_updateAttributePanel( panelType ,id)
+	local attrs = G_Me.diamondData:getMasterAttrsDescription( id, false)
+
+	local attrNum = table.nums(attrs)
+
+    local maxValueWidth = 0
+
+	--最多四项属性加成
+    for i=1, 4 do
+        self._csbNode:updateLabel("Text_"..panelType.."_add"..i,
+            { text = attrNum >= i and attrs[i].type..attrs[i].type_suffix or "", 
+             visible = (attrNum >= i),
+             color=G_Colors.COLOR_POPUP_DESC_NORMAL, fontSize=20})
+
+        local addValue = attrNum >= i and tostring(attrs[i].value..attrs[i].value_suffix) or 0
+        if attrNum >= i and attrs[i].isSpecial then
+        	addValue = "+"..addValue
+        end
+
+        self._csbNode:updateLabel("Text_"..panelType.."_addvalue"..i,
+            { text = addValue, 
+              visible = attrNum >= i,
+              color=  panelType == "next" and G_Colors.COLOR_POPUP_ADD_PROPERTY 
+              	or G_Colors.COLOR_POPUP_DESC_NOTE, 
+              fontSize=20})
+
+        local addText = self._csbNode:getSubNodeByName("Text_"..panelType.."_addvalue"..i)
+
+        if addText:getContentSize().width > maxValueWidth then
+            maxValueWidth = addText:getContentSize().width
+        end
+
+        if panelType == "next" then
+	        --self._csbNode:updateImageView("Image_next_add"..i, {visible = attrNum >= i})  --箭头
+            local arrowImage = self._csbNode:getSubNodeByName("Image_next_add"..i)
+            arrowImage:setVisible(attrNum >= i)
+	        arrowImage:stopAllActions()
+	        TeamUtils.playBlinkEffect(arrowImage)
+    	end
+    end
+
+    if panelType == "next" then
+	    --调整箭头位置
+	    for i=1, 4 do
+
+	        local addText = self._csbNode:getSubNodeByName("Text_next_addvalue"..i)
+	        local arrowImage = self._csbNode:getSubNodeByName("Image_next_add"..i)
+	        arrowImage:setPositionX(addText:getPositionX()+maxValueWidth+10) 
+	    end
+	end
+
+    return attrNum, attrs
+
+end
+
+--更新强化大师属性信息
+function DiamondMasterPop:_updateAttributeInfo( )
+
+	local curMinLevel = 10000
+	local itemDatas = {}
+	local checkLevel = 0
+    
+    local errMsg = nil
+	--最多4件
+	for k,v in pairs(self._posInfo) do
+		local itemData = {}
+		local tmpdata = G_Me.diamondData:getDiamond(v.diamondId)
+        if tmpdata then
+    		itemData.info = tmpdata or {}
+    		itemData.masterInfo = self._masterData[v.diamondId] or {}
+    		itemDatas[#itemDatas + 1] = itemData
+        else
+            if errMsg == nil then
+                errMsg = "gem diamond not exist id ="..tostring(v.diamondId)
+            else
+                errMsg = errMsg..","..tostring(v.diamondId)
+            end
+        end
+    end
+    if errMsg then
+        buglyPrint(errMsg, 3, "DiamondMasterPop")
+        logError(errMsg)
+    end
+
+	--更新装备items
+	local level1Master = self._masterList[1]
+	local Diamond_info = require "app.cfg.wing_gem_info"
+	local cur = self._masterList[1]
+	local curNum = 0
+
+    for i = 1, #self._masterList do
+        local materCfg = self._masterList[i]
+        local cn =  G_Me.diamondData:getNumOfUpColor(materCfg.value)
+        if cn >= materCfg.wear_num then
+            cur = materCfg
+    	    curNum = i
+        end
+    end
+    local targetNum = curNum + 1
+    local target = self._masterList[math.min(#self._masterList, targetNum)]
+	for i = 1,MAX_COUNT do
+		if i > self._itemCount then
+			self._itemNodes[i]:setVisible(false)
+		else
+			self._itemNodes[i]:setVisible(true)
+			self._itemNodes[i]:updateData(itemDatas[i],target)
+		end
+    end
+
+    --更新描述信息
+    --左，未达标,当前1级
+    local bool1 = curNum ==0
+    self._csbNode:updateLabel("Text_notReach", 
+    {
+        text = G_lang.get("lang_diamond_master_tip_1", {
+        colorName =G_lang.get("common_color_desc_" .. level1Master.value) , num =level1Master.wear_num }),
+        visible = bool1 ,
+        color=G_Colors.COLOR_POPUP_NOTE, fontSize=20
+    })
+    --目标最高阶，右边
+    local bool2 = targetNum == #self._masterList + 1
+    self._csbNode:updateLabel("Text_reachMax", 
+    {
+        text=G_lang.get("common_text_next_not_open"),
+        outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize=2,
+        visible =  bool2,
+        color = G_Colors.COLOR_SCENE_TIP,
+        fontSize=34
+    })
+
+    self._csbNode:updatePanel("Panel_cur", 
+	{
+        visible = not bool1
+    })
+
+    self._csbNode:updatePanel("Panel_next", 
+	{ 
+        visible = not bool2
+    })
+
+     --下级属性
+    local fullText = G_lang.get("lang_diamond_master_type1", {level = targetNum}) .. "\n"
+    if not bool2 then
+	    local fullText1 = G_lang.get("lang_diamond_master_tip_2", {
+				colorName =G_lang.get("common_color_desc_" .. target.value) , num =target.wear_num 
+        })
+	    fullText = fullText .. fullText1
+	end
+ 	self._csbNode:updateLabel("Text_next_level",
+    {
+        text = fullText,
+        color=G_Colors.COLOR_POPUP_DESC_NOTE, fontSize=20,
+        visible =not bool2
+    })
+
+    --todo level == 0该显示什么 -》 0级
+    self._csbNode:updateLabel("Text_enhanceTitle", 
+	{ 
+        text = G_lang.get("lang_diamond_master_type1", {level = curNum}),
+		color=G_Colors.COLOR_POPUP_TITLE_TINY, fontSize=24 
+    })
+
+	self._csbNode:updateLabel("Text_cur_level",
+    { 
+        text = G_lang.get("lang_diamond_master_type1", {level = curNum}),
+        color=G_Colors.COLOR_POPUP_DESC_NOTE, fontSize=20
+    })
+	if curNum > 0 then
+		self:_updateAttributePanel("cur", cur.id)
+	end
+	if not bool2 then
+		self:_updateAttributePanel("next", target.id)
+	end
+end
+
+function DiamondMasterPop:_updateView( )
+
+	self._masterList = G_Me.diamondData:getGemMasterList()
+	self._masterData =G_Me.diamondData:getGemMasterData()
+	self._data = G_Me.diamondData:getDiamondData()
+	self._posInfo = G_Me.diamondData:getPosInfo()
+
+
+	self._itemCount = G_Me.diamondData:getPosNum() --最多MAX_COUNT个
+	self._itemDatas = {}
+	self._itemNodes = {} 
+    for i = 1,MAX_COUNT do
+        self._itemNodes[i] = require("app.scenes.diamond.DiamondMasterItem").new()
+    end
+
+	--scrollView调整
+
+    --上下间隔
+    local blankY = 5 
+    --滚动条内部高度
+    local innerHeight   = math.round( self._itemCount / 2) * 135 
+    local panelSize     = self._panelCon:getContentSize()
+
+    --放置所有条目
+    local currentY = 0
+    local k = 1
+    for i = 1, #self._itemNodes do
+        local viewItem = self._itemNodes[i]
+        local viewSize = viewItem:getSubNodeByName("Image_bg"):getContentSize()
+        local posx = (panelSize.width - viewSize.width) / 2 
+        local posy = innerHeight - viewSize.height/2 - currentY - blankY
+   
+        if i%2 == 0 then
+        	posx = posx + viewSize.width + blankY
+            currentY = currentY + viewSize.height + blankY
+        end
+        viewItem:setPosition(posx,posy)
+        
+        self._scrollView:addChild(viewItem)
+    end
+    self._scrollView:setInnerContainerSize(cc.size(panelSize.width, innerHeight))
+    self._scrollView:setBounceEnabled(self._itemCount > 4)
+	self._csbNode:updateLabel("Text_enhanceProgress", {
+        text        = G_lang.get("lang_diamond_composeProText"),
+		color       = G_Colors.COLOR_POPUP_TITLE_TINY, 
+        fontSize     = 24
+    })
+	
+	self:_updateAttributeInfo()
+end
+
+
+function DiamondMasterPop:onEnter( ... )
+	self:_initUI()
+end
+
+function DiamondMasterPop:onExit( ... )
+
+    uf_eventManager:removeListenerWithTarget(self)
+
+    display.getRunningScene():clearTextSummary()
+    self._itemDatas = {}
+
+	if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+
+end
+
+return DiamondMasterPop

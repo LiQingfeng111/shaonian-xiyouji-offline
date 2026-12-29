@@ -1,0 +1,571 @@
+--
+-- Author: Mol
+-- Date: 2020-07-22 14:30:04
+-- 5.0.0 三界GVG地图
+--
+local UpdateNodeHelper 			= require("app.common.UpdateNodeHelper")
+local ThreeGroupConst 			= require("app.const.ThreeGroupConst")
+local ThreeGroupHelper 		    = require("app.scenes.threeGroup.ThreeGroupHelper")
+local ThreeGroupUIHelper        = require("app.scenes.threeGroup.ThreeGroupUIHelper")
+local ThreeGroupLoadingHelper 	= require("app.scenes.threeGroup.ThreeGroupLoadingHelper")
+
+local ThreeGroupGvgMapLayer = class("ThreeGroupGvgMapLayer",
+	require("app.scenes.threeGroup.ThreeGroupRaceMapLayer")
+)
+
+function ThreeGroupGvgMapLayer:ctor(...)
+    ThreeGroupGvgMapLayer.super.ctor(self,...)
+
+	self._isDead 		= false       -- 玩家是否死亡
+    self._lastFlag      = 0
+end
+
+--监听地图更新和操作的回调，都由这个层级处理
+function ThreeGroupGvgMapLayer:_addEventListener(  )
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_MAP_INFO,			      self._onGetMapInfo,					self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_RACE_TASK_INFO,		      self._onGetRaceTaskUpdate,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_RACE_TASK_UPDATE,	      self._onGetRaceTaskUpdate,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_GET_RACE_TASK_AWARD,	      self._onGetRaceTaskUpdate,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_TOPBAR,		      self._onGetRaceTaskUpdate,			self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_TOPBAR2,            self._onGetMoraleUpdate,              self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_RECV_RECOVER_INFO,         self._onGetMoraleUpdate,              self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_LOG_SUBTITLE,              self._onSubtitle,                     self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_MAIN_INFO,			      self._onGetFlush,					    self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_PLAYER_STATUS,      self._onUpdatePlayerStatus,           self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_RECV_FORT_ATTACK_NTF,      self._onRecvFortNtf,                  self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_BATTLE_REAPORT,           self._onGetBattleReport,              self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_SINGLE_FORT_DATA,   self._onFortInfoUpdate,               self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_ALL_FORT_DATA,      self._onFortsInfoUpdate,              self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_INSERT_FLAG,               self._onGetInsertFlag,                self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_GROUP_INFO,         self._onGetInsertFlag,                self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_UPDATE,            self._onGetDailyTaskUpdate,           self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_AWARD,             self._onGetDailyTaskUpdate,           self)
+end
+
+function ThreeGroupGvgMapLayer:_initUI()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ThreeGroupGvgMapLayer","threeGroup"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self:_initSceneEffect()
+	self._panelInfo = self._csbNode:getSubNodeByName("Panel_info")
+	self._panelInfo:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2,true)
+	self._panelUI = self._csbNode:getSubNodeByName("Panel_UI")
+
+	UpdateNodeHelper.addFuncImageTitle( self._csbNode, ThreeGroupConst.RES_TITLE[self._mapType])
+	UpdateNodeHelper.addHelpAndBackNode( self._csbNode, ThreeGroupUIHelper.openHelpPop )
+	ThreeGroupLoadingHelper.loadBackGroud( self._csbNode,self._mapType )
+	ThreeGroupUIHelper.updateAllUIButton( self._csbNode,self._mapType )
+
+	self:_initMap()
+	self:_initChatView()
+	self:_initScoreNode()
+    self:_initSubtitle()
+	self._timeTimer = ThreeGroupUIHelper.addTimerInfo( self._csbNode:getSubNodeByName("Panel_info") )
+
+	if self._loading then
+		self._loading:finish()
+		self._loading = nil
+	end
+
+	self:_initAllbuttons()
+    self:_onGetMoraleUpdate()
+end
+
+function ThreeGroupGvgMapLayer:onEnter(  )
+    self:_checkReportIsShow()
+end
+
+-- 未开启则直接进入战报界面
+function ThreeGroupGvgMapLayer:_checkReportIsShow(...)
+
+    if not G_Me.threeGroupData:getIsAtPhaseTime(ThreeGroupConst.PHASE_GROUP_GVG) and not self._isPopReport then
+
+        if G_Me.threeGroupData:getIsAtPhaseRangeTime({
+            ThreeGroupConst.PHASE_GROUP_GVG,
+            ThreeGroupConst.PHASE_GIVE_HONOR,
+            ThreeGroupConst.PHASE_AWARD,
+        }) then
+            local layer = require("app.scenes.threeGroup.ThreeGroupGvgReportLayer").new()
+            self:addChild(layer)
+            self._isPopReport = true
+        end
+    end
+end
+
+function ThreeGroupGvgMapLayer:_initSceneEffect(...)
+	ThreeGroupGvgMapLayer.super._initSceneEffect(self,...)
+end
+
+-->>Function
+--  Destription:    处理缩放效果
+function ThreeGroupGvgMapLayer:_updateScaleNode()
+
+    local uiParent      = self._csbNode:getSubNodeByName("Panel_UI")
+    local scrollView    = self._csbNode:getSubNodeByName("ScrollView_bg")
+    local container     = scrollView:getInnerContainer()
+    local size          = container:getContentSize()
+    local ratio         = math.max(display.width / size.width,display.height / size.height)
+    local handlerScale  = nil
+
+    uiParent:updateButton("Button_scale_up",function () handlerScale(false,0.5) end)
+    uiParent:updateButton("Button_scale_down",function () handlerScale(true,0.5) end)
+
+    -- 三个缩放档位，分别是 ratio avg  1
+    local avg = (ratio + 1) / 2
+    local gearMap = {
+        [1] = ratio,
+        [2] = avg,
+        [3] = 1,
+    }
+    local gear = #gearMap
+
+    local isAni = false
+    handlerScale = function(isToDown,dt)
+
+        -- 先计算是否需要缩放
+        if isAni then
+            return
+        end
+        local lastGear = gear
+        if isToDown then
+            gear = math.max(gear - 1,1)
+        else
+            gear = math.min(gear + 1,#gearMap)
+        end
+        if lastGear == gear then
+            return
+        end
+        isAni = true
+        local scale = gearMap[gear]
+        -- 播放动画效果
+        dt = dt or 0.5
+        container:setContentSize(cc.size(size.width * scale,size.height * scale))
+        if gear == 1 then
+            scrollView:jumpToPercentBothDirection(cc.p(50,50))
+        else
+            -- 尽可能定位到玩家的位置
+            local per = cc.p(50,50)
+            if self._mapNode then
+                local pos = self._mapNode:getPlayerPos(  )
+                pos.x = pos.x > size.width-display.cx/scale and size.width or pos.x
+                pos.x = pos.x < display.cx/scale and 0 or pos.x
+                pos.y = pos.y > size.height-display.cy/scale and size.height or pos.y
+                pos.y = pos.y < display.cy/scale and 0 or pos.y
+                per = cc.p(pos.x / size.width  * 100,100 - pos.y / size.height  * 100)
+                scrollView:scrollToPercentBothDirection(per,dt,true)
+            end
+        end
+        container:setScale(scale)
+        container:runAction(cca.seq({
+            cca.delay(dt),
+            cca.callFunc(function (  )
+                isAni = false
+                self:_updateScaleShow(isToDown,scale)
+            end)
+        }))
+    end
+    self:performWithDelay(function ( ... )
+        handlerScale(true,0.2)
+    end, 0.1)
+end
+
+-- 创建弹幕
+function ThreeGroupGvgMapLayer:_initSubtitle()
+    self._subtitleView = require("app.scenes.chat.ChatSubtitleView").new(300,display.height - 400)
+    self._panelUI:addChild(self._subtitleView,-1)
+end
+
+    -->>Function
+--  Destription: 添加弹幕
+function ThreeGroupGvgMapLayer:_onSubtitle(decodeBuffer)
+
+    local logs = rawget(decodeBuffer, "logs")
+    for k,log in pairs(logs) do
+        local json = ThreeGroupHelper.decodeLogData(log,true)
+        local richText = ccui.RichText:createWithContent(json)
+        self._subtitleView:pushByRichText(richText)
+    end
+end
+
+function ThreeGroupGvgMapLayer:_initAllbuttons( )
+    local checkExcute = function (  )
+        local typeExcute = G_Me.threeGroupData:getIsCanExcuteInMap( self._mapType )
+        if typeExcute ~= ThreeGroupConst.EXCUTE_OK then
+            G_Popup.langTip("lang_3g_map_excute_error"..typeExcute)
+            return false
+        else
+            return true
+        end
+    end
+    local uiNode = self._csbNode:getSubNodeByName("ProjectNode_buff")
+	UpdateNodeHelper.updateUISmallButton(uiNode,{
+        text = G_lang.get("common_btn_buff"),
+        texture = G_Url:getUI_icon("icon_lv2_zhanbao"),
+        callback = function (  )
+        	if checkExcute() then
+                G_Popup.newPopupFromTarget(function (  )
+            		return require("app.scenes.threeGroup.ThreeGroupGvgBuffPop").new()
+            	end,uiNode)
+            end
+        end,
+        fontSize = 18,
+    })
+    uiNode = self._csbNode:getSubNodeByName("ProjectNode_log")
+    UpdateNodeHelper.updateUISmallButton(uiNode,{
+        text = G_lang.get("common_btn_log"),
+        texture = G_Url:getUI_icon("icon_lv2c_01jj"),
+        callback = function (  )
+                G_Popup.newPopupFromTarget(function (  )
+        		  return require("app.scenes.threeGroup.ThreeGroupLogPop").new()
+        	   end,uiNode)
+        end,
+        fontSize = 18,
+    })
+    uiNode = self._csbNode:getSubNodeByName("ProjectNode_message")
+    UpdateNodeHelper.updateUISmallButton(uiNode,{
+    text = G_lang.get("common_btn_message"),
+        texture = G_Url:getUI_icon("icon_lv2_danmu"),
+        callback = function (  )
+                G_Popup.newPopupFromTarget(function (  )
+        		  return require("app.scenes.threeGroup.ThreeGroupMessagePop").new()
+        	   end,uiNode)
+        end,
+        fontSize = 18,
+    })
+end
+
+-->>Function
+--  Destription:    初始化Map
+function ThreeGroupGvgMapLayer:_initMapExtend(...)
+    local isViewd = G_Me.userBehaviorData:getCommonTipSetting("common_pichelp_"..G_FunctionConst.FUNC_THREE_GROUP,true)
+    if not isViewd then
+        self:performWithDelay(function (  )
+            G_Popup.newPopup(function (  )
+                return require("app.scenes.common.CommonPictureHelpPop").new(G_FunctionConst.FUNC_THREE_GROUP)
+            end)
+        end, 1)
+    end
+end
+
+function ThreeGroupGvgMapLayer:_initScoreNode( )
+
+	local taskNode = require("app.scenes.threeGroup.ThreeGroupGvgScoreNode").new()
+	taskNode:pos(0,display.height -260)
+	self._panelUI:addChild(taskNode)
+end
+
+--　更新ThreeGroupUserStatus返回的状态
+function ThreeGroupGvgMapLayer:_onGetMoraleUpdate()
+
+    local morale = G_Me.threeGroupData.morale.value
+    local calMorale = math.min(morale,100)
+    if calMorale == 100 then
+        self._csbNode:updateLabel("Text_morale",G_lang.get("lang_3g_gvg_morale_desc2",{
+            morale = morale,
+        }))
+    else
+        self._csbNode:updateLabel("Text_morale",G_lang.get("lang_3g_gvg_morale_desc",{
+            morale = morale,
+            attr = 100 - G_ConfigHelper.get("threegroup2_morale_info",calMorale).pattr_percent / 10,
+        }))
+    end
+end
+
+--　更新ThreeGroupUserStatus返回的状态
+function ThreeGroupGvgMapLayer:_checkPlsyerStatus( sData )
+
+    -- 处理死亡状态
+    local isDead = sData.is_dead
+    local rebornNode = self._rebornNode
+    -- 更新血量
+    -- local curHp = rawget(sData, "cur_hp") or 0
+    -- if isDead then
+    --     curHp = 0
+    -- else
+    --     curHp = math.min(curHp,1000)
+    -- end
+    -- self._csbNode:getSubNodeByName("LoadingBar_hp"):setPercent(curHp / 10)
+
+    if self._isDead == isDead then
+        return
+    end
+
+    if isDead then
+        -- 显示复活层
+        local death_info = rawget(sData, "death_info")
+        -- 这里可能没有死亡信息，死亡信息只有触发时死亡后端才会推送
+        if death_info == nil then
+            -- 不去修复显示层，这里后端推送的是重复数据
+            return
+        end
+
+        if rebornNode == nil then
+            rebornNode = cc.CSLoader:createNode(G_Url:getCSB("ThreeGroupRebornNode","threeGroup"))
+            local rebornPanel = rebornNode:getSubNodeByName("Panel_reborn_mask")
+            rebornPanel:setSwallowTouches(false)
+            display:getRunningScene():addChild(rebornNode)
+            rebornNode:setLocalZOrder(cc.Scene.LEVEL_POPUP)
+            rebornPanel:setContentSize(display.width, display.height)
+            ccui.Helper:doLayout(rebornPanel)
+            rebornNode:updateLabel("Text_reborn_left", {outlineColor = true})
+            self._rebornNode = rebornNode
+        end
+        rebornNode:show()
+        rebornNode:updateButton("Button_review",function (  )
+            G_HandlersManager.commonHandler:sendGetBattleReport(rawget(death_info, "battle_report_id"))
+        end)
+        local fortName = ThreeGroupHelper.getBuildNameById(rawget(death_info, "fort_id") or 0)
+        local enemy_user = rawget(death_info, "enemy_user") or {}
+        local group = rawget(enemy_user,"group_id") or 0
+        local simperUser = GlobalFunc.parseSimpleUser(rawget(enemy_user,"simple_user") or {})
+
+        local richJson = G_lang.get("lang_3g_reborn_tip",{
+            name = simperUser.name,
+            fort = fortName,
+            race = G_Me.threeGroupData:getGroupName( group )
+        })
+        local richText = ccui.RichText:createWithContent(richJson)
+        rebornNode:getSubNodeByName("Node_richText"):removeAllChildren()
+        rebornNode:getSubNodeByName("Node_richText"):addChild(richText)
+        local rebornTime = rawget(death_info, "reborn_time") or 0
+        self:_cancelRebornTimer(  )
+        local updateTimeText = function (  )
+            if rebornNode and rebornNode:getChildByName("Text_reborn_left") then
+                rebornNode:updateLabel("Text_reborn_left", G_lang.get("lang_3g_reborn_time",{
+                    time = G_ServerTime:getLeftSecondFormat(rebornTime)
+                }))
+            end
+        end
+        updateTimeText()
+        self._rebornTimer = GlobalFunc.addTimer(1, updateTimeText)
+    else
+        if rebornNode then
+            rebornNode:hide()
+        end
+    end
+    self._isDead = isDead
+end
+
+-- 删除复活计时器
+function ThreeGroupGvgMapLayer:_cancelRebornTimer(  )
+    if self._rebornTimer then
+        GlobalFunc.removeTimer(self._rebornTimer)
+        self._rebornTimer = nil
+    end
+end
+
+function ThreeGroupGvgMapLayer:_getMapNode( )
+    return require("app.scenes.threeGroup.ThreeGroupGvgMapNode").new(self._mapType,self._panelUI,self:_statusFunc())
+end
+
+function ThreeGroupGvgMapLayer:_onGetDailyTaskUpdate()
+    local taskNode = self._panelUI:getSubNodeByName("UIButton_taskdaily")
+    UpdateNodeHelper.updateUIBigButton(taskNode,{
+        redPoint = G_Me.threeGroupData:hasRedPointAtDailyTask( )
+    })
+end
+
+-->>Function
+--  Destription:    判断玩家状态
+function ThreeGroupGvgMapLayer:_statusFunc(  )
+    local statusHandler = {
+
+        isPlayerDead = function ( )
+            return self._isDead
+        end,
+        -- 这几乎是一个无效方法,防止后端漏发字段时才使用
+        getSpeed = function ( )
+            local addValue = 0
+            local buffs = G_Me.threeGroupData:getMapBuffs()
+            for k,v in pairs(buffs) do
+                if v == 15 then
+                    addValue = G_ConfigHelper.get("threegroup_science_info",v).battle_front_id
+                end
+            end
+            return 1000 / ThreeGroupConst.gvg_speed * (1000 + addValue) / 1000
+        end,
+    }
+    return statusHandler
+end
+
+--　获取地图信息
+function ThreeGroupGvgMapLayer:_updateMap( sData )
+    ThreeGroupGvgMapLayer.super._updateMap(self,sData)
+
+    local fort_infos =  rawget(sData,"forts")
+    if fort_infos then
+        for i,fortInfo in pairs(fort_infos) do
+
+            self:_updateFortInfo(fortInfo)
+        end
+    end
+    self:_updateFortFlag()
+
+    -- 后更新玩家信息，以防报错后据点无法更新
+    local user_status = rawget(sData,"user_status")
+    if user_status then
+        self:_checkPlsyerStatus( user_status )
+    end
+
+end
+
+-- 更新地块的所属
+function ThreeGroupGvgMapLayer:_updateMapRange(  )
+
+    if not self._mapNode then
+        return false
+    end
+    self._mapNode:updateRange(  )
+end
+
+--　更新玩家状态
+function ThreeGroupGvgMapLayer:_onUpdatePlayerStatus( decodeBuffer )
+
+    local user_status = rawget(decodeBuffer,"user_status")
+    if user_status then
+        self:_checkPlsyerStatus( user_status )
+    end
+end
+
+-- 收到据点战斗信息
+function ThreeGroupGvgMapLayer:_onRecvFortNtf( decodeBuffer )
+
+    if not self._mapNode then
+        return false
+    end
+    local fortNode = self._mapNode:getCellRel(ThreeGroupConst.CELL_TYPE.FORT,decodeBuffer.fort_id)
+    assert(fortNode,string.format("can't find the fort at ID [ %d ]",decodeBuffer.fort_id))
+
+    local deteahNums = checknumber(rawget(decodeBuffer,"def_kill_count")) + checknumber(rawget(decodeBuffer,"atk_kill_count"))
+    local name = "effect_threegroup_death"
+    if deteahNums >= 7 then
+        name = "effect_threegroup_deathss"
+    elseif deteahNums >= 4 then
+        name = "effect_threegroup_deaths"
+    end
+
+    local effect = require("app.effect.EffectNode").new("effect_threegroup_underattack1",function ( event )
+
+        if event == "finish" then
+            local effect2 = require("app.effect.EffectNode").new(name)
+            fortNode:addChild(effect2)
+            effect2:play()
+            effect2:center(fortNode)
+            effect2:setAutoRelease(true)
+        end
+    end)
+    fortNode:addChild(effect)
+    effect:play()
+    effect:center(fortNode)
+    effect:setAutoRelease(true)
+
+end
+
+-- 据点状态变化
+function ThreeGroupGvgMapLayer:_onFortInfoUpdate( decodeBuffer )
+    local fort_info     =  rawget(decodeBuffer,"fort_info")
+    local isChangeGroup = false
+    if fort_info then
+        isChangeGroup = self:_updateFortInfo(fort_info)
+    end
+    if isChangeGroup then
+        self:_updateMapRange()
+    end
+end
+
+-- 据点状态变化(多个)
+function ThreeGroupGvgMapLayer:_onFortsInfoUpdate( decodeBuffer )
+
+    local isChangeGroup = false
+    local fort_infos    =  rawget(decodeBuffer,"fort_infos")
+
+    if fort_infos then
+        for i,fortInfo in ipairs(fort_infos) do
+            isChangeGroup = isChangeGroup or self:_updateFortInfo(fortInfo)
+        end
+    end
+    if isChangeGroup then
+         self:_updateMapRange()
+    end
+end
+
+-- 据点变化
+function ThreeGroupGvgMapLayer:_updateFortInfo( sData )
+
+    if not self._mapNode then
+        return false
+    end
+    local fortData = G_Me.threeGroupData:getFortDataById(sData.id)
+    local fortNode = self._mapNode:getCellRel(ThreeGroupConst.CELL_TYPE.FORT,sData.id)
+    local fortRes  = fortNode:getResNode()
+    ThreeGroupUIHelper.updateFortEffect( fortRes,{
+        sData    = sData,               -- message ThreeGroupFort
+        openTime = fortData.openTime,   -- 开放时间
+    } )
+    local groupId = rawget(sData,"group_id") or 0
+    fortNode:updateFortDescNode( groupId )
+
+    --@return 据点所属是否发生了变化
+    return fortData.group ~= fortData.lastGroup
+end
+
+-- 更新集结点
+function ThreeGroupGvgMapLayer:_onGetInsertFlag( )
+    self:_updateFortFlag( )
+end
+
+-- 判断下是否为集结点
+function ThreeGroupGvgMapLayer:_updateFortFlag( )
+
+    if not self._mapNode then
+        return false
+    end
+
+    local curFlag = G_Me.threeGroupData:getGroupFlag()
+    local lastFlag = self._lastFlag
+    if curFlag == 0 or curFlag == lastFlag then
+        return
+    end
+
+    local fortNode = self._mapNode:getCellRel(ThreeGroupConst.CELL_TYPE.FORT,curFlag)
+    assert(fortNode,"inValid Flag pos"..tostring(curFlag))
+    local fortRes  = fortNode:getResNode()
+    ThreeGroupUIHelper.updateFortFlag( fortRes,true)
+
+    if lastFlag and lastFlag ~= 0 then
+        fortNode = self._mapNode:getCellRel(ThreeGroupConst.CELL_TYPE.FORT,lastFlag)
+        assert(fortNode,"inValid Last Flag pos"..tostring(curFlag))
+        fortRes  = fortNode:getResNode()
+        ThreeGroupUIHelper.updateFortFlag( fortRes,false)
+    end
+
+    self._lastFlag = curFlag
+end
+
+-- 查看战报返回
+function ThreeGroupGvgMapLayer:_onGetBattleReport(decodeBuffer)
+    local battleReport = rawget(decodeBuffer, "battle_report")
+    --有战报进入战斗
+    if battleReport then
+        G_ModuleDirector:pushModuleWithAni(nil, function()
+            return require("app.scenes.threeGroup.ThreeGroupBattleReportScene").new(decodeBuffer)
+        end)
+    end
+end
+
+--　更新资源
+function ThreeGroupGvgMapLayer:_onUpdateResources(  )end
+
+function ThreeGroupGvgMapLayer:onExit( ... )
+    ThreeGroupGvgMapLayer.super.onExit(self,...)
+end
+
+function ThreeGroupGvgMapLayer:onCleanup( ... )
+    self:_cancelRebornTimer(  )
+    ThreeGroupGvgMapLayer.super.onCleanup(self,...)
+end
+
+return ThreeGroupGvgMapLayer

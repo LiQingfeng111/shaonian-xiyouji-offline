@@ -1,0 +1,842 @@
+local LoginScene = class("LoginScene",function()
+    return display.newScene("LoginScene")
+end)
+
+local ComSdkUtils = require("upgrade.ComSdkUtils")
+local UpdatePopup = require("app.scenes.login.UpdatePopup")
+
+LoginScene.ZORDER_SPINE     = 200
+LoginScene.ZORDER_EFFECT    = 300
+LoginScene.ZORDER_LOGO      = 400
+LoginScene.ZORDER_VERSION   = 500
+LoginScene.ZORDER_DEBUG     = 1000
+
+
+function LoginScene:ctor()
+    self._updateView = nil          --更新进度条
+    self._loginLayer = nil          --登录界面
+	self._loadingText = nil
+
+    self._adviceLayer = nil         --健康公告
+    self._uiRootNode = nil          --ui根节点，包含背景图，logo，版本号、特效等
+
+    ComSdkUtils.updateOpId()
+
+    self._hasAdviceAction = true    --健康公告页是否执行动作
+
+    self._hasShowNotice = false     --是否显示了公告
+
+    self._hasCallInitSdk = false       --是否已经执行了初始化方法
+
+    if firstLogin then
+        self:_addAdvice()
+    end
+
+end
+
+function LoginScene:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SDK_CHECKVERSION, handler(self,self._onNativeCallback), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PLATFORM_LOGIN_OK, handler(self,self.onPlatformLoginOK), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PLATFORM_LOGIN_FAIL, self._onPlatformLoginFail, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DOWNLOAD_PACKAGE, self._onDownloadPackage, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEST_UPDATE, self.testUpdate, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SDK_INIT_OK, self._onInitSdkOK, self)
+
+    self._upgradeManager = nil
+    self._upgradeListener = nil
+
+    self:_preLoadSpines()
+
+
+    if firstLogin then
+        self:_showAdvice()
+    else
+        self:_enterGame()
+    end
+
+    G_SpeedManager:hide()
+    require("app.common.ChatFloatingHelper").setFloatingVisible(false)
+end
+
+function LoginScene:onExit()
+
+    uf_eventManager:removeListenerWithTarget(self)
+    G_SpineCacheManager:removeSpineLoadHandlerByTarget(self)
+
+    if self._upgradeListener ~= nil then
+        local eventDispatcher = cc.Director:getInstance():getEventDispatcher()
+        eventDispatcher:removeEventListener(self._upgradeListener)
+        self._upgradeListener = nil
+    end
+    if self._upgradeManager ~= nil then
+        self._upgradeManager:release()
+        self._upgradeManager = nil
+    end
+
+    if self._updateView then
+        self._updateView:removeFromParent()
+        self._updateView = nil
+    end
+
+    if self._loginLayer then
+        self._loginLayer:removeFromParent()
+        self._loginLayer = nil
+    end
+
+    if self._loadingText then
+        self._loadingText:removeFromParent()
+        self._loadingText = nil
+    end
+
+    if self._uiRootNode then
+        self._uiRootNode:removeFromParent()
+        self._uiRootNode = nil
+    end
+
+    self:_hideAdvice()
+
+end
+
+function LoginScene:_enterGame()
+
+    firstLogin = false
+
+    local AudioConst = require "app.const.AudioConst"
+    G_AudioManager:playBGM(AudioConst.BGM_CHUCHENG,true)
+
+    self:_initUI()
+    if APP_RUN_MODE == nil or APP_RUN_MODE == 1 then
+        self:_initSdk()
+    else
+        self:_enterLogin(0)
+    end
+end
+
+function LoginScene:_addAdvice()
+    self._adviceLayer = cc.CSLoader:createNode(G_Url:getCSB("LoginAdviceLayer","login"))
+    self._adviceLayer:setContentSize(cc.size(display.width,display.height))
+    ccui.Helper:doLayout(self._adviceLayer)
+    self:addChild(self._adviceLayer,100)
+    self._adviceLayer:setVisible(false)
+end
+
+function LoginScene:_hideAdvice()
+    if self._adviceLayer then
+        self._adviceLayer:removeFromParent()
+        self._adviceLayer = nil
+    end
+end
+
+function LoginScene:_showAdvice()
+
+    if not self._adviceLayer then
+        self:_addAdvice()
+    end
+
+    local opId = self:_getOpId()
+    local loginConfig = require("app.scenes.login.LoginConfig")
+    local hideDevs = loginConfig.hideDevelopers
+    local isSpecial = hideDevs[opId] and true or false
+
+    self._adviceLayer:setVisible(true)
+    self._adviceLayer:updatePanel("Panel_down", {visible = not isSpecial })
+
+    local profileLabel = self._adviceLayer:updateLabel("Text_profile", G_lang.get("login_advice_txt"))
+    local profileTitleLabel = self._adviceLayer:getSubNodeByName("Text_profile_title")
+    profileTitleLabel:setPositionY(profileLabel:getPositionY()+profileLabel:getContentSize().height+18)
+
+    local adviceNoActions = loginConfig.adviceNoActions
+    local noAciton = adviceNoActions[opId] or false
+
+    self._hasAdviceAction = not noAciton
+
+    if self._hasAdviceAction then
+        self._adviceLayer:setOpacity(0)
+        local seq = cc.Sequence:create(cc.FadeIn:create(0.5),cc.DelayTime:create(1),cc.CallFunc:create(function ( ... )
+            if firstLogin then
+                self:_hideAdvice()
+                self:_enterGame()
+            end
+        end))
+        self._adviceLayer:runAction(seq)
+    else
+        self:_enterGame()
+    end
+end
+
+function LoginScene:_initUI( ... )
+
+    if self._uiRootNode == nil then
+        self._uiRootNode = display.newNode()
+        self:addChild(self._uiRootNode)
+    end
+
+    self:_addBgImage()
+    self:_addLoginEffects()
+    self:_addLogo()
+    self:_addVersion()
+    self:_addRecordNumber()
+    self:_addDebugMenu()
+end
+
+function LoginScene:_addDebugMenu(  )
+    G_DebugTool.showDebugMenu()
+end
+
+function LoginScene:_getOpId()
+    local opId = G_NativeProxy.getValueByKey("op_id")
+    if opId == nil or opId == "" or opId == "1" or opId == "0" then
+        opId = G_PlatformProxy:getOpId()
+    end
+    return opId
+end
+
+function LoginScene:_addBgImage()
+    local opId = self:_getOpId()
+    local loginConfig = require("app.scenes.login.LoginConfig")
+    local bgImages = loginConfig.bgImages
+    local isSpecial = bgImages[opId] and true or false
+    local bgName = isSpecial and bgImages[opId] or "bg_login11"
+
+    local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+    UpdateNodeHelper.updateCommonBackgroundImg(self._uiRootNode, {imgUrl=bgName,alignType=display.CENTER})
+
+
+
+
+end
+
+function LoginScene:_preLoadSpines(  )
+
+    local knights = self:_getLoginSpinesInfo( )
+    for i=1, #knights do
+        local knight = knights[i]
+        local character_performance = G_ConfigHelper.get("character_performance",knight.id)
+        local spinePath = "spine/" .. tostring(character_performance.ui_character_spine)
+        G_SpineCacheManager:addSpineAsync(spinePath, 0.47, nil ,self)
+    end
+end
+
+function LoginScene:_addLoginEffects( )
+    local knights = self:_getLoginSpinesInfo( )
+    for i=1, #knights do
+        local knight = knights[i]
+        self:_addKnightImg(knight.id, knight.pos, knight.scale, knight.flip, knight.rotation)
+    end
+end
+
+
+function LoginScene:_getLoginSpinesInfo(  )
+    local opId = self:_getOpId()
+    local loginConfig = require("app.scenes.login.LoginConfig")
+    local knightImages = loginConfig.knightImages
+    local isSpecial = knightImages[opId] and true or false
+    local knights = isSpecial and knightImages[opId] or knightImages["1"]
+    return knights
+end
+
+function LoginScene:_addVersion( ... )
+
+    local appVersion = G_NativeProxy.getAppVersion()
+    local resVersion = VERSION_RES
+    local version = "v" .. resVersion
+
+    if appVersion ~= nil and appVersion ~= "" then
+        version = version .. " - " .. appVersion
+    end
+
+    if APP_RUN_MODE ~= nil then
+        version = version .. " - developer"
+    end
+
+    local versionLabel = display.newTTFLabel({text=version,size=16,font=G_Path.getNormalFont()})
+    versionLabel:setColor(G_Colors.COLOR_POPUP_DESC_NORMAL)
+    versionLabel:setAnchorPoint(0, 1)
+    versionLabel:setPosition(15, display.height-10 - 75)
+    self._uiRootNode:addChild(versionLabel,LoginScene.ZORDER_VERSION)
+
+end
+
+function LoginScene:_addRecordNumber( ... )
+
+    local recordLabel = display.newTTFLabel({text=G_lang.get("system_setting_record_number_info1"),size=16,font=G_Path.getNormalFont()})
+    recordLabel:setColor(G_Colors.COLOR_POPUP_DESC_NORMAL)
+    recordLabel:setAnchorPoint(0, 1)
+    recordLabel:setPosition(15, display.height-10 - 95)
+    self._uiRootNode:addChild(recordLabel,LoginScene.ZORDER_VERSION)
+
+    local recordLabel2 = display.newTTFLabel({text=G_lang.get("system_setting_record_number_info2"),size=14,font=G_Path.getNormalFont()})
+    recordLabel2:setColor(G_Colors.COLOR_POPUP_DESC_NORMAL)
+    recordLabel2:setAnchorPoint(0, 1)
+    recordLabel2:setPosition(15, display.height-10)
+    self._uiRootNode:addChild(recordLabel2,LoginScene.ZORDER_VERSION)
+    
+    local node = ccui.Layout:create()
+    node:setTouchEnabled(true)
+    node:setContentSize(150,40)
+    node:setPosition(15, display.height-10 - 135)
+    node:setAnchorPoint(0,0.5)
+    self._uiRootNode:addChild(node,LoginScene.ZORDER_VERSION)
+
+    local recordUrlLabel = display.newTTFLabel({text=G_lang.get("system_setting_record_url"),size=16,font=G_Path.getNormalFont()})
+    recordUrlLabel:setColor(cc.c3b(0xc5, 0x2d, 0x00))
+    recordUrlLabel:setAnchorPoint(0, 1)
+    recordUrlLabel:setPosition(0, 20)
+    node:addChild(recordUrlLabel)
+    if node then
+        node:setTouchEnabled(true)
+        node:addClickEventListenerEx(handler(self, self._openRecordUrl))
+    end
+    
+end
+
+function LoginScene:_openRecordUrl()
+    G_PlatformProxy:openH5View("https://beian.miit.gov.cn", true)
+end
+
+function LoginScene:_addLogo( ... )
+    local opId = self:_getOpId()
+    local loginConfig = require("app.scenes.login.LoginConfig")
+	local logos = loginConfig.logoImages
+    local isSpecial = logos[opId] and true or false
+    local iconName = isSpecial and logos[opId].name or "login_log"
+    local iconVisible = true
+    if isSpecial then
+        iconVisible = logos[opId].visible
+        if not iconVisible then
+            return
+        end
+    end
+    local logoUrl =  G_Url:getUIUrl("login", iconName)
+    local logoScale = isSpecial and logos[opId].scale or 1.1
+
+    local logoImage = ccui.ImageView:create(logoUrl)
+    logoImage:setScale(logoScale)
+    self._uiRootNode:addChild(logoImage,LoginScene.ZORDER_LOGO)
+
+    local clickCount = 1
+    local clickTime = ufhelper:getTickCount()  --ms
+    logoImage:setTouchEnabled(true)
+    logoImage:addClickEventListener(function(...)
+        clickCount = clickCount + 1
+        if clickCount >= 10 then
+            if ufhelper:getTickCount() - clickTime < 5000 then
+                G_DebugTool.activeDebugMode()
+            end
+            clickTime = ufhelper:getTickCount()
+            clickCount = 1
+        end
+    end)
+
+    local myoffy = 50
+    local offSetY = 0
+    if display.height / display.width >= 2 then
+        offSetY = 60  --可以认为是刘海高度
+    end
+    if display.height/display.width < 1.775 then
+        logoImage:setScale(0.85)
+        offSetY = -30
+    end
+    logoImage:setPosition(cc.p(display.cx, display.top - logoImage:getContentSize().height / 2 * logoScale - offSetY - myoffy))
+    
+    self:onPlatformLoginOK()
+end
+
+function LoginScene:_addKnightImg( id, pos, scale, flip, rotation )
+    id = id or 1
+    pos = pos or cc.p(320,480)
+    scale = scale or 1
+    flip = flip or false
+    rotation = rotation or 0
+    local kImg = require("app.common.KnightImg").new(id)
+    kImg:setPosition(pos)
+    kImg:setScale(scale)
+    kImg:setFlippedX(flip)
+    kImg:setAnchorPoint(0.5,0.5)
+    kImg:setRotation(rotation)
+    kImg:setIsLoginState(true)
+    kImg:setShowDraw(true)
+    kImg:updateRes(id, false, true)
+    self._uiRootNode:addChild(kImg,LoginScene.ZORDER_SPINE)
+end
+
+
+
+function LoginScene:_showNotice()
+    local popupUrl = G_Setting.get("popupUrl")
+    local hasPop = popupUrl ~= nil and popupUrl ~= ""
+
+    if self._hasShowNotice then
+        if not hasPop then
+            self:_showLogin(2)
+        end
+        return
+    end
+
+    self._hasShowNotice = true
+    G_PlatformProxy:showDebugInfo("LoginScene:showNotice")
+
+    if ccexp.WebView and hasPop then
+        require("app.common.SchedulerHelper").newScheduleOnce(function()
+            G_Popup.newPopup(function()
+                return require("app.scenes.login.LoginNotice").new(popupUrl, function ()
+                    G_PlatformProxy:beforeLogin()
+                    self:_showLogin(1)
+                end)
+            end, true)
+        end, 2.5)
+    else
+        G_PlatformProxy:beforeLogin()
+        self:_showLogin(2)
+    end
+end
+
+
+function LoginScene:_initSdk()
+    G_PlatformProxy:showDebugInfo("LoginScene:_initSdk")
+    if true then
+        self:_freshGMConfig(2)
+    else
+        if PROXY_CLASS == "app.platform.comsdk.ComSdkProxy" then
+            G_PlatformProxy:showDebugInfo("LoginScene:initSdk")
+            self:_showLoadingText(true, G_lang.get("login_is_init_platform"))
+            G_PlatformProxy:initSDK()
+            G_PlatformProxy:initShareSDK()
+        end
+    end
+    self._hasCallInitSdk = true
+end
+
+function LoginScene:_onInitSdkOK()
+    G_PlatformProxy:showDebugInfo("LoginScene:_onInitSdkOK"..tostring(self._hasCallInitSdk))
+    cc.enable_global(function ()
+        SDK_INIT_FINISH = true
+    end)
+
+    if self._hasCallInitSdk then
+        self:_freshGMConfig(1)
+        self._hasCallInitSdk = false
+    end
+end
+
+function LoginScene:_onNativeCallback(target, ret)
+    G_PlatformProxy:showDebugInfo("LoginScene:onNativeCallback ret="..ret)
+    if ret == 100 then
+        return
+    end
+
+end
+
+function LoginScene:_freshGMConfig(tag)
+   	G_PlatformProxy:showDebugInfo("LoginScene:freshGMConfig tag="..tag)
+
+    if not self._hasAdviceAction then
+        self:_hideAdvice()
+    end
+
+    if ComSdkUtils.configFresh then
+   		self:_enterLogin(3)
+    else
+        self:_showLoadingText(true, G_lang.get("login_is_read_gameinfo"))
+        G_Data:clearPatchData()
+        ComSdkUtils.getConfigFresh(function (flag)
+            if flag == 0 then
+                self:_checkSmallPackage()
+                G_TouchEffectLayer:start()
+                G_Report:sendReport()
+            else
+                local txt = G_lang.get("login_server_connect_failed")
+                UpdatePopup.create(txt, true, function() self:_freshGMConfig(3) end)
+            end
+        end)
+    end
+end
+
+function LoginScene:_checkSmallPackage()
+    G_PlatformProxy:showDebugInfo("LoginScene:_checkSmallPackage"..tostring(G_Me.packageUpdateData:isSmallPackage()))
+    if G_Me.packageUpdateData:isSmallPackage() then
+        local index = G_Me.packageUpdateData:checkHasResNeedUpdate()
+        if index ~= -1 then
+            G_Popup.newPopup(function()
+                return require("app.scenes.guide.ChooseUpdateWayPop").new()
+            end)
+            return
+        else
+            self:_checkAppVersion()
+        end
+    else
+        self:_checkAppVersion()
+    end
+end
+
+function LoginScene:testUpdate(info)
+    local upgrade_url = info.url
+    UpdatePopup.create(upgrade_url, false, function() 
+		if self._upgradeManager == nil then
+			self._upgradeManager = cc.AssetsManagerEx:create(VERSION_RES, upgrade_url, cc.FileUtils:getInstance():getWritablePath())
+			self._upgradeManager:retain()
+			self._upgradeListener = cc.EventListenerAssetsManagerEx:create(self._upgradeManager, handler(self, self._onUpdateEvent))
+			cc.Director:getInstance():getEventDispatcher():addEventListenerWithFixedPriority(self._upgradeListener, 1)
+		else
+			G_NativeProxy.rememberBadUrl(upgrade_url)
+		end
+        self._upgradeManager:checkUpdate(upgrade_url)
+        ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionBegin"}})
+	end, function ( ... )   end)
+end
+
+function LoginScene:_checkAppVersion()
+    local newDevVersion = 0
+    if G_Setting.get("dev_version") ~= nil and G_Setting.get("dev_version") ~= "" then
+        newDevVersion = tonumber(G_Setting.get("dev_version"))
+    end
+
+    local curDevVersion = 0
+    if VERSION_RUN ~= nil then
+        curDevVersion = VERSION_RUN
+    end
+    if newDevVersion > curDevVersion then
+        local desc = G_Setting.get("dev_desc") or ""
+        UpdatePopup.create(desc, true, function() end)
+        return
+    end
+
+    local newAppVersion = G_Setting.get("version") or "0.0.0"
+    local curAppVersion = G_NativeProxy.getAppVersion()
+    local ret = G_NativeProxy.versionCompare(newAppVersion, curAppVersion)
+    G_PlatformProxy:showDebugInfo("LoginScene:checkAppVersion ret="..ret)
+
+    if ret == 1 then
+        local version_desc = G_Setting.get("version_desc") or ""
+        self:_onDownloadPackage(version_desc)
+    else
+        self:_checkResVersion()
+    end
+end
+
+function LoginScene:_onDownloadPackage( info )
+    local desc = G_lang.get("lang_login_download_new_version")
+    if info ~= nil and info ~= "" then
+        desc = info
+    end
+
+    local version_url_type = G_Setting.get("version_url_type") or ""
+    local version_url = G_Setting.get("version_url") or ""
+
+    if version_url_type == "open_json" then
+        local json = require("framework.json")
+        local urlInfo = json.decode(version_url)
+        if urlInfo then
+            local platformInfo = urlInfo[G_NativeProxy.platform]
+            if platformInfo then
+                version_url = platformInfo["url"]
+                version_url_type = platformInfo["type"]
+            end
+        end
+    end
+
+    G_PlatformProxy:showDebugInfo("LoginScene:onDownloadPackage version_url="..version_url)
+
+    if version_url and version_url ~= "" and version_url_type and version_url_type ~= "" then
+        local openApp = function ()
+            if G_NativeProxy.platform == "ios" then
+                G_NativeProxy.openURL(version_url)
+            elseif G_NativeProxy.platform == "android" then
+                if version_url_type == "download_package" then
+                    G_NativeProxy.downloadAndInstallAPK(version_url)
+                else
+                    G_NativeProxy.openURL(version_url)
+                end
+            end
+        end
+
+        if G_Setting.get("force_download") == "1" then
+            UpdatePopup.create(desc, true, function() openApp() end)
+        else
+            UpdatePopup.create(desc, false, function() openApp() end, function ( ... )
+                self:_checkResVersion()  --检查内更新
+            end)
+        end
+    else
+        UpdatePopup.create(G_lang.get("login_update_package_open_failed"), true, function() end)
+    end
+end
+
+function LoginScene:_checkResVersion()
+    if PROXY_CLASS == "app.platform.comsdk.ComSdkProxy" then
+        local newResVersion = G_Setting.get("upgrade_version") or "0.0.0"
+        local curResVersion = VERSION_RES
+        local ret = G_NativeProxy.versionCompare(newResVersion, curResVersion)
+        if ret == 1 then
+            self:_checkUpdate(1)
+        else
+            self:_enterLogin(1)
+        end
+    else
+        self:_checkUpdate(2)
+    end
+end
+
+function LoginScene:_checkUpdate(tag)
+    G_PlatformProxy:showDebugInfo("LoginScene:checkUpdate-tag="..tag)
+
+    local upgrade_url = G_Setting.get("upgrade_url")
+    if self._upgradeManager == nil then
+        self._upgradeManager = cc.AssetsManagerEx:create(VERSION_RES, upgrade_url, cc.FileUtils:getInstance():getWritablePath())
+        self._upgradeManager:retain()
+        self._upgradeListener = cc.EventListenerAssetsManagerEx:create(self._upgradeManager, handler(self, self._onUpdateEvent))
+        cc.Director:getInstance():getEventDispatcher():addEventListenerWithFixedPriority(self._upgradeListener, 1)
+    else
+        G_NativeProxy.rememberBadUrl(upgrade_url)
+    end
+
+    upgrade_url = G_NativeProxy.getFinalUrl(upgrade_url)
+
+    self._upgradeManager:checkUpdate(upgrade_url)
+    ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionBegin"}})
+end
+
+function LoginScene:_enterLogin(tag)
+    G_PlatformProxy:showDebugInfo("LoginScene:enterLogin-tag="..tag)
+
+    self:_showLoadingText(true, G_lang.get("login_is_init_game"))
+    G_widgets:getWaiting():showWaiting(false)
+
+    self:_enterLoginComplete()
+end
+
+
+
+
+function LoginScene:_enterLoginComplete()
+    self:_showLoadingText(false)
+    self:_showNotice()
+end
+
+function LoginScene:onPlatformLoginOK()
+    local opId = self:_getOpId()
+    local loginConfig = require("app.scenes.login.LoginConfig")
+    local bgImages = loginConfig.bgImages
+    local isSpecial = bgImages[opId] and true or false
+    local bgName = isSpecial and bgImages[opId] or "bg_login11"
+
+    local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+    UpdateNodeHelper.updateCommonBackgroundImg(self._uiRootNode, {imgUrl=bgName,alignType=display.CENTER})
+
+
+
+end
+
+function LoginScene:_onPlatformLoginFail(code)
+    local txt = G_lang.get("login_fail_tips",{code=code})
+    UpdatePopup.create(txt, true)
+end
+
+function LoginScene:_showLogin(tag)
+
+    G_PlatformProxy:showDebugInfo("LoginScene:showLogin-tag="..tag)
+
+    if self._updateView then
+        self._updateView:removeFromParent()
+        self._updateView = nil
+    end
+
+    if self._loginLayer then
+        self._loginLayer:removeFromParent()
+        self._loginLayer = nil
+    end
+
+	local LoginLayer = require("app.scenes.login.LoginLayer")
+	self._loginLayer = LoginLayer.new()
+	self:addChild(self._loginLayer)
+    ComSdkUtils.call("onGameEvent", {{event="LoginView"}})
+
+    GlobalFunc.showTestMaskLayer()
+
+
+end
+
+function LoginScene:_showLoading(totalsize)
+    if self._loginLayer then
+        self._loginLayer:removeFromParent()
+        self._loginLayer = nil
+    end
+
+	local UpdateView = require("app.scenes.login.UpdateView")
+	self._updateView = UpdateView.new()
+	self:addChild(self._updateView, 50)
+
+    self._updateView:setTotalSize(totalsize)
+end
+
+function LoginScene:_showLoadingText(loading, text)
+    if self._loadingText == nil then
+        self._loadingText = cc.Label:createWithTTF("", G_Path.getNormalFont(), 26)
+        self:addChild(self._loadingText)
+        self._loadingText:setPosition(display.cx, display.height*0.3)
+        self._loadingText:setColor(G_Colors.COLOR_SCENE_TIP)
+        self._loadingText:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+    end
+
+    if not loading then
+        self._loadingText:stopAllActions()
+        self._loadingText:setOpacity(0)
+    else
+        self._loadingText:setString(text)
+        self._loadingText:setOpacity(255)
+        local delaytime = 0.4
+        local action1 = cc.FadeOut:create(0.4)
+        local action2 = cc.FadeIn:create(0.4)
+        local action3 = cc.DelayTime:create(delaytime)
+
+        local seq = cc.Sequence:create(action1, action2, action3)
+        self._loadingText:runAction(cc.RepeatForever:create(seq))
+    end
+end
+
+function LoginScene:_onUpdateEvent(event)
+    local eventCode = event:getEventCode()
+    if eventCode == cc.EventAssetsManagerEx.EventCode.ERROR_NO_LOCAL_MANIFEST then
+
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.ERROR_PARSE_MANIFEST then
+        ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionFailure"}})
+    	G_widgets:getWaiting():showWaiting(false)
+        local txt = G_lang.get("login_update_res_version_error")
+        UpdatePopup.create(txt, true, function() self:_checkUpdate(3) end)
+
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.NEW_VERSION_FOUND then
+    	G_widgets:getWaiting():showWaiting(false)
+        self:_showLoadingText(false)
+        local totalSize = event:getPercentByFile()/1024/1024
+        local txt = string.format(G_lang.get("login_update_hint"), event:getPercentByFile()/1024/1024)
+        local LoginUpdateNoticePopup = require("app.scenes.login.LoginUpdateNoticePopup")
+        LoginUpdateNoticePopup.create(txt,false,function(btnIndex)
+            if self._upgradeManager then
+                if self._upgradeManager.startUpdate then
+                    self._upgradeManager:startUpdate(btnIndex)
+                else
+                    self._upgradeManager:update()
+                end
+            end
+            self:_showLoading(totalSize)
+        end)
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.UPDATE_PROGRESSION then
+        local assetId = event:getAssetId()
+        local percent = event:getPercent()
+        if assetId == cc.AssetsManagerExStatic.VERSION_ID then
+
+        elseif assetId == cc.AssetsManagerExStatic.INSTALL_ID then
+            if self._updateView then
+                self._updateView:setProgressPercent(percent)
+                self._updateView:setProgressString(G_lang.get("login_update_res_ing"))
+            end
+        else
+            if self._updateView then
+	            self._updateView:setPercent(percent)
+	        end
+        end
+
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.ALREADY_UP_TO_DATE then
+        ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionSuccess"}})
+    	G_widgets:getWaiting():showWaiting(false)
+        if self._loginLayer then
+        	G_PlatformProxy:enterGame()
+        else
+            self:_enterLogin(2)
+        end
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.UPDATE_FINISHED then
+        ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionSuccess"}})
+    	G_widgets:getWaiting():showWaiting(false)
+        self:_reloadModule()
+    elseif eventCode == cc.EventAssetsManagerEx.EventCode.ERROR_UPDATING then
+        ComSdkUtils.call("onGameEvent", {{event="GameCheckVersionFailure"}})
+    	G_widgets:getWaiting():showWaiting(false)
+        local txt = G_lang.get("login_update_res_error",{code1=event:getCURLECode(), code2=event:getHTTPCode()})
+        UpdatePopup.create(txt, true, function() self:_checkUpdate(4) end)
+
+        if self._updateView then
+            self._updateView:removeFromParent()
+            self._updateView = nil
+        end
+    end
+end
+
+function LoginScene:_reloadModule()
+
+	if self._updateView then
+    	self._updateView:setProgressString(G_lang.get("login_update_reload_ing"))
+    end
+
+    G_TouchEffectLayer:clear()
+
+    local step = 0
+
+    local isOk,errMsg = pcall(function()
+        G_SpineCacheManager:stopCacheFightKnight()
+        step = step + 1
+        G_widgets:getWaiting():clear()
+        step = step + 1
+        G_GatewayList:clear()
+        step = step + 1
+        G_RecoverManager:clearAll()
+        step = step + 1
+        G_GameService:clear()
+        step = step + 1
+        G_ResourceManager:clear()
+        step = step + 1
+        uf_eventManager:clear()
+        step = step + 1
+        G_UserNoticeService:stopAllTaskAndClear()
+        step = step + 1
+        G_RollNotice:clear()
+        step = step + 1
+        G_NetworkManager:clear()
+        step = step + 1
+        G_widgets:clear()
+        step = step + 1
+        G_ModuleDirector:clear()
+        step = step + 1
+    end)
+
+    if not isOk then
+        printError("step="..step.."   "..errMsg.."\n"..debug.traceback())
+    end
+
+    G_PlatformProxy:removeKeyBackListener()
+    cc.CSLoader:getInstance():removeAllCacheReaders()
+    sp.SpineCache:getInstance():removeSpines()
+    print("lg-----------------------LoginScene,clear,removeUnusedSpriteFrames")
+    cc.SpriteFrameCache:getInstance():removeSpriteFrames()
+    cc.Director:getInstance():getTextureCache():removeAllTextures()
+    cc.Director:getInstance():purgeCachedData()
+
+    cc.enable_global()
+    local function tableContain(t, key)
+        for _, v in ipairs(t) do
+            if v == key then
+                return true
+            end
+        end
+        return false
+    end
+    for k, _ in pairs(package.loaded) do
+        if not tableContain(g_package_loaded, k) then
+            package.loaded[k] = nil
+            print("LoginScene: package.loaded = " .. k)
+        end
+    end
+    for k, _ in pairs(_G) do
+        if not tableContain(g_G, k) then
+            _G[k] = nil
+            print("LoginScene:_G = " .. k)
+        end
+    end
+    collectgarbage("collect")
+
+    cc.FileUtils:getInstance():setSearchPaths({})
+
+    SDK_INIT_FINISH = true
+    require("src/main.lua")
+end
+
+return LoginScene

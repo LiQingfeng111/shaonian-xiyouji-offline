@@ -1,0 +1,422 @@
+--[[
+	家园寻宝地图
+	li_j
+    2019.2.13
+    v-3.6.0
+]]
+
+local HomeDigMapNode = class("HomeDigMapNode",function()
+	return display.newNode()
+end)
+
+local HomelandConst = require("app.const.HomelandConst")
+local HomelandUIHelper = require("app.scenes.homeland.HomelandUIHelper")
+local EffectNode = require "app.effect.EffectNode"
+
+function HomeDigMapNode:ctor(digLevel, eventHandler)
+	self:setNodeEventEnabled(true)
+
+    self._digLevel = digLevel
+    self._eventHandler = eventHandler
+    self._mapCells = {}
+
+    self._eventCells = {}
+    self._targetEventCells = {}
+
+    self._eventList = {}
+	--玩家主角
+	self._character = nil
+
+    self._step = 0 --游戏阶段
+    self._isDigging = false
+
+	self:_initUI()
+end
+
+function HomeDigMapNode:_initUI( ... )
+	self:_initMapCells()
+    self:_initMapScope()
+    self:_initMapEvent()
+
+	self:_addCharacter()
+end
+
+--设置地图游戏阶段
+function HomeDigMapNode:setMapStep(step)
+    if type(step) ~= "number" then return end
+    self._step = step
+end
+
+--初始化地图单元格，包括位置、状态和事件信息
+function HomeDigMapNode:_initMapCells( ... )
+    self._mapCells = {}
+
+    for column = 1, HomelandConst.MAP_COLUMN do
+        for row = 1, HomelandConst.MAP_ROW do
+            if self._mapCells[column] == nil then self._mapCells[column] = {} end
+            local mapCell = require("app.scenes.homeland.homedig.HomeDigMapCell").new(handler(self,self._onTouchedCallBack))
+            --table.insert(self._mapCells[col],row,mapCell)
+            self._mapCells[column][row] = mapCell
+            
+            local cellKey = column.."_"..row
+		    mapCell:setCellName(cellKey)
+
+            mapCell:updateTag("")
+
+            self:addChild(mapCell)
+
+            local posX = (column-1) * HomelandConst.CELL_SISE + HomelandConst.CELL_SISE/2
+            local posY = (HomelandConst.MAP_ROW - row) * HomelandConst.CELL_SISE + HomelandConst.CELL_SISE/2 
+
+            mapCell:setPosition(cc.p(posX, posY))
+        end
+    end
+end
+
+--初始化地图的事件生成范围（从地图中间往外扩张）
+function HomeDigMapNode:_initMapScope()
+    local mapScopeX = G_ConfigHelper.get("home_dig_level",self._digLevel).grid_kuan
+    local mapScopeY = G_ConfigHelper.get("home_dig_level",self._digLevel).grid_chang
+    if mapScopeY > HomelandConst.MAP_ROW or mapScopeX > HomelandConst.MAP_COLUMN then
+        assert(false, string.format( "home_dig_level invalid grid_num = %d with level = ", mapScope, self._digLevel))
+    end
+
+    local startIndexX = math.floor((HomelandConst.MAP_COLUMN - mapScopeX)/2)
+    startIndexX = startIndexX + 1
+
+    local startIndexY = math.floor((HomelandConst.MAP_ROW - mapScopeY)/2)
+    startIndexY = startIndexY + 1
+
+    local endIndexX = mapScopeX + startIndexX - 1
+    local endIndexY = mapScopeY + startIndexY - 1
+
+    local tagIndex = 0
+    for col = startIndexX, endIndexX do
+        for row = startIndexY, endIndexY  do
+            tagIndex = tagIndex + 1
+            local mapCell = self._mapCells[col][row]
+
+            mapCell:setCellScope(tagIndex)
+            self._eventCells["scope_"..tagIndex] = mapCell
+
+            --mapCell:updateTag(tostring(tagIndex))
+        end
+    end
+end
+
+function HomeDigMapNode:_initMapEvent()
+    local eventInfo = G_ConfigHelper.get("home_dig_level",self._digLevel)
+    local maxEventNum = eventInfo.event_max
+    --格子范围（n*n规模）
+    local gridNum = eventInfo.grid_chang * eventInfo.grid_kuan
+    --随机格子列表
+    local eventIndexList = self:_genRamdonList(1, gridNum, maxEventNum)
+    --dump(eventIndexList)
+
+    --随机事件列表
+    local eventList = self:_genEventList()
+    --将格子设置相应的事件设置，根据下标一一对应
+    for i=1, #eventIndexList do
+        -- 目标id
+        local eventIndex = eventIndexList[i]
+        -- 目标id对应的格子
+        local eventCell = self._eventCells["scope_"..eventIndex]
+        if eventCell then
+            local eventId = eventList[i]
+            -- 将格子设置为对应的事件
+            eventCell:setEvent(eventId)
+        end
+    end
+end
+
+--在min~mix之间随机生成num个不重复的随机数，采用不放回选择策略
+function HomeDigMapNode:_genRamdonList(min, max, num)
+    local len = max - min + 1
+
+    if max < min or num < 0 or num > len then return {} end
+    -- 初始化待选列表
+    local sourceList = {}
+    for i = 1, len do
+        sourceList[i] = min + i - 1
+    end
+
+    local result = {}
+    local endIndex = len
+    for i=1, num do
+        local ramdonIndex = math.random(endIndex)
+
+        table.insert( result, sourceList[ramdonIndex])
+        -- 将取出的数从源随机池去掉
+        sourceList[ramdonIndex] = sourceList[endIndex]
+        -- 取出后不再放回，不再参与随机取数
+        endIndex = endIndex - 1
+    end
+
+    return result
+end
+
+--生成随机事件列表
+function HomeDigMapNode:_genEventList()
+    local eventInfo = G_ConfigHelper.get("home_dig_level",self._digLevel)
+    local maxEventNum = eventInfo.event_max
+
+    local result = {}
+    --随机出事件，先随机满足最低数量要求
+    local eventList = {}    --待随机事件id列表
+    local eventNumList = {} --事件数量列表
+
+    local minEventNum = 0
+    for i=1, HomelandConst.EVENT_NUM do
+        local minNum = eventInfo["event_min"..i]
+        local maxNum = eventInfo["event_max"..i]
+
+        if minNum > 0 and eventInfo["event_id"..i] > 0 then
+            local eventId = eventInfo["event_id"..i]
+            --先插入最低数量的事件
+            for i = 1, minNum do
+                result[#result+1] = eventId
+            end
+
+            eventNumList["id_"..eventId] = {
+                curNum = minNum,
+                maxNum = eventInfo["event_max"..i]
+            }
+            -- 未达到最大值才参与后面剩下数量的随机行为，达到最大数量说明已满足条件
+            if minNum < maxNum then
+                eventList[#eventList+1] = eventId
+            end
+
+            minEventNum = minEventNum + minNum
+        end
+    end
+
+    --检测配置表是否有问题
+    local leftNum = maxEventNum - minEventNum
+    if leftNum < 0 then
+        assert(false, "home_dig_level error event_max is less than the sum of min!!!!")
+    end
+    --再将剩余个数事件随机出来
+    for i=1, leftNum do
+        local eventLen = #eventList
+        -- 随机事件列表下标
+        local randomIndex = math.random(eventLen)
+        --检查是否超过min-max范围
+        local eventId = eventList[randomIndex]
+        if eventId and eventId > 0 then
+            local eventParam = eventNumList["id_"..eventId]
+            if eventParam.curNum < eventParam.maxNum then
+                result[#result+1] = eventId
+                eventParam.curNum = eventParam.curNum + 1
+            end
+            -- 随机出的事件如果达到最大数量，从事件列表移除，不再随机出该事件
+            if eventParam.curNum >= eventParam.maxNum then
+                table.remove(eventList, randomIndex)
+            end
+        end
+    end
+
+    return result
+end
+
+--添加玩家主角
+function HomeDigMapNode:_addCharacter()
+	if self._character == nil then
+		
+		self._character = require("app.scenes.homeland.homedig.HomeDigPlayerNode").new()
+
+        local boundRect = self:getCascadeBoundingBox()
+        
+		self:addChild(self._character,1001)
+
+		self._character:setPosition(cc.p(boundRect.width/2, boundRect.height/2))
+
+		local moveEffect = require("app.effect.EffectNode").new("effect_difu_yidong")
+		moveEffect:play()
+		moveEffect:setScale(0.6)
+		self._character:addEffect(moveEffect,cc.p(0, 0))
+	end
+end
+
+--获取地图尺寸
+function HomeDigMapNode:getMapContentSize( ... )
+
+	local boundRect = self:getCascadeBoundingBox()
+
+	return cc.size(boundRect.width, boundRect.height)
+
+end
+
+--地图点击响应处理
+function HomeDigMapNode:_onTouchedCallBack(sender, state)
+    -- 游戏阶段才响应
+    if self._step ~= HomelandConst.STAGE_START or self._isDigging then return end
+
+	if state == ccui.TouchEventType.began then
+    	return true
+	elseif state == ccui.TouchEventType.ended then
+		local moveOffsetX = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+		local moveOffsetY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+		if moveOffsetY < 20 and moveOffsetX < 20 then
+            local cellName = sender:getParent():getName()
+			local targetPos = HomelandUIHelper.convertNameToCoord(cellName)
+			self:_handlerMoveEvent(targetPos, handler(self, self._playDigEffect))
+		end
+	end
+end
+
+--处理玩家移动事件
+function HomeDigMapNode:_handlerMoveEvent(destPos,callback)
+    local cell = self._mapCells[destPos.x][destPos.y]
+    if cell and cell:isCellDug() then
+        G_Popup.tip(G_lang.get("lang_home_dig_limit_tip"))
+        return 
+    end
+    self._targetPosX = destPos.x
+    self._targetPosY = destPos.y
+	if self._lastTargetPosX ~= self._targetPosX or self._lastTargetPosY ~= self._targetPosY then
+
+		self._character:stopAllActions()
+
+		--清除路径标识
+		self:_clearDestTip()
+
+		if true then
+			self:_setWayDestTipTip(destPos)
+
+			self._character:showEffect()
+            self:_moveToDest(destPos,callback)
+
+            --重复点击同一个目标，不重复处理
+		    self._lastTargetPosX = self._targetPosX
+		    self._lastTargetPosY = self._targetPosY
+		end
+	end
+end
+
+--移动到目标位置
+function HomeDigMapNode:_moveToDest(destPos, callback)
+    local cell = self._mapCells[destPos.x][destPos.y]
+    --任务移动到格子左下角
+    local targetPos = cc.p(cell:getPositionX()-HomelandConst.CELL_SISE/2,cell:getPositionY()-HomelandConst.CELL_SISE/2)
+
+    local characterPosX, characterPosY = self._character:getPosition()
+
+    local distance = cc.pGetLength(cc.pSub(cc.p(characterPosX,characterPosY), targetPos))
+    local interval = distance/HomelandConst.CELL_SISE * HomelandConst.MOVE_INTERVAL
+
+    local moveAction = cc.MoveTo:create(interval, targetPos)
+
+    local squenceAction = cc.Sequence:create(moveAction,cc.CallFunc:create(function ()
+        self._character:hideEffect()
+        self:_clearDestTip()
+        if type(callback) == "function" then
+            callback(destPos)
+        end
+    end))
+        
+    self._character:runAction(squenceAction)
+end
+
+--设置目标标识
+function HomeDigMapNode:_setWayDestTipTip(destNode)
+
+    local destTipImg = display.newSprite(G_Url:getUI_common("img_com_btn_add00"))
+    self:addChild(destTipImg)
+    destTipImg:setPosition(self._mapCells[destNode.x][destNode.y]:getPosition())
+
+    self._destTip = destTipImg
+end
+
+--清理目标标识
+function HomeDigMapNode:_clearDestTip( ... )
+    if self._destTip then
+        self._destTip:removeFromParent()
+        self._destTip = nil
+    end
+end
+
+--是否显示主角
+function HomeDigMapNode:showCharacter(isShow)
+    if self._character then
+        self._character:setVisible(isShow)
+    end
+end
+
+--播放挖掘特效
+function HomeDigMapNode:_playDigEffect(target)
+    self._isDigging = true
+    --游戏状态才响应
+    if self._step ~= HomelandConst.STAGE_START then return end
+
+    G_AudioManager:playSoundById(9170)
+
+    local cell = self._mapCells[target.x][target.y]
+    local effectNode = EffectNode.new("effect_home_dig_digging",function(event)
+        if event == "finish" then
+            self._isDigging = false
+            cell:setCellDug()
+
+            local eventId = cell:getEvent()
+            if not eventId or eventId <= 0 then return end
+
+            local eventInfo = G_ConfigHelper.get("home_dig_event", eventId)
+            if eventInfo.event_type == HomelandConst.TRAP_EVENT then
+                --展示炸弹后再爆炸
+                cell:showEvent(true, true,function ( ... )
+                    self:_handlerCellEvent(target)
+                end)
+            else
+                self:_handlerCellEvent(target)
+            end
+        end
+    end)
+    effectNode:play()
+    effectNode:setPosition(cell:getPosition())
+    effectNode:setAutoRelease(true)
+    self:addChild(effectNode)
+end
+
+--处理cell事件
+function HomeDigMapNode:_handlerCellEvent(target)
+    --游戏状态才响应
+    if self._step ~= HomelandConst.STAGE_START then return end
+
+    local cell = self._mapCells[target.x][target.y]
+	if cell then
+		self._lastTargetPosX = 0
+        self._lastTargetPosY = 0
+
+        local eventId = cell:getEvent()
+
+        if not eventId or eventId <= 0 then return end
+        --事件发生的位置
+        local eventPos = self:convertToWorldSpace(cc.p(cell:getPositionX(),cell:getPositionY()))
+        local eventInfo = G_ConfigHelper.get("home_dig_event", eventId)
+        if eventInfo.event_type == HomelandConst.TRAP_EVENT then
+            eventPos =  cc.p(cell:getPositionX(), cell:getPositionY())
+        end
+		--陷阱事件触发不在此发送，触发事件时就发送
+		if type(self._eventHandler) == "function" and eventId then
+    		self._eventHandler(eventId, eventPos)
+    	end
+	end
+end
+
+--展示cell事件
+function HomeDigMapNode:handlerShowEvents(isShow)
+    for _, mapCell in pairs(self._eventCells) do
+        mapCell:showEvent(isShow)
+    end
+end
+
+function HomeDigMapNode:onExit( ... )
+	for k,cells in pairs(self._mapCells) do
+		for i,cell in pairs(cells) do
+			cell:removeFromParent(true)
+		end
+    end
+    self._character:removeFromParent()
+    self._character = nil
+end
+
+return HomeDigMapNode

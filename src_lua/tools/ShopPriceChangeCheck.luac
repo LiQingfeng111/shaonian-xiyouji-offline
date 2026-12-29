@@ -1,0 +1,540 @@
+
+local ShopPriceChangeCheck = {}
+
+ShopPriceChangeCheck.Delimiter = "|"
+ShopPriceChangeCheck.CsvTab_CfgName = "表名"
+ShopPriceChangeCheck.CsvTab_ShopId = "商店ID"
+ShopPriceChangeCheck.CsvTab_SvnId = "原表ID"
+ShopPriceChangeCheck.CsvTab_LocalId = "本地表ID"
+
+local TypeConverter = require("app.common.TypeConverter")
+
+local resourcePriceCfg = {
+	[TypeConverter.TYPE_ITEM] = "item_info",
+	[TypeConverter.TYPE_FRAGMENT] = "fragment_info",
+	[TypeConverter.TYPE_NEW_RES] = "new_resource_info"
+}
+
+function ShopPriceChangeCheck.check( params )
+	--更新到svn最新备份
+	--这里面包括下面的路径都可以放到配置文件里
+	-- 是否更新本地表
+	-- for i = 1, #shopCfgConfig do
+	-- 	io.popen('svn update src/app/cfg/' .. shopCfgConfig[i].cfgName .. '.lua')
+	-- end
+	if params == nil then
+		return
+	end
+	logSendMsg("-------------商店价格检查开始-------------")
+	local localSummary = ShopPriceChangeCheck.initLocalSummaryData()
+	local wJson = json.encode(localSummary)
+	local wPath = cc.FileUtils:getInstance():getWritablePath() ..  "/src/tools/shopPriceCheck/ShopPriceSummaryLocal.json"
+	io.writefile( wPath, wJson, "w+b" )
+	ShopPriceChangeCheck.differ(params)
+end
+
+-->>Function
+--	Destription: 初始化本地数据，生成汇总数据
+function ShopPriceChangeCheck.initLocalSummaryData()
+	local shopCfgConfig = decodeJsonFile("src/tools/shopPriceCheck/ShopCfgConfig.json")
+	--这里的结构是仿造现有lua表
+	local localSummary = {}
+	localSummary.data = {}	--存储各表数据
+	localSummary.index = {}	--查找数据,key到id的映射
+	localSummary.keys = {}	--要统一字段顺序,方便查找
+	localSummary.keysMap = {}	--与keys，key、value相反的map
+	local keySummary = {}
+	for i = 1, #shopCfgConfig do
+		local cfgConfig = shopCfgConfig[i]
+		local cfgInfos = require("app.cfg." .. cfgConfig.cfgName)
+		for j = 1, cfgInfos.getLength() do
+			local cfgInfo = cfgInfos.indexOf(j)
+			local localSummaryUnit = {
+				cfgName = cfgConfig.cfgName,	--表名
+				cfgId = cfgConfig.cfgId and cfgInfo[cfgConfig.cfgId] or "null",		--表内id
+				shopId = cfgConfig.shopId and cfgInfo[cfgConfig.shopId] or "null",	--商店id
+				discountField = cfgConfig.discountField and cfgInfo[cfgConfig.discountField] or "null",		--折扣
+				requirement = cfgConfig.requirement and cfgInfo[cfgConfig.requirement] or "null",			--成就
+				condition = cfgConfig.condition and cfgInfo[cfgConfig.condition] or "null",					--条件
+				times = cfgConfig.times and cfgInfo[cfgConfig.times] or "null",						--次数限制
+				goodsNum = cfgConfig.goodsField and #cfgConfig.goodsField or 0,						--货物种类数量
+				costNum = cfgConfig.costField and #cfgConfig.costField or 0,						--货币种类数量
+			}
+			--商品
+			for k = 1, #cfgConfig.goodsField do
+				local goodsField = cfgConfig.goodsField[k]
+				localSummaryUnit["goodType" .. k] = cfgInfos.hasKey(goodsField.typeField) and cfgInfo[goodsField.typeField] or "null"
+				localSummaryUnit["goodValue" .. k] = cfgInfos.hasKey(goodsField.typeField) and cfgInfo[goodsField.valueField] or "null"
+				localSummaryUnit["goodSize" .. k] = cfgInfos.hasKey(goodsField.typeField) and cfgInfo[goodsField.sizeField] or "null"
+			end
+			--货币
+			for k = 1, #cfgConfig.costField do
+				local costField = cfgConfig.costField[k]
+				localSummaryUnit["costType" .. k] = cfgInfos.hasKey(costField.typeField) and cfgInfo[costField.typeField] or "null"
+				localSummaryUnit["costValue" .. k] = cfgInfos.hasKey(costField.typeField) and cfgInfo[costField.valueField] or "null"
+				localSummaryUnit["costSize" .. k] = cfgInfos.hasKey(costField.typeField) and cfgInfo[costField.sizeField] or "null"
+			end
+			--其他参数
+			local otherLimit = cfgConfig.otherLimit or {}
+			for limitKey, limit in pairs(otherLimit) do
+				localSummaryUnit[limitKey] = limit
+			end
+
+			local growingId = cfgConfig.growingId or nil
+			if growingId then
+				localSummaryUnit["growingId"] = cfgInfo[growingId]
+				if cfgInfo[growingId] == 0 then
+					localSummaryUnit["growingPrices"] = "null"
+				else
+					local shopPriceInfo = G_ConfigHelper.find("shop_price_info", "id", cfgInfo[growingId], true)
+					local shopPriceInfoValue = ""
+					for k = 1, #shopPriceInfo do
+						if k ~= #shopPriceInfo then
+							shopPriceInfoValue = shopPriceInfoValue .. ";" .. shopPriceInfo[k].num .. "-" .. shopPriceInfo[k].price
+						end
+					end
+					localSummaryUnit["growingPrices"] = shopPriceInfoValue
+				end
+			else
+				localSummaryUnit["growingId"] = "null"
+				localSummaryUnit["growingPrices"] = "null"
+			end
+
+			--将key加入keySummary(可优化)
+			for key, _ in pairs(localSummaryUnit) do
+				if keySummary[key] == nil then
+					keySummary[key] = key
+					localSummary.keys[#localSummary.keys + 1] = key
+					localSummary.keysMap[key] = #localSummary.keys
+				end
+			end
+
+			localSummary.data[#localSummary.data + 1] = localSummaryUnit
+		end
+	end
+
+	--补全字段并加入index
+	for i = 1, #localSummary.data do
+		local indexKey = ""
+		for j = 1, #localSummary.keys do
+			local fieldValue = localSummary.data[i][localSummary.keys[j]]
+			localSummary.data[i][localSummary.keys[j]] = fieldValue ~= nil and fieldValue or "null"
+			if j == 1 then
+				indexKey = localSummary.data[i][localSummary.keys[j]]
+			else
+				indexKey = indexKey .. ShopPriceChangeCheck.Delimiter .. localSummary.data[i][localSummary.keys[j]]
+			end
+		end
+		localSummary.index[indexKey] = i
+	end
+	return localSummary
+end
+
+-->>Function
+--	Destription: 添加获取长度方法
+function ShopPriceChangeCheck.addGetLength( localSummary )
+	localSummary.getLength = function ()
+		return #localSummary.data
+	end
+end
+
+-->>Function
+--	Destription: 添加获取数据方法
+function ShopPriceChangeCheck.addGetFunc( localSummary )
+	--这个方法有点问题,能跑,但是需要改
+	local m = { 
+		__index = function(t, k) 
+			if k == "toObject" then
+				return function()  
+					local o = {}
+					for i = 1, #localSummary.keys do 
+						o[localSummary.keys[i]] = t._raw[localSummary.keys[i]]
+					end
+					return o
+				end
+			end
+			
+			-- assert(localSummary.keysMap[k], "cannot find " .. k .. " in summary")
+
+			return t._raw[k]
+		end
+	}
+
+	localSummary.indexOf = function ( index )
+		if index == nil or not localSummary.data[index] then
+			return nil
+		end
+		return setmetatable({_raw = localSummary.data[index]}, m)
+	end
+	--由于用到了indexOf,需要放在后面
+	localSummary.get = function ( params )
+		local indexKey = ""
+		for i = 1, #localSummary.keys do
+			local fieldName = localSummary.keys[i]
+			local addStr = ""
+			if params[fieldName] ~= nil then
+				addStr = params[fieldName]
+			else
+				addStr = "[^" .. ShopPriceChangeCheck.Delimiter .."]+" 
+			end
+			if i == 1 then
+				indexKey = addStr
+			else
+				indexKey = indexKey .. ShopPriceChangeCheck.Delimiter .. addStr
+			end
+		end
+		local matchIndex = {}
+		local matchResult = {}
+		for key, result in pairs(localSummary.index) do
+			if key == string.match(key, indexKey) then
+				matchIndex[#matchIndex + 1] = result
+			end
+		end
+		for i = 1, #matchIndex do
+			matchResult[#matchResult + 1] = localSummary.indexOf(matchIndex[i])
+		end
+		return matchResult
+	end
+
+	localSummary.hasKey = function ( key )
+		if localSummary.keysMap[key] == nil then
+			return false
+		end
+		return true
+	end
+end
+
+-->>Function
+--	Destription: 添加获取长度方法
+function ShopPriceChangeCheck.differ( params )
+	io.popen('svn update src/tools/shopPriceCheck/ShopPriceSummary.json')
+	local wPath = cc.FileUtils:getInstance():getWritablePath() ..  "/src/tools/shopPriceCheck/ShopPriceSummary.json"
+	local wPathLocal = cc.FileUtils:getInstance():getWritablePath() ..  "/src/tools/shopPriceCheck/ShopPriceSummaryLocal.json"
+
+	local str = io.readfile(wPath, "rb")
+	local svnSummary = json.decode(str)
+	local md5 = require("framework.crypto").md5(str, false)
+	
+	local strLocal = io.readfile(wPathLocal, "rb")
+	local localSummary = json.decode(strLocal)
+	local md5Local = require("framework.crypto").md5(strLocal, false)
+
+	--判断文件是否有变化，无变化则不比较
+	local sameData = false
+	sameData = md5 == md5Local
+	if sameData and params.increaseCheck == true then
+		logSendMsg("-------------本地表与svn无差别，商店价格检查结束-------------")
+		device.showAlert("商店价格检查通过", "本地表与svn无差别，商店价格检查结束")
+		return
+	end
+	ShopPriceChangeCheck.addGetLength(svnSummary)
+	ShopPriceChangeCheck.addGetFunc(svnSummary)
+	ShopPriceChangeCheck.addGetLength(localSummary)
+	ShopPriceChangeCheck.addGetFunc(localSummary)
+
+	if params.increaseCheck == true then
+		local isDifferent = false
+		local increaseData = ShopPriceChangeCheck.increasePriceCheck(svnSummary, localSummary)
+		ShopPriceChangeCheck.writeCsv(increaseData)
+		if #increaseData > 0 then
+			isDifferent = true
+			local errTip = ""
+			local errCfgCount = {}
+			for i = 1, #increaseData do
+				local goodInfo = increaseData[i]
+				if not errCfgCount[goodInfo.cfgName] then
+					errCfgCount[goodInfo.cfgName] = 0
+				end
+				errCfgCount[goodInfo.cfgName] = errCfgCount[goodInfo.cfgName] + 1
+			end
+
+			for k, v in pairs(errCfgCount) do
+				errTip = errTip .. k .. ":" .. v .. "处" .. "\n"
+			end
+			errTip = errTip .. "\n\n具体请参考日志窗口和导出的CSV"
+			device.showAlert("商店价格检查不通过", errTip, nil, function ( event )
+				device.showAlert("是否上传", "是否更新svn对比文件", nil, function ( event )
+					if event.buttonIndex == 1 then
+						io.writefile( wPath, strLocal, "w+b" )
+						local cmd = io.popen('svn commit src/tools/shopPriceCheck/ShopPriceSummary.json -m "update ShopPriceSummary svn backup" 2>&1')
+						local strCmd = cmd:read("*all")
+						local errCode1 = string.find(strCmd, "E155011")
+						local errCode2 = string.find(strCmd, "E170004")
+						if errCode1 ~= nil or errCode2 ~= nil then
+							device.showAlert("备份svn版本过旧", "本地备份不是svn最新版本，请更新ShopPriceSummary.json至svn最新版本")
+							logError("-------------本地备份不是svn最新版本，请更新ShopPriceSummary.json至svn最新版本-------------")
+						end
+					else
+						logSendMsg("-------------未上传更新svn备份-------------")
+					end
+				end)
+			end)
+		end
+
+		if not isDifferent then
+			device.showAlert("商店价格检查通过", "商店价格检查结束", nil, function ( ... )
+				device.showAlert("是否上传", "是否更新svn对比文件", nil, function ( event )
+					if event.buttonIndex == 1 then
+						io.writefile( wPath, strLocal, "w+b" )
+						local cmd = io.popen('svn commit src/tools/shopPriceCheck/ShopPriceSummary.json -m "update ShopPriceSummary svn backup" 2>&1')
+						local strCmd = cmd:read("*all")
+						local errCode1 = string.find(strCmd, "E155011")
+						local errCode2 = string.find(strCmd, "E170004")
+						if errCode1 ~= nil or errCode2 ~= nil then
+							device.showAlert("备份svn版本过旧", "本地备份不是svn最新版本，请更新ShopPriceSummary.json至svn最新版本")
+							logError("-------------本地备份不是svn最新版本，请更新ShopPriceSummary.json至svn最新版本-------------")
+						end
+					else
+						logSendMsg("-------------未上传更新svn备份-------------")
+					end
+				end)
+			end)
+		end
+
+		logSendMsg("-------------商店价格检查结束-------------")
+	end
+
+	if params.resourceCheck  == true then
+		local resourceData = ShopPriceChangeCheck.resourcePriceCheck(localSummary)
+	end
+
+end
+
+-->>Function
+--	Destription: 同商店涨价检测
+function ShopPriceChangeCheck.increasePriceCheck( svnSummary, localSummary )
+	local differData = {}
+	local sameList = ShopPriceChangeCheck.checkSame(svnSummary, localSummary)
+	for i = 1, svnSummary.getLength() do
+		local goodInfo = svnSummary.indexOf(i)
+		if not sameList[goodInfo.cfgName .. "_" .. goodInfo.cfgId] then
+			local params = {
+				cfgName = goodInfo.cfgName,
+				shopId = goodInfo.shopId,
+				requirement = goodInfo.requirement,
+				condition = goodInfo.condition,
+				growingId = goodInfo.growingId,
+			}
+
+			for j = 1, goodInfo.goodsNum do
+				params["goodType" .. j] = goodInfo["goodType" .. j]
+				params["goodValue" .. j] = goodInfo["goodValue" .. j]
+				params["goodSize" .. j] = goodInfo["goodSize" .. j]
+			end
+			for j = 1, goodInfo.costNum do
+				params["costType" .. j] = goodInfo["costType" .. j]
+				params["costValue" .. j] = goodInfo["costValue" .. j]
+				-- params["costSize" .. j] = goodInfo["costSize" .. j]
+			end
+			local matchResult = localSummary.get(params)
+
+			local errMsg = ""
+			if #matchResult == 0 then
+				differData[#differData + 1] = {
+					cfgName = goodInfo.cfgName,
+					shopId = goodInfo.shopId,
+					svnId = goodInfo.cfgId,
+					localId = "null",
+				}
+				if goodInfo.growingId == "null" or goodInfo.growingId == 0 then
+					local addMsg = "商品货物或者货币有变化, 未找到匹配商品," .. " 表名: " .. 
+							goodInfo.cfgName .. " 旧表商品Id: " .. goodInfo.cfgId
+					errMsg = ShopPriceChangeCheck.insertErrMsg( errMsg, addMsg ) 
+				else
+					local addMsg = "商品货物或者成长价格关联Id有变化, 未找到匹配商品," .. " 表名: " .. 
+							goodInfo.cfgName .. " 旧表商品Id: " .. goodInfo.cfgId .. " 旧表成长价格关联Id: " .. (goodInfo.growingId or "")
+					errMsg = ShopPriceChangeCheck.insertErrMsg( errMsg, addMsg )
+				end
+			else
+				for j = 1, #matchResult do
+					local sameIdIncrease = false
+					local goodInfoLocal = matchResult[j]
+					if goodInfo.goodsNum ~= goodInfoLocal.goodsNum or
+						goodInfo.costNum ~= goodInfoLocal.costNum then
+						--警告
+						differData[#differData + 1] = {
+							cfgName = goodInfo.cfgName,
+							shopId = goodInfo.shopId,
+							svnId = goodInfo.cfgId,
+							localId = goodInfoLocal.cfgId,
+						}
+						local addMsg = "商品货物或者货币有变化," .. " 表名: " .. goodInfo.cfgName .. " 旧表商品Id: " .. goodInfo.cfgId .. " 本地表商品Id: " .. goodInfoLocal.cfgId
+						errMsg = ShopPriceChangeCheck.insertErrMsg( errMsg, addMsg )
+					else
+						if goodInfo.growingId == "null" or goodInfo.growingId == 0 then
+							for k = 1, goodInfo.costNum do
+								if goodInfo["costSize" .. k] < goodInfoLocal["costSize" .. k] then
+									differData[#differData + 1] = {
+										cfgName = goodInfo.cfgName,
+										shopId = goodInfo.shopId,
+										svnId = goodInfo.cfgId,
+										localId = goodInfoLocal.cfgId,
+									}
+									if goodInfo.cfgId == goodInfoLocal.cfgId then
+										errMsg = "商品价格有提升," .. " 表名: " .. goodInfo.cfgName .. " 旧表商品Id: " .. goodInfo.cfgId .. " 本地表商品Id: " .. goodInfoLocal.cfgId .. 
+												"\n 原价：" .. goodInfo["costSize" .. k] .. " 现价：" .. goodInfoLocal["costSize" .. k]
+										sameIdIncrease = true
+									else
+										local addMsg = "商品价格有提升," .. " 表名: " .. goodInfo.cfgName .. " 旧表商品Id: " .. goodInfo.cfgId .. " 本地表商品Id: " .. goodInfoLocal.cfgId .. 
+												"\n 原价：" .. goodInfo["costSize" .. k] .. " 现价：" .. goodInfoLocal["costSize" .. k]
+										errMsg = ShopPriceChangeCheck.insertErrMsg( errMsg, addMsg ) 
+									end
+									break
+								end
+							end
+						else
+							local prices = string.split(goodInfo.growingPrices,";")
+							local pricesLocal = string.split(goodInfoLocal.growingPrices,";")
+							if #prices ~= #pricesLocal then
+								local addMsg = "test"
+								errMsg = ShopPriceChangeCheck.insertErrMsg( errMsg, addMsg )
+							else
+								for k = 1, #prices do
+									if prices[k] ~= pricesLocal[k] then
+										local numAndPrice = string.split(prices[k], "-")
+										local numAndPriceLocal = string.split(pricesLocal[k], "-")
+										if numAndPrice[1] ~= numAndPriceLocal[1] then
+											local addMsg = "商品成长价格有变化," .. " 表名: " .. goodInfo.cfgName .. " 旧表商品Id: " .. goodInfo.cfgId .. " 本地表商品Id: " .. goodInfoLocal.cfgId .. 
+												"\n 成长价格表内id：" .. goodInfo.growingId .. " 成长阶数：" .. k .. "旧表数量：" .. numAndPrice[1] .. " 新表数量：" .. numAndPriceLocal[1]
+											errMsg = ShopPriceChangeCheck.insertErrMsg( errMsg, addMsg )
+											break
+										elseif numAndPrice[2] < numAndPriceLocal[2] then
+											local addMsg = "商品成长价格有提升," .. " 表名: " .. goodInfo.cfgName .. " 旧表商品Id: " .. goodInfo.cfgId .. " 本地表商品Id: " .. goodInfoLocal.cfgId .. 
+												"\n 成长价格表内id：" .. goodInfo.growingId .. " 成长阶数：" .. k .. " 成长数量：" .. numAndPrice[2] .. " 原价：" .. numAndPrice[2] .. " 现价：" .. numAndPriceLocal[2]
+											errMsg = ShopPriceChangeCheck.insertErrMsg( errMsg, addMsg )
+											break
+										end
+									end
+								end
+							end
+						end
+					end
+					if sameIdIncrease then
+						break
+					end
+				end
+			end
+			if errMsg ~= "" then
+				logError(errMsg)
+			end
+		end
+	end
+	return differData
+end
+
+-->>Function
+--	Destription: 同道具价格检测
+function ShopPriceChangeCheck.resourcePriceCheck( localSummary )
+	local differData = {}
+	local resourceManager = require("app.cfg.resource_manage")
+	for i = 1, localSummary.getLength() do
+		local goodInfo = localSummary.indexOf(i)
+
+		local resourcePrice = 0
+		local costPrice = 0
+		-- dump(goodInfo.cfgName)
+		-- dump(goodInfo.cfgId)
+		for j = 1, goodInfo.goodsNum do
+			local typeInfo = resourceManager.get(goodInfo["goodType" .. j])
+			local tableName = resourceManager.get(goodInfo["goodType" .. j]).relative_table
+			if tableName ~= "other_resource" then
+				local cfgInfo = G_ConfigHelper.get(tableName, goodInfo["goodValue" .. j])
+				resourcePrice = resourcePrice + tonumber(cfgInfo.resource_price) * goodInfo["goodSize" .. j]
+			else
+				resourcePrice = resourcePrice + tonumber(typeInfo.resource_price) * goodInfo["goodSize" .. j]
+			end
+		end
+		for j = 1, goodInfo.costNum do
+			local typeInfo = resourceManager.get(goodInfo["costType" .. j])
+			local tableName = resourceManager.get(goodInfo["costType" .. j]).relative_table
+			if tableName ~= "other_resource" then
+				local cfgInfo = G_ConfigHelper.get(tableName, goodInfo["costValue" .. j])
+				costPrice = costPrice + tonumber(cfgInfo.resource_price) * goodInfo["costSize" .. j]
+			else
+				costPrice = costPrice + tonumber(typeInfo.resource_price) * goodInfo["costSize" .. j]
+			end
+		end
+		if resourcePrice ~= costPrice then
+			logError("商品价值与定价不一致" .." 表名: " .. goodInfo.cfgName .. " 旧表商品Id: " .. goodInfo.cfgId .. 
+				" 商品价值：".. resourcePrice .. " 货币价值：" .. costPrice)
+		end
+	end
+	return differData
+end
+
+function ShopPriceChangeCheck.checkSame( svnSummary, localSummary )
+	local sameList = {}
+	local cfgCache = {}
+	for i = 1, svnSummary.getLength() do
+		local goodInfo = svnSummary.indexOf(i)
+		-- local params = {
+		-- 	cfgName = goodInfo.cfgName,
+		-- 	cfgId = goodInfo.cfgId,
+		-- }
+
+		if cfgCache[goodInfo.cfgName] == nil then
+			cfgCache[goodInfo.cfgName] = localSummary.get({cfgName = goodInfo.cfgName})
+		end
+		-- local matchResult = localSummary.get(params)
+		local matchResult = {}
+		for j = 1, #cfgCache[goodInfo.cfgName] do
+			if cfgCache[goodInfo.cfgName][j].cfgId == goodInfo.cfgId then
+				matchResult[#matchResult + 1] = cfgCache[goodInfo.cfgName][j]
+			end
+		end
+
+		if #matchResult ~= 1 then
+			sameList[goodInfo.cfgName .. "_" .. goodInfo.cfgId] = false
+		else
+			local localInfo = matchResult[1]
+			sameList[goodInfo.cfgName .. "_" .. goodInfo.cfgId] = true
+			for j = 1, #svnSummary.keys do
+				if not localSummary.hasKey(svnSummary.keys[j]) and goodInfo[svnSummary.keys[j]] ~= "null" then
+					sameList[goodInfo.cfgName .. "_" .. goodInfo.cfgId] = false
+					break
+				elseif localSummary.hasKey(svnSummary.keys[j]) then
+					if goodInfo[svnSummary.keys[j]] ~= localInfo[svnSummary.keys[j]] then
+						sameList[goodInfo.cfgName .. "_" .. goodInfo.cfgId] = false
+						break
+					end				
+				end
+			end
+		end
+	end
+
+	return sameList
+end
+
+-->>Function
+--	Destription: 写入csv
+function ShopPriceChangeCheck.writeCsv( differData )
+	local writeData = ""
+	if differData and differData[1] then
+		for k,v in pairs(differData[1]) do
+			writeData = writeData .. k .. ","
+		end
+		writeData = writeData .. "\n"
+	end
+	for i = 1, #differData do
+		for k,v in pairs(differData[i]) do
+			writeData = writeData .. v .. ","
+		end
+		writeData = writeData .. "\n"
+	end
+	local wPath = cc.FileUtils:getInstance():getWritablePath() ..  "testCsv.csv"
+	io.writefile( wPath, writeData, "w+b" )
+end
+
+function ShopPriceChangeCheck.insertErrMsg( errMsg, addMsg )
+	return (errMsg ==  "" and errMsg or (errMsg .. "\n")) .. addMsg
+end
+
+-- function ShopPriceChangeCheck.addMd5( localSummary )
+-- 	local md5 = require("framework.crypto").md5(localSummary.data, false)
+-- 	localSummary.md5 = md5
+-- end
+
+-- 测试代码
+-- local ShopPriceChangeCheck = require("tools/ShopPriceChangeCheck.lua")
+
+return ShopPriceChangeCheck

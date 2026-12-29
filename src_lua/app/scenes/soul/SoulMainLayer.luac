@@ -1,0 +1,314 @@
+
+
+local SoulMainLayer = class("SoulMainLayer", function ()
+	return display.newLayer()
+end)
+
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+local TypeConverter = require "app.common.TypeConverter"
+local ShopConst = require "app.const.ShopConst"
+local Scheduler = require "framework.scheduler"
+local EffectNode = require "app.effect.EffectNode"
+
+---==============
+---仙灵主场景层
+---==============
+
+function SoulMainLayer:ctor()
+
+	self._view = nil
+	self._angle = 0
+	self._doorNode = nil
+	self._schedulerKey = nil
+	self._nodeCommonRes = nil
+	self:setNodeEventEnabled(true)
+	self._lastPos = 75
+end
+
+
+function SoulMainLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO,self._onUserDataUpdate,self)
+	self:_initView()
+end
+
+function SoulMainLayer:onExit()
+	local scrollView = self._view:getSubNodeByName("ScrollView_bg")
+	local posY = scrollView:getInnerContainer():getPositionY()
+	local maxHeight = scrollView:getInnerContainer():getContentSize().height
+    local percent = 100 - posY / (display.height - maxHeight) * 100
+	self._lastPos = math.max(percent, 0)
+
+	uf_eventManager:removeListenerWithTarget(self)
+	Scheduler.unscheduleGlobal(self._schedulerKey)
+	if self._view then
+		self:removeChild(self._view)
+		self._view = nil
+	end
+end
+
+function SoulMainLayer:_initView()
+	self._view = cc.CSLoader:createNode(G_Url:getCSB("SoulMainLayer", "soul"))
+	self:addChild(self._view)
+
+	self._view:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._view)
+
+	self._view:updateButton("Button_back", function ( )
+		G_ModuleDirector:popModule()
+	end)
+	
+	self._view:updateButton("Button_bag", function ()
+		self:_onBagTouch()
+	end)
+	self._view:getSubNodeByName("Image_bag_red_point"):setVisible(G_Me.soulData:isSoulComposeRedPoint())
+
+	self._view:updateLabel("Text_button_preview",{outlineSize = 2,outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._view:updateButton("Button_preview",{
+		callback = function()
+			G_Popup.newPopupWithTouchEnd(function ()
+				local SoulHandbookReviewLayer = require("app.scenes.soul.SoulHandbookReviewLayer")
+				return SoulHandbookReviewLayer.new(function (info)
+					if info.soul_type1 ~= 4 then
+						return true
+					else
+						return false
+					end
+				end,true)
+			end, false, true)
+		end
+	})
+	
+	local scrollView = self._view:getSubNodeByName("ScrollView_bg")
+	scrollView:setInnerContainerSize(cc.size(display.width, 1440))
+	--居中偏下，不然新手引导会报错
+	scrollView:jumpToPercentVertical(self._lastPos)
+
+	--开启八卦通神后首次进入提醒
+	if G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_DEITY) and 
+		not G_Me.userBehaviorData:getCommonTipSetting("soul_deity_first_in") then
+
+		scrollView:jumpToPercentVertical(0)
+		scrollView:scrollToPercentVertical(75, 3, false)
+	end
+	
+	local panelBag = self._view:getSubNodeByName("Panel_shop")
+	local panelRecruiting = self._view:getSubNodeByName("Panel_recruiting")
+	local panelSoulPractice = self._view:getSubNodeByName("Panel_upgrade")--仙灵灵修
+	local panelHandbook = self._view:getSubNodeByName("Panel_handbook")
+	local panelEgg = self._view:getSubNodeByName("Panel_egg")  --轮回孵化
+	local panelRefine = self._view:getSubNodeByName("Panel_refine")  --五行炼体
+	local panelDeity = self._view:getSubNodeByName("Panel_deity")  --八卦通神
+
+	local callFunList = {
+		{panel = panelBag, call = handler(self, self._onTotemClick)},
+		{panel = panelRecruiting, call = handler(self, self._onRecruitingTouch)},
+		{panel = panelSoulPractice, call = handler(self, self._onSoulPracticeTouch)},
+		{panel = panelEgg, call = handler(self, self._onEggTouch)},
+		{panel = panelRefine, call = handler(self, self._onRefineTouch)},
+		{panel = panelDeity, call = handler(self, self._onDeityTouch)},
+		{panel = panelHandbook, call = handler(self, self._onHandbookTouch)},
+	}
+	for i=1,#callFunList do
+		local panel = callFunList[i].panel
+		panel:getSubNodeByName("Image_down"):setVisible(false)
+		panel:addTouchEventListenerEx(function (sender, state)
+			self:_onUpdatePanel(sender, state, callFunList[i].call)
+		end)
+	end
+	local shopBtn = self._view:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(shopBtn, {
+		text = G_ConfigHelper.getShopNameById(ShopConst.SOUL_RANDOM_SHOP),
+		texture = G_Url:getUI_icon("icon_lv1_shop"),
+		callback = handler(self, self._onShopClick)
+	})
+	--仙灵副本
+	local dungeonBtn = self._view:getSubNodeByName("ProjectNode_dungeon")
+	UpdateNodeHelper.updateUIBigButton(dungeonBtn, {
+		text = G_lang.get("lang_soul_dungeon_title"),
+		texture = G_Url:getUI_icon("main_lv1_soul"),
+		callback = handler(self, self._onUpgradeTouch),
+		redPoint = G_Me.soulData:isSoulDungeonHasRedPoint(),
+	})
+	self._doorNode = self._view:getSubNodeByName("Node_stone")
+	 ---给背后的门添加浮动效果
+    self._schedulerKey = Scheduler.scheduleGlobal(function ()
+        self:_doTween()
+    end, 1/40)
+
+	self:_updateRedAndEffect()
+	-- self._view:getSubNodeByName("Panel_handbook"):setVisible(false)
+	self._nodeCommonRes = self._view:getSubNodeByName("ProjectNode_res")
+	self:_onUserDataUpdate()
+end
+
+function SoulMainLayer:_updateRedAndEffect()
+	--更新红点。
+	local boolRecruiting = G_Me.soulData:hasRedPointRecruiting()
+	local boolHandBook = G_Me.soulData:hasRedPointHandbook() or G_Me.soulData:isSoulAchiveHasRedPoint()
+	local boolPractice = G_Me.soulData:hasRedPointPractice()
+	local boolTotem = G_Me.soulTotemData:isTotemRed()
+	local boolEgg = G_Me.soulData:isSoulEggHasRedPoint()
+	local boolRefine = G_Me.soulData:isSoulRefineHasRedPoint()
+	local boolDeity = G_Me.soulData:isSoulDeityHasRedPoint()
+	self._view:getSubNodeByName("Image_red_point_recruiting"):setVisible(boolRecruiting)
+	self._view:getSubNodeByName("Image_red_point_handbook"):setVisible(boolHandBook)
+	self._view:getSubNodeByName("Image_red_point_upgrade"):setVisible(boolPractice)
+	self._view:getSubNodeByName("Image_red_point_shop"):setVisible(boolTotem)
+	-- self._view:getSubNodeByName("Image_red_point_egg"):setVisible(boolEgg)
+	-- self._view:getSubNodeByName("Image_red_point_refine"):setVisible(boolRefine)
+	-- self._view:getSubNodeByName("Image_red_point_deity"):setVisible(boolDeity)
+
+	if G_GameSetting:isEffectEnabled() then
+		--添加特效。
+		local lightCon = self._view:getSubNodeByName("Node_light")
+		local clothCon = self._view:getSubNodeByName("Node_cloth")
+		local leafCon = self._view:getSubNodeByName("Node_leaf")
+		local sunCon = self._view:getSubNodeByName("Node_sun")
+		local birdLightCon = self._view:getSubNodeByName("Node_bird_light")
+		local cloudCon = self._view:getSubNodeByName("Node_clud")
+		-- local eggCon = self._view:getSubNodeByName("Node_egg")
+		-- local refineCon = self._view:getSubNodeByName("Node_refine")
+		-- local deityCon = self._view:getSubNodeByName("Node_deity")
+
+		local lightEffect = EffectNode.new("effect_xianling_changjing_1_a")
+		local clothEffect = EffectNode.new("effect_xianling_changjing_xiaopiaodai")
+		local leafEffect = EffectNode.new("effect_xianling_changjing_luoye")
+		local sunEffect = EffectNode.new("effect_xianling_changjing_yangguang")
+		local birdLightEffect = EffectNode.new("effect_xianling_changjing_fushi")
+		local cloudEffect = EffectNode.new("effect_xianling_changjing_yun")
+		-- local eggEffct = EffectNode.new("effect_xianling_changjing_egg")
+		-- local refineEffct = EffectNode.new("effect_xianling_changjing_soulrefine")
+		-- local deityEffct = EffectNode.new("effect_xianlingrukou_bg")
+		lightEffect:play()
+		clothEffect:play()
+		leafEffect:play()
+		sunEffect:play()
+		birdLightEffect:play()
+		cloudEffect:play()
+		-- eggEffct:play()
+		-- refineEffct:play()
+		-- deityEffct:play()
+
+		lightCon:addChild(lightEffect)
+		clothCon:addChild(clothEffect)
+		leafCon:addChild(leafEffect)
+		sunCon:addChild(sunEffect)
+		sunCon:setOpacity(204)
+		-- eggCon:addChild(eggEffct)
+		-- refineCon:addChild(refineEffct)
+		-- deityCon:addChild(deityEffct)
+		birdLightEffect:setPosition(30,-3)
+		birdLightCon:addChild(birdLightEffect)
+		cloudCon:addChild(cloudEffect)
+	end
+end
+
+function SoulMainLayer:_onBagTouch()
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SOUL_BAG,function()
+		return require("app.scenes.soul.SoulBagScene").new()
+	end)
+end
+
+function SoulMainLayer:_onRecruitingTouch()
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SOUL_RECRUITING,function()
+		return require("app.scenes.soul.SoulRecruitingScene").new()
+	end)
+end
+
+function SoulMainLayer:_onUpgradeTouch()
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SOUL_DUNGEON,function()
+		return require("app.scenes.soul.SoulDungeonScene").new()
+	end)
+end
+
+--仙灵灵修
+function SoulMainLayer:_onSoulPracticeTouch()
+	G_ModuleEntranceHelper.enterEntranceByFuncId(G_FunctionConst.FUNC_SOUL_PRACTICE)
+end
+
+function SoulMainLayer:_onEggTouch()
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SOUL_EGG,function()
+		return require("app.scenes.soulHatch.SoulHatchMainScene").new()
+	end)
+end
+function SoulMainLayer:_onRefineTouch()
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SOUL_REFINE,function()
+		return require("app.scenes.soulRefine.SoulRefineMainScene").new()
+	end)
+end
+
+-->>Function
+--	Destription: 八卦通神
+function SoulMainLayer:_onDeityTouch()
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SOUL_DEITY,function()
+		return require("app.scenes.soulDeity.SoulDeityMainScene").new()
+	end)
+end
+
+function SoulMainLayer:_onTotemClick()
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SOUL_TOTEM, function()
+       return require("app.scenes.soulTotem.SoulTotemScene").new()
+    end)
+end
+
+function SoulMainLayer:_onShopClick( ... )
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SOUL_SHOP, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.SOUL_RANDOM_SHOP)
+	end)
+end
+
+function SoulMainLayer:_onHandbookTouch()
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_SOUL_HAND_BOOK,function()
+		return require("app.scenes.soul.SoulHandBookMainScene").new()
+	end)
+end
+
+--统一更新点击的节点。
+--返回是否正常点击
+function SoulMainLayer:_onUpdatePanel(sender, state, onTouched)
+	local imageDown = sender:getSubNodeByName("Image_down")
+	if state == ccui.TouchEventType.began then
+		imageDown:setVisible(true)
+		self:_scaleBackground()
+		return true
+	elseif state == ccui.TouchEventType.canceled then
+		imageDown:setVisible(false)
+	elseif state == ccui.TouchEventType.ended then
+		imageDown:setVisible(false)
+
+		local moveY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+		local moveX = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+		if moveX <= 20 and moveY <= 20 then
+			onTouched()
+		end
+	end
+
+	return false
+end
+
+--用户数据更新通知
+function SoulMainLayer:_onUserDataUpdate( ... )
+	-- body
+	local ResTypeConst = require("app.const.ResTypeConst")
+	local soulHandBookId = ResTypeConst.SOUL_HAND_BOOK_SCORE
+	local params1 = {type=TypeConverter.TYPE_SOUL_JADE,value=0,size = G_Me.userData.soulJade}
+	local params2 = {type=TypeConverter.TYPE_NEW_RES,value=soulHandBookId,size= G_Me.userData:getUserRes(soulHandBookId)}
+	UpdateNodeHelper.updateCommonSoulResNode(self._nodeCommonRes,params1,params2,false,false)
+end
+
+function SoulMainLayer:_scaleBackground()
+	local background = self._view:getSubNodeByName("Panel_con")
+	local scaleB = cc.ScaleTo:create(0.2, 1.002)
+	local scaleS = cc.ScaleTo:create(0.2, 1)
+	scaleS = cc.EaseBackOut:create(scaleS)
+	local seq = cc.Sequence:create(scaleB,scaleS)
+	background:runAction(seq)
+end
+
+function SoulMainLayer:_doTween()
+    self._angle=self._angle+0.05
+    self._angle=self._angle%(math.pi*2)
+    self._doorNode:setPositionY(math.cos(self._angle)*3)
+end
+
+return SoulMainLayer

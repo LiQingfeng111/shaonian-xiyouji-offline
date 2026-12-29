@@ -1,0 +1,979 @@
+
+-- DailyDungeonLevelLayer
+
+--[==========================[
+
+	日常副本关卡场景层
+	
+	负责日常副本关卡的展示及用户操作行为
+
+]==========================]
+
+--local DailyDungeonLevelUnit = import(".DailyDungeonLevelUnit")
+
+local CustomScrollView = require "app.scenes.dailyDungeon.CustomScrollView"
+--local ScrollTrackScript = require "app.scenes.dailyDungeon.ScrollTrackScript"
+
+local KnightImg = require "app.common.KnightImg"
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+local TypeConverter = require ("app.common.TypeConverter")
+
+--local EffectMovingNode = require "app.effect.EffectMovingNode"
+
+local MissionStageBackgroundNode = require "app.scenes.mission.MissionStageBackgroundNode"
+local TextHelper = require "app.common.TextHelper"
+local EffectNode = require "app.effect.EffectNode"
+
+local PopupBase = require "app.popup.common.PopupBase"
+local DailyDungeonNewLevelNode = require("app.scenes.dailyDungeon.DailyDungeonNewLevelNode")
+
+local DailyDungeonLevelLayer = class("DailyDungeonLevelLayer", function()
+	return cc.Layer:create()
+end)
+
+-- 定义一组事件
+
+-- 挑战
+
+DailyDungeonLevelLayer.EVENT_CHALLENGE = "event_challenge"
+
+
+function DailyDungeonLevelLayer:ctor(index, dungeonLevelInfos, callback)
+
+	-- 当前选择
+	self._curIndex = index
+	-- 关卡数据
+	self._dungeonLevelInfos = dungeonLevelInfos
+
+	self._callback = callback
+
+	-- 当前是否锁定
+	self._lock = false
+
+	-- 上一关卡的动画资源名字
+	self._lastLevelEffect = nil
+	-- 上一关卡的动画资源节点
+	self._lastLeveEffectNode = nil
+
+	-- 上一次的关卡类型
+	self._lastCurIndex = nil
+	-- 上一次关卡移动的位置
+	self._lastStepPercent = nil
+	self._exitStepPercent = 0
+
+	self:setNodeEventEnabled(true)
+
+end
+
+function DailyDungeonLevelLayer:onEnter()
+
+	self._displayNode = display.newNode()
+	self:addChild(self._displayNode)
+	self._lastEnterLevel = G_Me.dailyDungeonData:getEnterLevel()
+
+	-- UI部分
+	local node = cc.CSLoader:createNode(G_Url:getCSB("DailyDungeonLevelInfoNode", "dailyDungeon"))
+	self._displayNode:addChild(node, 10)
+
+	self._uiNode = node
+	self._uiNode:updateLabel("label_drop_num1", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._uiNode:updateLabel("label_drop_num2", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	-- 取出来上一次保存的数据
+	local lastPercent = G_Me.dailyDungeonData:getCurExecuteDungeon()
+	-- 更新self._curIndex
+	-- self._curIndex = lastIndex or self._curIndex
+
+	-- 找最新的关卡进度
+	local dungeonTypeId = self._dungeonLevelInfos[self._curIndex].dungeonTypeId
+	local maxLevel = G_Me.dailyDungeonData:getFirstEnterMaxLevel(dungeonTypeId)
+
+	self._lastStepPercent = lastPercent or (maxLevel and ((maxLevel % 1000) - 1) * -1)
+	self:updateView()
+
+	-- ui节点也适配
+	self._uiNode:setPosition(0, self._scrollView:getPositionY() + self._scrollView:getContentSize().height/2)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_DUNGEON_FAST_EXECUTE, self._onFastExecuteDailyDungeonEvent, self)
+end
+
+function DailyDungeonLevelLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	-- 登记一下滚动到的步长
+	-- 保存至数据层
+	if self._scrollView ~= nil then
+		self._exitStepPercent = self._scrollView:getScrollStepPercent()
+		self._scrollView = nil
+	end
+
+	if self._effect ~= nil then
+		self._effect:removeFromParent(true)
+		self._effect = nil
+	end
+
+	if self._displayNode ~= nil then
+		self._displayNode:removeFromParent()
+		self._displayNode = nil
+	end
+	-- 节点要清理掉，但是名字保留
+	self._lastSceneEffectNode = nil
+end
+
+function DailyDungeonLevelLayer:getScrollPercent()
+	if self._scrollView then
+		return self._scrollView:getScrollStepPercent()
+	end
+	return self._exitStepPercent
+end
+
+function DailyDungeonLevelLayer:updateView()
+
+	-- 找最新的关卡进度
+	local dungeonTypeId = self._dungeonLevelInfos[self._curIndex].dungeonTypeId
+	local maxLevel = G_Me.dailyDungeonData:getFirstEnterMaxLevel(dungeonTypeId)
+
+	-- 找到当前关卡的最新进度，优先选择上一次的进度，其次是当前可以打的最高进度
+	local lastPercent = self._lastStepPercent or (maxLevel and ((maxLevel % 1000) - 1) * -1)
+	-- 清理上一次的记录，只用一次
+	self._lastStepPercent = nil
+
+	-- 创建当前副本类型关卡
+	self:_createLevel(lastPercent)
+
+	-- 如果有开启的关卡，则需要播放一个开启动画
+	local isOpened, openDungeonId = self:_isNewLevelOpened()
+	local _,passDungeonId = G_Me.dailyDungeonData:isNewLevelPassed(dungeonTypeId)
+
+	local views = self._scrollView:getViews()
+	local dungeonLevelInfos = self._dungeonLevelInfos[self._curIndex]
+	local openedCount = 0
+	local OpenDgn = false
+
+	for index, node in pairs(views) do
+
+		local dungeonInfo = dungeonLevelInfos[index]
+		local nextDungeonInfo = dungeonLevelInfos[index + 1]
+		--local prevDungeonInfo = dungeonLevelInfos[index - 1]
+		local dungeonId = dungeonInfo:getInfo().id
+		local preId = dungeonInfo:getInfo().pre_id
+
+		if openDungeonId == dungeonId then
+			self:_onFirstEnterCallback(nil,{id = openDungeonId})
+			dungeonInfo:setIsOpened(true)
+		end
+
+		if not isOpened and passDungeonId == dungeonId then
+			if dungeonInfo:getInfo().dungeon_degree ~= 1 then
+				G_Popup.newPopupWithTouchEnd(function ()
+					return DailyDungeonNewLevelNode.new(dungeonInfo,nextDungeonInfo,DailyDungeonNewLevelNode.SHOWTYPE_PASS), function (event,node)
+						if event == PopupBase.EVENT_POPUP_CLOSE then
+							if self._scrollView then
+								self:_playNewPassEffect()
+							end
+						end
+					end
+				end,true)
+
+				self:_hideCurLevelInfo()
+				OpenDgn = true
+			end
+		end
+
+		local show = not dungeonInfo:isOpened() and preId ~= 0
+		node:updateLabel("Text_open_desc", {visible = show})
+
+		if dungeonInfo:isOpened() then
+			openedCount = openedCount + 1
+		end
+
+		-- 是否开启
+		-- node:updateLabel("Text_lock", {visible = not dungeonInfo:isOpened()})
+		node:updateImageView("Image_lock", {visible = show})
+
+	end
+
+	-- 设置滚动限制
+	openedCount = math.max(openedCount,1)
+	self._scrollView:setScrollLimit(openedCount)
+
+	-- 然后更新关卡信息
+	local curLevelIndex = self._scrollView:getCurViewTrackId()
+
+	self:_updateDungeonLevel(dungeonLevelInfos[curLevelIndex])
+
+	-- 显示关卡信息
+	if not OpenDgn then
+		self:_showCurLevelInfo(true,dungeonLevelInfos[curLevelIndex])
+	end
+
+	-- 奖励
+	self._uiNode:updateLabel("Text_award_desc", {
+		text = G_lang.get("lang_daily_dungeon_award"),
+		color = G_Colors.COLOR_SCENE_DESC_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	-- 今日剩余次数
+	local remainCount = G_Me.dailyDungeonData:getDungeonRemainCount(dungeonLevelInfos.dungeonTypeId)
+
+	UpdateButtonHelper.updateBigButton(self:getSubNodeByName("Node_btn_challenge"),{
+		desc = G_lang.get("common_btn_challenge"),
+		state = remainCount > 0 and UpdateButtonHelper.STATE_ATTENTION or  UpdateButtonHelper.STATE_GRAY,
+		callback = handler(self,self._onClickChallenge)
+	})
+
+	UpdateButtonHelper.updateBigButton(self:getSubNodeByName("Node_btn_challenge_0"),{
+		desc = G_lang.get("common_btn_challenge"),
+		state = remainCount > 0 and UpdateButtonHelper.STATE_ATTENTION or  UpdateButtonHelper.STATE_GRAY,
+		callback = handler(self,self._onClickChallenge)
+	})
+
+	UpdateButtonHelper.updateBigButton(self:getSubNodeByName("ProjectNode_oneKey"),{
+		desc = G_lang.get("common_title_one_key_battle"),
+		state = remainCount > 0 and UpdateButtonHelper.STATE_NORMAL or  UpdateButtonHelper.STATE_GRAY,
+		callback = handler(self,self._onClickOneKeyChallenge)
+	})
+
+	self:_updateRemainCountText()
+
+	self:getSubNodeByName("Node_btn_challenge"):setVisible(false)
+	self:getSubNodeByName("Node_many"):setVisible(false)
+end
+
+function DailyDungeonLevelLayer:_updateRemainCountText()
+	local dungeonLevelInfos = self._dungeonLevelInfos[self._curIndex]
+	local remainCount = G_Me.dailyDungeonData:getDungeonRemainCount(dungeonLevelInfos.dungeonTypeId)
+	self:updateLabel("Text_remain_times",{
+			text = G_lang.get("lang_daily_dungeon_remain_count", {
+				remain = remainCount,
+				count = dungeonLevelInfos.limitTimes
+			}),
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		}
+	)
+end
+
+function DailyDungeonLevelLayer:_updateBtn()
+	local dungeonLevelInfos = self._dungeonLevelInfos[self._curIndex]
+	local remainCount = G_Me.dailyDungeonData:getDungeonRemainCount(dungeonLevelInfos.dungeonTypeId)
+	local curLevelIndex = self._scrollView:getCurViewTrackId()
+	local dungeonInfos = dungeonLevelInfos[curLevelIndex]
+
+	local isPassed = dungeonInfos and dungeonInfos:isPassed() or false
+	self:getSubNodeByName("Node_btn_challenge"):setVisible(not isPassed)
+	self:getSubNodeByName("Node_many"):setVisible(isPassed)
+
+	UpdateButtonHelper.updateBigButton(self:getSubNodeByName("Node_btn_challenge"),{
+		state = remainCount > 0 and UpdateButtonHelper.STATE_ATTENTION or  UpdateButtonHelper.STATE_GRAY,
+	})
+
+	UpdateButtonHelper.updateBigButton(self:getSubNodeByName("Node_btn_challenge_0"),{
+		state = remainCount > 0 and UpdateButtonHelper.STATE_ATTENTION or  UpdateButtonHelper.STATE_GRAY,
+	})
+
+	UpdateButtonHelper.updateBigButton(self:getSubNodeByName("ProjectNode_oneKey"),{
+		state = remainCount > 0 and UpdateButtonHelper.STATE_NORMAL or  UpdateButtonHelper.STATE_GRAY,
+	})
+end
+
+function DailyDungeonLevelLayer:_isCanChallenge()
+	if not self._lock then
+		local dungeonLevelInfos = self._dungeonLevelInfos[self._curIndex]
+		if G_Me.dailyDungeonData:isCalmdown(dungeonLevelInfos.dungeonTypeId) then
+			G_Popup.langTip("lang_daily_dungeon_cd_tip")
+			return false
+		end
+
+		-- 挑战次数判断添加 QYQ20160319
+		if G_Me.dailyDungeonData:getDungeonRemainCount(dungeonLevelInfos.dungeonTypeId) == 0 then
+			G_Popup.tip(G_lang.get("lang_daily_dungeon_not_enough_count"))
+			return false
+		end
+		return true
+	end
+	return false
+end
+
+function DailyDungeonLevelLayer:_onClickChallenge()
+	if self:_isCanChallenge() then
+		-- 挑战
+		if self._callback then
+			self._callback(DailyDungeonLevelLayer.EVENT_CHALLENGE, self:getCurDungeonId())
+		end
+	end
+end
+
+function DailyDungeonLevelLayer:_onClickOneKeyChallenge()
+	if self:_isCanChallenge() then
+		-- 挑战
+		if self._callback then
+			self._callback(DailyDungeonLevelLayer.EVENT_CHALLENGE, self:getCurDungeonId(),true)
+		end
+	end
+end
+
+function DailyDungeonLevelLayer:setCurIndex(index)
+
+	assert(type(index) == "number", "Invalid index: "..tostring(index))
+
+	if index ~= self._curIndex then
+		self._curIndex = index
+	end
+end
+
+function DailyDungeonLevelLayer:getCurDungeonId()
+
+	local curIndex = self._curIndex
+	local curTrackId = self._scrollView:getCurViewTrackId()
+
+	return self._dungeonLevelInfos[curIndex][curTrackId]:getInfo().id
+
+end
+
+function DailyDungeonLevelLayer:_onFirstEnterCallback( _, message )
+
+	local dungeonId = message.id
+	local dungeonLevelInfos = self._dungeonLevelInfos[self._curIndex]
+	local dungeonTypeId = self._dungeonLevelInfos[self._curIndex].dungeonTypeId
+	local index = 1
+
+	for i,dgnInfo in ipairs(dungeonLevelInfos) do
+		if dgnInfo:getInfo().id == dungeonId then
+			index = i
+			break
+		end
+	end
+
+	local dungeonInfo = dungeonLevelInfos[index]
+	--local nextDungeonInfo = dungeonLevelInfos[index + 1]
+	local prevDungeonInfo = dungeonLevelInfos[index - 1]
+	local remainCount = G_Me.dailyDungeonData:getDungeonRemainCount(dungeonTypeId)
+
+	if dungeonInfo:getInfo().dungeon_degree ~= 1 then
+		local DgnShowType = DailyDungeonNewLevelNode.SHOWTYPE_OPEN
+		local enterLevel = self._lastEnterLevel[dungeonTypeId] or 1
+		if enterLevel < dungeonInfo:getInfo().degree_limit_level or remainCount <= 0 then
+			DgnShowType = DailyDungeonNewLevelNode.SHOWTYPE_OPENLEVEL
+		end
+		G_Popup.newPopupWithTouchEnd(function ()
+			return DailyDungeonNewLevelNode.new(prevDungeonInfo,dungeonInfo,DgnShowType), function (event,node)
+				if event == PopupBase.EVENT_POPUP_CLOSE then
+					if self._scrollView then
+						self._scrollView:scrollToLevel(index, 1)
+						self:_playNewOpenEffect(DgnShowType == DailyDungeonNewLevelNode.SHOWTYPE_OPEN,prevDungeonInfo)
+					end
+				end
+			end
+		end,true)
+
+		if self._scrollView then
+			self._scrollView:scrollToLevel(index - 1, 100000)
+			self._scrollView:setScrollEnable(false)
+		end
+		self:_hideCurLevelInfo()
+	end
+end
+
+function DailyDungeonLevelLayer:_playNewOpenEffect( isAddCount, dungeonInfo )
+	local text_remain = self:getSubNodeByName("Text_remain_times")
+	local dungeonLevelInfos = self._dungeonLevelInfos[self._curIndex]
+	local addCount = isAddCount
+	local remainCount = G_Me.dailyDungeonData:getDungeonRemainCount(dungeonLevelInfos.dungeonTypeId)
+	if addCount then
+		text_remain:setString(G_lang.get("lang_daily_dungeon_remain_count", {remain = remainCount - 1,count = dungeonLevelInfos.limitTimes}))
+	end
+
+	local delay = cc.DelayTime:create(1.1)
+	local scaleB = cc.ScaleTo:create(0.3, 1.5)
+	local scaleS = cc.ScaleTo:create(0.3, 1)
+	local delay2 = cc.DelayTime:create(0.1)
+	local callB = cc.CallFunc:create(function ()
+		text_remain:setString(G_lang.get("lang_daily_dungeon_remain_count", {remain = remainCount,count = dungeonLevelInfos.limitTimes}))
+	end)
+	local callC = cc.CallFunc:create(function ()
+		G_Popup.tip(G_lang.get("lang_daily_dungeon_add_tip", {rank = G_lang.get("lang_daily_dungeon_degree")[dungeonInfo:getInfo().dungeon_degree]}))
+	end)
+	local delay3 = cc.DelayTime:create(0.3)
+	local callA = cc.CallFunc:create(function()
+		local curView = self._scrollView:getCurView()
+		local effect = EffectNode.new("effect_xgkkqtx")
+		effect:play()
+		effect:setPositionY(120)
+		curView:addChild(effect)
+		effect:runAction(cc.Sequence:create(cc.DelayTime:create(6),cc.RemoveSelf:create()))
+		self._scrollView:setScrollEnable(true)
+	end)
+
+	if addCount then
+		text_remain:runAction(cc.Sequence:create(delay,callA,scaleB,delay2,callB,delay3,scaleS,callC))
+	else
+		text_remain:runAction(cc.Sequence:create(delay,callA))
+	end
+end
+
+function DailyDungeonLevelLayer:_playNewPassEffect( )
+	local text_remain = self:getSubNodeByName("Text_remain_times")
+	local dungeonLevelInfos = self._dungeonLevelInfos[self._curIndex]
+	local remainCount = G_Me.dailyDungeonData:getDungeonRemainCount(dungeonLevelInfos.dungeonTypeId)
+
+	self:_showCurLevelInfo(true,dungeonLevelInfos[self._curIndex])
+	text_remain:setString(G_lang.get("lang_daily_dungeon_remain_count", {remain = remainCount - 1,count = dungeonLevelInfos.limitTimes}))
+
+	local delay = cc.DelayTime:create(0.2)
+	local scaleB = cc.ScaleTo:create(0.3, 1.5)
+	local scaleS = cc.ScaleTo:create(0.3, 1)
+	local delay2 = cc.DelayTime:create(0.1)
+	local callB = cc.CallFunc:create(function ()
+		text_remain:setString(G_lang.get("lang_daily_dungeon_remain_count", {remain = remainCount,count = dungeonLevelInfos.limitTimes}))
+	end)
+	local delay3 = cc.DelayTime:create(0.3)
+	local callA = cc.CallFunc:create(function()
+	end)
+
+	text_remain:runAction(cc.Sequence:create(delay,scaleB,delay2,callB,delay3,scaleS,callA))
+end
+
+-- 检查是否有新关卡开启
+
+function DailyDungeonLevelLayer:_isNewLevelOpened()
+
+	-- 检查是否有新开启的关卡，可能是多个（多种副本类型都要算）
+	-- 然后发送开启消息给服务器，并且播放动画
+
+	local isOpened, openedDungeon = G_Me.dailyDungeonData:isNewLevelOpened()
+
+	if isOpened then
+
+		-- 看看当前所在副本类型是否有新关卡开启，然后向服务器发送请求
+		local curDungeonType = self._dungeonLevelInfos[self._curIndex].dungeonTypeId
+		local curDungeonOpened = openedDungeon[curDungeonType]
+		local openLevel = G_Me.dailyDungeonData:getLevelLimit(curDungeonType)
+
+		if curDungeonOpened and openLevel <= G_Me.userData.level then
+			-- 发送进入关卡的请求
+			G_HandlersManager.dailyDungeonHandler:sendFirstEnterDailyDungeon(curDungeonOpened)
+			-- 这里直接标记数据层，因为是自己维护的，虽然已经发送请求给服务器了，但是不等待返回，直接标记数据
+			G_Me.dailyDungeonData:setOpenedDungeon(curDungeonType, curDungeonOpened)
+
+			return isOpened, curDungeonOpened
+		end
+	end
+
+	return false
+
+end
+
+
+function DailyDungeonLevelLayer:_createLevel(lastStepPercent)
+
+	-- 背景特效
+
+	local node = display.newNode()
+	node:setCascadeOpacityEnabled(true)
+	self._displayNode:addChild(node)
+
+	self._effectNode = node
+
+	-- 不同关卡地图是写死的
+	-- local mapIndex = {
+	-- 	{
+	-- 		effectName = "moving_bg_pantaoyuan",
+	-- 		elements = {
+	-- 			"bg_dungeon_peach04@scale_75",
+	-- 			"bg_dungeon_peach03@scale_75",
+	-- 			"bg_dungeon_peach05@scale_80",
+	-- 			"bg_dungeon_peach04@scale_75",
+	-- 			"bg_dungeon_peach03@scale_75",
+	-- 		},
+	-- 		background = "bg_dungeon_peach00",
+	-- 		levelElement = "bg_mission_daily_s01@scale_75",
+	-- 	},
+	-- }
+
+	-- 根据选定的关卡初始化动画
+
+	-- 首先看看有没有之前的关卡，如果有则要渐隐去
+
+	-- local movingNode = self._lastSceneEffectNode
+
+	-- -- 没有则创建一个
+	-- if not movingNode then
+	-- 	if self._lastSceneEffect then
+	-- 		movingNode = self:_createSceneEffect(self._lastSceneEffect)
+	-- 	end
+	-- end
+
+	-- -- 然后隐去
+	-- if movingNode then
+	-- 	movingNode:runAction(cc.Sequence:create(cc.FadeOut:create(0.4), cc.RemoveSelf:create()))
+	-- end
+
+	-- -- 当前资源
+	-- local resource = mapIndex[1]
+
+	-- local movingNode = self:_createSceneEffect(resource)
+	-- self._effectNode:addChild(movingNode)
+
+	local dungeonLevelInfos = self._dungeonLevelInfos[self._curIndex]
+
+	local resource = require "app.scenes.dailyDungeon.DailyDungeonBackground"
+	resource.stages = {}
+	for i=1, #dungeonLevelInfos do
+		table.insert(resource.stages, dungeonLevelInfos[i])
+	end
+
+	local movingNode = MissionStageBackgroundNode.new(resource, resource.background, function(path)
+		if path == "bg_mission03.jpg" then
+			return true, G_Url:getUI_backgroundjpg("bg_mission03")
+		end
+	end, MissionStageBackgroundNode.INIT_COUNT)
+
+	movingNode:setCurrLevel(self._curIndex)
+	self._effectNode:addChild(movingNode)
+
+	if G_GameSetting:isEffectEnabled() then
+		self._effect = EffectNode.new("effect_BG_richang")
+		self._effect:play()
+		self._effect:setPosition(display.cx,display.cy)
+		self._effectNode:addChild(self._effect)
+	end
+
+	-- 然后现在创建的赋值给last
+	self._lastSceneEffect = resource
+	self._lastSceneEffectNode = movingNode
+
+	-- 滚动效果
+
+	-- 清理关卡，这里先不考虑缓存的问题，等实际资源定了再看
+	if self._scrollView then
+		self._scrollView:removeFromParent()
+		self._scrollView = nil
+	end
+
+	-- 创建一个自定义滚动层，尺寸自适配
+	-- local originY = 100		-- 底部栏的高度
+	-- local height = display.height - originY - 285	-- 285是顶部UI显示的高度
+	local originY = 0
+	local height = display.height
+	local size = cc.size(display.width, height)
+
+	local scrollView = CustomScrollView.new(size, "track/track_rcfb_new.json", lastStepPercent)
+	self._effectNode:addChild(scrollView)
+	scrollView:setPositionY(originY)
+
+	self._scrollView = scrollView
+
+	scrollView:addScrollEventListener(CustomScrollView.EVENT_SCROLL_BEGIN, handler(self, self._onScrollEvent))
+	scrollView:addScrollEventListener(CustomScrollView.EVENT_SCROLL_END, handler(self, self._onScrollEvent))
+	scrollView:addScrollEventListener(CustomScrollView.EVENT_SCROLL_ING, handler(self, self._onScrollEvent))
+
+	local isOpenedCount = 0
+
+	for i=1, #dungeonLevelInfos do
+
+		--local info = dungeonLevelInfos[i]:getInfo()
+		--local dgnInfo = dungeonLevelInfos[i]
+
+		local nodeLevel = self:_createDungeonLevel(dungeonLevelInfos[i], nil, "bg_mission_daily_s01@scale_60")
+		scrollView:addView(nodeLevel, i)
+		if dungeonLevelInfos[i]:isOpened() then
+			isOpenedCount = isOpenedCount + 1
+		end
+	end
+
+	-- 设置滚动限制，主要是未解锁的不能滚
+	scrollView:setScrollLimit(isOpenedCount)
+	scrollView:showEnterEffect(scrollView:getCurViewTrackId())
+	if self._uiNode then
+		self._uiNode:runAction(cc.Sequence:create(cc.Hide:create(),cc.DelayTime:create(0.65),cc.Show:create()))
+	end
+end
+
+-- 创建场景特效
+
+-- function DailyDungeonLevelLayer:_createSceneEffect(resources)
+
+-- 	local node = display.newNode()
+-- 	node:setCascadeColorEnabled(true)
+-- 	node:setCascadeOpacityEnabled(true)
+
+-- 	node:setPosition(display.cx, display.height)
+
+-- 	local movingNode = EffectMovingNode.new(resources.effectName, function(effect)
+		
+-- 		if string.match(effect, "element%d+") then
+
+-- 			local index = tonumber(string.sub(effect, 8))
+-- 			local element = resources.elements[index]
+
+-- 			local params = {}
+-- 		    for param in string.gmatch(element, "@[%w_]+") do
+-- 		        params[#params+1] = param
+-- 		    end
+
+--     		local effectNode = display.newNode()
+--     		effectNode:setCascadeOpacityEnabled(true)
+--     		effectNode:setCascadeColorEnabled(true)
+
+--     		local sprite = display.newSprite(G_Url:getUI_dailyDungeon(element))
+--     		effectNode:addChild(sprite)
+    		
+-- 		    for i=1, #params do
+-- 		    	local param = params[i]
+-- 		    	if string.match(param, "@scale_%d+") then
+-- 		    		local scale = tonumber(string.sub(param, 8)) / 100
+-- 		    		sprite:setScale(1 / scale)
+-- 		    	end
+-- 		    end
+
+-- 		    return effectNode
+
+-- 		elseif effect == "background" then
+
+-- 			return display.newSprite(G_Url:getUI_background(resources.background))
+
+-- 		end
+
+-- 	end)
+
+-- 	node:addChild(movingNode)
+-- 	movingNode:play()
+-- 	movingNode:setPositionY(-display.cy)
+
+-- 	return node
+
+-- end
+
+-- 创建副本关卡
+
+function DailyDungeonLevelLayer:_createDungeonLevel(levelInfo, isOpened, levelElement)
+
+	local node = display.newNode()
+	node:setCascadeColorEnabled(true)
+	node:setCascadeOpacityEnabled(true)
+
+	local level = cc.CSLoader:createNode(G_Url:getCSB("DailyDungeonKnightNode", "dailyDungeon"))
+	node:addChild(level)
+
+	level:runAction(cc.RepeatForever:create(cc.Sequence:create(cc.MoveBy:create(2.3, cc.p(0, 10)), cc.MoveBy:create(2.3, cc.p(0, -10)))))
+
+	local info = levelInfo:getInfo()
+	local showType = info.degree_show_type
+
+	-- 判断关卡创建对象
+	if showType == 1 then
+		-- 更新怪物
+		for i=1, 3 do
+			local monsterId = info[string.format("degree_monster%s_id", i)]
+			if monsterId ~= 0 then
+				local knight = KnightImg.new(monsterId)
+				knight:showFabao(true)
+				knight:showShaddow(false)
+
+				local panel = level:getSubNodeByName("Panel_knight"..i)
+				panel:addChild(knight)
+			end
+		end
+
+	else
+
+		local monsterId = info.degree_show_icon
+
+		local params = {}
+	    for param in string.gmatch(monsterId, "@[%w_]+") do
+	        params[#params+1] = param
+	    end
+
+		local node = display.newNode()
+		node:setCascadeOpacityEnabled(true)
+		node:setCascadeColorEnabled(true)
+
+		local monster = display.newSprite(G_Url:getImage_dailyDungeon(monsterId))
+		monster:setAnchorPoint(cc.p(0.5, 0.25))
+		monster:setScale(1.25)
+		node:addChild(monster)
+		
+	    for i=1, #params do
+	    	local param = params[i]
+	    	if string.match(param, "@scale_%d+") then
+	    		local scale = tonumber(string.sub(param, 8)) / 100
+	    		monster:setScale(1 / scale)
+	    	end
+	    end
+
+		local panel = level:getSubNodeByName("Panel_knight2")
+		panel:addChild(node)
+		node:setScale(1/panel:getScale())
+
+		node:setPositionY(node:getPositionY() + 20)
+
+	end
+
+	-- 更新浮岛资源
+	
+	local params = {}
+    for param in string.gmatch(levelElement, "@[%w_]+") do
+        params[#params+1] = param
+    end
+
+    local scaleFactor = 1
+	for i=1, #params do
+    	local param = params[i]
+    	if string.match(param, "@scale_%d+") then
+    		local scale = tonumber(string.sub(param, 8)) / 100
+    		scaleFactor = 1 / scale
+    	end
+    end
+
+	level:updateImageView("Image_level_background", {
+		texture = G_Url:getImage_dailyDungeon(levelElement),
+		scale = scaleFactor,
+	})
+
+	-- 难度文字
+	local prefix = "txt_sys_dgn_dif0"
+	-- 难度编号取的是副本的id，末位数是按顺序排列，可以作为难度的标识
+	local levelImageList = {"","txt_sys_dgn_dif08","txt_sys_dgn_dif09","txt_sys_dgn_dif10","txt_sys_dgn_dif11"}
+	local textImg = level:updateImageView("Image_level_desc", {texture = G_Url:getText_system(prefix..(info.dungeon_degree_icon % 1000))})
+
+	if info.dungeon_degree_icon2 > 1 then
+		textImg:setPositionY(80)
+		level:updateImageView("Image_level_rank", {texture = G_Url:getText_system(levelImageList[info.dungeon_degree_icon2]),visible = true})
+	else
+		textImg:setPositionY(62.5)
+		level:updateImageView("Image_level_rank", {visible = false})
+	end
+
+	-- 开启条件
+	local degreeDesc = G_lang.get("lang_daily_dungeon_degree")
+	local degreeIndex = (info.id-1) % 1000
+
+	if degreeIndex > 0 then
+		local limitDesc
+		if info.degree_limit_level > G_Me.userData:getMaxLevel() then
+			limitDesc = G_lang.get("lang_daily_dungeon_open_desc1",{
+				degree = degreeDesc[degreeIndex]
+			})
+		else
+			limitDesc =  G_lang.get("lang_daily_dungeon_open_desc",{
+				level = info.degree_limit_level, 
+				degree = degreeDesc[degreeIndex]
+			})
+		end
+		level:updateLabel("Text_open_desc", {
+			text = limitDesc,
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	else
+		level:updateLabel("Text_open_desc", {visible = false})
+	end
+
+	return node
+
+end
+
+-- 更新关卡
+
+function DailyDungeonLevelLayer:_updateDungeonLevel(levelInfo)
+
+	-- 更新关卡信息
+	local node = self._uiNode
+	--CustomScrollView有SchedulerHelper一定延时后派发消息回调，这段时间内可能界面切走，csb释放了 
+	if node == nil then return end
+	local info = levelInfo:getInfo()
+
+	-- 产出
+	local param = {
+		type = info.dungeon_drop_type1,
+		value = info.dungeon_drop_value1,
+		scale = UpdateNodeHelper.NODE_SCALE_80,
+		sizeVisible = false,
+	}
+
+	local callfunc = nil
+	if info.dungeon_type_id == 1 then
+		callfunc = function()
+			G_Popup.showBaseInfo(TypeConverter.TYPE_KNIGHT, info.dungeon_drop_value1)
+		end
+	elseif info.dungeon_type_id == 4 then
+		callfunc = function()
+			G_Popup.showBaseInfo(TypeConverter.TYPE_TREASURE, info.dungeon_drop_value1)
+		end
+	end
+
+	UpdateNodeHelper.updateCommonIconItemNode(
+		node:getSubNodeByName("Node_drop_item1"),
+		param,
+		callfunc
+	)
+
+	node:updateLabel("label_drop_num1", TextHelper.getAmountText1(tonumber(info.max_drop1)))
+	node:updateLabel("label_drop_num2", TextHelper.getAmountText1(tonumber(info.max_drop2)))
+
+	local Image_bg = node:getSubNodeByName("Image_1")
+
+	if info.dungeon_drop_type2 ~= 0 then
+
+		local paramItem = {
+			type = info.dungeon_drop_type2,
+			value = info.dungeon_drop_value2,
+			scale = UpdateNodeHelper.NODE_SCALE_80,
+			sizeVisible = false,
+		}
+		UpdateNodeHelper.updateCommonIconItemNode(
+			node:getSubNodeByName("Node_drop_item2"),
+			paramItem
+		)
+
+		node:getSubNodeByName("Node_drop_item2"):setVisible(true)
+		node:getSubNodeByName("label_drop_num2"):setVisible(true)
+		Image_bg:setContentSize(274,220)
+		Image_bg:setPositionY(0)
+	else
+		node:getSubNodeByName("Node_drop_item2"):setVisible(false)
+		node:getSubNodeByName("label_drop_num2"):setVisible(false)
+		Image_bg:setContentSize(274,135)
+		Image_bg:setPositionY(85)
+	end
+
+	local double = G_Me.activityData.custom:isDailyMissionActive(info.dungeon_type_id)
+	self:_addDouble(double,node:getSubNodeByName("Node_drop_item1"))
+	self:_addDouble(double,node:getSubNodeByName("Node_drop_item2"))
+end
+
+function DailyDungeonLevelLayer:_addDouble( double,icon )
+	if double then
+		local img = icon:getChildByTag(9999)
+		if img == nil then
+			img = display.newSprite(G_Url:getText_signet("w_img1_signet27"))
+			img:setTag(9999)
+			img:setPosition(-23,45)
+			icon:addChild(img)
+		end
+		img:setVisible(true)
+	else
+		local img = icon:getChildByTag(9999)
+		if img ~= nil then
+			img:setVisible(false)
+		end
+	end
+end
+
+-- 滚动事件
+
+function DailyDungeonLevelLayer:_onScrollEvent(event, ...)
+
+	if event == CustomScrollView.EVENT_SCROLL_BEGIN then
+
+		if not self._lock then
+			
+			self:_hideCurLevelInfo()
+
+			self._lock = true
+		end
+
+	elseif event == CustomScrollView.EVENT_SCROLL_END then
+
+		-- 然后更新关卡信息
+		local dungeonLevelInfos = self._dungeonLevelInfos[self._curIndex]
+		local curLevelIndex = self._scrollView:getCurViewTrackId()
+
+		self:_showCurLevelInfo(false,dungeonLevelInfos[curLevelIndex])
+
+		self:_updateDungeonLevel(dungeonLevelInfos[curLevelIndex])
+		self:_updateBtn()
+		self._lock = false
+
+	elseif event == CustomScrollView.EVENT_SCROLL_ING then
+
+		local params = {...}
+		local percent = params[1]
+
+		-- if percent <= 0 then
+		-- 	local effectNode = self._lastSceneEffectNode
+		-- 	if effectNode then
+		-- 		effectNode:setPosition(cc.pAdd(cc.p(display.cx, display.height), cc.p(0, display.height * 0.005 * percent * -1)))
+		-- 		effectNode:setScale(1 + 0.01 * percent * -1)
+		-- 	end
+		-- end
+
+		local index = math.ceil(math.abs(percent))
+
+		self._lastSceneEffectNode:setCurrLevel(index)
+		self._lastSceneEffectNode:onEnterFrame()
+
+	end
+
+end
+
+function DailyDungeonLevelLayer:_hideCurLevelInfo(...)
+	self:_setCurLevelInfoVisible(false, ...)
+end
+
+function DailyDungeonLevelLayer:_showCurLevelInfo(...)
+	self:_setCurLevelInfoVisible(true, ...)
+end
+
+function DailyDungeonLevelLayer:_setCurLevelInfoVisible(visible, withoutAni, info)
+
+	local node = self._uiNode
+	if node == nil then return end
+
+	if not visible then
+
+		local infoContent = node:getSubNodeByName("Panel_level_info")
+		-- 先重置
+		infoContent:stopAllActions()
+
+		if not withoutAni then
+			infoContent:setOpacity(255)
+			infoContent:setPosition(cc.p(0, infoContent:getPositionY()))
+			infoContent:runAction(cc.Spawn:create(
+				cc.FadeOut:create(0.2),
+				cc.EaseBackOut:create(cc.MoveBy:create(0.2, cc.p(-130, 0))))
+			)
+		else
+			infoContent:setOpacity(0)
+			infoContent:setPosition(cc.p(-130, infoContent:getPositionY()))
+		end
+
+	else
+
+		local infoContent = node:getSubNodeByName("Panel_level_info")
+		-- 先重置
+		infoContent:stopAllActions()
+
+		if not withoutAni then
+			infoContent:setOpacity(0)
+			infoContent:setPosition(cc.p(-130, infoContent:getPositionY()))
+			infoContent:runAction(cc.Spawn:create(
+				cc.FadeIn:create(0.2),
+				cc.EaseBackOut:create(cc.MoveBy:create(0.2, cc.p(130, 0))))
+			)
+		else
+			infoContent:setOpacity(255)
+			infoContent:setPosition(cc.p(0, infoContent:getPositionY()))
+		end
+
+	end
+
+	local isPassed = info and info:isPassed() or false
+	if info ~= nil then
+		node:updateNodeByName("Panel_3", {visible = isPassed})
+	else
+		node:updateNodeByName("Panel_3", {visible = false})
+	end
+	self:getSubNodeByName("Node_btn_challenge"):setVisible(visible and not isPassed)
+	self:getSubNodeByName("Node_many"):setVisible(visible and isPassed)
+	node:updateLabel("Text_remain_times", {visible = visible})
+	-- node:updateLabel("Button_help", {visible = visible})
+end
+
+function DailyDungeonLevelLayer:_onFastExecuteDailyDungeonEvent()
+	self:_updateBtn()
+	self:_updateRemainCountText()
+end
+
+return DailyDungeonLevelLayer

@@ -1,0 +1,653 @@
+--[[
+	法宝铸魂界面
+]]
+local TeamFabaoCastLayer = class("TeamFabaoCastLayer",function()
+	return cc.Layer:create()
+end)
+
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+TeamFabaoCastLayer.SPINE_SCALE = 0.7
+TeamFabaoCastLayer.SHOW_ATTRS = {
+	[1] = 6,--攻击
+	[2] = 7,--防御
+	[3] = 1,--生命
+}
+
+-- @knightId, 神将的自增id（后端）
+function TeamFabaoCastLayer:ctor(knightId)
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+
+	self._knightId = knightId
+
+	--法宝铸魂铸魂阶级
+	self._curStage = 0
+
+	--转盘
+	self._ovelNode = nil
+
+	self._lastPower = 0
+	self._lastLevel = 0
+
+	--是否在播特效
+	self._isPlayLvUpEffect = false
+end
+
+function TeamFabaoCastLayer:onEnter()
+	self._knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	self._curStage = G_Me.instrumentCastData:getCurCastStageById(self._knightId)
+	self._baseId = self._knightData.serverData.knightId
+	self._lastPower = G_Me.userData.power
+	self._lastLevel = G_Me.instrumentCastData:getCastLevelById(self._knightId)
+
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_INSTRUMENT_CAST, self._onCastUpSuccess, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_OVAL_TURN_OVER, self._onLvUpOvalTurn, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_EFFECT_FINISH, self._onEffectFinished, self)
+end
+
+--初始化UI界面
+function TeamFabaoCastLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode("csb/team/TeamFabaoCastLayer.csb")
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_sky", alignType=display.CENTER})
+	local lfAttrPanel = self._csbNode:getSubNodeByName("Panel_attr_lf")
+	local rtAttrPanel = self._csbNode:getSubNodeByName("Panel_attr_rt")
+	local costNode = self._csbNode:getSubNodeByName("Node_cost")
+	local starNode = self._csbNode:getSubNodeByName("Node_star")
+	TeamUtils.setChildrenTxtOutline(lfAttrPanel,G_Colors.COLOR_SCENE_OUTLINE,2)
+	TeamUtils.setChildrenTxtOutline(rtAttrPanel,G_Colors.COLOR_SCENE_OUTLINE,2)
+	TeamUtils.setChildrenTxtOutline(costNode,G_Colors.COLOR_SCENE_OUTLINE,2)
+	TeamUtils.setChildrenTxtOutline(starNode,G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:updateLabel("Text_title_cast_material",{
+		text = G_lang.get("lang_fabao_cast_material_desc"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+	})
+
+	self._csbNode:updateLabel("Text_cost_money",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+	})
+
+	self._csbNode:updateLabel("Text_title_need_rank",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+	})
+
+	self._csbNode:updateLabel("Text_reach_max_level",{
+		text = G_lang.get("common_text_next_not_open"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+	})
+
+	self._csbNode:updateLabel("Text_big_desc",{
+		color = G_Colors.COLOR_SCENE_NOTE,
+		outlineSize = 2,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_Castup"),{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_fabao_cast_up_btn"),
+		callback = handler(self,self._onCastUpClick)
+	})
+
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_one_key"),{
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("lang_fabao_cast_one_key_title"),
+		callback = handler(self,self._onOneKeyClick),
+	})
+
+    local attrPreview = self._csbNode:updateButton("Button_attr_preview", handler(self, self._onAttrPreivew))
+    attrPreview:updateLabel("Text_attr_preivew_btn",{
+    	text = G_lang.get("lang_fabao_cast_up_title"),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    self._csbNode:getSubNodeByName("Panel_touch"):addTouchEventListener(handler(self,self._onPanelTouchFunc))
+
+	self:_initCastUpNode()
+
+	self:_showFabao()
+
+	self:_playStartAni()
+
+	self:_updateAttr()
+
+	self:_updateBottom()
+
+	self:_updateArrowBtn()
+
+end
+
+--一键铸魂点击
+function TeamFabaoCastLayer:_onOneKeyClick()
+	self:_upLevelClickHandle(true)
+end
+
+function TeamFabaoCastLayer:_upLevelClickHandle(isOneKey)
+	if self._isPlayLvUpEffect then return end
+
+	local isRankToCast,castRank = G_Me.instrumentCastData:isRankToCastUpById(self._knightId)
+	if not isRankToCast then
+		G_Popup.tip(G_lang.get("lang_fabao_cast_need_rank_tip",{rank = castRank}))
+		return
+	end
+
+	local isEnough = self:_isCostEnough()
+	if isEnough then
+		if isOneKey == true then
+			G_Popup.newPopup(function (  )
+				return require("app.scenes.team.TeamFaBaoCastOneKeyPop").new(self._knightId)
+			end)
+		else
+			local nowLevel = G_Me.instrumentCastData:getCastLevelById(self._knightId)
+			G_HandlersManager.teamHandler:sendKnightGoldInstrumentStar(self._knightId,nowLevel + 1)
+		end
+	end
+end
+
+-- 创建法宝滚动页迁
+function TeamFabaoCastLayer:_showFabao()
+	local nodeFabao = self._csbNode:getSubNodeByName("Node_cast_node")
+	local pageViewNode = require("app.scenes.team.TeamFabaoPageView").new(self._knightId,{
+		scale = TeamFabaoCastLayer.SPINE_SCALE,
+		onFabaoChange = handler(self,self._onFabaoChange),
+		isOpenFunc = function ( knightData )
+			local knightId = knightData.serverData.id
+			if  G_Me.teamData:isMainRole(knightId) then
+				return G_Me.instrumentSealSpriteData:isFullSealSprite()
+			else
+				return G_Me.instrumentCastData:isCanCastUpById(knightId)
+			end
+		end
+	})
+	nodeFabao:addChild(pageViewNode,-1)
+	pageViewNode:setScrollEnabled(false)
+	self._pageViewNode = pageViewNode
+end
+
+function TeamFabaoCastLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._ovelNode = nil
+	self._isPlayLvUpEffect = false
+end
+
+--初始化铸魂节点
+function TeamFabaoCastLayer:_initCastUpNode()
+	local castUpNode = self._csbNode:getSubNodeByName("Node_cast_node")
+	--castUpNode:removeChildByName("oval_node")
+	local oveNode = self:_createOvalNode()
+	oveNode:setName("oval_node")
+	self._ovelNode = oveNode
+	castUpNode:addChild(oveNode)
+end
+
+--创建铸魂节点转盘
+function TeamFabaoCastLayer:_createOvalNode()
+	local oveNode 	= require("app.common.CommonOvalNode").new(198,132)
+	self._ovelNode 	= oveNode
+	self:_resetOvelChildrens( )
+	local nodeCount = oveNode:getNodeCount()
+	for i = 1,nodeCount do
+		oveNode:getNodeByIndex(i):setTouchEventListener(function(sender,state)
+			self:_onClickOvalNode(sender,state,i)
+		end)
+	end
+
+	return oveNode
+end
+
+function TeamFabaoCastLayer:_resetOvelChildrens( )
+	local nodeInfos = G_Me.instrumentCastData:getCastStageInfoById(self._knightId)
+	local angles = {0,math.rad(72),math.rad(144),math.rad(216),math.rad(288)}
+	local nodeParams = {
+		nodeClass = require("app.scenes.team.TeamFabaoCastNode"),
+		nodeInfos = nodeInfos,
+		angles = angles,
+		scaleFactor = 0.15,
+		curIndex = self._curStage,
+		maxScale = 1
+	}
+	self._ovelNode:resetChildrens(nodeParams)
+end
+
+--转盘触摸响应事件
+function TeamFabaoCastLayer:_onClickOvalNode(sender,state,index)
+	if self._isPlayLvUpEffect then return false end
+
+	if(state == ccui.TouchEventType.began)then
+		local node = self._ovelNode:getNodeByIndex(index)
+		local scale = node:getScale() * 1.1
+		node:setScale(scale)
+
+        return true
+    elseif state == ccui.TouchEventType.ended then
+    	if index == self._curStage then
+
+		elseif (self._curStage - index) == 1 then
+			self._ovelNode:turnRight()
+			self._curStage = index
+			self:_updateBottom()
+		elseif (index - self._curStage) == 1 then
+			self._ovelNode:turnLeft()
+			self._curStage = index
+			self:_updateBottom()
+		end
+		local node = self._ovelNode:getNodeByIndex(index)
+		local scale = node:getScale() / 1.1
+		node:setScale(scale)
+	elseif state == ccui.TouchEventType.canceled then
+		local node = self._ovelNode:getNodeByIndex(index)
+		local scale = node:getScale() / 1.1
+		node:setScale(scale)
+    end
+
+end
+
+--播放开场动画
+function TeamFabaoCastLayer:_playStartAni()
+	local lfAttrPanel = self._csbNode:getSubNodeByName("Panel_attr_lf")
+	local rtAttrPanel = self._csbNode:getSubNodeByName("Panel_attr_rt")
+	local posLf = {x = lfAttrPanel:getPositionX(),y = lfAttrPanel:getPositionY()}
+	local posRt = {x = rtAttrPanel:getPositionX(),y = rtAttrPanel:getPositionY()}
+	local actionLf = cc.MoveTo:create(0.35,cc.p(posLf.x,posLf.y))
+	local actionRt = cc.MoveTo:create(0.35,cc.p(posRt.x,posRt.y))
+
+	lfAttrPanel:setPosition(posLf.x - 150,posLf.y)
+	rtAttrPanel:setPosition(posRt.x + 150,posRt.y)
+	lfAttrPanel:runAction(cc.EaseSineOut:create(actionLf))
+	rtAttrPanel:runAction(cc.EaseSineOut:create(actionRt))
+
+	TeamUtils.playBlinkEffect(rtAttrPanel:getSubNodeByName("Image_arrow1"))
+	TeamUtils.playBlinkEffect(rtAttrPanel:getSubNodeByName("Image_arrow2"))
+	TeamUtils.playBlinkEffect(rtAttrPanel:getSubNodeByName("Image_arrow3"))
+
+	self._isPlayLvUpEffect = true
+	self._ovelNode:move(math.rad(30))
+	self._ovelNode:locate()
+end
+
+--更新属性显示
+function TeamFabaoCastLayer:_onFabaoChange(knightData)
+	local nodeInstrumentName = self._csbNode:getSubNodeByName("ProjectNode_fabao_name")
+	require("app.scenes.team.TeamUIHelper").updateNodeInstrumentNameByKnightData(nodeInstrumentName,knightData)
+	self._knightId = knightData.serverData.id
+	self._lastLevel = G_Me.instrumentCastData:getCastLevelById(self._knightId)
+	self:_resetOvelChildrens( )
+	self:_updateAttr()
+	self:_updateBottom()
+	self:_updateArrowBtn()
+end
+
+--更新属性显示
+function TeamFabaoCastLayer:_updateAttr()
+	local curInfo,nextInfo = G_Me.instrumentCastData:getCurAndNextCastAttrInfoById(self._knightId)
+
+	local showAttrs = TeamFabaoCastLayer.SHOW_ATTRS
+	local updateAttrByInfo = function(attrNode,info)
+		if info == nil then
+			attrNode:setVisible(false)
+			return
+		end
+		attrNode:setVisible(true)
+		attrNode:updateLabel("Text_title_attr",info.title)
+		local attrInfos = info.baseAttrs or {}
+		for i = 1,3 do
+			attrNode:getSubNodeByName("Text_num_"..i):updateTxtValue(attrInfos[showAttrs[i]] or 0)
+		end
+	end
+
+	updateAttrByInfo(self._csbNode:getSubNodeByName("Panel_attr_lf"),curInfo)
+	updateAttrByInfo(self._csbNode:getSubNodeByName("Panel_attr_rt"),nextInfo)
+	if nextInfo then
+		local cAttrs = curInfo.baseAttrs
+		local nAttrs = nextInfo.baseAttrs
+		local rtPanel = self._csbNode:getSubNodeByName("Panel_attr_rt")
+		for i = 1,3 do
+			local index = showAttrs[i]
+			local addNum = (nAttrs[index] or 0) - (cAttrs[index] or 0)
+			rtPanel:updateLabel("Text_num_add_"..i,{
+				text = "+"..tostring(addNum),
+				visible = addNum > 0
+			})
+			rtPanel:updateImageView("Image_arrow"..i,{visible = addNum > 0})
+		end
+	end
+	--self._csbNode:getSubNodeByName("Image_attr_arrow"):setVisible(canAwaken)
+	self._csbNode:getSubNodeByName("Text_reach_max_level"):setVisible(nextInfo == nil)
+end
+
+function TeamFabaoCastLayer:_updateArrowBtn()
+	self._csbNode:getSubNodeByName("Button_lf"):setVisible(self._curStage > 1)
+	self._csbNode:getSubNodeByName("Button_rt"):setVisible(self._curStage < self._ovelNode:getNodeCount())
+end
+
+--更新底部按钮和消耗
+function TeamFabaoCastLayer:_updateBottom()
+	local curKnightStage = G_Me.instrumentCastData:getCurCastStageById(self._knightId)
+
+	local isMaxLevel = G_Me.instrumentCastData:isFullCastById(self._knightId)
+	local isCastIng = curKnightStage == self._curStage and not isMaxLevel
+	local botPanel = self._csbNode:getSubNodeByName("Panel_bot")
+	botPanel:getSubNodeByName("Image_money"):setVisible(isCastIng)
+	botPanel:getSubNodeByName("Text_title_need_rank"):setVisible(isCastIng)
+	botPanel:getSubNodeByName("ProjectNode_Castup"):setVisible(isCastIng)
+	botPanel:getSubNodeByName("ProjectNode_one_key"):setVisible(isCastIng and G_Responder.funcIsOpened(G_FunctionConst.FUNC_FABAO_CAST_ONEKEY))
+	botPanel:getSubNodeByName("Node_material"):setVisible(isCastIng)
+	botPanel:getSubNodeByName("Panel_canNotCast"):setVisible(false)
+	local bigDescPanel = self._csbNode:getSubNodeByName("Panel_big_desc")
+	bigDescPanel:setVisible(isCastIng)
+
+
+	local costNode = botPanel:getSubNodeByName("Node_cost")
+	costNode:setVisible(isCastIng)
+
+	local starNode = botPanel:getSubNodeByName("Node_star")
+	starNode:setVisible(not isCastIng)
+	local instrumentId = self._knightData.cfgData.instrument
+	local curLevel = G_Me.instrumentCastData:getCastLevelById(self._knightId)
+	local bigCastLevel = G_Me.instrumentCastData:getCastBigNodeLevelByStage(instrumentId,self._curStage)
+
+	local bigCastCfg = require("app.common.ConfigHelper").get("instrument_cast_info",instrumentId,bigCastLevel)
+
+	local bigDesc = G_lang.get("lang_fabao_cast_star_title1",{name = bigCastCfg.name,desc = bigCastCfg.description})
+	local color = bigCastLevel <= curLevel and G_Colors.COLOR_SCENE_ADD_PROPERTY or G_Colors.COLOR_SCENE_DESC_NORMAL
+	bigDescPanel:updateLabel("Text_big_desc",{
+		text  = bigDesc,
+		color = G_Colors.COLOR_SCENE_ADD_PROPERTY,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	local titleStarText = starNode:updateLabel("Text_desc_star",{
+		text  = bigDesc,
+		color = color,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	--处于点亮中状态
+	if isCastIng then
+		starNode:setPositionX(0)
+		--银两消耗
+		local itemCost,silverCost = G_Me.instrumentCastData:getCastCostByInsIdAndLevel(instrumentId,curLevel + 1)
+		local isEnouchSilver = silverCost <= G_Me.userData.money
+		botPanel:getSubNodeByName("Image_money"):updateLabel("Text_cost_money",{
+			text  = silverCost,
+			color = isEnouchSilver and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE
+		})
+
+		--道具消耗
+		local TypeConverter = require("app.common.TypeConverter")
+		for i = 1,3 do
+			local item = itemCost[i]
+			local itemNode = costNode:getSubNodeByName("ProjectNode_cost"..i)
+			if item then
+				item.sizeVisible = false
+				TeamUIHelper.updateIconTupoCost(itemNode,item,handler(self,self._onJumpClick))
+			end
+			itemNode:setVisible(item ~= nil)
+		end
+
+		--铸魂等级判断
+		local isRankToCast,castRank = G_Me.instrumentCastData:isRankToCastUpById(self._knightId)
+		local needRankText = self._csbNode:getSubNodeByName("Text_title_need_rank")
+		needRankText:setVisible(not isRankToCast)
+		if not isRankToCast then
+			needRankText:setString(G_lang.get("lang_fabao_cast_need_rank",{rank = castRank}))
+		end
+	end
+
+end
+---点击去获取  --统一改成去获取弹框
+function TeamFabaoCastLayer:_onJumpClick( sender,params,isEnough)
+	local TypeConverter = require("app.common.TypeConverter")
+    G_Popup.newPopup(function ()
+    	local pType = params.type
+    	local pValue = params.value
+    	local pSize = params.size
+    	if pType == TypeConverter.TYPE_KNIGHT then
+    		pType = TypeConverter.TYPE_FRAGMENT
+    		local knightInfo = require("app.cfg.knight_info").get(pValue)
+    		assert(knightInfo,"knight_info can't find id == "..tostring(pValue))
+    		pValue = knightInfo.fragment_id
+    	end
+        return require("app.scenes.common.guiderPop.ItemGuiderPop").new(pType,pValue,false,pSize,true)
+    end)
+end
+
+--铸魂成功处理
+function TeamFabaoCastLayer:_onCastUpSuccess(data)
+	self._isPlayLvUpEffect = true
+
+	self:_updateViewInLvUpSuccess()
+end
+
+--铸魂未升品更新UI
+function TeamFabaoCastLayer:_updateViewInLvUpSuccess()
+	local nowLevel = G_Me.instrumentCastData:getCastLevelById(self._knightId)
+	if nowLevel - self._lastLevel > 0 then
+		if nowLevel - self._lastLevel == 1 then
+			self:_normalLvUpSuccessHandle()
+		else
+			self:_moreLvUpSuccessHandle()
+		end
+		self._lastLevel = nowLevel
+	end
+end
+
+--升多级显示处理
+function TeamFabaoCastLayer:_moreLvUpSuccessHandle()
+	local knightData = self._knightData
+	local instrumentId = knightData.cfgData.instrument
+	local maxLevel = G_Me.instrumentCastData:getCastBigNodeLevelByStage(instrumentId,self._curStage)
+	local curLevel = G_Me.instrumentCastData:getCastLevelById(self._knightId)
+	local isBigActive = maxLevel <= curLevel
+
+	local oNode = self._ovelNode:getNodeByIndex(self._curStage)
+	local preLevel = oNode:getLevel()
+	local startLevel = preLevel + 1
+
+	local endLevel = 0
+	if isBigActive then
+		endLevel = 6 --大节点为6
+	else
+		endLevel = preLevel + curLevel - self._lastLevel
+	end
+
+	local stage = G_Me.instrumentCastData:getCurCastStageById(self._knightId)
+	self._curStage = stage
+
+	for i = startLevel, endLevel do
+		oNode:setByParams({level = i,isBigActive = i == 6}) --为大节点6代表大节点激活
+		if i ~= endLevel then
+			oNode:playLightUpEffect()
+		else
+			oNode:playLightUpEffect(function()
+				local nodeInfos = G_Me.instrumentCastData:getCastStageInfoById(self._knightId)
+				local nodeParams = {
+					nodeInfos = nodeInfos,
+					curIndex = self._curStage,
+				}
+				self._ovelNode:updateChildrens(nodeParams)
+				if isBigActive then
+					self._ovelNode:turn(self._curStage)
+				end
+				self._isPlayLvUpEffect = false
+				self:_showAttrsChangeTips()
+			end)
+		end
+	end
+
+	self:_updateAttr()
+	self:_updateBottom()
+	self:_updateArrowBtn()
+end
+
+--正常升一级显示处理
+function TeamFabaoCastLayer:_normalLvUpSuccessHandle()
+	local knightData = self._knightData
+	local instrumentId = knightData.cfgData.instrument
+
+	local oNode = self._ovelNode:getNodeByIndex(self._curStage)
+	local level = oNode:getLevel()
+	local maxLevel = G_Me.instrumentCastData:getCastBigNodeLevelByStage(instrumentId,self._curStage)
+	local isBigActive = maxLevel <= G_Me.instrumentCastData:getCastLevelById(self._knightId)
+
+	local execFunc = function()
+		oNode:setByParams({level = level + 1,isBigActive = isBigActive})
+		local stage = G_Me.instrumentCastData:getCurCastStageById(self._knightId)
+		self._curStage = stage
+		oNode:playLightUpEffect(function()
+			if isBigActive then
+				G_Popup.newPopup(function()
+					local TeamFlyStageUpResultNode = require("app.scenes.team.TeamFabaoCastResultLayer")
+			        local node = TeamFlyStageUpResultNode.new(self._knightId,handler(self,function()
+			        	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_KNIGHT_EFFECT_FINISH,nil,false)
+			        end))
+			        return node
+			    end)
+			else
+				self._isPlayLvUpEffect = false
+				self:_showAttrsChangeTips()
+			end
+		end)
+
+		self:_updateAttr()
+		self:_updateBottom()
+		self:_updateArrowBtn()
+	end
+
+	execFunc()
+end
+
+function TeamFabaoCastLayer:_onEffectFinished()
+	self._isPlayLvUpEffect = false
+	self._ovelNode:turn(self._curStage)
+	self:_showAttrsChangeTips()
+end
+
+--飘字
+function TeamFabaoCastLayer:_showAttrsChangeTips()
+	local instrumentId = self._knightData.cfgData.instrument
+	local curLevel = G_Me.instrumentCastData:getCastLevelById(self._knightId)
+	local attrs,aType = G_Me.instrumentCastData:getCastAddAttrInfo(instrumentId,curLevel)
+
+
+	local endY = display.cy
+
+	if #attrs > 0 then
+		local allAttrPre = G_lang.get("lang_fabao_cast_star_all_attr_pre")
+		local startPosition = cc.p(0,110)
+
+		local params = {}
+	    for i = 1,#attrs do
+	    	local attr = attrs[i]
+	    	local attrName,attrValue = GlobalFunc.getAttrDesc(attr.attrType,attr.attrValue)
+			attrName = aType == 2 and allAttrPre..attrName or attrName
+
+	        params[#params + 1] = {
+	            content = G_lang.get("lang_fabao_cast_attr_text",{text = attrName,numStr = attrValue}),
+	            startPosition = startPosition,
+	            group = 2
+	        }
+	    end
+	    display:getRunningScene():clearTextSummary()
+	    endY = G_Popup.summary(params)
+	end
+
+    self:_showPowerChange(endY)
+end
+
+function TeamFabaoCastLayer:_showPowerChange(endY)
+	local nowPower  = G_Me.userData.power
+    local difPower  = nowPower - self._lastPower
+    self._lastPower = nowPower
+
+    if difPower > 0 then
+        G_Popup.newPowerAddEffect(difPower,endY + 150)
+    end
+end
+
+function TeamFabaoCastLayer:_onLvUpOvalTurn()
+	if self._isPlayLvUpEffect then
+		self._isPlayLvUpEffect = false
+	end
+	self:_updateArrowBtn()
+end
+
+--铸魂按钮点击
+function TeamFabaoCastLayer:_onCastUpClick()
+	self:_upLevelClickHandle()
+end
+
+function TeamFabaoCastLayer:_isCostEnough()
+	local instrumentId = self._knightData.cfgData.instrument
+	local castLevel = G_Me.instrumentCastData:getCastLevelById(self._knightId)
+	local itemCost,silverCost = G_Me.instrumentCastData:getCastCostByInsIdAndLevel(instrumentId,castLevel + 1)
+	local isEnough = G_Responder.enoughMoney(silverCost)
+	local index = 1
+	while isEnough and index <= #itemCost do
+		isEnough = G_Responder.enoughGood(itemCost[index])
+		index = index + 1
+	end
+	return isEnough
+end
+
+function TeamFabaoCastLayer:_onAttrPreivew()
+	local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	local instrumentId = knightData.cfgData.instrument
+	local curLevel = G_Me.instrumentCastData:getCastLevelById(self._knightId)
+	local params = {
+		title = G_lang.get("lang_fabao_cast_up_title"),
+		dataList = G_Me.instrumentCastData:getCastBigAttrsByInsIdAndCastLevel(instrumentId,curLevel)
+	}
+	G_Popup.newPopup(function()
+		return require("app.common.CommonTianFuPreviewPop").new(params)
+	end)
+end
+
+function TeamFabaoCastLayer:_onPanelTouchFunc(sender,state)
+	if self._isPlayLvUpEffect then return false end
+
+	if(state == ccui.TouchEventType.began)then
+        return true
+    elseif(state == ccui.TouchEventType.moved)then
+    	local deltaX = sender:getTouchMovePosition().x - sender:getTouchBeganPosition().x
+    	local curLoacateIndex = self._ovelNode:getLocateIndex()
+    	local nodeCount = self._ovelNode:getNodeCount()
+
+
+    	if (deltaX < 0 and curLoacateIndex < nodeCount) or (deltaX > 0 and curLoacateIndex > 1) then
+    		--隐藏小节点
+			self._ovelNode:updateAllNodes()
+	    	local angle = math.rad((deltaX / display.width) * 180)
+	    	--移动角度
+	    	self._ovelNode:move(angle)
+	    end
+    elseif(state == ccui.TouchEventType.ended or state ==  ccui.TouchEventType.canceled )then
+    	--定未并显示第一个位置小节点
+    	local curIndex = self._ovelNode:locate()
+    	--logWarn("curIndex"..curIndex)
+    	self:_updateViewByCurIndex(curIndex)
+    end
+end
+
+function TeamFabaoCastLayer:_updateViewByCurIndex(curIndex)
+	self._curStage = curIndex
+	self:_updateBottom()
+	self:_updateArrowBtn()
+end
+
+return TeamFabaoCastLayer

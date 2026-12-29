@@ -1,0 +1,238 @@
+
+-- DailyDungeonMainLayer
+
+--[==========================[
+
+	日常副本主界面
+
+]==========================]
+
+local Popup = require "app.popup.Popup"
+local ConfigHelper = require "app.common.ConfigHelper"
+local AudioConst = require "app.const.AudioConst"
+
+local DailyDungeonLevelUnit = import(".DailyDungeonLevelUnit")
+local DailyDungeonUILayer = import(".DailyDungeonUILayer")
+local DailyDungeonLevelLayer = import(".DailyDungeonLevelLayer")
+
+local EffectNode = require("app.effect.EffectNode")
+
+local dailyDungeonInfo = require "app.cfg.daily_dungeon_info"
+
+local DailyDungeonMainLayer = class("DailyDungeonMainLayer", function()
+	return cc.Layer:create()
+end)
+
+function DailyDungeonMainLayer:ctor(index)
+
+	self:setNodeEventEnabled(true)
+
+	local _, lastCurIndex = G_Me.dailyDungeonData:getCurExecuteDungeon()
+
+	-- 默认切入的副本，默认是第一个副本
+	self._curIndex = index or lastCurIndex or 1
+
+	-- 初始化所有的副本信息，包含每一种副本类型和其关卡
+	self:_initDungeonInfo()
+
+	-- ui层
+	local uiLayer = DailyDungeonUILayer.new(self._curIndex, self._dailyDungeonTypes, handler(self, self._onUIEvent))
+
+	-- 关卡场景
+	local levelLayer = DailyDungeonLevelLayer.new(uiLayer:getCurDgnType(), self._dungeonLevelInfos, handler(self, self._onLevelEvent))
+
+	self._curIndex = uiLayer:getCurDgnType()
+	self:addChild(levelLayer)
+	self:addChild(uiLayer)
+
+	self._levelLayer = levelLayer
+	self._uiLayer = uiLayer
+
+end
+
+-- 初始化所有的关卡和每个关卡的开启状态等
+
+function DailyDungeonMainLayer:_initDungeonInfo()
+
+	local dailyDungeonTypes = ConfigHelper.pack("daily_dungeon_type_info")
+	self._dailyDungeonTypes = dailyDungeonTypes
+
+	-- 副本类型按照id从小到大排序
+	table.sort(self._dailyDungeonTypes, function(a, b)
+		return a.id < b.id
+	end)
+
+	self._dungeonLevelInfos = {
+		--[=========[
+			{
+				-- 每一个日常副本关卡，这里的每一组数据都是某一个具体日常副本类型关卡的数据
+				[1] = DailyDungeonLevelUnit.new(),
+				[2] = DailyDungeonLevelUnit.new(),
+				dungeonTypeId = 1,
+			},
+			...
+		]=========]
+	}
+
+	for i=1, #self._dailyDungeonTypes do
+
+		local dailyDungeonType = dailyDungeonTypes[i]
+
+		local dungeonLevelInfos = {}
+		dungeonLevelInfos.dungeonTypeId = dailyDungeonType.id
+		dungeonLevelInfos.limitTimes = dailyDungeonType.daily_limit_times
+
+		local levelInfos = {ConfigHelper.find("daily_dungeon_info", "dungeon_type_id", dailyDungeonType.id)}
+
+		-- 根据数据，分别添加每一个关卡的开启状态
+		for i=1, #levelInfos do
+
+			local dungeonInfo = levelInfos[i]
+			local isOpened = G_Me.dailyDungeonData:isLevelOpened(dailyDungeonType.id, dungeonInfo.id)
+			local isPassed = G_Me.dailyDungeonData:isLevelPassed(dailyDungeonType.id, dungeonInfo.id)
+
+			dungeonLevelInfos[#dungeonLevelInfos + 1] = DailyDungeonLevelUnit.new(
+				dungeonInfo,
+				dailyDungeonType.id,
+				isOpened,
+				isPassed
+			)
+		end
+
+		self._dungeonLevelInfos[#self._dungeonLevelInfos+1] = dungeonLevelInfos
+	end
+
+end
+
+function DailyDungeonMainLayer:onEnter()
+
+	G_AudioManager:playBGM(AudioConst.BGM_DAILY_DUNGEON)
+	local dailyDungeonData = G_Me.dailyDungeonData
+
+	-- 如果数据过期则重置一下
+	if dailyDungeonData:isExpired() then
+		dailyDungeonData:reset()
+		self._levelLayer:updateView()
+		self._uiLayer:updateView()
+	end
+	
+	-- 注册网络消息接收
+
+	-- 战斗消息
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_DUNGEON_EXECUTE, handler(self, self._onExecuteDailyDungeonEvent), self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_DUNGEON_FAST_EXECUTE, self._onFastExecuteDailyDungeonEvent, self)
+end
+
+function DailyDungeonMainLayer:onExit()
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	G_Me.dailyDungeonData:setCurExecuteDungeon(
+		self._levelLayer:getScrollPercent(),
+		self._uiLayer:getCurIndex()
+	)
+end
+
+-- 处理UI事件
+
+function DailyDungeonMainLayer:_onUIEvent(event, ...)
+
+	if event == DailyDungeonUILayer.EVENT_SELECT_DUNGEON then
+
+		local params = {...}
+		local curIndex = params[1]
+
+		if self._curIndex ~= curIndex then
+			-- 保存当前关卡索引
+			self._curIndex = curIndex
+
+			self._levelLayer:setCurIndex(self._curIndex)
+			self._uiLayer:setCurIndex(self._curIndex)
+
+			-- 更新视图
+			self._levelLayer:updateView()
+			self._uiLayer:updateView()
+		end
+
+	end
+
+end
+
+-- 处理网络返回消息
+
+function DailyDungeonMainLayer:_onExecuteDailyDungeonEvent(_, message)
+
+	local dungeonId = message.id
+	local nextWave = rawget(message, "next_wave")
+
+	local dailyDungeonTypeInfo = self._dailyDungeonTypes[self._uiLayer:getCurDgnType()]
+	local curDungeonType = dailyDungeonTypeInfo.id
+	local roundLimit = dailyDungeonTypeInfo.dungeon_round
+	
+	local info = {
+		dungeonType = curDungeonType,
+		dungeonId = dungeonId,
+		nextWave = nextWave or 0,
+		roundLimit = roundLimit,
+		isPassed = self._challengePassed or false
+	}
+
+	G_ModuleDirector:pushModuleWithAni(nil, function()
+		return require("app.scenes.dailyDungeon.DailyDungeonBattleScene").new(message, info)
+	end)
+
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+
+end
+
+function DailyDungeonMainLayer:_onFastExecuteDailyDungeonEvent(decodeBuffer)
+	local count = rawget(decodeBuffer,"count") or 0
+	local tip = G_lang.get("lang_daily_dungeon_fast_challenge_tip",{num = count})
+	G_Popup.awardTips(rawget(decodeBuffer,"awards"),nil,tip)
+end
+
+-- 处理关卡场景事件
+
+function DailyDungeonMainLayer:_onLevelEvent(event, ...)
+
+	if event == DailyDungeonLevelLayer.EVENT_CHALLENGE then
+
+		local params = {...}
+		local dungeonId = params[1]
+		local isFast = params[2] == true
+
+		local info = ConfigHelper.get("daily_dungeon_info", dungeonId)
+		self._challengePassed = G_Me.dailyDungeonData:isLevelPassed(self._uiLayer:getCurDgnType(), dungeonId)
+
+		-- 最多两个产出
+		local checkParams = {}
+
+		table.insert(checkParams, {
+			type = info.dungeon_drop_type1,
+			value = info.dungeon_drop_value1,
+		})
+
+		if info.dungeon_drop_type2 ~= 0 then
+			table.insert(checkParams, {
+				type = info.dungeon_drop_type2,
+				value = info.dungeon_drop_value2,
+			})
+		end
+
+		-- 背包没满，则发送战斗请求
+		if not G_Responder.checkPackFullByAwards(checkParams) then
+			G_widgets:getTopBar():pauseWidget()
+			if isFast then
+				local dType = G_Me.dailyDungeonData:getDungeonTypeById(dungeonId)
+				local count = G_Me.dailyDungeonData:getDungeonRemainCount(dType)
+				G_HandlersManager.dailyDungeonHandler:sendFastExecuteDailyDungeon(dungeonId,count)
+			else
+				G_HandlersManager.dailyDungeonHandler:sendExecuteDailyDungeon(dungeonId)
+			end
+		end
+	end
+
+end
+
+
+return DailyDungeonMainLayer

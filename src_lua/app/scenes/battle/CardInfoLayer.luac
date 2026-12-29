@@ -1,0 +1,1534 @@
+
+-- CardInfoLayer.lua
+
+--[==========================[
+
+	卡牌信息层
+
+	战斗中每个角色身上的信息显示都放在这个里面，为的是方便做批处理
+
+]==========================]
+
+local MAX = math.max
+local MIN = math.min
+
+local CardInfoLayer = class("CardInfoLayer", function()
+	return cc.Layer:create()
+end)
+
+function CardInfoLayer:ctor(battleField)
+
+    self:setNodeEventEnabled(true)
+
+    self._battleField = battleField
+
+    -- 加载资源
+    local resPath = "newui/battle/battle_ui_pack"
+    self._resPath = resPath
+
+    display.addSpriteFrames(resPath..".plist", resPath..".png")
+
+    local dict = cc.FileUtils:getInstance():getValueMapFromFile(resPath..".plist")
+    assert(dict, "Invalid plist file: "..tostring(resPath..".plist"))
+
+    local spriteFrames = {}
+    self._spriteFrames = spriteFrames
+
+    if dict ~= nil and dict.frames ~= nil then
+        for k, v in pairs(dict.frames) do
+            local spriteFrame = display.newSpriteFrame(k)
+            if spriteFrame then
+                spriteFrame:retain()
+                spriteFrames[k] = spriteFrame
+            else
+                printError("Could not find the sprite frame %s that we just loaded !", k)
+            end
+        end
+    end
+
+	-- 各个部分的渲染节点
+
+	-- UI部分
+	local uiBatchNode = display.newNode()
+	self:addToCustomBatchNode(uiBatchNode, "uiBatchNode")
+
+	self._uibatchNode = uiBatchNode
+
+    -- 其他资源部分
+    local otherNode = display.newNode()
+    self:addChild(otherNode, 10000)
+
+    self._otherNode = otherNode
+
+end
+
+function CardInfoLayer:onCleanup()
+
+    -- 清理资源
+
+    -- 检查当前纹理是否还有别人引用，没有人引用才删除
+    local isUnused = true
+    local spriteFrames = self._spriteFrames
+
+    for frameName, spriteFrame in pairs(spriteFrames) do
+        -- 要检查缓存里的文件是否存在并且引用计数==2(这里引用的加上cache引用的一共为2)才算是无用的，才需要清理缓存
+        -- debug
+        local spriteFrameInCache = display.newSpriteFrame(frameName)
+        local inCache = spriteFrameInCache == spriteFrame
+        if not inCache then
+            if buglyReportLuaException then
+                buglyReportLuaException(string.format("When clean The sprite frame in cache is not the same with used by battle (%s)", frameName))
+            end
+        end
+        isUnused = isUnused and (inCache and spriteFrame:getReferenceCount() == 2)
+        spriteFrame:release()
+    end
+
+    self._spriteFrames = {}
+
+    if isUnused then
+        -- 释放spriteFrame
+        cc.SpriteFrameCache:getInstance():removeSpriteFramesFromFile(self._resPath..".plist")
+    end
+
+    local texture = cc.Director:getInstance():getTextureCache():getTextureForKey(self._resPath..".png")
+    -- 找到并且引用计数为1，才删除
+    if texture and texture:getReferenceCount() == 1 then
+        cc.Director:getInstance():getTextureCache():removeTexture(texture)
+    end
+
+end
+
+--[==========================[
+
+    重置CardInfoLayer节点
+
+]==========================]
+
+function CardInfoLayer:reset()
+
+    self._otherNode:removeAllChildren()
+
+    self._uibatchNode:removeAllChildren()
+
+end
+
+--[==========================[
+
+    添加至批处理渲染节点
+
+    @param node 需要添加的节点，注意这里添加到批处理节点渲染的资源默认是一样的
+
+]==========================]
+
+function CardInfoLayer:addToUIBatchNode(node)
+
+	self._uibatchNode:addChild(node)
+
+end
+
+--[==========================[
+
+    添加至其他渲染节点
+
+    @param node 需要添加的节点
+
+]==========================]
+
+function CardInfoLayer:addToOtherNode(node)
+
+    self._otherNode:addChild(node)
+
+end
+
+--[==========================[
+
+    添加自定义批处理渲染层
+
+    @param node 需要添加的节点，注意这里添加到批处理节点渲染的资源默认是一样的
+    @param name 层的名字
+
+]==========================]
+
+function CardInfoLayer:addToCustomBatchNode(node, name)
+
+    local rootNode = self:getChildByName(name)
+
+    if not rootNode then
+        rootNode = display.newNode()
+        self:addChild(rootNode)
+        rootNode:setName(name)
+    end
+
+    rootNode:addChild(node)
+
+end
+
+--[==========================[
+
+    添加卡牌信息节点
+
+    @param card 卡牌数据包
+    @param unitData 当前卡牌信息
+
+    @return 返回一个控制句柄，用来获取各个显示组件
+
+]==========================]
+
+function CardInfoLayer:addCardInfo(card, unitData, isStar, isSummonNeedShow)
+
+	-- 创建卡牌信息节点
+
+    local CardLocation = require "app.scenes.battle.Location"
+
+    -- indicate
+    local identity,pos = unitData.order,unitData.pos
+	-- 获取当前卡牌位置和缩放
+	local position = CardLocation.getKnightPositionByIdentityAndIndex(identity, pos)
+	local scale = CardLocation.getScaleByPosition(position)
+
+    -- UI部分
+
+    local uiRootNode = display.newNode()
+    self:addToUIBatchNode(uiRootNode)
+    -- 设置当前UI信息的根节点的位置缩放与角色卡牌本身的位置保持一致
+    uiRootNode:setPosition(position[1], position[2])
+    uiRootNode:setScale(scale)
+
+    -- 血条
+    local hpSprite = self:_addHPSprite(unitData.hp, unitData.maxHp, uiRootNode)
+    -- 怒气
+    local angerSprite = self:_addAngerSprite(unitData.anger, uiRootNode)
+    -- 星数
+    local starSprite = self:_addStarSprite(uiRootNode)
+    -- 法宝能量
+    local energySprite = nil
+    local starEnergySprite = nil
+
+    --4.5.0 新增神兽将类型，无法宝
+    if isSummonNeedShow == nil or checkbool(isSummonNeedShow) then
+        if unitData.isPetKnight ~= true then
+            if not isStar then
+                if unitData.isEnergy or unitData.energy > 0 or checkbool(isSummonNeedShow)  then
+                    energySprite = self:_addEnergySprite(unitData.energy, card.openEnergy, uiRootNode, card.instrumentIndex)
+                end
+            else
+                -- 星君星数(金色以上星君才有)
+                if card.color >= 7 then
+                    starEnergySprite = self:_addStarEnergySprite(unitData.energy, card.openStar, uiRootNode, card.instrumentIndex)
+                end
+            end
+        end
+    end
+
+    --金4新加 护甲条,护甲最大值为血条最大值,初始护甲值为0
+    local guardSprite = self:_addGuardSprite(0, unitData.maxHp, 0, unitData.maxHp, uiRootNode)
+    --临时护甲
+    local tempGuardSprite = self:_addTempGuardSprite(0, unitData.maxHp, uiRootNode)
+    --清盾
+    local shieldOneSprite = self:_addShieldOneSprite(0, unitData.maxHp, uiRootNode,"battle_bar_green_01","shieldOneRootNode")
+    --霞盾
+    local shieldTwoSprite = self:_addShieldTwoSprite(0, unitData.maxHp, uiRootNode,"battle_bar_xia_01","shieldTwoRootNode")
+    --五行盾盾
+    local shieldFiveSprite = self:_addShieldFiveSprite(0, unitData.maxHp, uiRootNode,"battle_bar_wuxing_01","shieldFiveRootNode")
+    -- 文本部分
+
+    -- 另换根节点，这些是不考虑批处理渲染的
+    local otherRootNode = display.newNode()
+    self:addToCustomBatchNode(otherRootNode, "roleName")
+    otherRootNode:setPosition(position[1], position[2])
+    otherRootNode:setScale(scale)
+
+    if G_GameSetting:isAppHDTsPackage() then
+        otherRootNode:setVisible(false)
+    end
+
+    -- 名字
+    local nameLabel = display.newTTFLabel({
+        UILabelType = 2,    -- LabelTTF
+        text = card.name,
+        font = G_Path.getBattleLabelFont(),
+        size = 24,
+        color = G_Colors.getColor(card.color)
+    })
+
+    otherRootNode:addChild(nameLabel)
+    nameLabel:setPosition(cc.p(0, 250))
+    nameLabel:setAnchorPoint(cc.p(0.5, 0.5))
+    nameLabel:enableOutline(G_Colors.getColorOutline(card.color), 2)
+
+    if card.title and card.title ~= 0 then
+        local titleImage = require("app.common.TitleImageHelper").getTitleImageByID(card.title)
+        nameLabel:addChild(titleImage)
+        titleImage:setAnchorPoint(cc.p(0.5, 0.5))
+        titleImage:setPosition(cc.p(-36, 18))
+        titleImage:setScale(0.8)
+        nameLabel:setPositionX(36)
+    end
+
+    -- 怪物对话根节点
+    local monsterTipRootNode = display.newNode()
+    self:addToCustomBatchNode(monsterTipRootNode, "monsterTipRootNode")
+    -- 设置当前UI信息的根节点的位置缩放与角色卡牌本身的位置保持一致
+    monsterTipRootNode:setPosition(position[1], position[2])
+    -- monsterTipRootNode:setScale(scale)
+
+    -- 怪物说话
+    local monsterTip = self:_addMonsterTipSprite(monsterTipRootNode)
+
+    -- 返回一个控制句柄
+
+    local handler = {
+        setVisible = function(_, visible)
+            hpSprite:setVisible(visible)
+            angerSprite:setVisible(visible)
+            nameLabel:setVisible(visible)
+            starSprite:setVisible(visible)
+            monsterTip:setVisible(visible)
+            if energySprite then
+                energySprite:setVisible(visible)
+            end
+            if starEnergySprite then
+                starEnergySprite:setVisible(visible)
+            end
+            guardSprite:setVisible(visible)
+            tempGuardSprite:setVisible(visible)
+            shieldOneSprite:setVisible(visible)
+            shieldTwoSprite:setVisible(visible)
+            shieldFiveSprite:setVisible(visible)
+        end,
+        getComponent = function(name)
+            if name == "hp" then
+                return hpSprite
+            elseif name == "anger" then
+                return angerSprite
+            elseif name == "name" then
+                return nameLabel
+            elseif name == "star" then
+                return starSprite
+            elseif name == "monsterTip" then
+                return monsterTip
+            elseif name == "energy" then
+                return energySprite
+            elseif name == "guard" then
+                return guardSprite
+            elseif name == "starEnergy" then
+                return starEnergySprite
+            elseif name == "tempGuard" then
+                return tempGuardSprite
+            elseif name == "shieldOne" then
+                return shieldOneSprite
+            elseif name == "shieldTwo" then
+                return shieldTwoSprite
+            elseif name == "shieldFive" then
+                return shieldFiveSprite
+            end
+        end,
+        resetPosition = function(_identity, _pos)
+            -- 获取当前卡牌位置和缩放
+            local _position = CardLocation.getKnightPositionByIdentityAndIndex(_identity, _pos)
+            local _scale = CardLocation.getScaleByPosition(_position)
+
+            -- 设置当前UI信息的根节点的位置缩放与角色卡牌本身的位置保持一致
+            uiRootNode:setPosition(_position[1], _position[2])
+            uiRootNode:setScale(_scale)
+
+            otherRootNode:setPosition(_position[1], _position[2])
+            otherRootNode:setScale(_scale)
+
+            monsterTipRootNode:setPosition(_position[1], _position[2])
+
+            if hpSprite then hpSprite:resetPosition() end
+            if angerSprite then angerSprite:resetPosition() end
+            if starSprite then starSprite:resetPosition() end
+            if energySprite then energySprite:resetPosition() end
+            if guardSprite then guardSprite:resetPosition() end
+            if starEnergySprite then starEnergySprite:resetPosition() end
+            if tempGuardSprite then tempGuardSprite:resetPosition() end
+        end,
+        getUiRootAndOtherRootNode = function()
+            return uiRootNode,otherRootNode
+        end,
+        destroy = function()
+            -- 先写在其他组件
+            if hpSprite.destroy then
+                hpSprite:destroy()
+            end
+            if angerSprite.destroy then
+                angerSprite:destroy()
+            end
+            if starSprite.destroy then
+                starSprite:destroy()
+            end
+            if monsterTip.destroy then
+                monsterTip:destroy()
+            end
+            if energySprite then
+                energySprite:destroy()
+            end
+            if guardSprite.destroy then
+                guardSprite:destroy()
+            end
+            if starEnergySprite then
+                starEnergySprite:destroy()
+            end
+            if tempGuardSprite.destroy then
+                tempGuardSprite:destroy()
+            end
+            uiRootNode:setVisible(false)
+            otherRootNode:setVisible(false)
+            -- 然后移除根节点
+            -- uiRootNode:removeFromParent()
+            -- otherRootNode:removeFromParent()
+        end
+    }
+
+    return handler
+
+end
+
+-- 添加血条
+-- 主要是因为血条层使用的CCProgressTimer无法和sprite一起批处理渲染
+
+function CardInfoLayer:_addHPSprite(hp, hpTotal, rootNode)
+
+    local curHPAmount, HPAmount = hp, hpTotal
+
+    -- 绘制底色，加入批次渲染
+    local background = display.newSprite("#battle_bar_red.png")
+    rootNode:addChild(background)
+    background:setSkewX(39)
+
+    local pos = cc.p(0,229)
+    background:setPosition(pos)
+
+    -- 前景根节点，因为前景的血条不能直接进行批处理渲染，为了避免影响其他批处理，所以这里拆开来
+    local foregroundRootNode = display.newNode()
+    self:addToCustomBatchNode(foregroundRootNode, "foregroundRootNode")
+    -- 设置当前UI信息的根节点的位置缩放与角色卡牌本身的位置保持一致
+    foregroundRootNode:setPosition(rootNode:getPosition())
+    foregroundRootNode:setScale(rootNode:getScale())
+
+    -- 前景色（血量条）
+    local foregroundHP = cc.ProgressTimer:create(display.newSprite("#battle_bar_green_01.png"))
+    foregroundHP:setType(cc.PROGRESS_TIMER_TYPE_BAR)
+    foregroundHP:setMidpoint(cc.p(0, 0))
+    foregroundHP:setBarChangeRate(cc.p(1, 0))
+    foregroundHP:setAnchorPoint(cc.p(0.5, 0.5))
+    foregroundHP:setSkewX(39)
+    foregroundRootNode:addChild(foregroundHP)
+
+    foregroundHP:setPosition(pos)
+
+    foregroundHP:setPercentage(hp / hpTotal * 100)
+
+    -- 返回一个控制句柄
+
+    local handler = {
+        -- 修改HP
+        changeHpProgress = function(_, value)
+            if foregroundHP == nil then return end
+            -- 当前值
+            local curAmount = curHPAmount + value
+            -- 取范围之内
+            curHPAmount = math.max(0, math.min(curAmount, HPAmount))
+            local percent = curHPAmount / HPAmount
+            foregroundHP:setPercentage(percent * 100)
+        end,
+        -- 设置HP, value当前血量  totalHp总血量
+        setHpProgress = function(_, value, totalHp)
+            if foregroundHP == nil then return end
+            --临时改变总血量，牛魔王变身
+            if totalHp and totalHp > 0 then
+                HPAmount = totalHp
+            end
+            -- 取范围之内
+            curHPAmount = math.max(0, math.min(value, HPAmount))
+            local percent = curHPAmount / HPAmount
+            foregroundHP:setPercentage(percent * 100)
+        end,
+        --获取当前HP
+        getHPAmount = function()
+            return curHPAmount
+        end,
+        --获取总的HP
+        getTotalHPAmount = function()
+            return HPAmount
+        end,
+        -- 设置是否可见
+        setVisible = function(_, visible)
+            if background ~= nil then
+                background:setVisible(visible)
+
+            end
+            if foregroundHP ~= nil then
+                foregroundHP:setVisible(visible)
+            end
+        end,
+        resetPosition = function()
+            -- 还是根据根节点的位置重置一下就好，因为这个时候根节点位置已经变了
+            foregroundRootNode:setPosition(rootNode:getPosition())
+            foregroundRootNode:setScale(rootNode:getScale())
+        end,
+        destroy = function()
+            background:setVisible(false)
+            -- background:removeFromParent()
+            -- background = nil
+            -- 删除前景条的根节点
+            -- foregroundRootNode:removeFromParent()
+            foregroundRootNode:setVisible(false)
+            foregroundHP = nil
+        end
+    }
+
+    return handler
+
+end
+
+-- 添加怒气
+-- 怒气的动态是个特效，放在一起会影响批处理，所以也拿出来
+
+function CardInfoLayer:_addAngerSprite(anger, rootNode)
+
+    local SpEntry = require "app.scenes.battle.entry.SpEntry"
+    local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+
+    local pos = cc.p(-8,214)
+    local angerBgSprite = display.newSprite("#battle_bar_bg.png")
+    rootNode:addChild(angerBgSprite)
+    angerBgSprite:setPosition(pos)
+
+    -- 怒气节点
+    local angerRootNode = display.newNode()
+    rootNode:addChild(angerRootNode)
+
+    -- 怒气特效节点
+    local angerSpRootNode = display.newNode()
+    -- 特效要单独批量渲染
+    self:addToCustomBatchNode(angerSpRootNode, "angerSpRootNode")
+    angerSpRootNode:setPosition(rootNode:getPosition())
+    angerSpRootNode:setScale(rootNode:getScale())
+
+    -- 最大怒气显示数和到达怒气技能释放点所需的怒气值
+    local MAX_ANGER_DISPLAY = 4
+    local angerBoomNum = BattleFieldConst.cfg.KNIGHT_ANGER_BOOM_LIMIT
+    -- 当前的怒气数和显示的怒气数
+    local angerAmount = 0
+    local angerDisplayAmount = nil
+
+    -- 怒气特效是否激活
+    local angerSpActivated = false
+    -- 怒气特效数组
+    local angerSpEntry = {nil, nil, nil, nil}
+
+    -- 怒气显示数字
+    local angerLabelRoot = nil
+    local angerLabel = nil
+
+    local function addAnger(added)
+
+        -- 当前的怒气数和显示的怒气数
+        angerAmount = MAX(added + angerAmount, 0)
+        angerDisplayAmount = MIN(MAX_ANGER_DISPLAY, angerAmount)
+
+        -- 当前已经添加的怒气节点
+        local children = angerRootNode:getChildren()
+        -- 当前是否激活怒气特效
+        angerSpActivated = angerAmount >= angerBoomNum
+
+        for i=1, MAX_ANGER_DISPLAY do
+
+            local child = children[i]
+            -- 没有，则创建怒气节点
+            if not child then
+                child = display.newSprite("#battle_bar_anger.png")
+                angerRootNode:addChild(child)
+                child:setPosition(cc.pAdd(pos, cc.p((i-1) * 23 - 35, 0)))
+                child:setScale(0.9)
+            end
+            -- 是否在显示范围内，是则显示否则不显示
+            child:setVisible(i <= angerDisplayAmount and not angerSpActivated)
+
+            -- 如果大于显示数目，则显示特效
+            if angerSpActivated then
+
+                if not angerSpEntry[i] then
+                    local spName = BattleFieldConst.sp.ANGER
+                    -- sp特效
+                    local positionX, positionY = child:getPosition()
+                    positionX = positionX
+                    positionY = positionY
+                    local spJson = {
+                        spId = spName,
+                        x = positionX + 3,
+                        y = positionY + 1,
+                        scaleX = 1,
+                        scaleY = 1
+                    }
+                    local spEntry = SpEntry.new(spJson, nil, self._battleField, nil, true)
+                    angerSpRootNode:addChild(spEntry:getObject())
+                    spEntry:retainEntry()
+
+                    angerSpEntry[i] = spEntry
+                end
+
+            end
+
+        end
+
+        if not angerSpActivated then
+            for i=1, #angerSpEntry do
+                local entry = angerSpEntry[i]
+                entry:releaseEntry()
+            end
+            angerSpEntry = {}
+
+            if angerLabel then
+                angerLabel:removeFromParent()
+                angerLabel = nil
+            end
+        else
+            if not angerLabel then
+
+                angerLabelRoot = display.newNode()
+                self:addToOtherNode(angerLabelRoot)
+                angerLabelRoot:setPosition(rootNode:getPosition())
+                angerLabelRoot:setScale(rootNode:getScale())
+
+                -- 如果怒气值多余最大显示数目，则后面用xX这样来表示
+                local label = display.newTTFLabel({
+                    text = "x"..angerAmount,
+                    font = G_Path.getBattleLabelFont(),
+                    size = 22,
+                    -- align = ui.TEXT_ALIGN_CENTER, -- 文字内部居中对齐
+                    color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+                })
+
+                label:enableOutline(cc.c4b(0x15, 0x02, 0x02, 0xff), 1)
+                angerLabelRoot:addChild(label)
+                label:setPosition(40, 216)
+
+                angerLabel = label
+            else
+                angerLabel:setString("x"..angerAmount)
+            end
+        end
+
+    end
+
+    addAnger(anger)
+
+    -- 返回一个控制句柄
+
+    local handler = {
+        -- 更新怒气显示
+        updateAnger = function()
+            if angerSpActivated then
+                for i=1, #angerSpEntry do
+                    angerSpEntry[i]:updateEntry()
+                end
+            end
+        end,
+        isAngerFull = function()
+            return angerSpActivated
+        end,
+        getAngerAmount = function()
+            return angerAmount
+        end,
+        resetAnger = function(_, anger)
+            angerAmount = 0
+            addAnger(anger)
+        end,
+        setAngerBoomNum = function(_, num)
+            angerBoomNum = num or BattleFieldConst.cfg.KNIGHT_ANGER_BOOM_LIMIT
+            addAnger(0)
+        end,
+        setVisible = function(_, visible)
+            if angerBgSprite then
+                angerBgSprite:setVisible(visible)
+            end
+            if angerRootNode then
+                angerRootNode:setVisible(visible)
+            end
+            if angerSpRootNode then
+                angerSpRootNode:setVisible(visible)
+            end
+            if angerLabel then
+                angerLabel:setVisible(visible)
+            end
+        end,
+        resetPosition = function()
+            -- 还是根据根节点的位置重置一下就好，因为这个时候根节点位置已经变了
+            angerSpRootNode:setPosition(rootNode:getPosition())
+            angerSpRootNode:setScale(rootNode:getScale())
+            if angerLabelRoot then
+                angerLabelRoot:setPosition(rootNode:getPosition())
+                angerLabelRoot:setScale(rootNode:getScale())
+            end
+        end,
+        destroy = function()
+            for i=1, #angerSpEntry do
+                local entry = angerSpEntry[i]
+                entry:releaseEntry()
+            end
+            angerSpEntry = {}
+            if angerBgSprite then
+                angerBgSprite:setVisible(false)
+                -- angerBgSprite:removeFromParent()
+                -- angerBgSprite = nil
+            end
+            if angerRootNode then
+                angerRootNode:setVisible(false)
+                -- angerRootNode:removeFromParent()
+                -- angerRootNode = nil
+            end
+            if angerSpRootNode then
+                angerSpRootNode:setVisible(false)
+                -- angerSpRootNode:removeFromParent()
+                -- angerSpRootNode = nil
+            end
+            if angerLabelRoot then
+                angerLabelRoot:setVisible(false)
+                -- angerLabelRoot:removeFromParent()
+                -- angerLabelRoot = nil
+            end
+            if angerLabel then angerLabel:setVisible(false) end
+            -- angerLabel = nil
+        end
+    }
+
+    return handler
+
+end
+
+-- 添加星星特效
+-- 星星有图标，文字和特效，要分别存放
+
+function CardInfoLayer:_addStarSprite(rootNode)
+
+    local upgradeStarSpEntry = nil
+    local starSpRootNode = nil
+
+    local SpEntry = require "app.scenes.battle.entry.SpEntry"
+    local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+
+    -- 播放星星特效
+    local function playUpgradeStarSpEntry(instrumentIndex)
+        if not upgradeStarSpEntry then
+            starSpRootNode = display.newNode()
+            self:addToCustomBatchNode(starSpRootNode, "starSpRootNode")
+            starSpRootNode:setPosition(rootNode:getPosition())
+            starSpRootNode:setScale(rootNode:getScale())
+
+            local data = {
+                spId=BattleFieldConst.sp.STAR_EFFECT[instrumentIndex or 1],
+                x=-85,
+                y=225,
+                scaleX=1,
+                scaleY=1
+            }
+            upgradeStarSpEntry = SpEntry.new(data, nil, self._battleField, nil, true)
+            starSpRootNode:addChild(upgradeStarSpEntry:getObject())
+            upgradeStarSpEntry:retainEntry()
+        end
+    end
+
+    -- 停止星星特效
+    local function stopUpgradeStarSpEntry()
+        if upgradeStarSpEntry then
+            upgradeStarSpEntry:releaseEntry()
+            upgradeStarSpEntry = nil
+
+            starSpRootNode:removeFromParent()
+            starSpRootNode = nil
+        end
+    end
+
+    -- 返回一个控制句柄
+
+    local handler = {
+        setVisible = function(_, visible)
+            if starSpRootNode then
+                starSpRootNode:setVisible(visible)
+            end
+        end,
+        playUpgradeStarSpEntry = function(_,instrumentIndex)
+            playUpgradeStarSpEntry(instrumentIndex)
+        end,
+        stopUpgradeStarSpEntry = function()
+            stopUpgradeStarSpEntry()
+        end,
+        update = function()
+            if upgradeStarSpEntry then
+                upgradeStarSpEntry:updateEntry()
+            end
+        end,
+        resetPosition = function()
+            -- 还是根据根节点的位置重置一下就好，因为这个时候根节点位置已经变了
+            if starSpRootNode then
+                starSpRootNode:setPosition(rootNode:getPosition())
+                starSpRootNode:setScale(rootNode:getScale())
+            end
+        end,
+        destroy = function()
+            stopUpgradeStarSpEntry()
+        end
+    }
+
+    return handler
+
+end
+
+-- 添加怪物说话
+
+function CardInfoLayer:_addMonsterTipSprite(rootNode)
+
+    -- 绘制底色，加入批次渲染
+    local background = nil
+
+    local tipLabel = nil
+    local tipLabelRoot = nil
+
+    -- 返回一个控制句柄
+    local handler = {
+        -- 播放文本
+        playTip = function(_, tip)
+
+            if not background then
+                background = display.newSprite(G_Url:getUI_common("img_com_dialogbox01"))
+                rootNode:addChild(background)
+                background:setAnchorPoint(0, 0)
+                background:setPosition(15, 60)
+            end
+
+            if not tipLabel then
+                tipLabelRoot = display.newNode()
+                self:addToCustomBatchNode(tipLabelRoot, "tipLabelRoot")
+                tipLabelRoot:setPosition(rootNode:getPosition())
+                -- tipLabelRoot:setScale(rootNode:getScale())
+
+                -- 如果怒气值多余最大显示数目，则后面用xX这样来表示
+                local label = display.newTTFLabel({
+                    text = tip,
+                    font = G_Path.getBattleLabelFont(),
+                    size = 20,
+                    dimensions = cc.size(200, 60),
+                    color = G_Colors.COLOR_POPUP_DESC_NORMAL,
+                    align = cc.TEXT_ALIGNMENT_LEFT,
+                    valign = cc.VERTICAL_TEXT_ALIGNMENT_CENTER,
+                })
+
+                label:setAnchorPoint(cc.p(0.5, 0.5))
+                label:setPosition(145, 100)
+                tipLabelRoot:addChild(label)
+
+                tipLabel = label
+            else
+                tipLabel:setString(tip)
+            end
+
+            background:performWithDelay(function()
+                background:removeFromParent()
+                tipLabelRoot:removeFromParent()
+
+                background = nil
+                tipLabelRoot = nil
+                tipLabel = nil
+            end, 3)
+
+        end,
+        -- 设置是否可见
+        setVisible = function(_, visible)
+            if background then background:setVisible(visible) end
+            if tipLabelRoot then tipLabelRoot:setVisible(visible) end
+        end,
+        resetPosition = function()
+            -- 还是根据根节点的位置重置一下就好，因为这个时候根节点位置已经变了
+            if tipLabelRoot then
+                tipLabelRoot:setPosition(rootNode:getPosition())
+                tipLabelRoot:setScale(rootNode:getScale())
+            end
+        end,
+        destroy = function()
+            if background then
+                background:setVisible(false)
+                -- background:removeFromParent()
+                -- background = nil
+            end
+            -- if tipLabelRoot then
+            --     tipLabelRoot:setVisible(false)
+            --     -- tipLabelRoot:removeFromParent()
+            --     -- tipLabelRoot = nil
+            --     tipLabel = nil
+            -- end
+        end
+    }
+
+    return handler
+
+end
+
+-- 添加法宝能量特效
+
+function CardInfoLayer:_addEnergySprite(energy, openEnergy, rootNode, instrumentIndex)
+
+    local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+
+    -- 当前能量
+    local curEnergy = 0
+    local MAX_ENERGY_ANGER = 4
+
+    -- 法宝能量最低限制，这个逻辑比较特殊，无论当前释放法宝能量是多少，都不能低于这个值
+    -- 而且这个值和法宝消耗并不是同时变化
+    local openEnergyLimit = {}
+    for i = 1,#openEnergy do
+        openEnergyLimit[i] = 0
+    end
+
+    -- 当前显示的是第几个法宝的法宝能量
+    instrumentIndex = instrumentIndex or 1
+
+    -- 法宝能量特效节点
+    local energyRootNode = display.newNode()
+    self:addToCustomBatchNode(energyRootNode, "energyRootNode")
+    energyRootNode:setPosition(rootNode:getPosition())
+    energyRootNode:setScale(rootNode:getScale())
+
+    -- 法宝能量表现
+
+    -- 基准位置
+    local position = cc.p(-85, 225)
+
+    local angerLabel = nil
+    local angerLabelRoot = nil
+
+    -- 法宝能量
+    -- 目前显示上最多4点
+    local addEnergyAnger = function(angerEnergy)
+        curEnergy = curEnergy + angerEnergy
+
+        for i=1, MAX_ENERGY_ANGER do
+            local curEnergySprite = energyRootNode:getChildByName("energy_"..tostring(i))
+            if not curEnergySprite then
+                curEnergySprite = display.newSprite(G_Url:getUI_battle("battle_bar_anger2"))
+                energyRootNode:addChild(curEnergySprite)
+                curEnergySprite:setPosition(position)
+                curEnergySprite:setRotation((i-1) * 90)
+                curEnergySprite:setName("energy_"..tostring(i))
+            end
+            curEnergySprite:setVisible(i <= curEnergy)
+        end
+        if curEnergy >= math.max(openEnergy[instrumentIndex],openEnergyLimit[instrumentIndex])  then
+
+            if not angerLabel then
+
+                angerLabelRoot = display.newNode()
+                self:addToOtherNode(angerLabelRoot)
+                angerLabelRoot:setPosition(rootNode:getPosition())
+                angerLabelRoot:setScale(rootNode:getScale())
+
+                -- 如果怒气值多余最大显示数目，则后面用xX这样来表示
+                local label = display.newTTFLabel({
+                    text = "x"..curEnergy,
+                    font = G_Path.getBattleLabelFont(),
+                    size = 22,
+                    -- align = ui.TEXT_ALIGN_CENTER, -- 文字内部居中对齐
+                    color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+                })
+
+                label:enableOutline(cc.c4b(0x15, 0x02, 0x02, 0xff), 1)
+                angerLabelRoot:addChild(label)
+                label:setPosition(-70, 217)
+
+                angerLabel = label
+            else
+                angerLabel:setString("x"..curEnergy)
+            end
+
+        else
+
+            if angerLabel then
+                angerLabel:removeFromParent()
+                angerLabel = nil
+                angerLabelRoot:removeFromParent()
+                angerLabelRoot = nil
+            end
+
+        end
+
+    end
+    -- 添加当前能量
+    addEnergyAnger(energy)
+
+    -- 底座
+    local energyBaseSprite = display.newSprite(G_Url:getUI_battle("battle_bar_bg2"))
+    energyBaseSprite:setPosition(position)
+    energyRootNode:addChild(energyBaseSprite, 2)
+
+    local energyIconSprite = nil
+    -- 返回一个控制句柄
+
+    local handler = {
+        setVisible = function(_, visible)
+
+            energyRootNode:setVisible(visible)
+            if angerLabelRoot then
+                angerLabelRoot:setVisible(visible)
+            end
+        end,
+        switchInstrument  = function ( _,_instrumentIndex )
+            instrumentIndex = _instrumentIndex
+
+            if energyIconSprite then
+                energyIconSprite:removeSelf()
+                energyIconSprite = nil
+            end
+            -- 葫芦
+            energyIconSprite = display.newSprite(G_Url:getUI_battle(BattleFieldConst.sp.STAR_IMAGE[instrumentIndex]))
+            energyIconSprite:setPosition(position)
+            energyRootNode:addChild(energyIconSprite, 3)
+
+            addEnergyAnger(0)
+        end,
+        addEnergyAnger = function(_, value)
+            addEnergyAnger(value)
+        end,
+        addEnergyAngerLimit = function(_, value)
+            for i = 1,#openEnergy do
+                openEnergy[i] = openEnergy[i] + value
+            end
+            addEnergyAnger(0)
+        end,
+        changeEnergyLimitDown = function(_, value)
+            for i = 1,#openEnergyLimit do
+                openEnergyLimit[i] = value
+            end
+            addEnergyAnger(0)
+        end,
+        resetEnergyAnger = function(_, value)
+            curEnergy = 0
+            addEnergyAnger(value)
+        end,
+        update = function()
+
+        end,
+        isEnergyFull = function()
+            return curEnergy >= math.max(openEnergy[instrumentIndex],openEnergyLimit[instrumentIndex])
+        end,
+        resetPosition = function()
+            -- 还是根据根节点的位置重置一下就好，因为这个时候根节点位置已经变了
+
+            if energyRootNode then
+                energyRootNode:setPosition(rootNode:getPosition())
+                energyRootNode:setScale(rootNode:getScale())
+            end
+            if angerLabelRoot then
+                angerLabelRoot:setPosition(rootNode:getPosition())
+                angerLabelRoot:setScale(rootNode:getScale())
+            end
+        end,
+        destroy = function()
+            if angerLabel then
+                angerLabel:setVisible(false)
+                angerLabelRoot:setVisible(false)
+                -- angerLabel:removeFromParent()
+                -- angerLabel = nil
+                -- angerLabelRoot:removeFromParent()
+                -- angerLabelRoot = nil
+            end
+            energyRootNode:setVisible(false)
+            -- energyRootNode:removeFromParent()
+            -- energyRootNode = nil
+        end
+    }
+
+    return handler
+
+end
+
+function CardInfoLayer._createProgressTimer(imgUrl)
+    local foregroundGuard = cc.ProgressTimer:create(display.newSprite(imgUrl))
+    foregroundGuard:setType(cc.PROGRESS_TIMER_TYPE_BAR)
+    foregroundGuard:setMidpoint(cc.p(0, 0))
+    foregroundGuard:setBarChangeRate(cc.p(1, 0))
+    foregroundGuard:setAnchorPoint(cc.p(0.5, 0.5))
+    foregroundGuard:setSkewX(39)
+    foregroundGuard:setPosition(0, 229)
+    return foregroundGuard
+end
+
+--血条栅格创建
+function CardInfoLayer:createLineNode(lineNode)
+    local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+    local lineList = {}
+    --最大栅格数量20, 初始化添加5个
+    for i = 1, 5 do
+        local line = display.newSprite(G_Url:getUI_battle("battle_bar_split_01"))
+        line:retain()
+        line:setPosition(0, 229)
+        line:setOpacity(255 * 0.7)
+        lineList[#lineList + 1] = line
+        lineNode:addChild(line)
+    end
+    return lineList
+end
+
+function CardInfoLayer:processLineProgress(realPercent, guardSum, total, foregroundGuard, foregroundGuardReal, lineList, lineNode)
+    local guardLength = 102
+    local offsetX = realPercent > 0 and 2.2 or 0.6
+    foregroundGuard:setPositionX(guardLength * realPercent - offsetX)
+    foregroundGuardReal:setPositionX(0.6)
+    local showNum = guardSum / total / 2 * 10
+    local needNum = math.ceil(showNum)
+    if needNum > #lineList then
+        for index = 1, needNum - #lineList do
+            local line = display.newSprite(G_Url:getUI_battle("battle_bar_split_01"))
+            line:retain()
+            line:setPosition(0, 229)
+            line:setOpacity(255 * 0.7)
+            lineList[#lineList + 1] = line
+            line:setVisible(false)
+            lineNode:addChild(line)
+        end
+    end
+    local lineContentLength = 106
+    local width = lineContentLength / 10 * 2-- guardSum <= total and lineContentLength / 10 * 2 or lineContentLength / showNum * 2
+    if guardSum > total then
+        width = lineContentLength / showNum
+    end
+    for i = 1, #lineList do
+        local line = lineList[i]
+        if i <= showNum then
+            if line then
+                line:setVisible(true)
+                line:setPositionX(width * i - lineContentLength / 2)
+            end
+        else
+            if line then
+                line:setVisible(false)
+            end
+        end
+    end
+end
+
+function CardInfoLayer:_addNewGuardSpriteByImgUrl(guard, guardTotal, realGuard, realGuardTotal, rootNode, guardName, realGuardName, lineName)
+    local curGuardAmount, totalGuardAmount = guard, guardTotal
+    local curRealGuardAmount, totalRealGuardAmount = realGuard, realGuardTotal
+
+    local guardRootNode = display.newNode()
+    self:addToCustomBatchNode(guardRootNode, guardName)
+    guardRootNode:setPosition(rootNode:getPosition())
+    guardRootNode:setScale(rootNode:getScale())
+    local realGuardRootNode = display.newNode()
+    self:addToCustomBatchNode(realGuardRootNode, realGuardName)
+    realGuardRootNode:setPosition(rootNode:getPosition())
+    realGuardRootNode:setScale(rootNode:getScale())
+    --血条栅格节点集合
+    local lineNode = display.newNode()
+    self:addToCustomBatchNode(lineNode, lineName)
+    lineNode:setPosition(rootNode:getPosition())
+    lineNode:setScale(rootNode:getScale())
+    local lineList = self:createLineNode(lineNode)
+    -- 护甲条
+    local foregroundGuard = self._createProgressTimer(G_Url:getUI_battle("battle_bar_white_01"))
+    guardRootNode:addChild(foregroundGuard)
+    --真实护甲条
+    local foregroundGuardReal = self._createProgressTimer(G_Url:getUI_battle("battle_bar_yellow_01"))
+    realGuardRootNode:addChild(foregroundGuardReal)
+
+    local setProgress = function()
+        -- lineNode:retain()
+        foregroundGuard:retain()
+        foregroundGuardReal:retain()
+        --curGuardAmount, curRealGuardAmount, totalGuardAmount, totalRealGuardAmount = 300, 400, 1000, 1000
+        local total = math.max(totalGuardAmount, totalRealGuardAmount)
+        local guardSum = curGuardAmount + curRealGuardAmount
+        local realPercent = 0
+        if guardSum >= total then
+            foregroundGuard:setPercentage(guardSum > 0 and curGuardAmount / guardSum * 100 or 0)
+            foregroundGuardReal:setPercentage(guardSum > 0 and curRealGuardAmount / guardSum * 100 or 0)
+            realPercent = curRealGuardAmount / guardSum
+        else
+            foregroundGuard:setPercentage(total > 0 and curGuardAmount / total * 100 or 0)
+            foregroundGuardReal:setPercentage(total > 0 and curRealGuardAmount / total * 100 or 0)
+            realPercent = curRealGuardAmount / total
+        end
+        self:processLineProgress(realPercent, guardSum, total, foregroundGuard, foregroundGuardReal, lineList, lineNode)
+    end
+    setProgress()
+    -- 返回一个控制句柄
+    local handler = {
+        -- 设置护甲值, value当前血量  totalHp总护甲值
+        setGuardProgress = function(_, value, totalGuard)
+            --临时改变总护甲值，牛魔王变身
+            if totalGuard and totalGuard > 0 then
+                totalGuardAmount = totalGuard
+            end
+            -- 取范围之内
+            curGuardAmount = math.max(0, value)
+            setProgress()
+            if lineNode then
+                lineNode:setVisible(curGuardAmount > 0 or curRealGuardAmount > 0)
+            end
+        end,
+        setRealGuardProgress = function(_, value, totalGuard)
+            --临时改变总护甲值，牛魔王变身
+            if totalGuard and totalGuard > 0 then
+                totalRealGuardAmount = totalGuard
+            end
+            -- 取范围之内
+            curRealGuardAmount = math.max(0, value)
+            setProgress()
+            if lineNode then
+                lineNode:setVisible(curRealGuardAmount > 0 or curGuardAmount > 0)
+            end
+        end,
+        --获取当前护甲值
+        getGuardAmount = function()
+            return curGuardAmount, curRealGuardAmount
+        end,
+        --获取总的护甲值
+        getTotalGuardAmount = function()
+            return totalGuardAmount, totalRealGuardAmount
+        end,
+        setVisible = function(_, visible)
+            if guardRootNode then
+                guardRootNode:setVisible(visible)
+            end
+            if realGuardRootNode then
+                realGuardRootNode:setVisible(visible)
+            end
+            if lineNode then
+                lineNode:setVisible((curRealGuardAmount > 0 or curGuardAmount > 0) and visible)
+            end
+        end,
+        setGuardVisible = function(_, visible)
+            if guardRootNode then
+                guardRootNode:setVisible(visible)
+            end
+        end,
+        resetPosition = function()
+            if guardRootNode then
+                guardRootNode:setPosition(rootNode:getPosition())
+                guardRootNode:setScale(rootNode:getScale())
+            end
+            if realGuardRootNode then
+                realGuardRootNode:setPosition(rootNode:getPosition())
+                realGuardRootNode:setScale(rootNode:getScale())
+            end
+            if lineNode then
+                lineNode:setPosition(rootNode:getPosition())
+                lineNode:setScale(rootNode:getScale())
+                for i = 1, 20 do
+                    local line = lineList[i]
+                    if line then
+                        line:setPosition(0, 229)
+                    end
+                end
+            end
+        end,
+        destroy = function()
+            -- 删除护甲条的根节点
+            if guardRootNode then
+                guardRootNode:setVisible(false)
+                -- guardRootNode:removeFromParent()
+                -- guardRootNode = nil
+            end
+            if realGuardRootNode then
+                realGuardRootNode:setVisible(false)
+                -- realGuardRootNode:removeFromParent()
+                -- realGuardRootNode = nil
+            end
+            if lineNode then
+                lineNode:setVisible(false)
+                -- lineNode:removeFromParent()
+                -- lineNode = nil
+            end
+        end,
+    }
+    return handler
+end
+
+function CardInfoLayer:_addGuardSpriteByImgUrl(guard, guardTotal, rootNode,imgUrl,nodeName)
+    local curGuardAmount, totalGuardAmount = guard, guardTotal
+    -- 前景根节点，因为前景的血条不能直接进行批处理渲染，为了避免影响其他批处理，所以这里拆开来
+    local guardRootNode = display.newNode()
+    self:addToCustomBatchNode(guardRootNode, nodeName)
+    -- 设置当前UI信息的根节点的位置缩放与角色卡牌本身的位置保持一致
+    guardRootNode:setPosition(rootNode:getPosition())
+    guardRootNode:setScale(rootNode:getScale())
+
+    -- 前景色（护甲量条）
+    local foregroundGuard = self._createProgressTimer(imgUrl)
+    guardRootNode:addChild(foregroundGuard)
+
+    local foregroundGuard1 = self._createProgressTimer(G_Url:getUI_battle("battle_bar_blue_01"))
+    guardRootNode:addChild(foregroundGuard1,2)
+
+    local setProgress = function(curGuard,totalGuard)
+        foregroundGuard:setPercentage(curGuard >= totalGuard and 100 or curGuard / totalGuard * 100)
+        foregroundGuard1:setPercentage(curGuard > totalGuard and (curGuard - totalGuard) / totalGuard * 100 or 0)
+    end
+    setProgress(guard,guardTotal)
+
+    -- 返回一个控制句柄
+    local handler = {
+        -- 修改护甲值
+        changeGuardProgress = function(_, value)
+            -- 当前值
+            local curAmount = curGuardAmount + value
+            -- 取范围之内
+            curGuardAmount = math.max(0,curAmount)
+            setProgress(curGuardAmount,totalGuardAmount)
+        end,
+        -- 设置护甲值, value当前血量  totalHp总护甲值
+        setGuardProgress = function(_, value, totalGuard,shieldType)
+            --临时改变总护甲值，牛魔王变身
+            if totalGuard and totalGuard > 0 then
+                totalGuardAmount = totalGuard
+            end
+
+            --霞盾次数护盾单独处理，如果有值则显示100%
+            if shieldType ~= nil then
+                local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+                if shieldType == BattleFieldConst.shield.MUDDY_SHIELD then
+                    -- 取范围之内
+                    curGuardAmount = math.max(0, value)
+                    if curGuardAmount == 0 then
+                        setProgress(curGuardAmount,totalGuardAmount)
+                        return
+                    end
+                    setProgress(totalGuardAmount,totalGuardAmount)
+                end
+
+                if shieldType == BattleFieldConst.shield.FIVE_SHIELD then
+                    -- 取范围之内
+                    curGuardAmount = math.max(0, value)
+                    if curGuardAmount == 0 then
+                        setProgress(curGuardAmount,totalGuardAmount)
+                        return
+                    end
+                    setProgress(totalGuardAmount,totalGuardAmount)
+                end
+
+                return
+            end
+            -- 取范围之内
+            curGuardAmount = math.max(0, value)
+            if curGuardAmount > totalGuardAmount then
+                setProgress(totalGuardAmount,totalGuardAmount)
+                return
+            end
+            setProgress(curGuardAmount,totalGuardAmount)
+        end,
+        --获取当前护甲值
+        getGuardAmount = function()
+            return curGuardAmount
+        end,
+        --获取总的护甲值
+        getTotalGuardAmount = function()
+            return totalGuardAmount
+        end,
+        -- 设置是否可见
+        setVisible = function(_, visible)
+            if guardRootNode then
+                guardRootNode:setVisible(visible)
+            end
+        end,
+        resetPosition = function()
+            if guardRootNode then
+                -- 还是根据根节点的位置重置一下就好，因为这个时候根节点位置已经变了
+                guardRootNode:setPosition(rootNode:getPosition())
+                guardRootNode:setScale(rootNode:getScale())
+            end
+        end,
+        destroy = function()
+            -- 删除护甲条的根节点
+            if guardRootNode then
+                guardRootNode:setVisible(false)
+                -- guardRootNode:removeFromParent()
+                -- guardRootNode = nil
+            end
+        end
+    }
+
+    return handler
+end
+
+--添加护甲条
+function CardInfoLayer:_addGuardSprite(guard, guardTotal, realGuard, realGuardTotal, rootNode)
+    -- return self:_addGuardSpriteByImgUrl(guard, guardTotal, rootNode,G_Url:getUI_battle("battle_bar_white_01"),"guardRootNode")
+    return self:_addNewGuardSpriteByImgUrl(
+        guard,
+        guardTotal,
+        realGuard,
+        realGuardTotal,
+        rootNode,
+        "guardRootNode",
+        "realGuardRootNode",
+        "guardLine"
+    )
+end
+
+--添加五行盾护甲条
+function CardInfoLayer:_addShieldFiveSprite(tempGuard, guardTotal, rootNode, url, name)
+    if url == nil then
+        url = "battle_bar_wuxing_01"
+    end
+    if name == nil then
+        name = "shieldFiveRootNode"
+    end
+    return self:_addGuardSpriteByImgUrl(tempGuard, guardTotal, rootNode,G_Url:getUI_battle(url),name)
+end
+
+--添加清盾护甲条(清盾、浊盾等也这样处理)
+function CardInfoLayer:_addShieldTwoSprite(tempGuard, guardTotal, rootNode, url, name)
+    if url == nil then
+        url = "battle_bar_xia_01"
+    end
+    if name == nil then
+        name = "shieldTwoRootNode"
+    end
+    return self:_addGuardSpriteByImgUrl(tempGuard, guardTotal, rootNode,G_Url:getUI_battle(url),name)
+end
+
+--添加清盾护甲条(清盾、浊盾等也这样处理)
+function CardInfoLayer:_addShieldOneSprite(tempGuard, guardTotal, rootNode, url, name)
+    if url == nil then
+        url = "battle_bar_green_01"
+    end
+    if name == nil then
+        name = "shieldOneRootNode"
+    end
+    return self:_addGuardSpriteByImgUrl(tempGuard, guardTotal, rootNode,G_Url:getUI_battle(url),name)
+end
+
+--添加临时护甲条(清盾、浊盾等也这样处理)
+function CardInfoLayer:_addTempGuardSprite(tempGuard, guardTotal, rootNode, url, name)
+    if url == nil then
+        url = "battle_bar_blue_01"
+    end
+    if name == nil then
+        name = "tempGuardRootNode"
+    end
+    return self:_addGuardSpriteByImgUrl(tempGuard, guardTotal, rootNode,G_Url:getUI_battle(url),name)
+end
+
+-- 添加星君星数能量特效
+function CardInfoLayer:_addStarEnergySprite(star, openEnergy, rootNode, instrumentIndex)
+
+    -- 当前能量
+    local curEnergy = 0
+
+    -- 当前显示的是第几个法宝的法宝能量
+    instrumentIndex = instrumentIndex or 1
+
+    -- 星数能量特效节点
+    local energyRootNode = display.newNode()
+    self:addToCustomBatchNode(energyRootNode, "energyRootNode")
+    energyRootNode:setPosition(rootNode:getPosition())
+    energyRootNode:setScale(rootNode:getScale())
+
+    -- 星数能量表现
+    -- 基准位置
+    local position = cc.p(-85, 225)
+
+    local angerLabel = nil
+    local angerLabelRoot = nil
+
+    -- 星数能量
+    local addStarEnergyAnger = function(angerEnergy)
+        curEnergy = curEnergy + angerEnergy
+
+        if not angerLabel then
+            angerLabelRoot = display.newNode()
+            self:addToOtherNode(angerLabelRoot)
+            angerLabelRoot:setPosition(rootNode:getPosition())
+            angerLabelRoot:setScale(rootNode:getScale())
+
+            -- 如果怒气值多余最大显示数目，则后面用xX这样来表示
+            local label = display.newTTFLabel({
+                text = "x"..curEnergy,
+                font = G_Path.getBattleLabelFont(),
+                size = 22,
+                -- align = ui.TEXT_ALIGN_CENTER, -- 文字内部居中对齐
+                color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+            })
+
+            label:enableOutline(cc.c4b(0x15, 0x02, 0x02, 0xff), 1)
+            angerLabelRoot:addChild(label)
+            label:setPosition(-70, 217)
+
+            angerLabel = label
+        else
+            angerLabel:setString("x"..curEnergy)
+        end
+    end
+
+    -- 添加当前怒气
+    addStarEnergyAnger(star)
+
+    -- 底座放在怒气上面
+    local energyBaseSprite = display.newSprite(G_Url:getUI_battle("battle_bar_bg3"))
+    energyBaseSprite:setPosition(position)
+    energyRootNode:addChild(energyBaseSprite, 2)
+
+    -- 最后是葫芦
+    local energyIconSprite = display.newSprite(G_Url:getUI_battle("battle_bar_fabao6"))
+    energyIconSprite:setPosition(position)
+    energyRootNode:addChild(energyIconSprite, 2)
+
+    -- 返回一个控制句柄
+
+    local handler = {
+        setVisible = function(_, visible)
+            if energyRootNode then
+                energyRootNode:setVisible(visible)
+            end
+            if angerLabelRoot then
+                angerLabelRoot:setVisible(visible)
+            end
+        end,
+        addStarEnergyAnger = function(_, star)
+            addStarEnergyAnger(star)
+        end,
+        resetStarEnergyAnger = function(_, star)
+            curEnergy = 0
+            addStarEnergyAnger(star)
+        end,
+        update = function()
+
+        end,
+        resetPosition = function()
+            -- 还是根据根节点的位置重置一下就好，因为这个时候根节点位置已经变了
+            if energyRootNode then
+                energyRootNode:setPosition(rootNode:getPosition())
+                energyRootNode:setScale(rootNode:getScale())
+            end
+            if angerLabelRoot then
+                angerLabelRoot:setPosition(rootNode:getPosition())
+                angerLabelRoot:setScale(rootNode:getScale())
+            end
+        end,
+        destroy = function()
+            if angerLabel then
+                angerLabel:setVisible(false)
+                angerLabelRoot:setVisible(false)
+                -- angerLabel:removeFromParent()
+                -- angerLabel = nil
+                -- angerLabelRoot:removeFromParent()
+                -- angerLabelRoot = nil
+            end
+            if energyRootNode then
+                energyRootNode:setVisible(false)
+                -- energyRootNode:removeFromParent()
+                -- energyRootNode = nil
+            end
+        end
+    }
+
+    return handler
+
+end
+
+return CardInfoLayer

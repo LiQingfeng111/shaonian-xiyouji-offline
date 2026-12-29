@@ -1,0 +1,936 @@
+--
+-- Author: lyChen
+-- Date: 2015-11-20 16:22:34
+--
+--[[
+	法宝升级
+]]
+local TeamFabaoLevelUpLayer=class("TeamFabaoLevelUpLayer",function()
+	return cc.Layer:create()
+end)
+
+local InstrumentFoodCheckHelper = require("app.scenes.team.InstrumentFoodCheckHelper")
+
+TeamFabaoLevelUpLayer.FABAO_NORMAL_SCALE = 0.9
+function TeamFabaoLevelUpLayer:ctor( knightId )
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._knightId = knightId or 0
+
+	self._loadingBarPreview = nil
+	self._loadingBarProgress = nil
+	self._knightData = nil
+	self._instrumentFoodList = {}
+	self._selectedFoodDataList = {}
+
+	self._numMoneyNeedCost = 0
+	self._moneyFactor = 1
+	self._tempLevel = 0
+	self._tempExp = 0
+
+	self._worldAtkPos = nil
+	self._worldDefPos = nil
+	self._worldHpPos = nil
+	self._worldExpPos = nil
+	self._btnAddEffect = nil
+
+	self._maxLevel = 0
+	self._isPlayingLevelUpEffect = false
+	self._initAnger = 1
+
+	self._levelFactor = 1
+	self._lastPower = 0
+
+	self._isFastLvupOpen = false
+	self._isAutoState = true
+	self._nodeBtnAutoAdd = nil
+
+	--成长值系数
+	self._developRate = 1
+end
+
+--初始化UI界面
+function TeamFabaoLevelUpLayer:_initUI( ... )
+	-- body
+	local parameterInfo = require("app.cfg.parameter_info").get(174)
+	assert(parameterInfo,"parameter_info can't find id = 174")
+	self._moneyFactor = tonumber(parameterInfo.content)/1000
+
+	parameterInfo = require("app.cfg.parameter_info").get(136)
+	assert(parameterInfo,"parameter_info can't find id = 136")
+	self._levelFactor = tonumber(parameterInfo.content)
+
+	self._isFastLvupOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_INSTRUMENT_FAST_LVUP)
+
+	self._csbNode = cc.CSLoader:createNode("csb/team/TeamFabaoLevelUpLayer.csb")
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+
+	local btnAutoAdd = self._csbNode:getSubNodeByName("ProjectNode_auto_add")
+	local btnUpgrade = self._csbNode:getSubNodeByName("ProjectNode_upgrade")
+
+	self._nodeBtnAutoAdd = btnAutoAdd
+
+	local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+	UpdateButtonHelper.updateBigButton(btnAutoAdd,{
+		state = UpdateButtonHelper.STATE_NORMAL, -- 按钮的状态，状态分为四种，详情见上方。默认是正常状态，可选
+		desc = G_lang.get("common_btn_auto_add"), -- 按钮上的文字描述 string类型
+		redPoint = false,	-- 是否显示红点
+		callback = handler(self,self._onAutoAddClick)
+	})
+
+	local btnEffectParent = self._isFastLvupOpen and btnUpgrade or btnAutoAdd
+	self._btnAddEffect = require("app.common.RoundEffectHelper").addBigBtnRoundEffect(btnEffectParent)
+	self._btnAddEffect:setVisible(false)
+	self._btnAddEffect:stop()
+
+	UpdateButtonHelper.updateBigButton(btnUpgrade,{
+		state = UpdateButtonHelper.STATE_ATTENTION, -- 按钮的状态，状态分为四种，详情见上方。默认是正常状态，可选
+		desc = self._isFastLvupOpen and G_lang.get("common_txt_one_key_lvup") or G_lang.get("common_btn_upgrade"), -- 按钮上的文字描述 string类型
+		redPoint = false,	-- 是否显示红点
+		callback = handler(self,self._onLevelUpClick)
+	})
+
+	local TeamUtils = require("app.scenes.team.TeamUtils")
+	local panelBot = self._csbNode:getSubNodeByName("Panel_bot")
+	TeamUtils.setChildrenTxtOutline(panelBot,G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	if self._isFastLvupOpen then
+		local imageMoney = panelBot:getSubNodeByName("Image_money")
+		local textCost = panelBot:getSubNodeByName("Text_cost_money")
+		imageMoney:setPositionX(btnAutoAdd:getPositionX()-65)
+		textCost:setPositionX(btnAutoAdd:getPositionX()-65+30)
+	end
+
+	--------等级上限
+	self._maxLevel = TeamUtils.INSTRUMENT_MAX_LEVEL
+	---------------------------
+
+	local textProgressExp = self._csbNode:getSubNodeByName("Text_progress_exp")
+	textProgressExp:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 0)
+	local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	self:_updateFabaoInfo(knightData)
+
+	------------法宝
+	local pageViewNode = require("app.scenes.team.TeamFabaoPageView").new(self._knightId,{
+		scale = TeamFabaoLevelUpLayer.FABAO_NORMAL_SCALE,
+		offestY = -70,
+		onFabaoChange = handler(self,self._onFabaoChange)
+	})
+	self._csbNode:getSubNodeByName("Node_main_instrument"):addChild(pageViewNode)
+
+	self._loadingBarPreview = self._csbNode:getSubNodeByName("LoadingBar_preview")
+	self._loadingBarProgress = self._csbNode:getSubNodeByName("LoadingBar_progress")
+
+	self._instrumentFoodList = {}
+	local levelUpItem = require("app.scenes.team.InstrumentLevelUpItem")
+	for i=1,5 do
+		local nodeCon = self._csbNode:getSubNodeByName("Node_instrument_food"..tostring(i))
+		local foodItem = levelUpItem.new(i,handler(self,self._onAddFoodClick),handler(self,self._onCloseFoodClick))
+		nodeCon:addChild(foodItem)
+		self._instrumentFoodList[i] = foodItem
+		foodItem:updateView(0)
+	end
+
+	self._worldAtkPos = self._csbNode:getSubNodeByName("Text_num_atk"):convertToWorldSpace(cc.p(0,0))
+	self._worldDefPos = self._csbNode:getSubNodeByName("Text_num_def"):convertToWorldSpace(cc.p(0,0))
+	self._worldHpPos = self._csbNode:getSubNodeByName("Text_num_hp"):convertToWorldSpace(cc.p(0,0))
+	self._worldExpPos = self._csbNode:getSubNodeByName("Text_progress_exp"):convertToWorldSpace(cc.p(50,0))
+
+	--法宝化灵的技能会影响法宝强化的成长值
+	self._developRate = G_Me.teamData:getKnightInstrumentDevelopRate(self._knightId) or 1
+
+
+	self:_updateView()
+	self:_updateProgressBar()
+	self:_updateBaseAttrValue(false)
+	self:_playStartEffect()
+end
+
+-- 更新当前选择的法宝
+function TeamFabaoLevelUpLayer:_onFabaoChange( knightData )
+
+	self._knightId 		= knightData.serverData.id
+	self._knightData 	= knightData
+	self._selectedFoodDataList = {}
+
+	self:_updateFabaoInfo(knightData)
+	self:_updateView()
+	self:_renderAndPreview()
+	self:_updateProgressBar()
+	self:_updateBaseAttrValue(true)
+end
+
+-->>Function
+--	Destription:	更新法宝信息
+function TeamFabaoLevelUpLayer:_updateFabaoInfo( knightData )
+		local insId = knightData.cfgData.instrument
+	local insCurrRank =  knightData.serverData.instrumentRank
+	local insRefineLv = knightData.serverData.insRefineLv or 0
+	local currInstrumentInfo = require("app.cfg.instrument_info").get(insId,insCurrRank)
+	local instrumentName = currInstrumentInfo.name
+	if insRefineLv > 0 then
+		instrumentName = instrumentName.."+"..tostring(insRefineLv)
+	end
+	local nodeInstrumentName = self._csbNode:getSubNodeByName("Node_fabao_name")
+	nodeInstrumentName:updateLabel("Text_instrument_name", {
+		text = instrumentName,
+		color = G_Colors.getColor(currInstrumentInfo.color),
+		outlineColor = G_Colors.getColorOutline(currInstrumentInfo.color),
+		outlineSize = 2,
+	})
+
+	for i=1,5 do
+		local urlStar = i <= insCurrRank and G_Url:getUI_common("img_com_starbig03") or G_Url:getUI_common("img_com_starbig04")
+		local imgStar = nodeInstrumentName:updateImageView("Image_star"..tostring(i), {texture = urlStar})
+	end
+end
+
+--手动点击添加材料
+function TeamFabaoLevelUpLayer:_onAddFoodClick( index,value )
+	-- body
+	self:_checkInstrumentLevel(function()
+		self:_checkExpCard2Eat(function()
+			self:setVisible(false)
+			local ChoseInstrumentFoodLayer = require("app.scenes.team.ChoseInstrumentFoodLayer")
+			local layer = ChoseInstrumentFoodLayer.new(self._knightId,handler(self,self._onManualSureChose))
+			display.getRunningScene():addToPopupLayer(layer)
+		end)
+	end)
+end
+
+--手动选择确认
+function TeamFabaoLevelUpLayer:_onManualSureChose( ... )
+	-- body
+	self:setVisible(true)
+	self._selectedFoodDataList = InstrumentFoodCheckHelper.getCheckList()
+	self:_renderAndPreview()
+end
+
+--手动关闭选择
+function TeamFabaoLevelUpLayer:_onCloseFoodClick( index,value )
+	-- body
+	InstrumentFoodCheckHelper.deleteSelected(value.id)
+	if self._selectedFoodDataList ~= nil then
+		for i=1,#self._selectedFoodDataList do
+			if i == index then
+				self._selectedFoodDataList[i] = 0
+			end
+		end
+	end
+	self:_renderAndPreview()
+end
+
+--切换自动添加按钮的显示状态
+function TeamFabaoLevelUpLayer:_changeAutoButtonState( isAutoState )
+	-- body
+	if not self._isFastLvupOpen then
+		return
+	end
+
+	self._isAutoState = isAutoState
+
+	local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+	if isAutoState then
+		UpdateButtonHelper.updateBigButton(self._nodeBtnAutoAdd,{
+			desc = G_lang.get("common_btn_auto_add"),
+		})
+	else
+		UpdateButtonHelper.updateBigButton(self._nodeBtnAutoAdd,{
+			desc = G_lang.get("common_btn_upgrade"),
+		})
+	end
+end
+
+--执行自动添加操作
+function TeamFabaoLevelUpLayer:_doAutoAdd( ... )
+	-- body
+	self:_checkInstrumentLevel(function()
+		self:_checkExpCard2Eat(function()
+			InstrumentFoodCheckHelper.doAutoCheck(self._knightId,5,self._levelFactor)
+			self._selectedFoodDataList = InstrumentFoodCheckHelper.getCheckList()
+			self:_renderAndPreview()
+			self:_setEffectShow(false)
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+		end,true)
+	end)
+end
+
+--点击自动添加按钮
+function TeamFabaoLevelUpLayer:_onAutoAddClick( sender )
+	-- body
+	if self._isFastLvupOpen then
+		if self._isAutoState then
+			self:_doAutoAdd()
+		else
+			self:_doNormalLvup()
+		end
+	else
+		self:_doAutoAdd()
+	end
+end
+
+--判断是否超过等级上限
+function TeamFabaoLevelUpLayer:_checkInstrumentLevel( callback )
+	-- body
+	if self._knightData == nil then return end
+	local userLevel = G_Me.userData.level
+	local instrumentLevel = self._knightData.serverData.instrumentLevel
+	local levelLimit = userLevel * self._levelFactor
+
+	if instrumentLevel >= levelLimit then
+		if callback ~= nil then
+			G_Popup.tip(G_lang.get("team_fabao_tips_level_limit",{factor = self._levelFactor}))
+		end
+	else
+		if instrumentLevel >= self._maxLevel then
+			G_Popup.tip(G_lang.get("team_fabao_tips_max_level"))
+		elseif callback ~= nil then
+			callback()
+		end
+	end
+
+end
+
+--判断是否有可选择的材料
+function TeamFabaoLevelUpLayer:_checkExpCard2Eat( callback )
+	-- body
+	local hasItems = G_Me.propsData:hasInstrumentExpItem()
+	if hasItems then
+		if callback ~= nil then
+			callback()
+		end
+	else
+		G_Popup.newPopup(function()
+			return require("app.scenes.common.guiderPop.ItemGuiderPop").new(5,61,true)
+		end)
+	end
+end
+
+---------播放开始特效
+function TeamFabaoLevelUpLayer:_playStartEffect(  )
+
+	local nodeMainInstrument = self._csbNode:getSubNodeByName("Node_main_instrument")
+	local startPos = {x = nodeMainInstrument:getPositionX(),y = nodeMainInstrument:getPositionY()}
+	for i=1,5 do
+		local icon = self._csbNode:getSubNodeByName("Node_instrument_food"..tostring(i))
+		local pos = {x = icon:getPositionX(),y = icon:getPositionY()}
+		icon:setPosition(startPos.x,startPos.y)
+		icon:setVisible(false)
+		local action = cc.MoveTo:create(0.3,cc.p(pos.x,pos.y))
+		local ease = cc.EaseExponentialOut:create(action)
+		local seq = cc.Sequence:create(cc.DelayTime:create((i-1)*0.1),cc.CallFunc:create(function(node)
+			node:setVisible(true)
+		end),ease)
+
+		if i == 5 then
+			seq = cc.Sequence:create(seq, cc.CallFunc:create(function()
+				-- 动画结束发送引导递进事件
+			end))
+		end
+
+		icon:runAction(seq)
+	end
+end
+
+--一键升级
+function TeamFabaoLevelUpLayer:_doFastLvup( ... )
+	-- body
+	self:_clearRenderList()
+	self:_updateView()
+	self:_renderAndPreview()
+
+	local hasItems = G_Me.propsData:hasInstrumentExpItem()
+	if hasItems then
+		self:_checkInstrumentLevel(function()
+			G_Popup.newPopup(function()
+				return require("app.scenes.team.InstrumentFastLvupPop").new(self._knightId,self._levelFactor,self._moneyFactor)
+			end)
+		end)
+	else
+		G_Popup.newPopup(function()
+			return require("app.scenes.common.guiderPop.ItemGuiderPop").new(5,61,true)
+		end)
+	end
+
+end
+
+--执行普通升级
+function TeamFabaoLevelUpLayer:_doNormalLvup( ... )
+	-- body
+	local foodList = InstrumentFoodCheckHelper.getCheckList()
+	if foodList == nil or #foodList == 0 then
+		G_Popup.tip(G_lang.get("team_fabao_tips_chose_food"))
+		return
+	end
+
+	local TypeConverter = require("app.common.TypeConverter")
+	self:_checkInstrumentLevel(function()
+		G_Responder.enoughMoney(self._numMoneyNeedCost,function()
+			self._isPlayingLevelUpEffect = true
+			local list = {}
+			local hash = {}
+
+			for i=1,#foodList do
+				local data = foodList[i]
+				if data ~= nil and data ~= 0 then
+					local key = "key_"..tostring(data.cfg.id)
+					if(hash[key] == nil)then
+						hash[key] = {type = TypeConverter.TYPE_ITEM,value = data.cfg.id,size = 1}
+					else
+						hash[key].size = hash[key].size + 1
+					end
+				end
+			end
+
+			for k,v in pairs(hash) do
+				list[#list + 1] = v
+			end
+			if #list <= 0 then
+				G_Popup.langTip("lang_instrument_lvlup_empty")
+			else
+				self:_enableButtons(false)
+				G_HandlersManager.teamHandler:sendKnightInstrumentUp(self._knightId,list)
+			end
+		end)
+	end)
+
+end
+
+--点击法宝升级按钮
+function TeamFabaoLevelUpLayer:_onLevelUpClick( sender )
+	-- body
+	if self._isFastLvupOpen then
+		self:_doFastLvup()
+	else
+		self:_doNormalLvup()
+	end
+end
+
+--刷新UI界面数据
+function TeamFabaoLevelUpLayer:_updateView( ... )
+	-- body
+	self:_changeAutoButtonState(true)
+	self._lastPower = G_Me.userData.power
+	self._initAnger = require("app.scenes.team.TeamUtils").getKnightInitAnger(self._knightId)
+	self._isPlayingLevelUpEffect = false
+	self:_enableButtons(true)
+	InstrumentFoodCheckHelper.clearCheckList()
+
+	local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	self._knightData = knightData
+	if self._knightData == nil then return end
+
+	local insCurrLevel = knightData.serverData.instrumentLevel
+	local userLevel = G_Me.userData.level
+	self._tempLevel = insCurrLevel
+	self._tempExp = knightData.serverData.instrumentExp
+
+	self._csbNode:updateLabel("Text_add_hp", {text="0",visible = false})
+	self._csbNode:updateLabel("Text_add_atk", {text="0",visible = false})
+	self._csbNode:updateLabel("Text_add_def", {text="0",visible = false})
+	self._csbNode:updateImageView("Image_arrow1", {visible=false})
+	self._csbNode:updateImageView("Image_arrow2", {visible=false})
+	self._csbNode:updateImageView("Image_arrow3", {visible=false})
+
+	self._csbNode:updateLabel("Text_level_add", {text=""})
+	self._csbNode:updateLabel("Text_cost_money", {text="0"})
+
+
+	local bool = self:_isKnightCanUpgrade()
+	self:_setEffectShow(bool)
+end
+
+
+--更新经验条
+function TeamFabaoLevelUpLayer:_updateProgressBar( withAni )
+	-- body
+	local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	if knightData == nil then return end
+	local insCurrLevel = knightData.serverData.instrumentLevel
+	local insId = knightData.cfgData.instrument
+	local insRank = knightData.serverData.instrumentRank
+	local insInfo = require("app.cfg.instrument_info").get(insId,insRank)
+	assert(insInfo,string.format("instrument_info can't find id = %d ,rank = %d",insId,insRank))
+
+	local expInfo = require("app.cfg.instrument_lvup_info").get(insInfo.exp_type,insCurrLevel)
+	assert(expInfo,string.format("instrument_lvup_info can't type = %d level = %d",insInfo.exp_type,insCurrLevel))
+	local needExp = expInfo.exp
+	local currExp = knightData.serverData.instrumentExp
+	local percent = (currExp/needExp)*100
+	self._loadingBarPreview:setPercent(percent)
+	self._loadingBarProgress:setPercent(percent)
+
+	local strExpProgress = G_lang.get("team_shengji_curr_exp_progress",{curr = currExp,need = needExp})
+	local textProgressExp = self._csbNode:getSubNodeByName("Text_progress_exp")
+	textProgressExp:setString(strExpProgress)
+	if withAni == true then
+		textProgressExp:doScaleAnimation()
+		local posX = self._loadingBarPreview:getPositionX()
+		local posY = self._loadingBarPreview:getPositionY()
+		local panelBot = self._csbNode:getSubNodeByName("Panel_bot")
+		local effectNode = require("app.scenes.team.TeamUtils").playEffect("effect_qhzb_d",{x=posX-7,y=posY},panelBot,"finish")
+		effectNode:setScaleX(0.85)
+	end
+end
+
+---更新基础属性
+function TeamFabaoLevelUpLayer:_updateBaseAttrValue(withAni)
+	-- body
+	local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	if knightData == nil then return end
+	local insId = knightData.cfgData.instrument
+	local insCurrLevel = knightData.serverData.instrumentLevel
+	local insCurrRank =  knightData.serverData.instrumentRank
+	local currInstrumentInfo = require("app.cfg.instrument_info").get(insId,insCurrRank)
+	assert(currInstrumentInfo,"instrument_info can't find id = "..tostring(insId).." rank = "..tostring(insCurrRank))
+
+	local currHp = math.floor(currInstrumentInfo.base_hp + currInstrumentInfo.develop_hp * (insCurrLevel - 1) * self._developRate)
+	local currAtk = math.floor(currInstrumentInfo.base_attack + currInstrumentInfo.develop_attack * (insCurrLevel - 1) * self._developRate)
+	local currDef = math.floor(currInstrumentInfo.base_defense + currInstrumentInfo.develop_defense * (insCurrLevel - 1) * self._developRate)
+
+	if withAni == true then
+		self._csbNode:getSubNodeByName("Text_num_hp"):updateTxtValue(currHp)
+		self._csbNode:getSubNodeByName("Text_num_atk"):updateTxtValue(currAtk)
+		self._csbNode:getSubNodeByName("Text_num_def"):updateTxtValue(currDef)
+		self._csbNode:getSubNodeByName("Text_instrument_level"):updateTxtValue(insCurrLevel)
+
+		G_AudioManager:playSoundById(9101)
+	else
+		self._csbNode:updateLabel("Text_num_hp",{text = currHp})
+		self._csbNode:updateLabel("Text_num_atk",{text = currAtk})
+		self._csbNode:updateLabel("Text_num_def",{text = currDef})
+		self._csbNode:updateLabel("Text_instrument_level", {text=tostring(insCurrLevel)})
+	end
+
+end
+----渲染选中武将 并预览升级效果
+function TeamFabaoLevelUpLayer:_renderAndPreview( ... )
+	-- body
+	self:_renderChoseFoodCards()
+	local userLevel = G_Me.userData.level
+	local InstrumentFoodCheckHelper = InstrumentFoodCheckHelper
+	local totalExp = InstrumentFoodCheckHelper.getTotalExp()
+	local targetLevel,leaveExp,needExp = require("app.scenes.team.TeamUtils").getInstrumentLevelUpPreview(self._knightId,totalExp)
+	local expAdd = 0
+	if leaveExp > needExp then
+		expAdd = (totalExp - leaveExp)
+	else
+		expAdd = totalExp
+	end
+
+	--升级效果预览
+	self:_levelUpAttrPreview(totalExp)
+	self._numMoneyNeedCost = math.floor(expAdd * self._moneyFactor)
+
+end
+
+--渲染选中的吞噬武将
+function TeamFabaoLevelUpLayer:_renderChoseFoodCards( isClear )
+	-- body
+	local foodList = self._selectedFoodDataList or {}
+	local num = 0
+	for i=1,#self._instrumentFoodList do
+		local data = i <= #foodList and foodList[i] or 0
+		if data ~= nil and data ~= 0 then
+			num = num + 1
+		end
+		self._instrumentFoodList[i]:updateView(data)
+	end
+
+	if num > 0 then
+		self:_setEffectShow(false)
+		self:_changeAutoButtonState(false)
+	else
+		if not isClear then
+			local bool = self:_isKnightCanUpgrade()
+			self:_setEffectShow(bool)
+		end
+		self:_changeAutoButtonState(true)
+	end
+
+end
+
+--升级效果预览
+function TeamFabaoLevelUpLayer:_levelUpAttrPreview( addExp)
+	-- body
+	local teamUtils = require("app.scenes.team.TeamUtils")
+	local instrumentId = self._knightData.cfgData.instrument
+	local currRank = self._knightData.serverData.instrumentRank
+	local currLevel = self._knightData.serverData.instrumentLevel
+	local currExp = self._knightData.serverData.instrumentExp
+	local realCostExp = addExp
+	local targetLevel,leaveExp,needExp = teamUtils.getInstrumentLevelUpPreview(self._knightId,addExp)
+	local levelAdd = targetLevel - currLevel
+	local percent = levelAdd > 0 and 100 or (leaveExp/needExp * 100)
+
+	if leaveExp > needExp then
+		realCostExp = addExp - leaveExp
+	end
+
+	local instrumentInfo = require("app.cfg.instrument_info").get(instrumentId,currRank)
+	assert(instrumentInfo,"instrument_info can't find id = "..tostring(instrumentId).." rank = "..tostring(currRank))
+
+	local numAddAtk = instrumentInfo.develop_attack * levelAdd
+	local numAddDef = instrumentInfo.develop_defense * levelAdd
+	local numAddHp = instrumentInfo.develop_hp * levelAdd
+
+
+	local isVisible = targetLevel > currLevel
+
+	self._csbNode:updateLabel("Text_add_hp", {text="+"..tostring(numAddHp),visible = isVisible})
+	self._csbNode:updateLabel("Text_add_atk", {text="+"..tostring(numAddAtk),visible = isVisible})
+	self._csbNode:updateLabel("Text_add_def", {text="+"..tostring(numAddDef),visible = isVisible})
+
+	local arrow1 = self._csbNode:getSubNodeByName("Image_arrow1")
+	local arrow2 = self._csbNode:getSubNodeByName("Image_arrow2")
+	local arrow3 = self._csbNode:getSubNodeByName("Image_arrow3")
+
+	arrow1:setVisible(isVisible)
+	arrow2:setVisible(isVisible)
+	arrow3:setVisible(isVisible)
+
+	-----------------------
+	local numMoneyOwn = G_Me.userData.money
+	local realCostMoney = math.floor(realCostExp * self._moneyFactor)
+	local numColor = numMoneyOwn >= realCostMoney and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE
+	self._loadingBarPreview:setPercent(percent)
+	self._csbNode:updateLabel("Text_cost_money", {text=tostring(realCostMoney),color = numColor})
+	local strLevelAdd = levelAdd > 0 and "+"..tostring(levelAdd) or ""
+	self._csbNode:updateLabel("Text_level_add", {text=strLevelAdd,visible = isVisible})
+
+
+	local strExpProgress = ""
+	if realCostExp == 0 then
+		strExpProgress = G_lang.get("team_shengji_curr_exp_progress",{curr = currExp,need = needExp})
+	else
+		strExpProgress = G_lang.get("team_shengji_earn_exp",{num = realCostExp})
+	end
+	self._csbNode:updateLabel("Text_progress_exp",{text=  strExpProgress})
+
+	teamUtils.playBlinkEffect(self._loadingBarPreview)
+	teamUtils.playBlinkEffect(arrow1)
+	teamUtils.playBlinkEffect(arrow2)
+	teamUtils.playBlinkEffect(arrow3)
+end
+
+--判断神将是否可以升级
+function TeamFabaoLevelUpLayer:_isKnightCanUpgrade()
+	-- body
+	local bool = false
+	local instrumentLevel = self._knightData.serverData.instrumentLevel
+	local userLevel = G_Me.userData.level
+	local hasItems = G_Me.propsData:hasInstrumentExpItem()
+	if instrumentLevel < userLevel and hasItems and instrumentLevel < self._maxLevel then
+		bool = true
+	end
+	return bool
+end
+
+--显示按钮溜光特效
+function TeamFabaoLevelUpLayer:_setEffectShow( bool )
+	-- body
+	if bool == true then
+		self._btnAddEffect:setVisible(true)
+		self._btnAddEffect:play()
+	else
+		self._btnAddEffect:setVisible(false)
+		self._btnAddEffect:stop()
+	end
+end
+
+--播放升级特效
+function TeamFabaoLevelUpLayer:_playLevelUpEffect( onFinish )
+	-- body
+	local teamUtils = require("app.scenes.team.TeamUtils")
+	local point = self._csbNode:getSubNodeByName("Node_main_instrument"):convertToWorldSpace(cc.p(0,70))
+	local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	local insId = knightData.cfgData.instrument
+	local instrumentRank = knightData.serverData.instrumentRank
+	local instrumentLevel = knightData.serverData.instrumentLevel
+	local levelAdd = instrumentLevel - self._tempLevel
+	local instrumentInfo = require("app.cfg.instrument_info").get(insId,instrumentRank)
+	assert(instrumentInfo,"instrument_info can't find id = "..tostring(insId).." rank = "..tostring(instrumentRank))
+
+	local numAddAtk = instrumentInfo.develop_attack * levelAdd
+	local numAddDef = instrumentInfo.develop_defense * levelAdd
+	local numAddHp = instrumentInfo.develop_hp * levelAdd
+
+	local function playTextEffect()
+		local finishCall1 = nil
+		local finishCall2 = nil
+		local finishCall3 = nil
+		if numAddAtk ~= 0 then
+			finishCall1 = onFinish
+		elseif numAddDef ~= 0 then
+			finishCall2 = onFinish
+		else
+			finishCall3 = onFinish
+		end
+
+		local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+		local insId = knightData.cfgData.instrument
+		local insLevel = knightData.serverData.instrumentLevel
+		local otherContent = nil
+
+
+		local _,prevActiveNum = G_Me.teamData:getInstrumentMasterList(insId,self._tempLevel)
+		local masterList,activeNum = G_Me.teamData:getInstrumentMasterList(insId,insLevel)
+
+		if activeNum > prevActiveNum then
+			otherContent = {}
+			local startIndex = prevActiveNum + 1
+			for i=startIndex,activeNum do
+				local masterInfo = masterList[i].info
+				local text = G_lang.get("team_fabao_master_active",{
+					name = masterInfo.name,
+					color = G_Colors.colorToNumber(G_Colors.COLOR_SCENE_ADD_PROPERTY),
+				})
+
+				otherContent[#otherContent + 1] = {text = text,group = 1}
+			end
+		end
+
+		local params = {
+			atk = {value = numAddAtk,dstPos = self._worldAtkPos,callback = finishCall1},
+			def = {value = numAddDef,dstPos = self._worldDefPos,callback = finishCall2},
+			hp = {value = numAddHp,dstPos = self._worldHpPos,callback = finishCall3},
+			otherContent = otherContent
+		}
+
+		local nowPower = G_Me.userData.power
+		local difPower = nowPower - self._lastPower
+		local endY = teamUtils.showKnightAttrsChangeTips(G_lang.get("team_fabao_tips_levelup"),params)
+		G_Popup.newPowerAddEffect(difPower,endY + 40)
+	end
+
+
+	teamUtils.playEffect("effect_senji_bz",{x=point.x,y=point.y},self,"finish",function()
+		playTextEffect()
+		if callback ~= nil then
+			callback()
+		end
+	end)
+
+end
+
+------
+function TeamFabaoLevelUpLayer:_clearRenderList( ... )
+	-- body
+	self._selectedFoodDataList = {}
+	self:_renderChoseFoodCards(true)
+end
+
+function TeamFabaoLevelUpLayer:_getDownEffectPosList( count )
+	-- body
+	local list = {}
+	if count == 1 then
+		list = {cc.p(0,600)}
+	elseif count == 2 then
+		list = {cc.p(-2,600),cc.p(20,600)}
+	elseif count == 3 then
+		list = {cc.p(-40,600),cc.p(0,550),cc.p(40,600)}
+	elseif count == 4 then
+		list = {cc.p(-60,600),cc.p(-20,550),cc.p(20,550),cc.p(60,600)}
+	elseif count == 5 then
+		list = {cc.p(-80,600),cc.p(-40,550),cc.p(0,500),cc.p(40,550),cc.p(80,600)}
+	end
+
+	return list
+end
+
+---播放吞噬效果
+function TeamFabaoLevelUpLayer:_playEatEffect( callback,isLevelUp )
+	-- body
+	local hasCallBack = false
+	local foodList = self._selectedFoodDataList or {}
+	local teamUtils = require("app.scenes.team.TeamUtils")
+
+	local nodeMainInstrument = self._csbNode:getSubNodeByName("Node_main_instrument")
+	local worldPoint = nodeMainInstrument:convertToWorldSpace(cc.p(0,70))
+
+	local totalEatNum = 0
+	for i=1,#foodList do
+		if foodList[i] ~= nil and foodList[i] ~= 0 then
+			totalEatNum = totalEatNum + 1
+		end
+	end
+
+	local function onEatFinish(isUp)
+		if isUp == false then
+			G_AudioManager:playSoundById(9090)
+			teamUtils.playEffect("effect_senji_rw",cc.p(-10,170),nodeMainInstrument,"hit",function()
+				teamUtils.playEffect("effect_fbqh_zjy",cc.p(-10,170),nodeMainInstrument)
+				if callback ~= nil then
+					callback()
+				end
+			end)
+		else
+			local posList = self:_getDownEffectPosList(totalEatNum)
+			local hadCallBack = false
+			for i=1,totalEatNum do
+				teamUtils.playEffect("effect_senji_hx",posList[i],nodeMainInstrument,"hit",function()
+					if hadCallBack == false then
+						hadCallBack = true
+						if callback ~= nil then
+							callback()
+							G_AudioManager:playSoundById(9091)
+						end
+					end
+				end)
+			end
+		end
+	end
+
+	G_AudioManager:playSoundById(9085)
+
+	for i=1,#self._instrumentFoodList do
+		local data = i <= #foodList and foodList[i] or 0
+		local foodItem = self._instrumentFoodList[i]
+		if data ~= nil and data ~= 0 then
+			local effectMoving = require("app.effect.EffectMovingNode").new("moving_senji_1",function(layerName)
+				if layerName == "card" then
+					local node = display.newNode()
+					return node
+				elseif layerName == "effect_light" then
+					local effect = require("app.effect.EffectNode").new("effect_senji_xs")
+					effect:setAutoRelease(true)
+					effect:play()
+					return effect
+				end
+			end,
+			function(eventName)
+				if eventName == "finish" then
+					if hasCallBack == false then
+						hasCallBack = true
+						onEatFinish(isLevelUp)
+					end
+				end
+			end)
+
+			foodItem:addChild(effectMoving)
+			effectMoving:play()
+		end
+	end
+
+	if #self._instrumentFoodList > 0 then
+		self:_clearRenderList()
+	end
+end
+
+--交互按钮 是否可以点击
+function TeamFabaoLevelUpLayer:_enableButtons(enable)
+	local btnAutoAdd = self._csbNode:getSubNodeByName("ProjectNode_auto_add"):getSubNodeByName("Button_big")
+	local btnUpgrade = self._csbNode:getSubNodeByName("ProjectNode_upgrade"):getSubNodeByName("Button_big")
+	btnAutoAdd:setTouchEnabled(enable)
+	btnUpgrade:setTouchEnabled(enable)
+	for i=1,#self._instrumentFoodList do
+		local item = self._instrumentFoodList[i]
+		item:enableButtons(enable)
+	end
+end
+
+--播放完吞噬动画后执行更新操作
+function TeamFabaoLevelUpLayer:_updateAfterEatEffect( ... )
+	-- body
+	self:_playLevelUpEffect(function()
+		self:_updateBaseAttrValue(true)
+		self:_updateProgressBar(true)
+
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+
+		local initAnger = require("app.scenes.team.TeamUtils").getKnightInitAnger(self._knightId)
+
+		if initAnger > self._initAnger then
+			G_Popup.newPopup(function()
+				return require("app.scenes.team.TeamResultAngerLayer").new(self._knightId,self._initAnger)
+			end,true,false)
+		end
+
+		self:_updateView()
+	end)
+end
+
+--经验增加（没有升级的情况）
+function TeamFabaoLevelUpLayer:_updateAfterExpAddSuccess( ... )
+	-- body
+	local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	if knightData == nil then return end
+	local nowExp = knightData.serverData.instrumentExp
+	local expAdd = nowExp - self._tempExp
+
+	if expAdd > 0 then
+		local strDesc = G_lang.get("common_text_property_add",{property= G_lang.get("lang_instrument_exp"),amount=expAdd})
+		local params = {{content = strDesc,dstPosition=self._worldExpPos,finishCallback = function()
+			self:_updateProgressBar(true)
+			self:_updateView()
+		end}}
+		G_Popup.summary(params)
+	end
+end
+
+---法宝升级
+function TeamFabaoLevelUpLayer:_onInstrumentLevelUp( ... )
+	-- body
+	local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	if knightData == nil then return end
+	local instrumentLevel = knightData.serverData.instrumentLevel
+
+	if self._tempLevel ~= instrumentLevel then
+		--升级成功
+		local foodList = self._selectedFoodDataList or {}
+		if #foodList < 1 then
+			self:_updateAfterEatEffect()
+		else
+			self:_playEatEffect(function()
+				self:_updateAfterEatEffect()
+			end)
+		end
+	else
+		-- 神将经验+1000
+		local foodList = self._selectedFoodDataList or {}
+		if #foodList < 1 then
+			self:_updateAfterExpAddSuccess()
+		else
+			self:_playEatEffect(function()
+				self:_updateAfterExpAddSuccess()
+			end,false)
+		end
+	end
+
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+
+end
+
+function TeamFabaoLevelUpLayer:_onUserDataUpdate( ... )
+	-- body
+	if self._isPlayingLevelUpEffect == true then return end
+	local numColor = G_Me.userData.money >= self._numMoneyNeedCost and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE
+	self._csbNode:updateLabel("Text_cost_money",{color=numColor})
+end
+
+function TeamFabaoLevelUpLayer:onEnter( ... )
+	-- body
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_INSTRUMENT_UP,self._onInstrumentLevelUp,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO,self._onUserDataUpdate,self)
+	G_UserNoticeService:start(G_UserNoticeService.INSTRUMENT_LVUP)
+end
+
+function TeamFabaoLevelUpLayer:onExit()
+	self._isAutoState = true
+	G_UserNoticeService:stop(G_UserNoticeService.INSTRUMENT_LVUP)
+	display:getRunningScene():clearTextSummary()
+	InstrumentFoodCheckHelper.clearCheckList()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	uf_eventManager:removeListenerWithTarget(self)
+
+end
+
+return TeamFabaoLevelUpLayer

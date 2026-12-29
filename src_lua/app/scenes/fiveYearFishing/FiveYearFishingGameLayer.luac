@@ -1,0 +1,413 @@
+--[[
+    五周年钓鱼主场景
+    au:沐舟
+    date:2021/5/28
+    ver:5.7.0
+]]
+local FiveYearFishingConst = require("app.const.FiveYearFishingConst")
+local EffectNode = require("app.effect.EffectNode")
+
+local FiveYearFishingGameLayer = class("FiveYearFishingGameLayer",function()
+	return display.newLayer("FiveYearFishingGameLayer")
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+function FiveYearFishingGameLayer:ctor()
+	self:setNodeEventEnabled(true)
+
+	self._gameState = FiveYearFishingConst.FISHING_STAGE["start"]
+	self._powerAngle = 0					--选择力量的角度
+
+	self._csbNode = nil
+	self._arrowNode = nil
+	self._fishNode = nil
+	self._effectNode = nil
+
+	self._powerSelectDir = 1						--当前的力度进度移动方向
+	self._normalSec = 0								--标准计时时间，用来确定秒数的
+	self._hookFishData = {}							--选择的鱼的数据
+	self._controlFishSec = FiveYearFishingConst.FISHING_MOVING_SECOND	--控制鱼阶段的时间
+	self._hasGetFishDropHandle = false					--判断是否接收到了鱼掉落协议
+
+	--参考值
+	self._fishAddSpeedCfg = 45							--加速度(每秒移动像素)
+	self._fishMinSpeedCfg = 0							--最小速度(每秒移动像素)
+	self._fishMaxSpeedCfg = 100							--最大速度(每秒移动像素)
+	self._fishKeepMaxSecondCfg = 500					--钓鱼成功需要持续的时间（百分比）
+	self._fishChangeDirSecondCfg = 500					--鱼随机方向的时间（百分比）
+	self._fishKeepScopePreCfg    = 40					--钓鱼成功的范围（百分比）
+
+	--控制鱼的移动相关数据
+	self._fishDir = 1								--方向
+	self._fishingProgressWidth	= 0						--钓鱼总进度的宽度
+	self._fishingScopeWidth 	= 0						--成功钓鱼的宽度
+	self._fishKeepcurSec		= 0						--累计钓鱼的持续时间
+	self._fishChangeDirSec 		= 0 					--累计的改变方向的时间
+	self._fishCurSpeed 			= 0							--初始速度
+end
+
+
+
+function FiveYearFishingGameLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FIVE_YEAR_FISHING_GET_FISH_DROP,	self._onGetFish,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FIVE_YEAR_FISHING_GET_FISH_AWARD,	self._onGetFishingAward,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FIVE_YEAR_FISHING_EXIT_GAME,	self._onClose,	self)
+	G_SpeedManager:switchSpeedVaild(false, true)
+	self:_initUI()
+    self:addNodeEventListener(cc.NODE_ENTER_FRAME_EVENT, handler(self, self._onEnterFrame))
+    self:scheduleUpdate()
+end
+
+
+function FiveYearFishingGameLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("FiveYearFishingGameLayer","fiveYearFishing"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	--背景图片
+	UpdateNodeHelper.addBgAndEffect(self._csbNode, {
+		imgUrl = "bg_fiveyear01",
+		effect = "effect_changjing_sxcd",
+		alignType = display.CENTER
+	})
+
+	self._csbNode:getSubNodeByName("Image_start"):addTouchEventListenerEx(function (sender, state)
+		self:_onTouchStart(sender, state)
+	end)
+	self._csbNode:getSubNodeByName("Button_left_tab"):addClickEventListenerEx(function()
+		self:_touchToControlFishMoving(-self._fishAddSpeedCfg)
+	end)
+	self._csbNode:getSubNodeByName("Button_right_tab"):addClickEventListenerEx(function()
+		self:_touchToControlFishMoving(self._fishAddSpeedCfg)
+	end)
+	self._arrowNode = self._csbNode:getSubNodeByName("Image_arrow")
+	self._fishNode = self._csbNode:getSubNodeByName("Node_fish_circle")
+	self._effectNode = self._csbNode:getSubNodeByName("Node_effect")
+	self._fishingProgressWidth = self._csbNode:getSubNodeByName("Image_total_progress"):getContentSize().width
+
+	self:_updateFishingTip("lang_five_year_fishing_on_touch_tip",true)
+	self:_addClipNode()
+	self:_isShowControlFishMoving(false)
+	math.randomseed(os.time())
+	self:_addEffectNode("effect_shuaigandaiji01_changjing_sxcd")   --待机
+end
+
+function FiveYearFishingGameLayer:_addEffectNode(effectName)
+	self._effectNode:removeAllChildren()
+	local effectNode = EffectNode.new(effectName)
+    self._effectNode:addChild(effectNode)
+    effectNode:play()
+end
+
+--甩杆特效后接待机
+function FiveYearFishingGameLayer:_addShuaiganEffect()
+	self._effectNode:removeAllChildren()
+	local effectNode = EffectNode.new("effect_shuaigan01_changjing_sxcd",
+	    function( eventName )
+	        if eventName == "finish" then
+				self:runAction(cc.Sequence:create(
+		            cc.DelayTime:create(0.1),
+		            cc.CallFunc:create(function()
+						self:_addEffectNode("effect_shuaigandaiji01_changjing_sxcd")
+		            end)
+		        ))
+	        end
+	    end
+    )
+    self._effectNode:addChild(effectNode)
+    effectNode:play()
+end
+
+--鱼上钩特效
+function FiveYearFishingGameLayer:_addFishingSuccessEffect()
+	self._effectNode:removeAllChildren()
+	local fishId =  G_Me.fiveYearFishingData:getFishId()
+	local effectNode = EffectNode.new("effect_tigan0"..fishId.."_changjing_sxcd",
+	    function( eventName )
+	        if eventName == "finish" then
+				self:_addEffectNode("effect_yu01_tigandaiji0"..fishId.."_changjing_sxcd")
+	        end
+	    end
+    )
+    self._effectNode:addChild(effectNode)
+    effectNode:play()
+end
+
+function FiveYearFishingGameLayer:_addClipNode()
+	-- body
+	local template = display.newSprite("newui/instrument/bg_instrument/circle_mask_ball.png")
+	local clipNode = cc.ClippingNode:create()
+	clipNode:setStencil(template)
+	clipNode:setInverted(false)
+	clipNode:setAlphaThreshold(0)
+
+	local imageCircle = self._csbNode:getSubNodeByName("Panel_effect")
+	imageCircle:addChild(clipNode)
+	local panelSize = imageCircle:getContentSize()
+	clipNode:setPosition(panelSize.width / 2,panelSize.height / 2)
+
+	local effetName = "effect_bubble_blue"
+	local progressEffectNode = require("app.effect.EffectNode").new(effetName)
+	progressEffectNode:play()
+	progressEffectNode:setScale(0.8)
+	progressEffectNode:setName("progress_effect_node")
+	clipNode:addChild(progressEffectNode,1)
+	progressEffectNode:setPosition(0,-36)
+	progressEffectNode:setVisible(false)
+	self._porgressEffectNode = progressEffectNode
+end
+
+function FiveYearFishingGameLayer:_updateFishingProgress()
+	self._porgressEffectNode:setVisible(self._fishKeepcurSec>0)
+	local goalSec = self._hookFishData.keepsecond
+
+	local pre = self._fishKeepcurSec / goalSec *100 *100
+	pre = math.min(-36 + pre,-36 + 100)
+	self._porgressEffectNode:setPosition(0,pre)
+end
+
+--监听每帧事件，并做动画
+function FiveYearFishingGameLayer:_onEnterFrame( dt )
+	local curState = self._gameState
+
+	if curState == FiveYearFishingConst.FISHING_STAGE["selectPower"] then
+		self:_onSelecePower()
+
+	elseif curState == FiveYearFishingConst.FISHING_STAGE["loadFishing"] then
+		self._normalSec = self._normalSec + dt
+		if self._normalSec > FiveYearFishingConst.LOAD_FISHING_SECOND then
+			self:_onControlFishMoving()
+		end
+
+	elseif curState == FiveYearFishingConst.FISHING_STAGE["controlFishMoving"] then
+		--x秒后随机一下方向
+		self._fishChangeDirSec = self._fishChangeDirSec + dt
+		self._controlFishSec = self._controlFishSec - dt
+		self._normalSec = self._normalSec + dt
+		--更新文本
+		if self._normalSec >= 1 then
+			self:_updateEndTime()
+		end
+		--更新鱼的移动方向
+		if self._fishChangeDirSec > self._fishChangeDirSecondCfg/100 then
+			self._fishChangeDirSec = 0
+			self:_onChangeFishDir()
+		end
+		self:_onFishMoving(dt)
+
+	end
+end
+
+function FiveYearFishingGameLayer:_updateEndTime( )
+	local curSecend = math.ceil(self._controlFishSec)
+	local textStr = curSecend > 9 and  "txt_sys_guildwar_a" or "txt_sys_guildwar_a0"
+	self._csbNode:updateImageView("Image_end_time",G_Url:getText_system(textStr..curSecend))
+	self._normalSec = 0
+end
+
+--选择力量状态
+function FiveYearFishingGameLayer:_onSelecePower( ... )
+	local powerSpeed = G_Me.fiveYearFishingData:getPowerInfoByAngle(self._powerAngle)
+	local curPowerAngle = self._powerAngle + powerSpeed * self._powerSelectDir
+	if curPowerAngle > 180 then
+		curPowerAngle = 180
+		self._powerSelectDir = -1
+	elseif curPowerAngle < 0 then
+		curPowerAngle = 0
+		self._powerSelectDir = 1
+	end
+	self._powerAngle = curPowerAngle
+	--初始的位置要看csb调一下
+	local posX = 93 + 72 * math.cos(math.rad(curPowerAngle + 180))
+	local posY = 93 - 72 * math.sin(math.rad(curPowerAngle + 180))
+	local curAngle = self._powerAngle + FiveYearFishingConst.POWER_ANGLE_OFFECT
+	self._arrowNode:setRotation(curAngle)
+	self._arrowNode:setPosition(posX,posY)
+end
+
+--等待钓鱼状态
+function FiveYearFishingGameLayer:_onLoadFishing( ... )
+	self._gameState = FiveYearFishingConst.FISHING_STAGE["loadFishing"]
+	self._normalSec = 0
+	self:_updateFishingTip("lang_five_year_fishing_load_fishing_tip",true)
+	--隐藏力量选择转盘
+	self._csbNode:getSubNodeByName("Image_start"):setVisible(false)
+	--甩杆动作
+	self:_addShuaiganEffect()
+
+	local _,poolId = G_Me.fiveYearFishingData:getPowerInfoByAngle(self._powerAngle)
+	G_HandlersManager.fiveYearFishingHandler:sendNewFishingDraw(poolId)
+end
+
+--控制鱼的运动
+function FiveYearFishingGameLayer:_onControlFishMoving( ... )
+	--检测是否收到了钓鱼协议返回
+	if not self._hasGetFishDropHandle then
+		G_Popup.tip(G_lang.get("lang_five_year_fishing_handle_tip"))
+    	G_ModuleDirector:popModule()
+	end
+	self._normalSec = 0
+	self._gameState = FiveYearFishingConst.FISHING_STAGE["controlFishMoving"]
+	self:_updateFishingTip("lang_five_year_fishing_control_fishing_tip",true)
+	self:_isShowControlFishMoving(true)
+end
+
+--是否显示控制鱼状态信息
+function FiveYearFishingGameLayer:_isShowControlFishMoving(isShow)
+	self._csbNode:getSubNodeByName("Node_top"):setVisible(isShow)
+	self._csbNode:getSubNodeByName("Button_right_tab"):setVisible(isShow)
+	self._csbNode:getSubNodeByName("Button_left_tab"):setVisible(isShow)
+end
+
+function FiveYearFishingGameLayer:_onChangeFishDir( ... )
+	local randNum = math.random(1,2)
+	self._fishDir = randNum == 1 and 1 or -1
+end
+
+--鱼的运动
+function FiveYearFishingGameLayer:_onFishMoving( dt )
+	self._fishCurSpeed = self._fishCurSpeed + self._fishAddSpeedCfg * dt
+	self._fishCurSpeed = math.max(self._fishMinSpeedCfg, self._fishCurSpeed)
+	self._fishCurSpeed = math.min(self._fishMaxSpeedCfg, self._fishCurSpeed)
+	local offsetX = self._fishCurSpeed * dt * self._fishDir
+	local curPosX = self._fishNode:getPositionX()
+	local nextPosX = curPosX + offsetX
+	self._fishNode:setPositionX(nextPosX)
+	self._fishNode:setScaleX(self._fishDir)
+	--钓鱼的进度
+	if nextPosX <= self._fishingScopeWidth/2 and nextPosX > -self._fishingScopeWidth /2 then
+		self._fishKeepcurSec = self._fishKeepcurSec + dt
+		self:_updateFishingProgress()
+	end
+	--判断出局
+	--超出总进度条
+	if nextPosX < -self._fishingProgressWidth/2 or nextPosX > self._fishingProgressWidth/2
+	or self._controlFishSec < 0 then
+		self._gameState = FiveYearFishingConst.FISHING_STAGE["end"]
+		G_HandlersManager.fiveYearFishingHandler:sendNewFishingAward(0,self._hookFishData.id)
+		return
+	end
+	--时间到
+	if self._hookFishData.keepsecond <= self._fishKeepcurSec * 100 then
+		self._gameState = FiveYearFishingConst.FISHING_STAGE["end"]
+		G_HandlersManager.fiveYearFishingHandler:sendNewFishingAward(1,self._hookFishData.id)
+		return
+	end
+end
+
+--点击左右按钮的位置偏移
+function FiveYearFishingGameLayer:_touchToControlFishMoving(slowSpeed)
+	if self._gameState ~= FiveYearFishingConst.FISHING_STAGE["controlFishMoving"] then return end
+	local curSlowSpeed = slowSpeed * 1.2
+	self._fishCurSpeed = self._fishCurSpeed + curSlowSpeed * self._fishDir
+	self._fishDir = self._fishCurSpeed > 0 and self._fishDir or -self._fishDir
+end
+
+--提示字更新
+function FiveYearFishingGameLayer:_updateFishingTip(langStr,isShow)
+	self._csbNode:updateLabel("Text_tip1", {
+	    text= G_lang.get(langStr),
+	    -- color = G_Colors.COLOR_SCENE_TIP,
+	    -- outlineColor = true
+	})
+	self._csbNode:getSubNodeByName("Text_tip1"):setVisible(isShow == true)
+end
+
+--随机获取鱼
+function FiveYearFishingGameLayer:_onGetFish()
+	local fishId =  G_Me.fiveYearFishingData:getFishId()
+	self._hookFishData = G_ConfigHelper.tryGet("carnival_fishing_type",fishId)
+	self._hasGetFishDropHandle = self._hookFishData ~= nil
+	self:_initFishData()
+	self:_updateEndTime()
+end
+
+--初始化相关信息
+function FiveYearFishingGameLayer:_initFishData( )
+	--更新配置信息
+	self._fishAddSpeedCfg = self._hookFishData.addspeed
+	self._fishMaxSpeedCfg = self._hookFishData.maxspeed
+	self._fishKeepMaxSecondCfg = self._hookFishData.keepsecond
+	self._fishChangeDirSecondCfg = self._hookFishData.changedirsecond
+	self._fishKeepScopePreCfg    = self._hookFishData.keepscore
+
+	self._fishCurSpeed = self._fishMinSpeedCfg
+	local scopePre = self._fishKeepScopePreCfg/100
+	self._fishingScopeWidth = scopePre * self._fishingProgressWidth
+	self._csbNode:getSubNodeByName("Image_fish_progress"):setScaleX(scopePre)
+	self._csbNode:updateImageView("Image_fish_icon",G_Url:getIcon_item(self._hookFishData.icon))
+end
+
+--钓鱼结果
+function FiveYearFishingGameLayer:_onGetFishingAward(decodeBuffer)
+
+	local awards = rawget(decodeBuffer, "Awards") or {}
+	local score = rawget(decodeBuffer, "score") or 0
+	local isHook = rawget(decodeBuffer, "is_hooked") or false
+
+	self._effectNode:removeAllChildren()
+	if isHook then
+		local fishId =  self._hookFishData.effectid
+		local effectNode = EffectNode.new("effect_yu0"..fishId.."_tigan01_changjing_sxcd",
+		    function( eventName )
+		        if eventName == "finish" then
+		        	self:runAction(cc.Sequence:create(
+		            	cc.DelayTime:create(0.1),
+			            cc.CallFunc:create(function()
+			            	self:_addEffectNode("effect_yu0"..fishId.."_tigandaiji01_changjing_sxcd")
+				        	G_Popup.newPopup(
+								function ()
+									local FiveYearFishingAwardPop = require("app.scenes.fiveYearFishing.FiveYearFishingAwardPop")
+									return FiveYearFishingAwardPop.new(awards,score,isHook)
+								end,nil,nil,true
+							)
+			            end)
+	            	))
+
+		        end
+		    end
+	    )
+	    self._effectNode:addChild(effectNode)
+	    effectNode:play()
+	else
+		G_Popup.newPopup(
+			function ()
+				local FiveYearFishingAwardPop = require("app.scenes.fiveYearFishing.FiveYearFishingAwardPop")
+				return FiveYearFishingAwardPop.new(awards,score,isHook)
+			end,nil,nil,true
+		)
+	end
+
+
+end
+
+function FiveYearFishingGameLayer:_onTouchStart( sender, state )
+	if state == ccui.TouchEventType.began then
+		self._gameState = FiveYearFishingConst.FISHING_STAGE["selectPower"]
+	elseif state == ccui.TouchEventType.canceled then
+		self:_onLoadFishing()
+	elseif state == ccui.TouchEventType.ended then
+		self:_onLoadFishing()
+	end
+
+	return false
+end
+
+function FiveYearFishingGameLayer:_onClose()
+    G_ModuleDirector:popModule()
+end
+
+function FiveYearFishingGameLayer:onExit()
+	self._effectNode = nil
+	self._hasGetFishDropHandle = false
+	G_SpeedManager:switchSpeedVaild(true, true)
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+end
+
+return FiveYearFishingGameLayer

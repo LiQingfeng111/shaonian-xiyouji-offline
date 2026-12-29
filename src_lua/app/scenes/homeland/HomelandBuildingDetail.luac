@@ -1,0 +1,723 @@
+--[====================[
+
+    建筑物详情弹框
+    作者：kaka
+
+    -----------------------Supplementary Instruction-------------------------
+    Author:             Mol
+    Version:            3.2.0
+    Data:               2018.09.07
+    Description:        增加新的建筑物升级样式，增加重建功能
+
+]====================]
+
+local HomelandBuildingDetail = class("HomelandBuildingDetail",function()
+    return cc.Node:create()
+end)
+
+local UpdateButtonHelper    = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper      = require("app.common.UpdateNodeHelper")
+local TypeConverter         = require("app.common.TypeConverter")
+local HomelandUIHelper      = require("app.scenes.homeland.HomelandUIHelper")
+local HomelandHelper        = require("app.scenes.homeland.HomelandHelper")
+local HomeBuild             = require("app.cfg.home_build")
+local HomeBuilding          = require("app.cfg.home_building")
+local HomelandConst         = require("app.const.HomelandConst")
+local ConfigHelper          = require("app.common.ConfigHelper")
+
+function HomelandBuildingDetail:ctor(buildingId)
+
+    self:setNodeEventEnabled(true)
+
+    self._lastPower     = 0                 --战力
+    self._hasUpgrade    = false             --是否升级过
+    self._buildingId    = buildingId or 0   --建筑物id
+    self._buildingInfo  = nil
+    self._buildingCfg   = nil
+    self._leftPanel     = nil
+    self._rightPanel    = nil
+    self._upgradeBtn    = nil
+    self._isSpecial     = false
+    
+    --3.2.0新增
+    self._chooseList        = {}        --当前的选择列表
+    self._progressBarPos    = nil       --进度条
+    self._sepcialCostNode   = nil       --特殊的更新节点世界坐标
+    self._worldExpPos       = nil       --经验跳的世界坐标
+    self._curExp            = 0         --基于curLevel.EXP==0的经验值
+    self._curLevel          = 0         --选择这些道具当前的级别
+    self._limitMsg          = nil       --当前的限制原因（str）
+    self._limitLevel        = 0         --当前限制下的最大级别
+    self._smeltTab          = HomelandConst.SMELT_NORMAL         --熔炼坊页签
+end
+    
+function HomelandBuildingDetail:onEnter()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_UPGRADE_BUILDING,  self._onUpgradeSuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_SEND_REBUILD_INFO, self._onRebuildSuccess, self)
+    
+    self:_initBuildingInfo()
+    self:_initUI()
+    if self._buildingInfo then
+        self._buildingCfg = HomeBuild.get(self._buildingInfo.baseId)
+    end
+    self:_updateView()
+end
+
+
+function HomelandBuildingDetail:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    self._chooseList = {}        --当前的选择列表
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+end
+
+--升级成功
+function HomelandBuildingDetail:_onUpgradeSuccess(decodeBuffer)
+
+    local oldLevel = rawget(decodeBuffer,"old_level") or 0
+    local building = rawget(decodeBuffer,"building") or {}
+    local newLevel = rawget(building,"level") or 1
+
+    if newLevel > oldLevel then
+        self._hasUpgrade = true
+        --战力飘字
+        local difPower = G_Me.userData.power - self._lastPower
+        G_Popup.newPowerAddEffect(difPower)
+    end
+    G_Popup.tip(G_lang.get("homeland_txt_upgrade_success"))
+    --更新数据
+    self:_initBuildingInfo()
+    self:_updateView()
+end
+
+function HomelandBuildingDetail:_initBuildingInfo()
+    self._buildingInfo = G_Me.homelandData:getMyBuildingById(self._buildingId)
+    --获取当前能提升的最大等级
+    self._limitMsg, self._limitLevel = HomelandHelper.getMaxLevel(self._buildingInfo.baseId)
+end
+
+
+function HomelandBuildingDetail:_initUI()
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("HomelandBuildingDetail","homeland"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+    self:setPosition(display.cx, display.cy)
+
+    UpdateNodeHelper.updateCommonFullPop(self,G_lang.get("homeland_title_upgrade_building"),
+        function()
+            if self._hasUpgrade then
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_HOMELAND_UPGRADE_SUCCESS,nil,false, self._buildingInfo.id)
+            end
+            self:removeFromParent(true)
+        end
+    )
+    self._leftPanel     = self._csbNode:getSubNodeByName("Panel_attr1")
+    self._rightPanel    = self._csbNode:getSubNodeByName("Panel_attr2")
+    self._isSpecial     = HomelandHelper.isSpecial(self._buildingInfo.baseId)
+    self:updateButton("Button_back", {
+        callback = function ( ... )
+            G_ModuleDirector:pushModule(G_FunctionConst.FUNC_HOMELAND_STYLE, function()
+                return require("app.scenes.homeland.HomelandStyleScene").new()
+            end)
+        end,
+        visible = not self._isSpecial
+    })
+    --重建
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("node_rebuild"),{
+        texture     = G_Url:getUI_icon("icon_lv1_homelandchongjian"),
+        callback    = handler(self, self._onRebuildClick),
+        text        = G_lang.get("homeland_rebuild"),
+    })
+
+    self:_initLvUpNode()
+end
+
+
+-->>Function
+--  Destription:    初始化升级节点
+function HomelandBuildingDetail:_initLvUpNode( ... )
+
+    self._csbNode:getSubNodeByName("node_common_cost"):setVisible(not self._isSpecial)
+    local spacialCostNode = self._csbNode:getSubNodeByName("node_special_cost")
+    spacialCostNode:setVisible(self._isSpecial)
+    spacialCostNode:getSubNodeByName("Image_cost_cover"):setVisible(false)
+    if self._isSpecial then
+        --特殊的升级方式
+        self:_initSpecialCostNode()
+    else
+        --原本的升级方式
+        self._upgradeBtn = self:getSubNodeByName("ProjectNode_confirm")
+        UpdateButtonHelper.updateBigButton(self._upgradeBtn,{
+            desc = G_lang.get("common_btn_upgrade"),
+            callback = function( ... )
+                self:_doUpgrade()
+            end,
+            state = UpdateButtonHelper.STATE_ATTENTION 
+        })
+    end
+end
+
+--升级
+function HomelandBuildingDetail:_doUpgrade( ... )
+
+    if not self._buildingInfo then 
+        return 
+    end
+    --不能升级
+    if not G_Me.homelandData:isBuiltAvailable(self._buildingInfo.baseId, 
+        self._buildingInfo.level+1, true, true) then
+        return 
+    end
+    self._lastPower = G_Me.userData.power
+    G_HandlersManager.homelandHandler:sendUpgradeBuilding(self._buildingInfo.id)
+end
+
+function HomelandBuildingDetail:_updateView( ... )
+
+    if not self._buildingInfo then 
+        return 
+    end
+    local topInfoNode = self._csbNode:getSubNodeByName("ProjectNode_top")
+    HomelandUIHelper.updateBuildingTopInfo(topInfoNode, self._buildingInfo, self._buildingCfg)
+    self:_updateAttrInfo()
+
+    self._csbNode:getSubNodeByName("node_rebuild"):setVisible(self._isSpecial and self._buildingInfo.level > 1)
+end
+
+--更新属性
+function HomelandBuildingDetail:_updateAttrInfo()
+
+    if not self._buildingInfo or not self._buildingCfg then return end
+
+    local baseId = self._buildingInfo.baseId
+    local level = self._buildingInfo.level
+    level = math.min(level,self._buildingCfg.max_lv)  --达到等级上限
+
+    local nextLevel = level + 1
+    nextLevel = math.min(nextLevel,self._buildingCfg.max_lv)
+
+    local reachMaxLevel = level == self._buildingCfg.max_lv
+
+    local lvupCfgData = HomeBuilding.get(baseId, level)
+    assert(lvupCfgData, " cannot find HomeBuilding  building_id = "..baseId.."  level="..level)
+
+    HomelandUIHelper.updateBuildingUpgradeInfo(self._leftPanel, lvupCfgData)
+
+
+    local nextLvupCfgData = nil
+
+    --达到等级上限
+    if reachMaxLevel then
+        nextLvupCfgData = lvupCfgData
+        if self._isSpecial then
+            --特殊模式下的按钮更新不在这里，见updateButtonState
+        else
+            UpdateButtonHelper.updateBigButton(self._upgradeBtn,{
+                state = UpdateButtonHelper.STATE_GRAY
+            })
+        end
+        local middlePosX = (self._leftPanel:getPositionX()+self._rightPanel:getPositionX())/2
+        self:getSubNodeByName("Image_level_bg2"):setVisible(false)
+        self._rightPanel:setVisible(false)
+    else
+        --更新下一级属性
+        nextLvupCfgData = HomeBuilding.get(baseId, nextLevel)
+        HomelandUIHelper.updateBuildingUpgradeInfo(self._rightPanel, nextLvupCfgData, lvupCfgData)
+    end
+
+    --名字
+    self:updateLabel("Text_title_Level1", {
+        text = G_lang.get("homeland_txt_building_name_level",{
+            name=self._buildingCfg.name, 
+            level=level
+        })
+    })
+    self:updateLabel("Text_title_Level2", {
+        text = G_lang.get("homeland_txt_building_name_level",{
+            name    = self._buildingCfg.name, 
+            level   = nextLevel
+        })
+    })
+
+    self:updateImageView("Image_attr_arrow",{visible = not reachMaxLevel})
+    
+    --消耗信息
+    if not self._isSpecial then
+        HomelandUIHelper.updateBuildingCostInfo(
+            self._csbNode:getSubNodeByName("node_common_cost"), 
+            nextLvupCfgData, 
+            reachMaxLevel
+        )
+    else
+       self:_updateCostInfoSpecial(reachMaxLevel)
+    end
+
+end
+
+
+-->>Function
+--    Destription:    建筑物重建
+function HomelandBuildingDetail:_onRebuildClick( ... )
+    local returnResource = G_Me.homelandData:getReturnResource(self._buildingId)
+    local homeBuildCostInfo = require("app.cfg.home_building_cost")
+    local indexMap = {}
+    for i = 1, homeBuildCostInfo.getLength() do
+        local config = homeBuildCostInfo.indexOf(i)
+        indexMap[config.type.."_"..config.value] = config.order
+    end
+    local returnResColors = {}
+    for i = 1, #returnResource do
+        local res = returnResource[i]
+        local info = TypeConverter.convert({type = res.type, value = res.value})
+        returnResColors[res.type.."_"..res.value] = info.cfg.color
+    end
+    table.sort(returnResource, function(a, b)
+        local aInfo = indexMap[a.type.."_"..a.value]
+        local bInfo = indexMap[b.type.."_"..b.value]
+        if aInfo == nil and bInfo == nil then
+            return returnResColors[a.type.."_"..a.value] > returnResColors[b.type.."_"..b.value]
+        end
+        if aInfo == nil or bInfo == nil then
+            return aInfo == nil
+        end
+        return aInfo < bInfo
+    end)
+    -- local call = function ()
+    --     G_HandlersManager.homelandHandler:sendRebuild(self._buildingId)
+    -- end
+    -- --[593] = {1482,"home_recycle_rebulding","50",},
+    -- local costGold = ConfigHelper.getParameterValue(1482)
+    if self._buildingInfo.baseId == HomelandConst.REFIN_BUILDING_ID then
+        G_Popup.newPopup(function ( ... )
+            return require("app.scenes.homeland.HomelandBuildingRebornPop").new(returnResource, self._buildingId)
+        end)
+    else
+        G_Popup.newPopup(function ( ... )
+            return require("app.scenes.homeland.HomelandReBuildPop").new(returnResource,self._buildingId)
+        end)
+    end
+
+end
+
+-->>Function
+--  Destription:    重建回调
+function HomelandBuildingDetail:_onRebuildSuccess( decodeBuffer )
+
+    local awards = rawget(decodeBuffer,"awards") or {}
+    G_Popup.awardSummary(awards)
+    self:removeSelf()
+end
+
+--------------------------------------------------------------------------
+--↓↓↓↓↓均为特殊升级的逻辑
+--沿用吞噬的部分结构，从每次计算改为只计算变化
+
+
+-->>Function
+--    Destription:    text
+function HomelandBuildingDetail:_initSpecialCostNode( ... )
+    
+    --初始化
+    self._sepcialCostNode   = self._csbNode:getSubNodeByName("node_special_cost")
+    local progressBar       = self._sepcialCostNode:getSubNodeByName("LoadingBar_progress")
+    local textProgressExp   = self._sepcialCostNode:getSubNodeByName("Text_progress_exp")
+
+    self._sepcialCostNode:getSubNodeByName("Node_level"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+    self._sepcialCostNode:getSubNodeByName("Image_progress_bg"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+    self._sepcialCostNode:updateLabel("txt_limit_tip",{
+        text        = self._limitMsg,
+        visible     = self._buildingInfo.level >= self._limitLevel,
+        color       = G_Colors.COLOR_POPUP_NOTE,
+        fontSize    = 18
+    })
+
+    --获取一些计算用的参数
+    local ccp  = cc.p(-display.width/2,-display.height/2)
+    self._progressBarPos = progressBar:convertToWorldSpace(ccp)
+    self._worldExpPos = textProgressExp:convertToWorldSpace(ccp)
+
+    local nodeBtnSwallow = self._sepcialCostNode:getSubNodeByName("node_level_up")
+    UpdateButtonHelper.updateNormalButton(nodeBtnSwallow,{
+        callback = handler(self,self._onBtnSwallowClick)
+    })
+    self:_initTabView()
+    
+end
+
+function HomelandBuildingDetail:_initTabView()
+    local tabs = {}
+    for i = 1, HomelandConst.SMELT_TAB_NUM do
+        tabs[#tabs + 1] = {text = G_lang.get("homeland_smelt_tab"..i)}
+    end
+	local params = {
+        tabs = tabs,
+    }
+	local nodeTab = self:getSubNodeByName("ProjectNode_tab")
+	local TabButtonsHelper = require("app.common.TabButtonsHelper")
+    local tabView = TabButtonsHelper.updateTabButtons(nodeTab,params,handler(self,self._onTabChange))
+    tabView.setSelected(self._smeltTab)
+end
+
+function HomelandBuildingDetail:_onTabChange(index)
+    if self._smeltTab ~= index then
+        self._smeltTab = index
+        self._chooseList = {}
+        self:_updateCostInfoSpecial(self._buildingInfo.level >= self._buildingCfg.max_lv)
+    end
+end
+
+function HomelandBuildingDetail:_onBtnSwallowClick()
+    if self:_isAddItemEmpty() then
+        self:_onOneKeyLvUpClick()
+    else
+        self:_onLvUpClick()
+    end
+end
+
+-->>Function
+--  Destription:    特殊的升级计算UI
+function HomelandBuildingDetail:_updateCostInfoSpecial(reachMaxLevel)
+
+    local progressBar   = self._sepcialCostNode:getSubNodeByName("LoadingBar_progress")
+    self._curLevel      = self._buildingInfo.level
+    self._curExp        = self._buildingInfo.exp
+    local needExp,_     = self:_calAndUpdateProView(0)
+    if reachMaxLevel then
+        progressBar:setPercent(100)
+    else
+        progressBar:setPercent(100 * self._curExp / needExp)
+    end
+    self._sepcialCostNode:updateLabel("Text_level",self._curLevel)
+    self:_updateScrollView()
+    local list = HomelandHelper.getAllCostForExp(self._buildingInfo.baseId, self._smeltTab)
+    if reachMaxLevel or #list == 0 then 
+        --如果达到最大级别或者没有可以消耗的道具列表
+        self:_updateBtnState(true)
+        return
+    end
+    self:_updateBtnState(false)
+
+end
+
+--熔炼坊材料视图更新
+function HomelandBuildingDetail:_updateScrollView()
+    local scrollView    = self._csbNode:getSubNodeByName("scrollview_cost")
+    self._fragIconList  = {}
+    local CreateIconNodeHelper = require("app.common.CreateIconNodeHelper")
+    local list = HomelandHelper.getAllCostForExp(self._buildingInfo.baseId, self._smeltTab)
+    scrollView:removeAllChildren()
+    local offsetIndex = -1
+    for i=1,#list do
+        local item = list[i]
+        if offsetIndex < 0 and item.size > 0 then
+            offsetIndex = i - 1
+        end
+        local icon = require("app.scenes.homeland.HomelandCostIcon").new(item,
+            handler(self,self._onAddExp),
+            handler(self,self._onDelExp),
+            handler(self,self._onNoEnough)
+        )
+        icon:setPosition(-40+i*100,75)
+        scrollView:addChild(icon)
+        self._fragIconList[#self._fragIconList+1] = icon
+    end
+    scrollView:setInnerContainerSize(cc.size(#list*100 + 10,90))
+    local totalSize = scrollView:getInnerContainerSize().width
+    local showSize = scrollView:getContentSize().width
+    local percentX = totalSize == showSize and 0 or math.div(offsetIndex * 100, (totalSize - showSize) * 100)
+    scrollView:scrollToPercentHorizontal(percentX, 0.5, true)
+end
+
+
+-->>Function
+--    Destription:    获得当前选择列表是否为空
+function HomelandBuildingDetail:_isAddItemEmpty( ... )
+    
+    for k,v in pairs(self._chooseList) do
+        if v.num > 0 then
+            return false
+        end
+    end
+
+    return true
+end
+
+
+-->>Function
+--    Destription:    更新按钮状态
+function HomelandBuildingDetail:_updateBtnState( isHide )
+    local node = self._csbNode:getSubNodeByName("node_special_cost")
+    local nodeBtnSwallow = node:getSubNodeByName("node_level_up")
+    if isHide then
+        UpdateButtonHelper.updateNormalButton(nodeBtnSwallow,{
+            desc = G_lang.get("common_max_level"),
+            state = UpdateButtonHelper.STATE_GRAY
+        })
+    elseif self:_isAddItemEmpty() then
+        UpdateButtonHelper.updateNormalButton(nodeBtnSwallow,{
+            desc = G_lang.get("common_txt_one_key_lvup"),
+            state = UpdateButtonHelper.STATE_ATTENTION
+        })
+    else
+        UpdateButtonHelper.updateNormalButton(nodeBtnSwallow,{
+            desc = G_lang.get("common_btn_upgrade"),
+            state = UpdateButtonHelper.STATE_ATTENTION
+        })
+    end
+end
+
+--碎片不足
+function HomelandBuildingDetail:_onNoEnough( costItem )
+
+    if  self._curLevel >= self._limitLevel then
+        G_Popup.tip(self._limitMsg)
+        return
+    end
+
+    G_Popup.newPopup(function()
+        return require("app.scenes.common.guiderPop.ItemGuiderPop").new(costItem.type,costItem.value)
+    end)
+end
+
+--去除碎片
+function HomelandBuildingDetail:_onDelExp( costItem,sender )
+
+    local key = costItem.type.."_"..costItem.value
+    local data = self._chooseList[key]
+    if data ~= nil then
+        data.num = math.max(data.num - 1,0)
+        if data.num == 0 then
+            data = nil
+            self._chooseList[key] = nil
+        end
+    end
+    self:_calAndUpdateProView(-costItem.exp)
+    self:_updateBtnState()
+end
+
+--添加材料
+function HomelandBuildingDetail:_onAddExp( costItem,urlImg,sender )
+    if self._curLevel >= self._limitLevel  then
+        sender:stopAdd()
+        sender:addChoseNum(-1,true)
+        G_Popup.tip(self._limitMsg)
+        return
+    end
+    --将材料加入列表
+    local key = costItem.type.."_"..costItem.value
+    local data = self._chooseList[key]
+    if data == nil then
+        data = {
+            costItem = costItem,
+            num = 1
+        }
+        self._chooseList[key] = data
+    else
+        data.num = data.num + 1
+    end
+
+    --进度条变化
+    local _,proViewPercent = self:_calAndUpdateProView(costItem.exp)
+    self:_updateBtnState()
+    if urlImg == nil or sender == nil then 
+        return 
+    end
+    local sourcePos = sender:convertToWorldSpace(cc.p(-display.width/2,-display.height/2))
+    local targetPos = self._progressBarPos
+    local sp = cc.Sprite:create(urlImg)
+    self._csbNode:addChild(sp)
+    sp:setScale(0.8)
+    sp:setPosition(sourcePos.x,sourcePos.y)
+    local imgProgress = self._sepcialCostNode:getSubNodeByName("Image_progress_bg")
+    local percentOffestX = imgProgress:getContentSize().width*proViewPercent/100
+    local action1 = cc.MoveTo:create(0.3,cc.p(targetPos.x+percentOffestX,targetPos.y+20))
+    local action2 = cc.ScaleTo:create(0.3,0)
+    local removeSelf = cc.RemoveSelf:create(true)
+    local spawn = cc.Spawn:create(action1,action2)
+    local seq = cc.Sequence:create(spawn,removeSelf)
+    sp:runAction(seq)
+
+    local effect = require("app.effect.EffectNode").new("effect_ssyc_b")
+    effect:play()
+    effect:setDouble(3)
+    effect:setAutoRelease(true)
+    self._csbNode:addChild(effect)
+    effect:setPosition(self._worldExpPos.x+percentOffestX-55,self._worldExpPos.y+10)
+end
+
+-->>Function
+--    Destription:    进度条变化
+function HomelandBuildingDetail:_calAndUpdateProView( addExp )
+
+    local isCurUp       = false      --使用当前这个材料是否升级了
+    local isWhileUp     = true       --用于递推的级别变化判断
+    local needExp       = 0          --用于显示的当前需要多少EXP升级
+    local lastLv        = 0          --用于递推的上次级别
+
+    self._curExp = self._curExp + addExp
+    while isWhileUp do
+        --防止一个材料能升好多级
+        self._curExp,lastLv,self._curLevel,needExp = HomelandHelper.isLevelUp(
+            self._buildingInfo.baseId,
+            self._curLevel,
+            self._curExp,
+            self._buildingCfg.max_lv
+        )
+        isWhileUp       = math.abs(self._curLevel - lastLv) > 0
+        isCurUp         = isWhileUp or isCurUp
+    end
+
+    --在使用材料全程中的级别提升
+    local addLevel = self._curLevel - self._buildingInfo.level
+    local showExp  = self._curExp
+    if self._curLevel == self._buildingCfg.max_lv then
+        showExp = needExp
+    end
+    self._sepcialCostNode:updateLabel("Text_level_add",{
+        text = "+"..addLevel,
+        visible = addLevel > 0
+    })
+    --进度条UI
+    local previewBar        = self._sepcialCostNode:getSubNodeByName("LoadingBar_preview")
+    local progressBar       = self._sepcialCostNode:getSubNodeByName("LoadingBar_progress")
+    local percentPreview    = self._curExp/needExp*100
+    if self._curLevel == self._buildingCfg.max_lv then
+        percentPreview = 100
+    end
+    local percentProgress = (addLevel > 0) and 0 or (self._buildingInfo.exp /needExp *100)
+    previewBar:setPercent(percentPreview)
+    progressBar:setPercent(percentProgress)
+    require("app.scenes.team.TeamUtils").playBlinkEffect(previewBar)
+    --进度条经验描述
+    self._sepcialCostNode:updateLabel("Text_progress_exp",
+        G_lang.get("common_text_exp")..showExp.."/"..needExp
+    )
+    --每次级别变化跟进右侧属性
+    if isCurUp then
+        local nextLvupCfgData = HomeBuilding.get(self._buildingInfo.baseId, self._curLevel)
+        local lvupCfgData = HomeBuilding.get(self._buildingInfo.baseId, self._buildingInfo.level)
+        HomelandUIHelper.updateBuildingUpgradeInfo(self._rightPanel, nextLvupCfgData,lvupCfgData)
+        self._csbNode:updateLabel("Text_title_Level2", {
+            text = G_lang.get("homeland_txt_building_name_level",{
+                name    = self._buildingCfg.name, 
+                level   = self._curLevel
+            })
+        })
+    end
+    return needExp,percentPreview
+end
+
+
+-->>Function
+--    Destription:    升级
+function HomelandBuildingDetail:_onLvUpClick( ... )
+    local sendCost = {}
+    local costIds = {}
+    --重组数据
+    for k,v in pairs(self._chooseList) do
+        if v and v.num > 0 then
+            local isSpecial, arr = HomelandHelper.getCostListByTypeAndValue(v.costItem.type, v.costItem.value, v.num)
+            if isSpecial then
+                for i = 1, #arr do
+                    local costId = arr[i]
+                    if type(costId) ~= "number" then
+                        costId = costId.id
+                    end
+                    local item = {
+                        type = v.costItem.type,
+                        cost_id = costId
+                    }
+                    table.insert(costIds, item)
+                end
+            else
+                sendCost[#sendCost + 1] ={
+                    type    = v.costItem.type,
+                    value   = v.costItem.value,
+                    size    = v.num
+                }
+            end
+        end
+    end
+    --记录战力
+    self._lastPower = G_Me.userData.power
+    G_HandlersManager.homelandHandler:sendUpgradeBuilding(self._buildingId, sendCost, costIds)
+    --发送后就立刻清除材料列表  
+    self._chooseList = {}  
+end
+
+-->>Function
+--    Destription:    一键升级
+function HomelandBuildingDetail:_onOneKeyLvUpClick( ... )
+    if self._limitLevel <= self._buildingInfo.level then
+        G_Popup.tip(self._limitMsg)
+        return
+    end
+
+    G_Popup.newPopup(function()
+        local params = {
+            buildingId  = self._buildingId,
+            baseId      = self._buildingInfo.baseId,
+            currLevel   = self._buildingInfo.level,
+            curExp      = self._buildingInfo.exp,
+            maxCount    = self._limitLevel - self._buildingInfo.level,
+            name        = self._buildingCfg.name,
+            color       = 5,
+            onSure      = handler(self,self._onOneKeyLvUp),
+            limitMsg    = self._limitMsg,
+            showNodeCallBack = handler(self,self._getNewSprite)
+        }
+        if self._buildingInfo.baseId == HomelandConst.REFIN_BUILDING_ID then
+            return require("app.scenes.homeland.HomelandBuildingCostPop").new(params)
+        else
+            return require("app.scenes.homeland.HomelandOneKeyUpPop").new(params)
+        end
+    end)
+end
+
+-->>Function
+--    Destription:    一键升级响应
+function HomelandBuildingDetail:_onOneKeyLvUp( itemCostList )
+    self._lastPower = G_Me.userData.power
+    local itemList = {}
+    local costIds = {}
+    for i = 1, #itemCostList do
+        local item = itemCostList[i]
+        local isSpecial, arr = HomelandHelper.getCostListByTypeAndValue(item.type, item.value, item.size)
+        if isSpecial then
+            for j = 1, #arr do
+                local costId = arr[j]
+                if type(costId) ~= "number" then
+                    costId = costId.id
+                end
+                local costItem = {
+                    type = item.type,
+                    cost_id = costId
+                }
+                table.insert(costIds, costItem)
+            end
+        else
+            itemList[#itemList + 1] = item
+        end
+    end
+    G_HandlersManager.homelandHandler:sendUpgradeBuilding(self._buildingId,itemList, costIds)
+end
+
+-->>Function
+--    Destription:    获取一个用于一键升级展示的精灵
+function HomelandBuildingDetail:_getNewSprite( ... )
+
+    local styleId = self._buildingInfo.styleId or self._buildingInfo.styleData.id
+    local cfg = ConfigHelper.get("home_style",styleId)
+
+    local buildSprite = display.newSprite(G_Url:getUIUrl("homeland",cfg.picture))
+    buildSprite:setPosition(cc.p(0, 66))
+    return buildSprite
+end
+
+
+return HomelandBuildingDetail

@@ -1,0 +1,432 @@
+--[[
+	帮派单个拍卖行界面
+	au:567
+	date:2021/04/19
+	ver:5.6.0
+]]
+
+local GuildAuctionBaseLayer = class("GuildAuctionBaseLayer",function()
+	return display.newLayer("GuildAuctionBaseLayer")
+end)
+
+local WListView = require("app.ui.WListView")
+local GuildAuctionConst = require("app.const.GuildAuctionConst")
+
+function GuildAuctionBaseLayer:ctor( funcId, data )
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._funcId = funcId
+	self._data = data or {}
+	self._filterData = {}
+
+	self._listView = nil
+	self._activityCfg = {}
+	self._eventTimer = nil
+	self._inTime = false
+	self._isFilter = false
+end
+
+function GuildAuctionBaseLayer:onEnter( ... )
+	self:_initData()
+	self:_initUI()
+end
+
+function GuildAuctionBaseLayer:_initData( ... )
+    self._excludeTypeIndexs = {
+        selectType = 1
+    }
+
+    local auctionSortInfo = require("app.cfg.auction_type")
+    for i = 1, auctionSortInfo.getLength() do
+        local cfg = auctionSortInfo.indexOf(i)
+        self._excludeTypeIndexs[cfg.id] = true
+    end
+end
+
+function GuildAuctionBaseLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GuildAuctionBaseLayer","guildAuction"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._activityCfg = G_Me.guildData.getGuildActivityCfg(self._funcId)
+	local isOpenToday = self:_isOpenToday(self._activityCfg.day)
+	self._auctionTypeInfo = G_ConfigHelper.find("guild_auction_type", "function_id", self._funcId)
+	local dayTime = G_ServerTime:secondsFromToday(G_ServerTime:getTime())
+	local startTime = self._auctionTypeInfo.open_time
+	local endTime = self._auctionTypeInfo.last_time
+	self._inTime = isOpenToday and dayTime >= startTime and dayTime < endTime
+	self._csbNode:getSubNodeByName("Panel_goods"):setVisible(self._inTime)
+	self._csbNode:getSubNodeByName("Panel_info"):setVisible(not self._inTime)
+	self._csbNode:getSubNodeByName("Panel_abortive_info"):setVisible(false)
+
+	if self._inTime then
+		self._csbNode:updateLabel("Text_no_good_tip",{
+			text = G_lang.get("lang_guild_auction_no_good_tip"),
+			outlineColor = true,
+			visible = #self._data <= 0,
+		})
+		if #self._data > 0 then
+			self:_sortData()
+			self:_initGoodsList()
+		end
+	else
+		self._csbNode:updateImageView("Image_func", G_Url:getUI_guild(self._auctionTypeInfo.bg_pic1))
+		self._csbNode:updateLabel("Text_func_name", G_Responder.getFunctionName(self._funcId))
+		self._csbNode:updateLabel("Text_auction_time", G_ServerTime:fromatHHMMSS(startTime) .. "-" .. G_ServerTime:fromatHHMMSS(endTime))
+		self._csbNode:updateLabel("Text_start_condition", self._auctionTypeInfo.open_desc)
+		self._csbNode:updateLabel("Text_enter_condition", self._auctionTypeInfo.join_desc)
+		self._csbNode:updateLabel("Text_dividends_condition", self._auctionTypeInfo.share_desc)
+		self._csbNode:updateLabel("Text_dividends_time", G_ServerTime:fromatHHMMSS(self._auctionTypeInfo.pass_last_time))
+		self._csbNode:getSubNodeByName("ScrollView_items"):setVisible(true)
+
+		local showRewards = {}
+		local nowTime = G_ServerTime:getTime()
+		local openTime = G_Me.playInfoBaseData:getOpenServerTime()
+		local openZeroTime = G_ServerTime:timeFromSelectDay(openTime)
+		local infos = G_ConfigHelper.match("guild_auction_condition", function( cfgInfo ) 
+				return cfgInfo.function_id == self._funcId  and 
+					nowTime >= openZeroTime + 86400 * (cfgInfo.service_time_min - 1) and
+					nowTime < openZeroTime + 86400 * cfgInfo.service_time_max
+			end, true)
+		for i = 1, #infos do
+			local rewardGroup = infos[i].reward_group
+			local rewards = G_ConfigHelper.find("guild_auction_reward", "reward_group", rewardGroup, true)
+			for j = 1, #rewards do
+				if rewards[j].if_show == 1 then
+					showRewards[#showRewards + 1] = {
+						type = rewards[j].type,
+						value = rewards[j].value,
+						size = rewards[j].size,
+						order = rewards[j].order,
+					}
+				end
+			end
+		end
+		showRewards = GlobalFunc.combineSameItems(showRewards)
+		table.sort(showRewards, function ( a, b )
+			return a.order > b.order
+		end)
+		local scrollView = self._csbNode:getSubNodeByName("ScrollView_items")
+		require("app.common.WidgetTools").createIconsInPanel(scrollView, {
+			awards = showRewards,
+			scale = 0.8,
+			sizeVisible = false,
+		})
+
+		if #showRewards > 4 then
+			scrollView:setBounceEnabled(true)
+			scrollView:setSwallowTouches(true)
+		else
+			scrollView:setBounceEnabled(false)
+		end
+		scrollView:setInnerContainerSize(cc.size(#showRewards * 100, 100))
+
+	end
+
+    local colorSelectNode = self._csbNode:getSubNodeByName("Node_select_type")
+    colorSelectNode:updateLabel("Text_select_name",{
+        text = G_lang.get("lang_pack_choose_type_name"),
+        color = G_Colors.COLOR_SCENE_DESC_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+    colorSelectNode:updateButton("Button_select", handler(self, self._openChooseTypePop))
+
+end
+
+function GuildAuctionBaseLayer:_sortData( ... )
+	table.sort(self._data, function ( a, b )
+		local isEndA = rawget(a.sData, "is_end") or false
+		local isEndB = rawget(b.sData, "is_end") or false
+		if not isEndA and not isEndB then
+			local cfgA = a.cData
+			local cfgB = b.cData
+			if cfgA.order == cfgB.order then
+				if cfgA.id == cfgB.id then
+					local selfIdA = rawget(a.sData, "self_id") or 0
+					local selfIdB = rawget(b.sData, "self_id") or 0
+					return selfIdA < selfIdB
+				end
+				return cfgA.id < cfgB.id
+			end
+			return cfgA.order > cfgB.order
+		end
+		local stateA = isEndA and 1 or 2
+		local stateB = isEndB and 1 or 2
+		return stateB < stateA
+	end)
+end
+
+function GuildAuctionBaseLayer:_addTimer( ... )
+	self:_removeTimer()
+	self._eventTimer = GlobalFunc.addTimer(1, handler(self, self._updateTimeInfo))
+end
+
+function GuildAuctionBaseLayer:_removeTimer( ... )
+	if self._eventTimer then
+		GlobalFunc.removeTimer(self._eventTimer)
+		self._eventTimer = nil
+	end
+end
+
+function GuildAuctionBaseLayer:_updateTimeInfo( ... )
+	local cells = self._listView:getCreatedCells()
+	for i = 1, #cells do
+		cells[i]:updateTime(self._auctionTypeInfo.open_time + self._auctionTypeInfo.prepare_time, self._auctionTypeInfo.last_time)
+	end
+end
+
+function GuildAuctionBaseLayer:_initGoodsList( ... )
+	-- 未生成，创建一个
+	local panelList = self._csbNode:getSubNodeByName("Panel_goods")
+	self._listView = WListView.new(panelList:getContentSize().width, panelList:getContentSize().height,547,181)
+
+	self._listView:setCreateCell(function ( view, idx )
+		return require("app.scenes.guildAuction.GuildAuctionGoodsCell").new(false, handler(self, self._onBiddingClick), handler(self, self._onBuyClick))
+	end)
+
+	self._listView:setUpdateCell(function ( view,cell,idx )
+		cell:updateCell(self._data[idx + 1], self._auctionTypeInfo.open_time + self._auctionTypeInfo.prepare_time, self._auctionTypeInfo.last_time)
+	end)
+	panelList:addChild(self._listView)
+
+	self._listView:setCellNums(#self._data)
+
+	self:_addTimer()
+end
+
+--收到后端协议更新拍卖信息
+function GuildAuctionBaseLayer:updateGoods( data, refresh )
+	for i = 1, #self._data do
+		local cacheData = self._data[i].sData
+		local goodInfo = rawget(data, "good_info") or {}
+		local selfId = rawget(goodInfo, "self_id")
+		local goodId = rawget(goodInfo, "good_id")
+		if selfId and goodId and rawget(cacheData, "good_id") == goodId and 
+			rawget(cacheData, "self_id") == selfId then
+			self._data[i].sData = goodInfo
+			break
+		end
+	end
+	self:_sortData()
+	if refresh then
+		self:_showFilter()
+	end
+end
+
+function GuildAuctionBaseLayer:_onBiddingClick( data )
+	local uid = rawget(data, "bidder_uid") or 0
+	if uid == G_Me.userData.id then
+		G_Popup.langTip("lang_guild_auction_bidding_tip")
+		return
+	end
+	local goodId = rawget(data, "good_id") or 0
+	local goodInfo = G_ConfigHelper.tryGet("guild_auction_reward", goodId)
+	local selfId = rawget(data, "self_id") or 0
+	if goodInfo then
+		local sOffer = rawget(data, "offer")
+		local offer = sOffer and sOffer or goodInfo.price_min
+		if uid ~= 0 then
+			offer = sOffer + goodInfo.price_add
+		end
+		local buyParams = {type = goodInfo.type, value = goodInfo.value, size = goodInfo.size}
+		local costList = {{type = goodInfo.buy_type, value = goodInfo.buy_value, size = math.min(offer, goodInfo.price_max)}}
+		local sendFunc = function()
+			local inTime = require("app.scenes.guildAuction.GuildAuctionHelper").isAuctionInTime(self._funcId)
+			if not inTime then
+				G_Popup.langTip("common_text_activity_over")
+				return
+			end
+			G_HandlersManager.guildAuctionHandler:sendGuildAuction(GuildAuctionConst.AUCTION_TYPE_GUILD, 
+				self._funcId, goodId, GuildAuctionConst.OFFER_TYPE_BIDDING, math.min(offer, goodInfo.price_max), selfId)
+		end
+
+		if not G_Me.userBehaviorData:getCommonCheck("guild_auction_bidding_check") then
+			G_Popup.buyOnceConfirmEx(buyParams, costList, sendFunc, handler(self, self._checkBoxFunc))
+		else
+			sendFunc()
+		end
+	end
+end
+
+function GuildAuctionBaseLayer:_onBuyClick( data )
+	local goodId = rawget(data, "good_id") or 0
+	local selfId = rawget(data, "self_id") or 0
+	local goodInfo = G_ConfigHelper.tryGet("guild_auction_reward", goodId)
+	if goodInfo then
+		local buyParams = {type = goodInfo.type, value = goodInfo.value, size = goodInfo.size}
+		local costList = {{type = goodInfo.buy_type, value = goodInfo.buy_value, size = goodInfo.price_max}}
+		local sendFunc = function()
+			local inTime = require("app.scenes.guildAuction.GuildAuctionHelper").isAuctionInTime(self._funcId)
+			if not inTime then
+				G_Popup.langTip("common_text_activity_over")
+				return
+			end
+			G_HandlersManager.guildAuctionHandler:sendGuildAuction(GuildAuctionConst.AUCTION_TYPE_GUILD, 
+				self._funcId, goodId, GuildAuctionConst.OFFER_TYPE_BUY, goodInfo.price_max, selfId)
+		end
+
+		if not G_Me.userBehaviorData:getCommonCheck("guild_auction_bidding_check") then
+			G_Popup.buyOnceConfirmEx(buyParams, costList, sendFunc, handler(self, self._checkBoxFunc))
+		else
+			sendFunc()
+		end
+	end
+end
+
+
+function GuildAuctionBaseLayer:_openChooseTypePop(selectType)
+    local title = G_lang.get("lang_pack_choose_type_name")
+    local tipText = G_lang.get("lang_pack_choose_type_tip")
+    local dataList = {}
+
+    local auctionSortInfo = require("app.cfg.auction_type")
+    local len = auctionSortInfo.getLength()
+    for i = 1,len do
+        local cfg = auctionSortInfo.indexOf(i)
+            dataList[#dataList + 1] = {
+                index = cfg.id,
+                desc = cfg.name,
+                sort = cfg.sort
+            }
+    end
+    table.sort(dataList,function(data1,data2)
+       if data1.sort ~= data2.sort then
+           return data1.sort < data2.sort
+       end
+       return data1.index < data2.index
+    end )
+
+    G_Popup.newPopup(function()
+        return require("app.common.CommonSelectPop").new(title,tipText,dataList,clone(self._excludeTypeIndexs))
+    end,nil,nil,true)
+end
+
+function GuildAuctionBaseLayer:onSelect(data)
+    self._excludeTypeIndexs = data
+    self:_updateSelectNode()
+    self:_showFilter(nil, true)
+end
+
+function GuildAuctionBaseLayer:_updateSelectNode()
+    local auctionSortInfo = require("app.cfg.auction_type")
+    local len = auctionSortInfo.getLength()
+    local name = G_lang.get("lang_pack_choose_type_name")
+    for i = 1,len do
+        local cfg = auctionSortInfo.indexOf(i)
+        if self._excludeTypeIndexs[cfg.id] ~= true then
+            name = cfg.name
+            break
+        end
+    end
+    self._csbNode:getSubNodeByName("Node_select_type"):updateLabel("Text_select_name",name)
+end
+
+function GuildAuctionBaseLayer:_isOpenToday( dayStr )
+	local date = G_ServerTime:getDateObject()
+
+	return string.byte(dayStr,date.wday) == 49
+end
+
+function GuildAuctionBaseLayer:refreshView( data, isFilter )
+	self._data = data or {}
+	self:_sortData()
+	if not self._listView then
+		self._csbNode:updateLabel("Text_no_good_tip",{
+			text = G_lang.get("lang_guild_auction_no_good_tip"),
+			outlineColor = true,
+			visible = #self._data <= 0,
+		})
+		self:_initGoodsList()
+	end
+	self:_showFilter(isFilter)
+end
+
+function GuildAuctionBaseLayer:_showFilter( isFilter, isSelected )
+	if not self._inTime or #self._data <= 0 then
+		return
+	end
+	if isFilter == nil then
+		isFilter = self._isFilter
+	end
+	local excludeType
+    local auctionSortInfo = require("app.cfg.auction_type")
+    local len = auctionSortInfo.getLength()
+    for i = 1,len do
+        local cfg = auctionSortInfo.indexOf(i)
+        if self._excludeTypeIndexs[cfg.id] ~= true then
+            excludeType = cfg.id
+            break
+        end
+    end
+
+	if #self._data > 0 then
+		if isFilter or excludeType then
+			self._filterData = {}
+			for i = 1, #self._data do
+				local data = self._data[i]
+				if (not isFilter or rawget(data.sData, "bidder_uid") == G_Me.userData.id) then
+					if excludeType then
+						local goodId = rawget(data.sData, "good_id") or 0
+						local goodInfo = G_ConfigHelper.tryGet("guild_auction_reward", goodId) or {}
+						if goodInfo.name_choose == excludeType then
+							self._filterData[#self._filterData + 1] = data
+						end
+					else
+						self._filterData[#self._filterData + 1] = data
+					end
+				end
+			end
+			local openTime, endTime
+			if self._auctionTypeInfo then
+				openTime = self._auctionTypeInfo.open_time + self._auctionTypeInfo.prepare_time
+				endTime = self._auctionTypeInfo.last_time
+			end
+			self._listView:setUpdateCell(function ( view,cell,idx )
+				cell:updateCell(self._filterData[idx + 1], openTime, endTime)
+			end)
+			if not excludeType and self._isFilter == isFilter then
+				self._listView:updateCellNums(#self._filterData)
+			else
+				self._listView:setCellNums(#self._filterData)
+			end
+		else
+			local openTime, endTime
+			if self._auctionTypeInfo then
+				openTime = self._auctionTypeInfo.open_time + self._auctionTypeInfo.prepare_time
+				endTime = self._auctionTypeInfo.last_time
+			end
+			self._listView:setUpdateCell(function ( view,cell,idx )
+				cell:updateCell(self._data[idx + 1], openTime, endTime)
+			end)
+			if isSelected then
+				self._listView:setCellNums(#self._data)
+			elseif self._isFilter == isFilter then
+				self._listView:updateCellNums(#self._data)
+			else
+				self._listView:setCellNums(#self._data)
+			end
+		end
+	end
+	self._isFilter = isFilter
+end
+
+function GuildAuctionBaseLayer:_checkBoxFunc( sender, state )
+	local selected = state == 0
+    G_Me.userBehaviorData:setCommonCheck("guild_auction_bidding_check", selected)
+end
+
+function GuildAuctionBaseLayer:onExit( ... )
+	uf_eventManager:removeListenerWithTarget(self)
+	self:_removeTimer()
+	if self._listView ~= nil then
+		self._listView:removeFromParent()
+		self._listView = nil
+	end
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+end
+
+return GuildAuctionBaseLayer

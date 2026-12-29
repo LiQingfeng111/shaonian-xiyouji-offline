@@ -1,0 +1,524 @@
+--
+-- DressBlessLayer.lua
+-- 时装护佑页面 - 参考神翼护阵功能实现
+--
+
+local DressBlessLayer = class("DressBlessLayer", function ( ... )
+	return display.newLayer("DressBlessLayer")
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local EffectNode = require "app.effect.EffectNode"
+local DressUIHelper = require("app.scenes.dress.DressUIHelper")
+
+-- 护佑位置对应的连线特效
+local LineEffectList = {
+	pos_2 = {
+		[1] = "effect_huzhen_ready_02",
+		[2] = "effect_huzhen_ready_02_f"
+	}
+}
+
+-- 护佑开始时的连线特效
+local startLineEffectList = {
+	pos_2 = {
+		[1] = "effect_huzhen_start_02",
+		[2] = "effect_huzhen_start_02_f"
+	}
+}
+
+function DressBlessLayer:ctor(control, dressId )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil		-- 布局
+	self._dressId = G_Me.userData.dressId	-- 时装ID(因为护佑只针对自己身上穿的)
+	self._blessInfo = nil	-- 护佑信息
+	self._blessNodeList = {}-- 护佑节点列表
+	self._blessLineEffect = {}-- 连线特效
+	self._control = control
+
+	-- 时装Spine动画现在由DressUIHelper管理
+
+	self._isPlayingEffect = false
+end
+
+function DressBlessLayer:onEnter( ... )
+	self._isPlayingEffect = false
+	self._dressId = G_Me.userData.dressId
+	local dressData = G_Me.dressData
+	self._curDressData = dressData:getDressDataById(self._dressId)
+	self:_initData()
+	self:_initUI()
+	-- 播放入场
+	self._control:lock()
+
+	local resId = self:_getDressRes()
+	-- self._csbNode:getSubNodeByName("ProjectNode_dress_knight"):setScale(0.5)
+	DressUIHelper.playEnterKnightAni(
+		self._csbNode:getSubNodeByName("ProjectNode_dress_knight"),
+		{
+			resId = resId,
+			isDress = checkbool(self._curDressData),
+		},
+		function()	
+			self:_updateView()
+			self._control:unlock()
+		end
+	)
+	-- 事件注册
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRESS_BLESS_GET_INFO, self._onGetBlessInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRESS_BLESS, self._onDressBless, self)
+end
+
+function DressBlessLayer:_updateView()
+
+	-- 本地数据，主角的和时装的
+	local dressData = G_Me.dressData:getDressDataById(self._dressId)
+	local dressInfo = ConfigHelper.get("dress_info", self._dressId)
+
+	local resId, isBoy = self:_getDressRes()
+
+	-- 更新武将信息
+	local knightNode = self._csbNode:getSubNodeByName("ProjectNode_dress_knight")
+	DressUIHelper.updateDressKnightInfo(knightNode, {
+		dressId = self._dressId,
+		resId = resId,
+		isDress = checkbool(self._curDressData),
+		name = dressInfo and dressInfo.name or G_Me.userData.name,
+		color = dressInfo and dressInfo.color or 6, -- 默认品质
+		showStar = checkbool(self._curDressData),
+		star = self._curDressData and self._curDressData.star or 0,
+		hideBubble = true,
+		control = self._control,
+	})
+
+end
+
+function DressBlessLayer:onExit( ... )
+	-- 消除时装spine做动画用的缓存，必须在csb销毁之前
+	DressUIHelper.destroyDressKnight(self._csbNode:getSubNodeByName("Panel_knight_container"))
+
+	self._csbNode:removeFromParent(true)
+	self._csbNode = nil
+	uf_eventManager:removeListenerWithTarget(self)
+	self:_unInitUI()
+
+	local nowPower = G_Me.userData.power
+	G_Me.dressBlessData:setLastPower(nowPower)
+end
+
+function DressBlessLayer:_initData()
+	-- 请求获取时装护佑信息
+	G_HandlersManager.dressBlessHandler:sendGetDressBlessInfo()
+end
+
+function DressBlessLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("DressBlessLayer","dress"))
+	self:addChild(self._csbNode)
+
+	local contentSize = self:getParent():getContentSize()
+	self._csbNode:setContentSize(contentSize)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self:_addBlessEffectBg()
+
+	-- 帮助按钮回调
+	self._csbNode:updateButton("Button_help", handler(self, self._openHelpPop))
+
+
+	--文本描边
+	self._csbNode:updateLabel("Text_help_btn",{
+		text = G_lang.get("common_btn_help"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	--护佑
+	self._csbNode:updateLabel("Text_guard", {
+		text = G_lang.get("lang_dress_bless_tab"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+	local dressData = G_Me.dressData:getDressDataById(self._dressId)
+	local dressInfo = ConfigHelper.get("dress_info", self._dressId)
+
+	local nodeBottom = self._csbNode:getSubNodeByName("Node_bottom")
+	nodeBottom:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	nodeBottom:setVisible(false)
+	local nodeDressInfo = self._csbNode:getSubNodeByName("Node_wing_info")
+	nodeDressInfo:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+
+	self._csbNode:updateLabel("Text_wing_level_value", dressData.level)
+
+	self._csbNode:updateLabel("Text_guard_level",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		visible = false
+	})
+
+	UpdateNodeHelper.updateQualityLabel(self._csbNode:getSubNodeByName("Text_wing_name"), dressInfo.color, dressInfo.name, 24, false)
+	
+	--按钮回调
+	self._csbNode:updateButton("Button_guard_attr",handler(self,self._onAttrClicked))
+
+	self:_initBlessNodes()
+	self:_updateAttrInfo()
+	self:_checkPowerChanged()
+end
+
+-- 获取时装资源ID
+function DressBlessLayer:_getDressRes()
+	local dressInfo = self:_getDressInfo()
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+
+	local isBoy = knightData.cfgData.sex == 1
+	if require("app.common.DressResHelper").isDressSexSame(dressInfo.id) then
+		return dressInfo.res_id, isBoy
+	end
+	-- 女性时装的资源id 是男性资源id+1
+	return dressInfo.res_id + (isBoy and 0 or 1), isBoy
+end
+
+-- 获取时装本地数据
+function DressBlessLayer:_getDressInfo()
+	return ConfigHelper.get("dress_info", self._dressId)
+end
+
+function DressBlessLayer:_openHelpPop()
+	-- 显示护佑帮助信息
+	G_Popup.newHelpPopup(
+		G_lang.get("lang_dress_bless_title"),
+		G_lang.get("lang_dress_bless_content")
+	)
+end
+
+-- 强化回来检测战力变化
+function DressBlessLayer:_checkPowerChanged()
+	if self._dressId == G_Me.userData.dressId then
+		local nowPower = G_Me.userData.power
+		local lastPower = G_Me.dressBlessData:getLastPower()
+
+		local diffPower = nowPower - lastPower
+
+		G_Me.dressBlessData:setLastPower(nowPower)
+
+		if diffPower > 0 and lastPower > 0 then
+			G_Popup.newPowerAddEffect(diffPower, display.height * 0.6)
+		end
+	end
+end
+
+function DressBlessLayer:_addBlessEffectBg()
+	local blessBgEffect = EffectNode.new("effect_huzhen_ready_fz")
+	blessBgEffect:play()
+
+	local nodeBgEffect = self._csbNode:getSubNodeByName("Node_guard_effect")
+	nodeBgEffect:addChild(blessBgEffect)
+end
+
+function DressBlessLayer:_onGetBlessInfo(data)
+	local dress_id = rawget(data, "dress_id") or 0
+	local bless_dress = rawget(data, "bless_dress") or {}
+	
+	-- 确认是当前时装的护佑信息
+	if dress_id ~= self._dressId then
+		return
+	end
+	
+	self:_updateBlessNode(1, 0)
+	self:_updateBlessNode(2, 0)
+	-- 处理护佑信息映射 (护佑位置 -> 护佑时装id)
+	for i = 1, 2 do
+		local blessItem = bless_dress[i]
+		if blessItem then
+			local pos = rawget(blessItem, "Key") or 0  -- 护佑位置
+			local blessDressId = rawget(blessItem, "Value") or 0  -- 护佑时装ID
+			
+			if pos > 0 then
+				-- 保存护佑信息到数据层
+				G_Me.dressBlessData:setBlessDress(self._dressId, pos, blessDressId)
+				-- 更新对应位置的护佑节点
+				self:_updateBlessNode(pos, blessDressId)
+			end
+		end
+	end
+	
+	-- self:_updateAttrInfo()
+end
+
+function DressBlessLayer:_onDressBless(data)
+	local dress_id = rawget(data, "dress_id") or 0     -- 护佑的时装id
+	local to_bless_id = rawget(data, "to_bless_id") or 0  -- 被护佑的时装id
+	local pos = rawget(data, "pos") or 0               -- 护佑位置
+	
+	-- 确认是当前时装的护佑操作
+	if to_bless_id ~= self._dressId then
+		return
+	end
+	
+	-- 保存护佑信息到数据层
+	G_Me.dressBlessData:setBlessDress(to_bless_id, pos, dress_id)
+	
+	-- 更新对应位置的护佑节点
+	self:_updateBlessNode(pos, dress_id)
+	self:_updateAttrInfo()
+	
+	-- 播放护佑成功特效
+	self:_playBlessSuccessEffect(pos)
+end
+
+-- 播放护佑成功特效
+function DressBlessLayer:_playBlessSuccessEffect(pos)
+	-- 播放护佑位置的成功特效
+	if self._blessNodeList[pos] then
+		-- 这里可以添加护佑成功的特效动画
+		-- 暂时使用简单的缩放效果
+		local blessNode = self._blessNodeList[pos]
+		if blessNode then
+			local scale1 = cc.ScaleTo:create(0.1, 1.2)
+			local scale2 = cc.ScaleTo:create(0.1, 1.0)
+			local sequence = cc.Sequence:create(scale1, scale2)
+			blessNode:runAction(sequence)
+		end
+	end
+	
+	-- 播放连线特效
+	self:_playBlessLineEffect(pos)
+end
+
+-- 播放护佑连线特效
+function DressBlessLayer:_playBlessLineEffect(pos)
+	-- 根据护佑位置播放对应的连线特效
+	local effectName = startLineEffectList["pos_2"]
+	if effectName and effectName[pos] then
+		local lineEffect = EffectNode.new(effectName[pos])
+		lineEffect:play()
+		-- 添加到对应位置
+		self:addChild(lineEffect)
+		-- 播放完成后自动移除
+		lineEffect:registerScriptHandler(function(event)
+			if event == "ANIMATION_EVENT" then
+				lineEffect:removeFromParent()
+			end
+		end)
+	end
+end
+
+function DressBlessLayer:_updateAttrInfo()
+	local dressData = G_Me.dressData:getDressDataById(self._dressId)
+	local isAllBless = G_Me.dressBlessData:isAllBlessPosFull(self._dressId)
+
+	if not isAllBless then
+		local dressInfo = ConfigHelper.get("dress_info", self._dressId)
+		self._csbNode:updateLabel("Text_attr_tip", G_lang.get("lang_dress_bless_not_full_tip"))
+		self._csbNode:updateLabel("Text_attr_value", {
+			text = G_lang.get("lang_dress_bless_current_attr"),
+			visible = true
+		})
+	else
+		self._csbNode:updateLabel("Text_attr_tip", G_lang.get("lang_dress_bless_full_tip"))
+		self._csbNode:updateLabel("Text_attr_value", {
+			text = G_lang.get("lang_dress_bless_max_attr"),
+			visible = true
+		})
+	end
+end
+
+function DressBlessLayer:_initBlessNodes()
+	local blessSize = 2 -- 时装最多被2个时装护佑
+
+	-- 隐藏其他护佑位
+	self._csbNode:getSubNodeByName("Node_guard_4"):setVisible(false)
+	self._csbNode:getSubNodeByName("Node_guard_5"):setVisible(false)
+	self._csbNode:getSubNodeByName("Node_guard_6"):setVisible(false)
+
+	self._csbNode:getSubNodeByName("Node_guard_"..blessSize):setVisible(true)
+	
+	for i=1, blessSize do
+		local nodeBless = self._csbNode:getSubNodeByName("Node_guard_"..blessSize.."_"..i)
+
+		local blessIconNode = self._blessNodeList[i]
+		if blessIconNode == nil then
+			blessIconNode = require("app.scenes.dress.DressBlessNode").new(i, handler(self,self._addBlessDressIcon), handler(self,self._dressIconClicked))
+			nodeBless:addChild(blessIconNode)
+			table.insert(self._blessNodeList, i, blessIconNode)
+		end
+
+		-- 从服务器数据获取护佑时装ID
+		local dressBlessId = G_Me.dressBlessData:getBlessDressId(self._dressId, i)
+		blessIconNode:updateNode(dressBlessId, self._dressId)
+
+		local lineEffect = self._blessLineEffect[i]
+		if lineEffect == nil then
+			lineEffect = EffectNode.new(LineEffectList["pos_"..blessSize][i])
+			lineEffect:play()
+
+			local nodeLineEffect = self._csbNode:getSubNodeByName("Node_effect_line_"..blessSize.."_"..i)
+			nodeLineEffect:addChild(lineEffect)
+
+			table.insert(self._blessLineEffect, i, lineEffect)
+		end
+
+		lineEffect:setVisible(dressBlessId ~= 0)
+	end
+end
+
+function DressBlessLayer:_updateBlessNode(pos, dressId)
+	if pos == 0 then return end
+
+	local blessIconNode = self._blessNodeList[pos]
+	if blessIconNode == nil then
+		return
+	end
+
+	blessIconNode:updateNode(dressId, self._dressId)
+
+	--卸下护佑时装
+	if dressId == 0 then
+		self:_updateUninstallBless(pos, dressId)
+	--上阵护佑时装
+	elseif dressId > 0 then
+		self:_updateInstallBless(pos, dressId)
+	end
+end
+
+function DressBlessLayer:_updateInstallBless(pos, dressId)
+	local blessSize = 2
+
+	local nodeBless = self._csbNode:getSubNodeByName("Node_guard_"..blessSize.."_"..pos)
+
+	local blessAddEffect = EffectNode.new("effect_huzhen_start_01", function (event, ... )
+		if event == "finish" then
+			local effect2 = EffectNode.new(startLineEffectList["pos_"..blessSize][pos], function (event,...)
+				if event == "finish" then
+					local effect3 = EffectNode.new("effect_huzhen_start_04", function (event,...)
+						if event == "finish" then
+							self:_showTextSummary(pos, dressId)
+							self._isPlayingEffect = false
+						end
+					end)
+					effect3:setDouble(1.5)
+					effect3:play()
+					effect3:setAutoRelease(true)
+
+					self._csbNode:getSubNodeByName("Node_guard_add_effect"):addChild(effect3)
+
+					local lineEffect = self._blessLineEffect[pos]
+					if lineEffect == nil then
+						lineEffect = EffectNode.new(LineEffectList["pos_"..blessSize][pos])
+						lineEffect:play()
+
+						local nodeLineEffect = self._csbNode:getSubNodeByName("Node_effect_line_"..blessSize.."_"..pos)
+						nodeLineEffect:addChild(lineEffect)
+						table.insert(self._blessLineEffect, pos, lineEffect)
+					end
+
+					lineEffect:setVisible(dressId ~= 0)
+				end
+			end)
+			effect2:setDouble(1.5)
+			effect2:play()
+			effect2:setAutoRelease(true)
+
+			local nodeLineEffect = self._csbNode:getSubNodeByName("Node_effect_line_"..blessSize.."_"..pos)
+			nodeLineEffect:addChild(effect2)
+		end
+	end)
+	blessAddEffect:setDouble(1.5)
+	blessAddEffect:play()
+	self._isPlayingEffect = true
+	blessAddEffect:setAutoRelease(true)
+
+	nodeBless:addChild(blessAddEffect)
+end
+
+function DressBlessLayer:_updateUninstallBless(pos, dressId)
+	local lineEffect = self._blessLineEffect[pos]
+	lineEffect:setVisible(false)
+
+	local nowPower = G_Me.userData.power
+	G_Me.dressBlessData:setLastPower(nowPower)
+end
+
+function DressBlessLayer:_showTextSummary(pos, dressId)
+	if pos == 0 or dressId == 0 then return end
+	
+	-- TODO: 计算护佑属性加成
+	-- local resultAttrList = G_Me.dressData:getDressBlessResultAttr(dressId, self._dressId)
+
+	-- 战力飘字
+	local lastPower = G_Me.dressBlessData:getLastPower()
+	local diffPower = G_Me.userData.power - lastPower
+	if diffPower > 0 then
+		G_Popup.newPowerAddEffect(diffPower, display.height * 0.6)
+	end
+
+	local params = {}
+	-- TODO: 添加属性飘字逻辑
+	G_Popup.textSummary(params)
+end
+
+function DressBlessLayer:_addBlessDressIcon(pos,dressId)
+	if self._isPlayingEffect then
+		return
+	end
+	G_Me.dressBlessData:setLastPower(G_Me.userData.power)
+
+	local dressInfo = G_Me.dressData:getDressDataById(self._dressId)
+	if not dressInfo.isUsed then
+		G_Popup.tip(G_lang.get("lang_dress_bless_only_equipped"))
+		G_HandlersManager.dressBlessHandler:sendDressBless(0, self._dressId, pos)
+	else
+		self._isPlayingEffect = false
+		local chooseLayer = require("app.scenes.dress.DressChooseListLayer").new(pos, self._dressId)
+		display.getRunningScene():addToTopLayer(chooseLayer)
+	end
+end
+
+function DressBlessLayer:_dressIconClicked(pos, dressId)
+	if self._isPlayingEffect then
+		return
+	end
+	
+	-- 如果有护佑时装，显示护佑时装信息弹窗
+	if dressId and dressId > 0 then
+		G_Popup.newPopup(function()
+			return require("app.scenes.dress.DressBlessInfoPopup").new(pos, self._dressId, dressId,function()
+	            local enhanceIsOpened, enhanceErrMsg = G_Responder.funcIsOpened(G_FunctionConst.FUNC_DRESS_ENHANCE)
+	            local hasDress, noDressErrMsg = G_Me.dressData:hasDress(), G_lang.get("lang_dress_no_dress_tab_desc")
+	            -- 如果没有时装，则也不开启
+	            local noOpen, noOpenTips = false, ""
+	            if not enhanceIsOpened then
+	                noOpen, noOpenTips = not enhanceIsOpened, enhanceErrMsg
+	            else
+	                noOpen, noOpenTips = not hasDress, noDressErrMsg
+	            end
+	            if not noOpen then
+	                self._control:selectTabChange(require("app.scenes.dress.DressMainLayer").TAB_ENHANCE, dressId)
+	                -- G_ModuleDirector:popModule()
+	            else
+	                G_Popup.tip(noOpenTips)
+	            end
+			end)
+		end)
+	else
+		-- 空位时显示提示或其他逻辑
+		G_Popup.tip(G_lang.get("lang_dress_bless_empty_slot_tip"))
+	end
+end
+
+function DressBlessLayer:_onAttrClicked( ... )
+	G_Popup.newPopup(function ()
+		return require("app.scenes.dress.DressBlessAttrPopup").new(self._dressId)
+	end)
+end
+
+function DressBlessLayer:_isAllBlessPosFull()
+	return G_Me.dressBlessData:isAllBlessPosFull(self._dressId)
+end
+
+function DressBlessLayer:_unInitUI( ... )
+	self._isPlayingEffect = false
+	--清理飘字
+	display.getRunningScene():clearTextSummary()
+end
+
+return DressBlessLayer

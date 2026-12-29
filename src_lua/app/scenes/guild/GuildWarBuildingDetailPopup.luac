@@ -1,0 +1,399 @@
+--
+-- Author: QYQ
+-- Date: 2017-03-28 13:25:16
+--
+-- 帮派战建筑详情弹窗
+local GuildWarBuildingDetailPopup = class("GuildWarBuildingDetailPopup", function ()
+	return display.newNode("GuildWarBuildingDetailPopup")
+end)
+
+local SchedulerHelper 		= require("app.common.SchedulerHelper")
+local UpdateNodeHelper 		= require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper 	= require("app.common.UpdateButtonHelper")
+local WListView 			= require("app.ui.WListView")
+local GuildConst 			= require("app.const.GuildConst")
+
+GuildWarBuildingDetailPopup.WING_KEY = "guild_wing_is_hide"
+
+function GuildWarBuildingDetailPopup:ctor( cityId, isMyGuild )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+
+	self._updateHandler = nil
+	self._knightList = nil
+	self._dataList = nil
+
+	self._cityId = cityId or GuildConst.CITY_HALL
+	self._isMyGuild = isMyGuild
+
+	self._isWingHide = G_Me.userBehaviorData:getCommonCheck(GuildWarBuildingDetailPopup.WING_KEY)
+end
+
+function GuildWarBuildingDetailPopup:onEnter()
+	self:_initUI()
+
+	-- 敌方公会面板，开启定时器，更新界面
+	if not self._isMyGuild then
+		self:_startHandler()
+	end
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_WAR_CHANGE,	self._onChange,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_WAR_UPDATE,	self._onChange,		self)
+end
+
+function GuildWarBuildingDetailPopup:onExit()
+	self:_unInitUI()
+	self:_stopHandler()
+
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function GuildWarBuildingDetailPopup:_initUI()
+	self:center()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GuildWarBuildingDetailPopup","guild"))
+	self:addChild(self._csbNode)
+
+	local guildwar_territory = require("app.cfg.guildwar_territory")
+	local guildwarTerritory = guildwar_territory.get(self._cityId)
+	assert(guildwarTerritory,"guildwar_territory is nil with ID:" .. tostring(self._cityId))
+
+	-- 更新标题
+	UpdateNodeHelper.updateCommonFullPop(self, guildwarTerritory.name)
+
+	-- 描边
+	self._csbNode:updateLabel("Text_total_point", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	-- 调整布防
+	local btnDefend = self._csbNode:getSubNodeByName("ProjectNode_defend")
+	UpdateButtonHelper.updateNormalButton(btnDefend,{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_guild_war_defend_array"),
+		callback = handler(self, self._onDefendClick),
+		visible = self._isMyGuild,
+	})
+	--是否显示神翼
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("UIButton_wing_show"),{
+	    texture = G_Url:getUI_icon("icon_lv1_wing"),
+        callback = handler(self,self._changeWingView),
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        text = self._isWingHide and G_lang.get("lang_guild_war_wing_show") or G_lang.get("lang_guild_war_wing_hide"),
+	})
+
+	self._csbNode:updateLabel("Text_tip", {visible = self._isMyGuild})
+	self._csbNode:updateNodeByName("Node_my_right", {visible = self._isMyGuild})
+	self._csbNode:updateNodeByName("Panel_enemy", {visible = not self._isMyGuild})
+	self._csbNode:updateNodeByName("Node_enemy_right", {visible = not self._isMyGuild})
+
+	-- 信息更新
+	self:_updateLeftNode()
+	self:_updateMyRightNode()
+	self:_updateKnightList()
+	self:_updateDefendPoint()
+end
+
+function GuildWarBuildingDetailPopup:_unInitUI()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+	self._dataList = nil
+	self._knightList = nil
+end
+
+function GuildWarBuildingDetailPopup:_updateLeftNode()
+	local node = self._csbNode:getSubNodeByName("Node_info_left")
+
+	if self._cityId == GuildConst.CITY_HALL then
+		if self._isMyGuild then
+			node:updateLabel("Text_building_desc", G_lang.get("lang_guild_war_desc_hall"))
+		else
+			node:updateLabel("Text_building_desc", G_lang.get("lang_guild_war_desc_hall_enemy"))
+		end
+		node:updateLabel("Text_building_improve", "")
+	elseif self._cityId == GuildConst.CITY_GATE then
+		if self._isMyGuild then
+			node:updateLabel("Text_building_desc", G_lang.get("lang_guild_war_desc_gate"))
+		else
+			node:updateLabel("Text_building_desc", G_lang.get("lang_guild_war_desc_gate_enemy"))
+		end
+		node:updateLabel("Text_building_improve", "")
+	elseif self._cityId == GuildConst.CITY_GOD then
+		node:updateLabel("Text_building_desc", G_lang.get("lang_guild_war_buf_god"))
+		node:updateLabel("Text_building_improve", G_Me.guildWarData:getCityImprove(self._cityId))
+	elseif self._cityId == GuildConst.CITY_MONSTER then
+		node:updateLabel("Text_building_desc", G_lang.get("lang_guild_war_buf_monster"))
+		node:updateLabel("Text_building_improve", G_Me.guildWarData:getCityImprove(self._cityId))
+	elseif self._cityId == GuildConst.CITY_HUMAN then
+		node:updateLabel("Text_building_desc", G_lang.get("lang_guild_war_buf_human"))
+		node:updateLabel("Text_building_improve", G_Me.guildWarData:getCityImprove(self._cityId))
+	end
+end
+
+function GuildWarBuildingDetailPopup:_updateMyRightNode()
+	local node = self._csbNode:getSubNodeByName("Node_my_right")
+
+	local leftCount = G_Me.guildWarData:getMyCityMemberLeftCount(self._cityId)
+	local maxCount = G_Me.guildWarData:getCityMaxMember(self._cityId)
+
+	if self._cityId == GuildConst.CITY_HALL then
+		node:updateLabel("Text_defend_value", leftCount)
+	else
+		node:updateLabel("Text_defend_value", leftCount .. "/" .. maxCount)
+	end
+end
+
+-- 更新信息
+function GuildWarBuildingDetailPopup:_updateAttackInfo()
+	if not self._myGuild then
+		local panel = self._csbNode:getSubNodeByName("Panel_enemy")
+
+		local strCount = G_Me.guildWarData:getFightCount()
+		if G_Me.guildWarData:getFightCount() < G_Me.guildWarData:getMaxFightCount() then
+			strCount = strCount .. G_lang.get("lang_guild_war_recover", {time = self:_leftTimeShow(G_Me.guildWarData:getCountRecoverTime())})
+		end
+		panel:updateLabel("Text_count_value", strCount)
+	end
+end
+
+-- 更新防守CD
+function GuildWarBuildingDetailPopup:_updateKnightCd()
+	local cells = self._knightList:getCreatedCells()
+	if cells ~= nil then
+		for i,cell in ipairs(cells) do
+			cell:updateCDTime()
+		end
+	end
+end
+
+-- 更新人物列表
+function GuildWarBuildingDetailPopup:_updateKnightList()
+	local isUpdate = true
+	if self._knightList == nil then
+		local panel = self._csbNode:getSubNodeByName("Image_knight_bg")
+		local panelSize = panel:getContentSize()
+
+		self._knightList = WListView.new(panelSize.width - 10, panelSize.height, 220, 285, false)
+		self._knightList:setPositionX(5)
+		self._knightList:setCreateCell(function ( )
+			return require("app.scenes.guild.GuildWarKnightNode").new(handler(self, self._onKnightClick), self._isMyGuild)
+		end)
+
+		panel:addChild(self._knightList)
+
+		isUpdate = false
+	end
+
+	-- 判断帮派
+	local dataList = {}
+	if self._isMyGuild then
+		dataList = G_Me.guildWarData:getMyMembersByCityId(self._cityId)
+	else
+		dataList = G_Me.guildWarData:getEnemyMembersByCityId(self._cityId)
+	end
+
+	-- 排序
+	table.sort(dataList, function ( lUser, rUser )
+		if lUser.isDie ~= rUser.isDie then
+			return not lUser.isDie
+		end
+
+		return lUser.power > rUser.power
+	end)
+
+	self._knightList:setUpdateCell(function ( view, cell, index )
+		cell:setInfo(dataList[index + 1],self._isWingHide)
+	end)
+
+	if isUpdate then
+		self._knightList:updateCellNums(#dataList)
+	else
+		self._knightList:setCellNums(#dataList)
+	end
+	self._dataList = dataList
+	self:_updateKnightCd()
+end
+
+-- 更新顶部防御点
+function GuildWarBuildingDetailPopup:_updateDefendPoint()
+	local totalPoint = 0
+	local cityMemberCount = 0
+
+	if self._isMyGuild then
+		totalPoint = G_Me.guildWarData:getMyCityDefendPoint(self._cityId)
+		cityMemberCount = G_Me.guildWarData:getMyCityMemberCount(self._cityId)
+	else
+		totalPoint = G_Me.guildWarData:getEnemyCityDefendPoint(self._cityId)
+		cityMemberCount = G_Me.guildWarData:getEnemyCityMemberCount(self._cityId)
+	end
+
+	local loadingBar = self._csbNode:getSubNodeByName("LoadingBar_progress")
+
+	if cityMemberCount == 0 then
+		loadingBar:setPercent(0)
+	else
+		loadingBar:setPercent(totalPoint / (cityMemberCount * GuildConst.DEFEND_POINT_MAX) * 100)
+	end
+	self._csbNode:updateLabel("Text_total_point", G_lang.get("lang_guild_war_total_point", {point = totalPoint .. "/" .. tostring(cityMemberCount * GuildConst.DEFEND_POINT_MAX)}))
+end
+
+function GuildWarBuildingDetailPopup:_startHandler()
+	if self._updateHandler == nil then
+		self._updateHandler = SchedulerHelper.newSchedule(handler(self,self._updateSchedule),1)
+		self:_updateSchedule()
+	end
+end
+
+function GuildWarBuildingDetailPopup:_stopHandler()
+	if self._updateHandler ~= nil then
+		SchedulerHelper.cancelSchedule(self._updateHandler)
+		self._updateHandler = nil
+	end
+end
+
+function GuildWarBuildingDetailPopup:_updateSchedule( )
+	self:_updateAttackInfo()
+	self:_updateKnightCd()
+end
+
+function GuildWarBuildingDetailPopup:_leftTimeShow( time )
+	local nowTime = G_ServerTime:getTime()
+	local leftTime = time - nowTime
+
+	if leftTime > 0 then
+		local min = math.floor(leftTime / 60)
+		local sec = leftTime % 60
+
+		return string.format("%02d:%02d", min, sec)
+	end
+
+	return "00:00"
+end
+
+-- Button Callback
+------------------------------------------------------------------------
+
+function GuildWarBuildingDetailPopup:_onCloseClick()
+	self:removeFromParent()
+end
+
+-->>Function
+--	Destription:	设置神翼的可见状态
+function GuildWarBuildingDetailPopup:_changeWingView()
+	self._isWingHide = not self._isWingHide
+	self._knightList:updateCellNums(#self._dataList)
+	G_Me.userBehaviorData:setCommonCheck(GuildWarBuildingDetailPopup.WING_KEY,self._isWingHide)
+	--更新文本
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("UIButton_wing_show"),{
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        text = self._isWingHide and G_lang.get("lang_guild_war_wing_show") or G_lang.get("lang_guild_war_wing_hide"),
+	})
+end
+
+-- 布防按钮
+function GuildWarBuildingDetailPopup:_onDefendClick()
+
+	local myGuildData = G_Me.guildData:getMemberDataByUid(G_Me.userData.id)
+
+	if myGuildData == nil then
+		return
+	end
+
+	-- 成员无法布防
+	if myGuildData.position == 3 then
+		G_Popup.tip(G_lang.get("lang_guild_war_defend_only_master"))
+		return
+	end
+
+	-- 比赛中无法布防
+	if G_Me.guildWarData:isInMatch() then
+		G_Popup.tip(G_lang.get("lang_guild_war_in_match"))
+		return
+	end
+
+	G_Popup.newPopup(function ()
+		return require("app.scenes.guild.GuildWarDefendPopup").new(self._cityId)
+	end)
+end
+
+-- 点击人物
+function GuildWarBuildingDetailPopup:_onKnightClick( data )
+	-- 自己帮派不做反应
+	if self._isMyGuild then
+		return
+	end
+
+	-- 结束了
+	if not G_Me.guildWarData:isInMatch() or G_Me.guildWarData:isWarEnd() then
+		G_Popup.tip(G_lang.get("lang_guild_war_over"))
+		return
+	end
+
+	-- 次数不足
+	local fightCount = G_Me.guildWarData:getFightCount()
+	if fightCount <= 0 then
+		G_Popup.tip(G_lang.get("lang_guild_war_fightcount_zero"))
+		return
+	end
+
+	-- 虚弱中
+	if G_Me.guildWarData:isWeakTime() then
+		G_Popup.tip(G_lang.get("lang_guild_war_weak"))
+		return
+	end
+
+	local protectDuration = G_Me.guildWarData:getProtectDuration()
+	local leftTime = data.beFightTime + protectDuration - G_ServerTime:getTime()
+
+	-- 在保护时间内
+	if leftTime > 0 then
+		G_Popup.tip(G_lang.get("lang_guild_war_protect_time"))
+		return
+	end
+	local percent = 0
+	local totalPoint, memberCount = G_Me.guildWarData:getEnemyTotalPoint()
+	if memberCount == 0 then
+		percent = 0
+	else
+		percent = totalPoint * 100 / (memberCount * GuildConst.DEFEND_POINT_MAX)
+	end
+
+	local isPeace,diff = G_Me.guildWarData:getGuildWarIsPeace( percent )
+	-- 帮派保护时间内
+	if isPeace then
+		G_Popup.tip(G_lang.get("lang_guild_war_protect_time2",{
+			time = G_ServerTime:getTimeStrDescBySeconds(diff)
+		}))
+		return
+	end
+
+	-- 已击败
+	if data.isDie then
+		G_Popup.tip(G_lang.get("lang_guild_war_defeated"))
+		return
+	end
+
+	-- 大门没破，不能打大殿
+	if self._cityId == GuildConst.CITY_HALL then
+		local gateCount = G_Me.guildWarData:getEnemyCityMemberLeftCount(GuildConst.CITY_GATE)
+		if gateCount > 0 then
+			G_Popup.tip(G_lang.get("lang_guild_war_gate_first"))
+			return
+		end
+	end
+
+	G_HandlersManager.guildWarHandler:sendGetGuildBattleTeamView(data.sid, data.uid)
+	self:removeFromParent()
+end
+
+-- Server Callback
+------------------------------------------------------------------------
+
+function GuildWarBuildingDetailPopup:_onChange()
+	self:_updateMyRightNode()
+	self:_updateKnightList()
+	self:_updateDefendPoint()
+end
+
+return GuildWarBuildingDetailPopup

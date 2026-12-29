@@ -1,0 +1,758 @@
+
+-- DressEnhanceLayer.lua
+
+--[===========================[
+
+	时装强化界面
+
+]===========================]
+
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+local DressUIHelper = require "app.scenes.dress.DressUIHelper"
+local NumberChanger = require "app.ui.number.NumberChanger"
+
+local DressEnhanceLayer = class("DressEnhanceLayer", function()
+	return cc.Layer:create()
+end)
+
+function DressEnhanceLayer:ctor(control)
+
+	-- 当前时装id
+	self._curDressId = nil
+	-- 当前时装的数据
+	self._curDressData = nil
+
+	-- 从DressMainLayer传过来的控制句柄，用来获取当前玩家选择操作的
+	self._control = control
+
+	self:registerScriptHandler(function(event)
+        if event == "enter" then
+            self:onEnter()
+        elseif event == "exit" then
+            self:onExit()
+        elseif event == "cleanup" then
+            self:onCleanup()
+        end
+    end)
+
+    self._numberChangers = nil
+    self._lastPower = nil
+
+end
+
+function DressEnhanceLayer:onEnter()
+
+	self._numberChangers = {}
+
+	-- 获取当前选中的时装，可能没有
+	local selectId = self._control:getSelectedDressId()
+
+	-- 时装id
+	self._curDressId = selectId
+
+	-- 当前选择的时装的数据，可能为空
+	local dressData = G_Me.dressData
+	self._curDressData = dressData:getDressDataById(selectId)
+
+	-- 布局
+	local csbLayer = cc.CSLoader:createNode(G_Url:getCSB("DressEnhanceLayer", "dress"))
+	self:addChild(csbLayer)
+	self._csbLayer = csbLayer
+
+	-- 适配
+	local contentSize = self:getParent():getContentSize()
+	csbLayer:setContentSize(contentSize)
+	ccui.Helper:doLayout(csbLayer)
+
+	-- 更新界面
+	self:_updateView()
+
+	-- 播放入场
+	self._control:lock()
+
+	local resId = self:_getDressRes()
+
+	DressUIHelper.playEnterKnightAni(
+		self._csbLayer:getSubNodeByName("ProjectNode_dress_knight"),
+		{
+			resId = resId,
+			isDress = checkbool(self._curDressData),
+		},
+		function()
+			self._control:unlock()
+		end
+	)
+
+	-- 事件注册
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRESS_LEVEL_UP_NOTIFY, self._onDressLevelUp, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRESS_STAR_UP_NOTIFY, self._onDressStarUp, self)
+
+end
+
+function DressEnhanceLayer:onExit()
+
+	-- 消除时装spine做动画用的缓存，必须在csb销毁之前
+	DressUIHelper.destroyDressKnight(self._csbLayer:getSubNodeByName("Panel_knight_container"))
+
+	self._csbLayer:removeFromParent(true)
+	self._csbLayer = nil
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	if self._numberChangers then
+		for handler in pairs(self._numberChangers) do
+			handler:stop()
+		end
+
+		self._numberChangers = {}
+	end
+
+end
+
+--[====================[
+
+	选中某个时装的回调函数
+
+	@param dressData 时装数据
+
+]====================]
+
+function DressEnhanceLayer:onSelectedDress(dressId)
+
+	local selectedDressId = dressId
+	local curDressId = self._curDressId
+
+	-- 更新当前选择
+	if curDressId ~= selectedDressId then
+
+		local dressData = G_Me.dressData
+		self._curDressData = G_Me.dressData:getDressDataById(dressId)
+		self._curDressId = selectedDressId
+
+		local resId = self:_getDressRes()
+
+		-- 隐藏UI元素，这里主要是穿戴按钮（如果显示）
+		self:_setEnhanceUIVisible(false)
+		-- 界面锁定，不让其他人点击
+		self._control:lock()
+
+		DressUIHelper.playSwitchKnightAni(
+			self._csbLayer:getSubNodeByName("ProjectNode_dress_knight"),
+			{
+				resId = resId,
+				isDress = checkbool(self._curDressData),
+			},
+			function()
+				self:_setEnhanceUIVisible(true)
+				self._control:unlock()
+				self:_updateView()
+			end
+		)
+
+		-- 清理滚动数字
+		if self._numberChangers then
+			for handler in pairs(self._numberChangers) do
+				handler:stop()
+			end
+
+			self._numberChangers = {}
+		end
+
+		-- 清理动画
+		local parent = self._csbLayer:getSubNodeByName("ProjectNode_dress_knight")
+		parent:removeChildByName("Knight_enhance_ani")
+
+	end
+
+end
+
+-- 获取时装资源
+-- @return 返回时装资源id，和是男是女
+
+function DressEnhanceLayer:_getDressRes()
+
+	local dressInfo = self:_getDressInfo()
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+
+	local isBoy = knightData.cfgData.sex == 1
+	if require("app.common.DressResHelper").isDressSexSame(dressInfo.id) then
+		return dressInfo.res_id, isBoy
+	end
+	-- 女性时装的资源id 是男性资源id+1
+	return dressInfo.res_id + (isBoy and 0 or 1), isBoy
+
+end
+
+-- 获取时装本地数据
+-- @return 返回时装数据
+
+function DressEnhanceLayer:_getDressInfo()
+	return require("app.common.ConfigHelper").get("dress_info", self._curDressData.id)
+end
+
+-- 更新界面
+
+function DressEnhanceLayer:_updateView()
+
+	-- 本地数据，主角的和时装的
+	local dressInfo = self:_getDressInfo()
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+
+	-- 更新武将信息
+	local knightNode = self._csbLayer:getSubNodeByName("ProjectNode_dress_knight")
+
+	local resId, isBoy = self:_getDressRes()
+
+	DressUIHelper.updateDressKnightInfo(knightNode, {
+		dressId = self._curDressId,
+		resId = resId,
+		isDress = checkbool(self._curDressData),
+		name = dressInfo and dressInfo.name or G_Me.userData.name,
+		color = dressInfo and dressInfo.color or knightData.cfgData.color,
+		showStar = checkbool(self._curDressData),
+		star = self._curDressData and self._curDressData.star or 0,
+		hideBubble = true,
+		control = self._control,
+	})
+
+	-- 时装技能按钮
+	self._csbLayer:updateLabel("Text_dress_star", {
+		text = G_lang.get("lang_dress_button_star_preview"),
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	self._csbLayer:updateButton("Button_dress_star", handler(self, self._onDressStarPreviewClick))
+
+	-- 进度条
+	-- 先查找当前等级的强化数据
+
+	-- 升星数据，得是下一级
+	local star = self._curDressData.star
+	local starInfo = require("app.cfg.dress_star_info").get(dressInfo.id, star + 1)
+	-- 上一级
+	local lastStarInfo = require("app.cfg.dress_star_info").get(dressInfo.id, star)
+	local lastLevel = lastStarInfo and lastStarInfo.need_level or 0
+
+	-- 强化数据，得是下一级
+	local level = self._curDressData.level
+	local enhanceInfo = require("app.cfg.dress_enhance_info").get(dressInfo.enhance_template, level + 1)
+
+	-- 进度数字，没有进度就隐藏数字
+	self._csbLayer:updateLabel("Text_process_num", {
+		text = starInfo and string.format("%s/%s", tostring(level), tostring(starInfo.need_level)) or "",
+		color = G_Colors.COLOR_SCENE_DESC_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		visible = checkbool(starInfo),
+	})
+	-- 进度条
+	local loadingBar = self._csbLayer:getSubNodeByName("LoadingBar_level"):setPercent(
+		starInfo and (level - lastLevel) / (starInfo.need_level - lastLevel) * 100 or 100
+	)
+
+	-- 升级至XX级，可升至XX星/少年，您的时装已达到强化上限了哦！
+	self._csbLayer:updateLabel("Text_star_desc", {
+		text = starInfo and G_lang.get("lang_dress_level_star_desc", {level = starInfo.need_level, star = star + 1}) or G_lang.get("lang_dress_max_desc"),
+		color = G_Colors.COLOR_SCENE_TIP,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	-- 进度条特效
+	local effectNode = self._csbLayer:getChildByName("effectNode")
+
+	if not effectNode then
+		local EffectNode = require "app.effect.EffectNode"
+		effectNode = EffectNode.new("effect_szqh_ldx")
+		effectNode:play()
+		effectNode:setName("effectNode")
+		self._csbLayer:addChild(effectNode)
+	end
+
+	local size = loadingBar:getContentSize()
+	local position = cc.pAdd(loadingBar:convertToWorldSpace(cc.p(-28, 8)), cc.p(size.width * loadingBar:getPercent() / 100, 0))
+	position = self._csbLayer:convertToNodeSpace(position)
+	effectNode:setPosition(position)
+
+	-- 消耗资源
+	local costs = {}
+
+	-- 是否需要升星
+	local needStar = starInfo and level == starInfo.need_level or false
+	-- 有下一级强化或者升星才显示消耗资源
+	if enhanceInfo or starInfo then
+		-- 根据等级决定当前消耗是从强化表里取还是升星表
+		local costInfo = needStar and starInfo or enhanceInfo
+		assert(costInfo, string.format("Invalid costInfo: %s, %s, %s", tostring(needStar), tostring(starInfo), tostring(enhanceInfo)))
+		local costKey = needStar and "star_" or "enhance_"
+
+		-- 消耗类型序数填的是2和3
+		for i=1, 3 do
+			local costType = costInfo[costKey.."type_"..tostring(i)]
+			local costValue = costInfo[costKey.."value_"..tostring(i)]
+			local costSize = costInfo[costKey.."size_"..tostring(i)]
+			if costType ~= 0 then
+				local amount = G_Responder.getNumByTypeAndValue(costType, costValue)
+				local needAmount = costSize
+				local amountColor = amount >= needAmount and G_Colors.COLOR_SCENE_ADD_PROPERTY or G_Colors.COLOR_POPUP_NOTE
+				local param = {
+					type = costType,
+					value = costValue,
+					size = costSize,
+					amount = amount,
+					needAmount = needAmount,
+					amountColor = amountColor,
+					enough = amount >= needAmount,
+					outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+				}
+				costs[#costs + 1] = param
+			end
+		end
+
+		-- 资源消耗
+		for i=1, 2 do
+			local costNode = self._csbLayer:getSubNodeByName("ProjectNode_cost_node"..tostring(i))
+			if costs[i+1] then
+				DressUIHelper.updateCostNode(costNode, costs[i+1])
+				costNode:setVisible(true)
+			else
+				costNode:setVisible(false)
+			end
+		end
+
+		local costNode = self._csbLayer:getSubNodeByName("ProjectNode_dress_enhance_cost")
+		if costs[1] then
+			-- 银两消耗，银两足的情况下，颜色不同
+			if costs[1].enough then
+				costs[1].amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL
+			end
+			UpdateNodeHelper.updateCommonResNode(costNode, costs[1])
+			costNode:setVisible(true)
+		else
+			costNode:setVisible(false)
+		end
+
+	else
+		-- 都隐藏
+		for i=1, 2 do
+			local costNode = self._csbLayer:getSubNodeByName("ProjectNode_cost_node"..tostring(i))
+			costNode:setVisible(false)
+		end
+
+		local costNode = self._csbLayer:getSubNodeByName("ProjectNode_dress_enhance_cost")
+		costNode:setVisible(false)
+	end
+
+	-- 强化/升星按钮
+	local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+
+	local btn = self._csbLayer:getSubNodeByName("ProjectNode_dress_enhance")
+	local effect = btn:getChildByName("Button_round_effect")
+
+	if not effect and needStar then
+		local RoundEffectHelper = require "app.common.RoundEffectHelper"
+		effect = RoundEffectHelper.addNormalBtnRoundEffect(btn)
+		effect:setName("Button_round_effect")
+	elseif not needStar then
+		if effect then
+			effect:removeFromParent()
+		end
+	end
+
+	UpdateButtonHelper.updateNormalButton(btn, {
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get(needStar and "common_btn_awaken" or "common_txt_one_key_enhance"),
+		callback = function()
+			-- 先检查所需资源是否足够
+			self._lastPower = G_Me.userData.power
+
+			local isReady = true
+			local keys = {2, 3, 1}
+			for i=1, 3 do
+				local cost = costs[keys[i]]
+				if cost and not cost.enough then
+					isReady = false
+					-- 调用检查
+					G_Responder.enoughGood(cost)
+					break
+				end
+			end
+
+			if isReady and not needStar then
+				local roleInfo = require("app.common.ConfigHelper").get("role_info", G_Me.userData.level)
+				if (self._curDressData.level + 1) > roleInfo.max_dress_level then
+					isReady = false
+					G_Popup.tip(G_lang.get("lang_dress_enhance_limit_desc"))
+				end
+			end
+
+			if isReady then
+				if needStar then
+					G_HandlersManager.dressHandler:sendDressStarUp(dressInfo.id)
+				else
+					local dressData = G_Me.dressData:getDressDataById(self._curDressId)
+					local maxLevel = G_Me.dressData:getDressMaxLevel(self._curDressId)
+
+					if maxLevel - dressData.level <= 0 then
+						G_Popup.tip(G_lang.get("lang_dress_resource_not_enough"))
+						return
+					end
+
+					G_Popup.newPopup(function ( ... )
+						return require("app.scenes.dress.DressOneKeyNode").new(self._curDressId)
+					end)
+				end
+			end
+		end,
+		visible = checkbool(starInfo)
+	})
+
+	-- 更新等级提示面板
+	self:_updateDressLevelTip()
+
+end
+
+function DressEnhanceLayer:_updateDressLevelTip()
+
+	local dressInfo = self:_getDressInfo()
+
+	-- 等级提示面板
+	local panel = self._csbLayer:getSubNodeByName("Panel_tip")
+	DressUIHelper.updateDressTipPanel(
+		panel:getSubNodeByName("ProjectNode_tip"),
+		0.6 * 255
+	)
+
+	local node = panel:getChildByName("Node_content")
+
+	if not node then
+
+		local node = display.newNode()
+		panel:addChild(node)
+		node:setName("Node_content")
+
+		-- 更新文本
+		local level = self._curDressData.level
+
+		local bAttr1, bValue1 = GlobalFunc.getAttrDesc(dressInfo["strength_type_1"], dressInfo["strength_value_1"] * level)
+		local bAttr2, bValue2 = GlobalFunc.getAttrDesc(dressInfo["strength_type_2"], dressInfo["strength_value_2"] * level)
+		local bAttr3, bValue3 = GlobalFunc.getAttrDesc(dressInfo["strength_type_3"], dressInfo["strength_value_3"] * level)
+
+		-- 强化等级，三个强化属性
+		local attrDescPanel = DressUIHelper.createLabels{
+			texts={
+				{msg=G_lang.get("lang_dress_enhance_level_preview_desc"), fontSize=20, color=G_Colors.COLOR_SCENE_TIP, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+				{msg=bAttr1, fontSize=20, color=G_Colors.COLOR_SCENE_DESC_NORMAL, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+				{msg=bAttr2, fontSize=20, color=G_Colors.COLOR_SCENE_DESC_NORMAL, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+				{msg=bAttr3, fontSize=20, color=G_Colors.COLOR_SCENE_DESC_NORMAL, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+			},
+			space = 8
+		}
+		node:addChild(attrDescPanel)
+		attrDescPanel:setPosition(5, 200)
+
+		-- 强化等级，三个强化属性
+		local attrDescPanel = DressUIHelper.createLabels{
+			texts={
+				{msg=G_lang.get("lang_dress_enhance_level_preview_level", {level=level}), fontSize=20, color=G_Colors.COLOR_SCENE_TIP, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+				{msg=bValue1, fontSize=20, color=G_Colors.COLOR_SCENE_DESC_NORMAL, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+				{msg=bValue2, fontSize=20, color=G_Colors.COLOR_SCENE_DESC_NORMAL, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+				{msg=bValue3, fontSize=20, color=G_Colors.COLOR_SCENE_DESC_NORMAL, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+			},
+			space = 8
+		}
+		node:addChild(attrDescPanel)
+		attrDescPanel:setPosition(95, 200)
+
+		attrDescPanel:setName("Panel_attr_desc1")
+
+		-- 是否有下一级，有就显示，没有就不显示
+		local nextLevel = level + 1
+		local nextEnhanceInfo = require("app.cfg.dress_enhance_info").get(dressInfo.enhance_template, nextLevel)
+		-- 没有下一级就显示第一级的，然后隐藏面板
+		nextLevel = nextEnhanceInfo and nextLevel or 1
+
+		local bAttr1, bValue1 = GlobalFunc.getAttrDesc(dressInfo["strength_type_1"], dressInfo["strength_value_1"] * nextLevel)
+		local bAttr2, bValue2 = GlobalFunc.getAttrDesc(dressInfo["strength_type_2"], dressInfo["strength_value_2"] * nextLevel)
+		local bAttr3, bValue3 = GlobalFunc.getAttrDesc(dressInfo["strength_type_3"], dressInfo["strength_value_3"] * nextLevel)
+
+		local attrDescPanel = DressUIHelper.createLabels{
+			texts={
+				{msg=G_lang.get("lang_dress_enhance_level_preview_level", {level=nextLevel}), fontSize=20, color=G_Colors.COLOR_SCENE_TIP, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+				{msg=bValue1, fontSize=20, color=G_Colors.COLOR_SCENE_DESC_NORMAL, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+				{msg=bValue2, fontSize=20, color=G_Colors.COLOR_SCENE_DESC_NORMAL, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+				{msg=bValue3, fontSize=20, color=G_Colors.COLOR_SCENE_DESC_NORMAL, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+			},
+			space = 8
+		}
+		node:addChild(attrDescPanel)
+		attrDescPanel:setPosition(190, 200)
+
+		attrDescPanel:setName("Panel_attr_desc2")
+		attrDescPanel:setVisible(checkbool(nextEnhanceInfo))
+
+		-- 下一级预告，有才显示，没有则不显示
+		local curStar = self._curDressData.star
+		local nextStarInfo = require("app.cfg.dress_star_info").get(self._curDressData.id, self._curDressData.star+1)
+		local label = panel:updateLabel("Text_dress_star_preview", {
+			text = nextStarInfo and G_lang.get("lang_dress_skill_desc", {star=curStar+1, desc=nextStarInfo.description}) or nil,
+			visible = checkbool(nextStarInfo),
+			color = G_Colors.COLOR_SCENE_NOTE,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+
+		local size = panel:getContentSize()
+		local labelSize = label:getContentSize()
+		label:setTextAreaSize(cc.size(size.width - 20, labelSize.height))
+		label:getVirtualRenderer():setLineHeight(22)
+
+		local scrollView = panel:getSubNodeByName("ScrollView_dress_preview")
+		scrollView:setContentSize(cc.size(size.width, labelSize.height))
+		scrollView:setInnerContainerSize(cc.size(size.width, labelSize.height))
+
+		local contentSize = scrollView:getInnerContainerSize()
+		label:setPosition(contentSize.width/2, contentSize.height)
+
+		-- 箭头
+		local sprite = display.newSprite(G_Url:getUI_common("img_com_btn_arrow09a"))
+		sprite:setScale(0.4)
+		node:addChild(sprite)
+		sprite:setName("Sprite_arrow")
+		sprite:setPosition(160, 187)
+		sprite:setVisible(checkbool(nextEnhanceInfo))
+
+	else
+
+		-- 更新文本
+		local level = self._curDressData.level
+
+		local bAttr1, bValue1 = GlobalFunc.getAttrDesc(dressInfo["strength_type_1"], dressInfo["strength_value_1"] * level)
+		local bAttr2, bValue2 = GlobalFunc.getAttrDesc(dressInfo["strength_type_2"], dressInfo["strength_value_2"] * level)
+		local bAttr3, bValue3 = GlobalFunc.getAttrDesc(dressInfo["strength_type_3"], dressInfo["strength_value_3"] * level)
+
+		DressUIHelper.updateLabels(node:getSubNodeByName("Panel_attr_desc1"), {
+			{msg=G_lang.get("lang_dress_enhance_level_preview_level", {level=level})},
+			{msg=bValue1},
+			{msg=bValue2},
+			{msg=bValue3},
+		})
+
+		local nextLevel = level + 1
+		local nextEnhanceInfo = require("app.cfg.dress_enhance_info").get(dressInfo.enhance_template, nextLevel)
+		-- 没有下一级就显示第一级的，然后隐藏面板
+		nextLevel = nextEnhanceInfo and nextLevel or 1
+
+		local bAttr1, bValue1 = GlobalFunc.getAttrDesc(dressInfo["strength_type_1"], dressInfo["strength_value_1"] * nextLevel)
+		local bAttr2, bValue2 = GlobalFunc.getAttrDesc(dressInfo["strength_type_2"], dressInfo["strength_value_2"] * nextLevel)
+		local bAttr3, bValue3 = GlobalFunc.getAttrDesc(dressInfo["strength_type_3"], dressInfo["strength_value_3"] * nextLevel)
+
+		local attrDescPanel = node:getSubNodeByName("Panel_attr_desc2")
+		DressUIHelper.updateLabels(attrDescPanel, {
+			{msg=G_lang.get("lang_dress_enhance_level_preview_level", {level=nextLevel})},
+			{msg=bValue1},
+			{msg=bValue2},
+			{msg=bValue3},
+		})
+
+		attrDescPanel:setVisible(checkbool(nextEnhanceInfo))
+
+		-- 下一级预告，有才显示，没有则不显示
+		local curStar = self._curDressData.star
+		local nextStarInfo = require("app.cfg.dress_star_info").get(self._curDressData.id, self._curDressData.star+1)
+		panel:updateLabel("Text_dress_star_preview", {
+			text = nextStarInfo and G_lang.get("lang_dress_skill_desc", {star=curStar+1, desc=nextStarInfo.description}) or nil,
+			visible = checkbool(nextStarInfo),
+			color = G_Colors.COLOR_SCENE_NOTE,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+
+		local spriteArrow = node:getSubNodeByName("Sprite_arrow")
+		spriteArrow:setVisible(checkbool(nextEnhanceInfo))
+
+	end
+
+end
+
+-- 隐藏/开启界面UI元素，主要是针对界面切换动画的时候，哪些应该随之隐藏\开启
+
+function DressEnhanceLayer:_setEnhanceUIVisible(visible)
+
+	-- 穿戴按钮
+	-- self._csbLayer:getSubNodeByName("ProjectNode_wear"):setVisible(visible)
+
+end
+
+function DressEnhanceLayer:_onDressStarPreviewClick()
+
+	G_Popup.newPopup(function()
+		return require("app.scenes.dress.DressStarPreviewLayer").new(self._curDressId)
+	end)
+
+end
+
+function DressEnhanceLayer:_playEnhanceAni(callback)
+
+	local parent = self._csbLayer:getSubNodeByName("ProjectNode_dress_knight")
+	parent:removeChildByName("Knight_enhance_ani")
+
+	local EffectNode = require "app.effect.EffectNode"
+
+	local node = EffectNode.new("effect_zbsx_over", callback)
+
+	parent:addChild(node)
+	node:setAutoRelease(true)
+	node:setPositionY(100)
+	node:play()
+
+	node:setName("Knight_enhance_ani")
+
+end
+
+-- 时装强化通知
+
+function DressEnhanceLayer:_onDressLevelUp()
+
+	local curDressData = G_Me.dressData:getDressDataById(self._curDressId)
+
+	local star = curDressData.star
+	local level = curDressData.level
+
+	local starInfo = require("app.cfg.dress_star_info").get(curDressData.id, star + 1)
+
+	local needStar = starInfo and level == starInfo.need_level or false
+
+	if needStar then
+		-- 锁定
+		self._control:lock()
+	end
+
+	-- 播放动画
+	self:_playEnhanceAni(function(event)
+		if event == "finish" then
+
+			local dressInfo = self:_getDressInfo()
+			local level = curDressData.level
+			local lastLevel = self._curDressData.level
+			local levelAdd = level - lastLevel
+
+			local bAttr1, bValue1 = GlobalFunc.getAttrDesc(dressInfo["strength_type_1"], dressInfo["strength_value_1"])
+			local bAttr2, bValue2 = GlobalFunc.getAttrDesc(dressInfo["strength_type_2"], dressInfo["strength_value_2"])
+			local bAttr3, bValue3 = GlobalFunc.getAttrDesc(dressInfo["strength_type_3"], dressInfo["strength_value_3"])
+
+			local attrs = {bAttr1, bAttr2, bAttr3}
+			local values = {bValue1 * levelAdd, bValue2 * levelAdd, bValue3 * levelAdd}
+
+			local isFinish = {false, false, false}
+			local summary = {}
+			for i=1, #attrs do
+				local value = dressInfo["strength_value_"..tostring(i)]
+				local label = DressUIHelper.getLabelByLineIndex(self:getSubNodeByName("Panel_attr_desc1"), i+1)
+				-- 创建飘字
+				local handler = nil
+				handler = NumberChanger.new(
+					value * (level - 1),
+					value * level,
+					function(value)
+						label:setString(value)
+					end,
+					function()
+						isFinish[i] = true
+						local isTotalFinish = true
+						for i=1, #isFinish do
+							if not isFinish[i] then
+								isTotalFinish = false
+								break
+							end
+						end
+						if isTotalFinish then
+							-- 更新当前保存的时装的数据
+							self._curDressData = curDressData
+							-- 解锁
+							if needStar then
+								self._control:unlock()
+							end
+							self:_updateView()
+						end
+						-- 销毁handler
+						self._numberChangers[handler] = nil
+					end
+				)
+				-- 保存在numberChangers里
+				self._numberChangers[handler] = true
+
+				-- 引用一份label，因为这里在飘字的时候切换页签，可能造成label野指针，因为切换页签的时候label被销毁了
+				label:retain()
+				summary[#summary + 1] = {
+					content = G_lang.get("equip_text_property_add", {type = attrs[i], value = values[i]}),
+					startPosition = cc.p(0, 60),
+					dstPosition = label:convertToWorldSpace(cc.p(label:getContentSize().width/2, label:getContentSize().height/2)),
+					finishCallback = function()
+						if self:isRunning() then
+							if self._numberChangers[handler] then
+								handler:play()
+								label:doScaleAnimation(0.3)
+							end
+							label:release()
+						end
+					end,
+				}
+			end
+
+			G_Popup.textSummary(summary)
+			-- 战力飘字
+			if self._curDressId == G_Me.userData.dressId then
+				local diffPower = G_Me.userData.power - self._lastPower
+				G_Popup.newPowerAddEffect(diffPower, display.cy + 120, 0.4)
+			end
+		end
+
+	end)
+
+end
+
+-- 时装升星通知
+
+function DressEnhanceLayer:_onDressStarUp()
+
+	-- 更新当前保存的选中的数据
+	self._curDressData = G_Me.dressData:getDressDataById(self._curDressId)
+
+	G_Popup.newPopup(function()
+		return require("app.scenes.dress.DressAwakenShowLayer").new(
+			self._curDressId, self._curDressData.star, function()
+				-- -- 播放飞入星星动画
+				-- local effectNode = self._csbLayer:getChildByName("effectNode")
+				-- local oriPosition = effectNode:convertToWorldSpace(cc.p(0, 0))
+				-- if effectNode then
+				-- 	local starNode = DressUIHelper.getDressStarNode(self._csbLayer:getSubNodeByName("Panel_info_container"), self._curDressData.star)
+				-- 	local targetPos = starNode:convertToWorldSpaceAR(cc.p(0, 0))
+				-- 	-- 切换特效角度
+				-- 	effectNode:setRotation(math.deg(cc.pToAngleSelf(cc.pSub(targetPos, oriPosition))) * -1)
+				-- 	-- 锁定界面
+				-- 	self._control:lock()
+				-- 	-- 执行动画
+				-- 	effectNode:runAction(cc.Sequence:create(
+				-- 		cc.MoveTo:create(5, effectNode:getParent():convertToNodeSpace(cc.pSub(targetPos, cc.p(-20, -40)))),
+				-- 		cc.CallFunc:create(function()
+				-- 			local effect = require("app.effect.EffectNode").new("effect_szqh_bxxx")
+				-- 			self._csbLayer:addChild(effect)
+				-- 			effect:play()
+				-- 			effect:setPosition(self._csbLayer:convertToNodeSpace(targetPos))
+				-- 			-- effect:setAutoRelease(true)
+							self:_updateView()
+							if self._curDressId == G_Me.userData.dressId then
+								local diffPower = G_Me.userData.power - self._lastPower
+								G_Popup.newPowerAddEffect(diffPower, display.cy + 120, 0.4)
+							end
+				-- 			self._control:unlock()
+
+				-- 			effectNode:setRotation(0)
+				-- 		end)
+				-- 	))
+				-- end
+			end
+		)
+	end, true)
+
+end
+
+return DressEnhanceLayer

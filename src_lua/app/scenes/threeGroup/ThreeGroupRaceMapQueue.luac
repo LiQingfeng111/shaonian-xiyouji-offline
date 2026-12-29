@@ -1,0 +1,385 @@
+ --
+-- Author: Mol
+-- Date: 2020-06-19 16:36:46
+-- 移动的队列（也可能只是一个点）
+local ThreeGroupRaceMapQueue = class("ThreeGroupRaceMapQueue")
+local ThreeGroupConst = require("app.const.ThreeGroupConst")
+local ThreeGroupUIHelper = require("app.scenes.threeGroup.ThreeGroupUIHelper")
+
+function ThreeGroupRaceMapQueue:ctor( mapInstance,func )
+	self.user 			= nil 					-- 队列的执行者
+	self.group 			= 0 					-- 阵营
+	self.paths 			= {} 					-- 移动的路径
+	self.arrows 		= {} 					-- 移动生成的路径图片，存储的是sprite
+	self.step 			= 0 					-- 移动的步长，相对于每一个格子
+	self.index 			= 0 					-- 格子数，走到了第几个格
+	self.speed 			= nil 					-- 移动速度
+	self.indexEnd		= 0 					-- 总格子数，对象会复用，这个标记为也可以用来判断是否是一个点
+	self.spineNode 		= nil 					-- 显示的角色spine
+	self.target 		= nil					-- 终点
+	self.targetPos 		= nil					-- 终点位置
+	self.targetCoor 	= nil 					-- 终点坐标
+	self.moveEffect 	= nil 					-- 移动特效
+	self.packResource 	= nil 					-- 携带的资源
+	self.lastPos 		= nil
+	self.group 			= 0 					-- 势力
+	self.isMine 		= false
+	self.isAlive		= false 				-- 标记这个对象的生命周期
+	self.otherTime 		= 0 					-- 其他外部通知的倒计时
+	self._getCellPos	= func 					-- 取外部坐标点的方法
+	self._mapNode		= mapInstance 			-- 地图对象
+	self._txtPathTime 	= nil
+	self._totalDt 		= 0
+end
+
+function ThreeGroupRaceMapQueue:reset( user,userPath )
+
+	self.user 		= user
+	self.isMine		= user.uid == G_Me.userData.id
+	self.step 		= 0
+	self.lastPos 	= nil
+	self.speed 	 	= rawget(userPath,"speed") or nil
+	if self.speed ~= nil then
+		self.speed  = self.speed / 1000
+	end
+	self.isAlive	= true
+	local paths = rawget(userPath, "path") or {}
+	local resource = rawget(userPath, "resource")
+	assert(#paths > 0,string.format("No player [%s] path at moving queue",tostring(user.uid)))
+	self:_createIcon( user,userPath )
+	self:_createPath( paths )
+	self:_createTarget( paths )
+	self:_createPack( resource )
+	self:_setOtherTime( userPath )
+	-- 绘制
+	self:_setIconStartPos()
+
+	if self.target then
+		self.target:show()
+	end
+
+	for i = self.index,self.indexEnd do
+		self.arrows[i]:show()
+	end
+end
+
+-->>Function
+--	Destription:	生成路径信息
+function ThreeGroupRaceMapQueue:_createIcon( user,userPath )
+	local spine = self.spineNode
+
+	if spine == nil then
+		spine = cc.CSLoader:createNode(G_Url:getCSB("ThreeGroupMapUserNode", "threeGroup"))
+		local resId,isDress = require("app.scenes.team.TeamUIHelper").getMainRoleResBySimperUser( user )
+		local knightimg = require("app.common.KnightImg").new(resId, true, true, nil, nil, isDress, 0, false, true)
+		knightimg:setSimple(G_GameSetting:isLowQuality())
+		knightimg:setScale(0.5)
+		spine:updatePanel("Panel_touch", {visible = false,})
+		spine:getSubNodeByName("Node_spine"):addChild(knightimg)
+		spine:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+		self.spineNode 		= spine
+		self.spine 			= knightimg
+		self._txtPathTime 	= spine:getSubNodeByName("Text_path_time")
+	end
+
+	local resId,isDress = require("app.scenes.team.TeamUIHelper").getMainRoleResBySimperUser( user )
+	self.spine:updateRes(resId, true, true, nil, nil, isDress, 0, false, true)
+
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	spine:updateLabel("Text_path_time", ""):setLocalZOrder(1)
+	local txtName = spine:getSubNodeByName("Text_path_name")
+	UpdateNodeHelper.updateQualityLabel(txtName,user.color, user.name)
+	spine:hide()
+	-- 种族角标
+	local group = rawget(userPath.user,"group_id") or 0
+	self.group = group
+	ThreeGroupUIHelper.updateGroupSignet( spine,"Sprite_group",group,true):setPositionX(-10 - txtName:getContentSize().width / 2)
+	self:_addWalkEffect()
+end
+
+-->>Function
+--	Destription:	生成路径信息
+function ThreeGroupRaceMapQueue:_createPath( paths )
+
+	-- 重置这两个标记
+	self.index = 1
+	self.indexEnd = #paths - 1
+	local last = nil
+	for _index,path in ipairs(paths) do
+		-- X个点确定 X-1段距离
+		_index = _index - 1
+		if last == nil then
+			last = path
+		else
+			-- 位置
+			local posA = self._getCellPos(last)
+			local posB = self._getCellPos(path)
+			-- 坐标
+			local coorA = cc.p(last)
+			local coorB = cc.p(path)
+
+			local p = cc.pSub(posB,posA)
+		   	local angle = math.deg(math.atan2(p.y, p.x)) - 90
+
+		   	--　核心要复用的就是这个
+			local imgPath = self.arrows[_index]
+			if imgPath == nil then
+				self.arrows[_index] = display.newSprite(self:_getPathUrl())
+				imgPath = self.arrows[_index]
+			else
+				imgPath:setTexture(self:_getPathUrl())
+			end
+
+			imgPath:rotation(-angle)
+			local posArrow = cc.pMidpoint(posA,posB)
+			imgPath:setPosition(posArrow)
+			imgPath:hide()
+			last = path
+
+			self.paths[_index] = {posA = posA,posB = posB,angle = angle,coorA = coorA,coorB = coorB,}
+		end
+	end
+
+end
+
+function ThreeGroupRaceMapQueue:_getPathUrl(  )
+	local id = "bg_threegroup_arrow03"
+	if self.isMine then
+		id ="bg_threegroup_arrow01"
+	elseif self.group == G_Me.threeGroupData:getPlayerGroup() then
+		id = "bg_threegroup_arrow02"
+	end
+	return G_Url:getUI_threeGroup(id)
+end
+
+-- 终点绘制一个目的地箭头
+function ThreeGroupRaceMapQueue:_createTarget(paths)
+
+	-- 目的地的位置
+	local targetPoint = paths[#paths]
+	assert(targetPoint,string.format("path length = ",#paths))
+	local posB = self._getCellPos(targetPoint)
+	self.targetPos 	= posB
+	self.targetCoor = cc.p(targetPoint)
+
+	-- 首先要判断这个路径是否是移动路径（节点>1）
+	if #self.paths == 0 or self.indexEnd == 0 then
+		return
+	end
+
+	if self.target == nil then
+		self.target = display.newSprite(G_Url:getUI_common("img_com_btn_arrow20"))
+		self.target:setScale(0.8)
+	end
+
+	local targetPos = cc.pAdd(self.paths[self.indexEnd].posB,cc.p(0,ThreeGroupConst.CELL_HEIGHT * 0.5))
+	self.target:hide()
+	self.target:setPosition(targetPos)
+end
+
+-->>Function
+--	Destription:	创建背包动画
+function ThreeGroupRaceMapQueue:_createPack( resource )
+	if not resource then
+		if self.packResource then
+			self.packResource:hide()
+		end
+		return
+	end
+
+	-- 解析携带的资源，直接取miniicon了，组装函数太长了影响性能
+	local res = G_ConfigHelper.get("threegroup_resources",resource.Key).res_id
+	if self.packResource then
+		self.packResource:setTexture(G_Url:getCommonResIcon(res))
+		self.packResource:updateLabel("Text_resource_value", {
+			text = "x"..tostring(resource.Value),
+		})
+	else
+		self.packResource = display.newSprite(G_Url:getCommonResIcon(res))
+		self.packResource:pos(30,30)
+		local ttf = cc.Label:createWithTTF("",G_Path.getNormalFont(),20)
+		ttf:pos(50,10)
+		ttf:setName("Text_resource_value")
+		self.packResource:addChild(ttf)
+		self.packResource:updateLabel("Text_resource_value", {
+			text 			= "x"..tostring(resource.Value),
+			color 			= G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor 	= G_Colors.COLOR_SCENE_OUTLINE,
+		})
+		self.spineNode:addChild(self.packResource)
+	end
+	self.packResource:show()
+end
+
+-->>Function
+--	Destription:	更新
+function ThreeGroupRaceMapQueue:updateQueue( dt,speedFunc )
+	self:updateQueueTime( dt )
+	-- 可能从一开始就没有队列（当这是一个点的时候）
+	if self.indexEnd == 0 then
+		self:_stopMove()
+		return false
+	end
+
+	local index = self.index
+	local endIndex = self.indexEnd
+	-- 优先取后端发过来的速度，如果没有这个值就取前端速度
+	local speed = self.speed or speedFunc()
+	-- 本次移动的距离
+	local stepDis = speed * dt
+	self.step = self.step + stepDis
+
+	-- 先计算user移动到pathQueue的哪个位置
+	if self.step < 1 then
+		-- 继续移动不用管，过半时隐藏身后的足迹
+		if self.step >= 0.5 then
+			self.arrows[index]:hide()
+		end
+	else
+		self.step = 0
+		if index > 1 then
+			self:_dispatchMapPlayerInfo( self.paths[index - 1].coorB,index < endIndex)
+		end
+	end
+
+	-- 倒计时更新
+	if self._totalDt == 0 then
+		local disCell = endIndex - index + 1
+		local left = math.floor((disCell - self.step) / speed)
+		self._txtPathTime:setString(G_ServerTime:secondToString(left))
+	end
+	-- 统计下秒数，尽可能减少更新频次
+	self._totalDt = self._totalDt + dt
+	if self._totalDt > 1 then
+		self._totalDt = 0
+	end
+
+	-- 设置位置
+	if index <= endIndex then
+		local posInfo = self.paths[index]
+		-- 计算移动的向量
+		local vector = cc.pSub(posInfo.posB,posInfo.posA)
+		local offest = cc.pMul(vector,stepDis)
+		if self.lastPos == nil then
+			self.lastPos = cc.p(self.spineNode:getPosition())
+		end
+		self.lastPos = cc.pAdd(self.lastPos,offest)
+		self.spineNode:setPosition(self.lastPos)
+	end
+
+	-- 计算是否到达终点
+	if self.step == 0 then
+		-- 如果掉帧可能导致arrow没有隐藏
+		self.arrows[index]:hide()
+		if index >= endIndex then
+			self:_stopMove()
+			return false
+		end
+		-- 向前移动一格
+		self.index = index + 1
+	end
+
+	return true
+end
+
+-- 即使对象结束了运动依然可以更新时间
+function ThreeGroupRaceMapQueue:updateQueueTime( dt )
+	-- 更新时间
+	if self._totalDt == 0 then
+		if self.otherTime > 0 and G_ServerTime:getLeftSeconds(self.otherTime) > 0 then
+			self._txtPathTime:setString(G_ServerTime:getLeftSecondsString(self.otherTime))
+			self._txtPathTime:setVisible(true)
+		else
+			-- 已经是过去时了，清空标志
+			if self.isMine and self.otherTime > 0 then
+				self:_dispatchMapPlayerInfo( nil,nil,false)
+			end
+			self.otherTime = 0
+		end
+	end
+end
+
+-->>Function
+--	Destription:	停止
+function ThreeGroupRaceMapQueue:_stopMove()
+
+	-- 如果一个对象走到了终点，那就把这个对象生命周期关闭
+	self.isAlive = false
+	self._totalDt = 0
+	self.spineNode:updateLabel("Text_path_time", "")
+	self.spineNode:stopAllActions()
+	self.moveEffect:stop()
+	if self.packResource then
+		self.packResource:hide()
+	end
+	if self.target then
+		self.target:hide()
+	end
+	self.step = 0
+	-- 判断落地点，不要遮盖怪物和资源点
+	if not self.isMine then
+		local cell = self._mapNode:getCell(self.targetCoor.x, self.targetCoor.y)
+		if cell and cell.type == ThreeGroupConst.CELL_TYPE.MONSTER
+			or cell.type == ThreeGroupConst.CELL_TYPE.RES
+			or cell.type == ThreeGroupConst.CELL_TYPE.REBORN
+			or cell.type == ThreeGroupConst.CELL_TYPE.FORT
+		then
+			self.spineNode:hide()
+		end
+	else
+		self:_dispatchMapPlayerInfo( self.targetCoor,false)
+	end
+end
+
+-->>Function
+--	Destription:	增加移动特效
+function ThreeGroupRaceMapQueue:_addWalkEffect()
+	if self.moveEffect == nil then
+		local effect = require("app.effect.EffectNode").new("effect_sjsl_move")
+		self.spineNode:getSubNodeByName("Node_effect"):addChild(effect)
+		effect:play()
+
+		self.moveEffect = effect
+	else
+
+		self.moveEffect:play()
+	end
+end
+
+-->>Function
+--	Destription:	设置初始位置
+function ThreeGroupRaceMapQueue:_setIconStartPos( )
+
+	if self.indexEnd == 0 then
+		self.spineNode:setPosition(self.targetPos)
+		self:_dispatchMapPlayerInfo( self.targetCoor,false)
+	else
+		-- 正在移动
+		self.spineNode:setPosition(self.paths[1].posA)
+		self:_dispatchMapPlayerInfo( self.paths[1].coorA,true)
+	end
+
+	self.spineNode:show()
+end
+
+-- 外部设置时间更新
+function ThreeGroupRaceMapQueue:_setOtherTime( userPath )
+	-- 目前只有采集
+	self.otherTime = rawget(userPath, "collect_end_time") or 0
+	if self.isMine then
+		self:_dispatchMapPlayerInfo( nil,nil,self.otherTime > 0)
+	end
+end
+
+function ThreeGroupRaceMapQueue:_dispatchMapPlayerInfo( pos,isMoving,isCollecting)
+	if self.isMine then
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_3G_MAP_PLAYER_MOVE, nil, false,{
+				pos 		= pos,
+				isMoving 	= isMoving,
+				isCollecting = isCollecting,
+			}
+		)
+	end
+end
+
+return ThreeGroupRaceMapQueue

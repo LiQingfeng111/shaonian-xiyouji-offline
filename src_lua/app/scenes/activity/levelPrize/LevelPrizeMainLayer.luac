@@ -1,0 +1,602 @@
+--LevelPrizeMainLayer.lua
+
+--[====================[
+
+    等级礼包活动layer
+    作者：kaka
+
+]====================]
+
+
+local LevelPrizeMainLayer = class("LevelPrizeMainLayer", function()
+    return ccui.Layout:create()
+end)
+
+local ActivityUIHelper = require("app.scenes.activity.ActivityUIHelper")
+local ActivityConst = require("app.const.ActivityConst")
+
+function LevelPrizeMainLayer:ctor()
+    -- if DEBUG_FPS then
+    --     package.loaded["app.scenes.activity.levelPrize.LevelPrizeMainLayer"] = nil
+    --     package.loaded["app.scenes.activity.levelPrize.LevelPrizeExchangeCell"] = nil
+    -- end
+
+    self._csbNode = nil
+
+    self._levelTargetCfgs = {}               --等级目标配置数据
+    self._focusLevelIndex = 0                --当前等级目标索引
+
+    self._prizeListDatas = {}                --兑换数据列表
+    self._prizeListView = nil                --兑换列表
+    self._levelTargetsScrollView = nil       --等级目标
+    self._getExpPanel = nil                  --引导去升级面板
+    self._getPrizeTimer = nil                --活动结束计时器
+    self._expiredLable = nil                 --礼包已过期文本
+    self:setNodeEventEnabled(true)
+end
+
+function LevelPrizeMainLayer:onEnter()
+    self:_initLevelTargetDatas()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LEVELPRIZE_BUY_PRIZE, self._onBuyPrize, self)
+    -- uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECHARGE_SUCCESS, self._updatePrizeListView, self)
+    self:_initUI()
+
+    -- 4.3.5 策划要求每次登陆提示一次，进界面后不再提示
+    G_Me.userBehaviorData:setCommonCheck("levelprize_redpoint", true)
+
+end
+
+function LevelPrizeMainLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    self:_removeTimer()
+    self._levelTargetCfgs = {}
+    self._prizeListDatas = {}
+
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+        self._prizeListView = nil
+    end
+end
+
+--翻到当前页
+function LevelPrizeMainLayer:focusOnPage()
+    self:_addTimer()
+end
+
+function LevelPrizeMainLayer:focusOutPage()
+    self:_removeTimer()
+end
+
+--初始化等级目标数据
+function LevelPrizeMainLayer:_initLevelTargetDatas()
+    if #self._levelTargetCfgs == 0 then
+        local lastLevelIndex = G_Me.levelPrizeData:getLastFocusLevel()
+        local levelPrizeInfo = require("app.cfg.level_prize")
+        local userLevel = G_Me.userData.level
+        local minDeltaLevel = 0
+        for i = 1, levelPrizeInfo.getLength() do
+            local info = levelPrizeInfo.indexOf(i)
+            if info.is_use > 0 and info.is_independent ~= 1 then
+
+                -- 已经达到的等级项都加进去
+                if info.open_level <= userLevel then
+                    table.insert(self._levelTargetCfgs, info)
+                else
+                    --达到可看见等级
+                    if info.show_level <= userLevel then
+                        table.insert(self._levelTargetCfgs, info)
+                    end
+                end
+            end
+        end
+        --按开启等级排序
+        table.sort(self._levelTargetCfgs, function ( a, b )
+            if a.open_level ~= b.open_level then
+                return a.open_level < b.open_level
+            else
+                return a.level_id < b.level_id
+            end
+        end)
+        for i=1, #self._levelTargetCfgs do
+            local info = self._levelTargetCfgs[i]
+            if lastLevelIndex == 0 then
+                if info.open_level > minDeltaLevel and G_Me.levelPrizeData:checkLevelPrizeCanBuy(info.level_id) then
+                    minDeltaLevel = info.open_level
+                    self._focusLevelIndex = i
+                end
+            end
+        end
+        -- 定位到上次跳转之前的位置
+        if lastLevelIndex > 0 then
+            self._focusLevelIndex = lastLevelIndex
+        -- 所有等级都已达到，显示最后一个
+        elseif self._focusLevelIndex == 0 then
+            self._focusLevelIndex = #self._levelTargetCfgs
+        end
+
+        --范围判断
+        if self._focusLevelIndex > #self._levelTargetCfgs then
+            self._focusLevelIndex = #self._levelTargetCfgs
+        elseif self._focusLevelIndex <= 0 then
+            self._focusLevelIndex = 1
+        end
+        G_Me.levelPrizeData:setLastFocusLevel(0)
+
+    end
+end
+
+--初始化等级目标兑换数据
+function LevelPrizeMainLayer:_initPrizeItemDatas()
+
+    local levelId = self._levelTargetCfgs[self._focusLevelIndex].level_id
+    local levelPrizeItem = require("app.cfg.level_prize_item")
+    self._prizeListDatas = {}
+    local prizeTypeList1 = {}   --元宝购买类型
+    local prizeTypeList2 = {}   --充值获得类型
+    local prizeTypeList3 = {}   --领取获得类型
+
+
+    for i = 1, levelPrizeItem.getLength() do
+        local info = levelPrizeItem.indexOf(i)
+        if info.level_id == levelId then
+            local buyType = info.buy_type
+            local prizeData = {
+                id = info.id,
+                buyType = buyType,
+                buyCount = G_Me.levelPrizeData:getBuyCount(info.id),
+                cfgData = info
+            }
+            --是否启用
+            if info.is_use > 0 then
+                if buyType == ActivityConst.LEVEL_PRIZE_GOLD_TYPE then
+                    prizeTypeList1[#prizeTypeList1+1] = prizeData
+                elseif buyType == ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE then
+                    prizeTypeList2[#prizeTypeList2+1] = prizeData
+                elseif buyType == ActivityConst.LEVEL_PRIZE_FREE_TYPE then
+                    prizeTypeList3[#prizeTypeList3+1] = prizeData
+                end
+            end
+        end
+    end
+    local sortFunc = function(a, b)
+        local isRemainA = a.buyCount < a.cfgData.times
+        local isRemainB = b.buyCount < b.cfgData.times
+        if isRemainA ~= isRemainB then
+            return isRemainA
+        end
+        return a.cfgData.order < b.cfgData.order
+    end
+
+    table.sort(prizeTypeList1, sortFunc)
+    table.sort(prizeTypeList2, sortFunc)
+    table.sort(prizeTypeList3, sortFunc)
+
+
+    self:_setPrizeListDatas(prizeTypeList3,ActivityConst.LEVEL_PRIZE_FREE_TYPE)
+    self:_setPrizeListDatas(prizeTypeList2,ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE)
+    self:_setPrizeListDatas(prizeTypeList1,ActivityConst.LEVEL_PRIZE_GOLD_TYPE)
+    -- dump(self._prizeListDatas)
+end
+
+function LevelPrizeMainLayer:_setPrizeListDatas(listData,buyType)
+    if #listData <= 0 then return end
+
+    local endTimeString = self:_getLeftTimeStr(buyType)
+    table.insert(self._prizeListDatas,{textStr = endTimeString, buyType = buyType})
+    for i=1,#listData do
+        self._prizeListDatas[#self._prizeListDatas+1] = listData[i]
+    end
+end
+
+function LevelPrizeMainLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("LevelPrizeMainLayer","activity"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    require("app.common.UpdateNodeHelper").updateCommonBackgroundImg(self._csbNode)
+
+    --过期时间
+    self._expiredLable = self._csbNode:updateLabel("Text_hasExpired", {
+        text = G_lang.get("levelprize_txt_has_expired"),
+        visible = false,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    --左右切换等级礼包按钮
+    self._csbNode:updateButton("Button_left", function ()
+        self:_onSwitchLevelPrize(false)
+    end)
+
+    self._csbNode:updateButton("Button_right", function ()
+        self:_onSwitchLevelPrize(true)
+    end)
+
+    --引导去升级面板
+    self._getExpPanel = self._csbNode:updatePanel("Panel_get_exp",{visible = false})
+    ActivityUIHelper.createKnightImage(self._getExpPanel:getSubNodeByName("Panel_npc_exp"))
+    self._getExpPanel:updateButton("Button_get_exp", function ()
+        self:_onGotoLevelup()
+    end)
+
+    self:_initLevelTargetView()
+
+end
+
+function LevelPrizeMainLayer:_initLevelTargetView()
+    if not self._levelTargetsScrollView then
+        local targetPanel = self._csbNode:getSubNodeByName("Panel_level_target")
+        local listSize = targetPanel:getContentSize()
+        self._levelTargetsScrollView = require("app.ui.ExtendScrollView").new(listSize)
+        targetPanel:addChild(self._levelTargetsScrollView)
+        self._levelTargetsScrollView:setCreateItem(function(idx)
+            return require("app.scenes.activity.levelPrize.LevelPrizeTargetNode").new(handler(self,self._onGotoBtn))
+        end)
+        self._levelTargetsScrollView:setUpdateItem(function(item,idx)
+            if idx <= #self._levelTargetCfgs then
+                item:updateData(self._levelTargetCfgs[idx])
+            end
+        end)
+        self._levelTargetsScrollView:setFocusItem(function(item,focused)
+            item:setFocused(focused)
+        end)
+        self._levelTargetsScrollView:setContainerUpdate(function(idx)
+            self:_updateContent(idx)
+        end)
+
+        self._levelTargetsScrollView:setItemNums(#self._levelTargetCfgs, self._focusLevelIndex)
+    end
+end
+
+
+--兑换列表
+function LevelPrizeMainLayer:_initPrizeListView()
+
+    if self._prizeListView then
+        self._prizeListView:removeFromParent(true)
+        self._prizeListView = nil
+    end
+
+    if self._prizeListView == nil  then
+
+        local listviewBg = self:getSubNodeByName("Panel_listView")
+        local listViewSize = listviewBg:getContentSize()
+        local wWidth = 620
+        local wHeight = 145
+        self._prizeListView = require("app.ui.WListView").new(listViewSize.width,listViewSize.height, wWidth, wHeight, true)
+        self._prizeListView:setCreateCell(function(view,idx)
+            local cell = require("app.scenes.activity.levelPrize.LevelPrizeExchangeCell").new(
+                handler(self, self._onBuyButton))
+            return cell
+        end)
+        self._prizeListView:setUpdateCell(function(view,cell,idx)
+            if cell and idx < #self._prizeListDatas then
+                cell:updateData(self._prizeListDatas[idx + 1])
+            end
+        end)
+
+        --可变高度
+        self._prizeListView._cellSizeForTable = function(listview,view,idx)
+            local h = wHeight
+            local data = self._prizeListDatas[idx + 1]
+            if data and type(data.textStr) == "string" then
+                h = 40
+            end
+            return h, wWidth
+        end
+        --重新注册该函数重写高度生效
+        self._prizeListView:registerCellSizeForTable()
+        self._prizeListView:setCellNums(#self._prizeListDatas, false)
+        listviewBg:addChild(self._prizeListView)
+    end
+end
+
+--添加计时器
+function LevelPrizeMainLayer:_addTimer()
+    self:_removeTimer()
+    local endTime = self:_getLevelPrizeEndTime()
+    self:_updateCountdown()
+    if endTime > G_ServerTime:getTime() then
+        self._getPrizeTimer = GlobalFunc.addTimer(1,function(dt)
+            self:_updateCountdown()
+        end)
+    end
+end
+
+
+--移除计时器
+function LevelPrizeMainLayer:_removeTimer()
+    if self._getPrizeTimer then
+        GlobalFunc.removeTimer(self._getPrizeTimer)
+        self._getPrizeTimer = nil
+    end
+end
+
+--检查当前等级礼包是否过期
+function LevelPrizeMainLayer:_checkLevelPrizeExpired()
+    local levelId = self._levelTargetCfgs[self._focusLevelIndex].level_id
+    return G_Me.levelPrizeData:checkLevelPrizeExpired(levelId)
+end
+
+--检查当前等级礼包物品是否售光
+function LevelPrizeMainLayer:_checkBuyAllGoods()
+    if #self._prizeListDatas == 0 then return false end
+    for i=1, #self._prizeListDatas do
+        local goodInfo = self._prizeListDatas[i]
+        local buyCount = G_Me.levelPrizeData:getBuyCount(goodInfo.id)
+        if buyCount < goodInfo.cfgData.times then
+            return false
+        end
+    end
+    return true
+end
+
+--获取当前等级礼包的结束时间
+function LevelPrizeMainLayer:_getLevelPrizeEndTime()
+    local levelId = self._levelTargetCfgs[self._focusLevelIndex].level_id
+    return G_Me.levelPrizeData:getLevelPrizeEndTime(levelId)
+end
+
+function LevelPrizeMainLayer:_getLeftTimeStr(buyType)
+    local endTimeString = nil
+
+    if not buyType then return endTimeString end
+
+    local endTime = self:_getLevelPrizeEndTime()
+    if endTime - G_ServerTime:getTime() > 0 then
+        local levelStr = buyType == ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE and "recharge" or "gold"
+        if buyType == ActivityConst.LEVEL_PRIZE_FREE_TYPE then levelStr = "free" end
+        endTimeString = G_lang.get("levelprize_txt_left_time_"..levelStr, {leftTime=G_ServerTime:getLeftHMSFormat(endTime)})
+    else
+        endTimeString = G_lang.get("activity_text_is_over")
+    end
+    return endTimeString
+end
+
+--获取道具列表
+function LevelPrizeMainLayer:_getAwardList(buyId)
+    local goodInfo = G_ConfigHelper.get("level_prize_item", buyId)
+    local awards = {}
+    for i=1,ActivityConst.LEVEL_PRIZE_ITEM_NUM do
+        local iType = goodInfo["type"..i]
+        if iType > 0 then
+            awards[#awards+1] = {type=iType, value=goodInfo["value"..i], size=goodInfo["size"..i]}
+        end
+    end
+    return awards
+end
+
+--刷新物品倒计时
+function LevelPrizeMainLayer:_updateCountdown()
+    if self._expiredLable:isVisible() then return end
+
+    local endTime = self:_getLevelPrizeEndTime()
+    --过期处理
+    if endTime - G_ServerTime:getTime() <= 0 then
+        if self._prizeListView then
+            self._prizeListView:setVisible(false)
+        end
+        if self._levelTargetsScrollView then
+            self._levelTargetsScrollView:updateItemNums()
+        end
+
+        if not self._getExpPanel:isVisible() then
+            self._expiredLable:setVisible(true)
+        end
+        self:_removeTimer() -- 结束倒计时
+    end
+
+    --更新cell文本信息
+    if self._prizeListView and self._prizeListView:isVisible() then
+        local cellList = self._prizeListView:getCreatedCells()
+        if cellList then
+            for _,cell in ipairs(cellList) do
+                if cell and cell:isTimeText() and cell:getBuyType() then
+                    local endTimeString = self:_getLeftTimeStr(cell:getBuyType())
+                    cell:updateDataTimeText(endTimeString)
+                end
+            end
+        end
+    end
+end
+
+--更新奖励列表
+function LevelPrizeMainLayer:_updatePrizeListView()
+    if self._prizeListView then
+        self._prizeListView:setCellNums(#self._prizeListDatas, false)
+    end
+end
+
+--更新前往升级panel
+function LevelPrizeMainLayer:_updateGetExpPanel()
+    if self._getExpPanel then
+        local lvlTgCfg = self._levelTargetCfgs[self._focusLevelIndex] or {}
+        local gotoLvlStr = G_lang.get("levelprize_txt_goto_levelup",{level=lvlTgCfg.open_level, name=lvlTgCfg.name})
+        self._getExpPanel:updateLabel("Text_level_tips", gotoLvlStr)
+    end
+end
+
+--更新内容
+function LevelPrizeMainLayer:_updateContent(focusIndex)
+
+    self._focusLevelIndex = focusIndex or self._focusLevelIndex
+
+    local levelTargetInfo = self._levelTargetCfgs[self._focusLevelIndex]
+    local isOpenLevelTarget = G_Me.userData.level >= levelTargetInfo.open_level
+
+    self._getExpPanel:setVisible(not isOpenLevelTarget)
+    self._expiredLable:setVisible(false)
+
+    if isOpenLevelTarget then
+        local isExpired = self:_checkLevelPrizeExpired()
+        self._expiredLable:setVisible(isExpired)
+        if not self._prizeListView and not isExpired then
+            self:_initPrizeListView()
+        end
+
+        if self._prizeListView then
+            self._prizeListView:setVisible(not isExpired)
+        end
+
+        if not isExpired then
+            self:_initPrizeItemDatas()
+            self:_updatePrizeListView()
+        end
+
+        self:_addTimer()
+        -- self:_updateCountdown()
+    else
+        if self._prizeListView then
+            self._prizeListView:setVisible(false)
+        end
+        self:_updateGetExpPanel()
+    end
+end
+
+--滚动等级礼包
+function LevelPrizeMainLayer:_onSwitchLevelPrize(isForward)
+
+    if self._levelTargetsScrollView then
+        self._levelTargetsScrollView:moveOneStep(isForward)
+    end
+
+end
+
+--前往某个玩法
+function LevelPrizeMainLayer:_onGotoBtn(playInfo)
+    if type(playInfo) ~= "table" then return end
+    local functionId = playInfo.function_id
+    G_Responder.funcIsOpened(functionId, function ( ... )
+        G_Me.levelPrizeData:setLastFocusLevel(self._focusLevelIndex)
+        G_ModuleDirector:pushModule(functionId, G_ModuleEntranceHelper.getEntranceByFuncId(functionId))
+    end)
+end
+
+--前往主线
+function LevelPrizeMainLayer:_onGotoLevelup()
+    G_ModuleDirector:pushModule(G_FunctionConst.FUNC_MAIN_MISSION, function()
+        return require("app.scenes.mission.MissionScene").new()
+    end)
+end
+
+--点击购买按钮
+function LevelPrizeMainLayer:_onBuyButton(itemData)
+
+    if type(itemData) ~= "table" then return end
+    --等级礼包节点自动滑动时不响应
+    if self._levelTargetsScrollView:isAutoMoving() then
+        return
+    end
+
+    local buyCount = G_Me.levelPrizeData:getBuyCount(itemData.cfgData.id)
+    local leftBuyNum = itemData.cfgData.times - buyCount
+    leftBuyNum = math.max(leftBuyNum, 0)  --剩余购买次数
+    if leftBuyNum <= 0 then return end
+
+    --充值购买和元宝购买
+    local buyType = itemData.buyType
+    if buyType == ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE then
+
+        --包是否支持直充
+        if not G_PlatformProxy:isSupportRechagePartion() then
+            G_Popup.tip(G_lang.get("levelprize_txt_old_client"))
+            return
+        end
+        local buyId = itemData.cfgData.id
+        local extraParam = {
+            price = itemData.cfgData.rmb_cost,
+            extraType = require("app.const.RechargeConst").RECHARGE_EXTRA_TYPE,
+            param = buyId,
+            name = itemData.cfgData.name
+        }
+        require("app.common.CommonSimpleRechargeHelper").create(extraParam)
+    elseif buyType == ActivityConst.LEVEL_PRIZE_GOLD_TYPE then
+        --单价
+        local singlePrice = tonumber(itemData.cfgData.cost_size)
+        assert(singlePrice>0, " level_prize_item item cost_size can not be 0  id="..itemData.cfgData.id)
+        singlePrice = math.max(singlePrice,1)
+        local costItem = {
+            type=itemData.cfgData.cost_type,
+            value=itemData.cfgData.cost_value,
+            size=singlePrice,
+        }
+        local ShopUtils = require("app.scenes.shopCommon.ShopUtils")
+        --先判断不足购买1个，直接提示充值VIP
+        if not ShopUtils.isCostEnough(costItem.type,costItem.value,singlePrice) then
+            ShopUtils.checkCostEnough(costItem.type,costItem.value,singlePrice)
+            return
+        end
+        local awardAmount = G_Responder.getNumByTypeAndValue(itemData.cfgData.type1,itemData.cfgData.value1)
+        local costAmount = G_Responder.getNumByTypeAndValue(costItem.type,costItem.value)
+        local maxBuyNum = math.floor(costAmount/costItem.size)   --最多能购买的次数
+        maxBuyNum = math.min(maxBuyNum, leftBuyNum)
+        maxBuyNum = (maxBuyNum==0) and leftBuyNum or maxBuyNum  --元宝不足以购买1个则默认
+        G_Popup.buyConfirm({
+            type = itemData.cfgData.type1,
+            value = itemData.cfgData.value1,
+            price = costItem.size,
+            maxBuyNum = maxBuyNum,
+            nums = awardAmount,
+            buySize = itemData.cfgData.size1,
+        }, function (num)
+            if num == 0 then return end
+            ShopUtils.checkCostEnough(
+                costItem.type,
+                costItem.value,
+                singlePrice*num,
+                function()
+                    self:_sendBuyPrize(itemData.cfgData.id, num)
+                end
+            )
+        end, costItem)
+    elseif buyType == ActivityConst.LEVEL_PRIZE_FREE_TYPE then
+         self:_sendBuyPrize(itemData.cfgData.id, 1)
+    end
+end
+
+--发送领奖请求
+function LevelPrizeMainLayer:_sendBuyPrize(prizeId, buyNum )
+    --可能在选择购买后，发送购买请求时过期
+    if self:_checkLevelPrizeExpired() then
+        G_Popup.tip(G_lang.get("levelprize_txt_has_expired"))
+        return
+    end
+    G_HandlersManager.activityHandler:sendBuyLevelPrize(prizeId, buyNum)
+end
+
+--收到购买请求
+function LevelPrizeMainLayer:_onBuyPrize(data)
+
+    if type(data) ~= "table" then return end
+
+    if self._prizeListView then
+        self._prizeListView:updateCellNums(#self._prizeListDatas)
+    end
+
+    --更新等级礼包节点红点
+    if self._levelTargetsScrollView then
+        self._levelTargetsScrollView:updateItemNums(self._focusLevelIndex)
+    end
+
+    --组装awards
+    local buyId = rawget(data, "id") or 0
+    local buyCount = rawget(data, "count") or 0
+
+    if buyId > 0 and buyCount > 0 then
+        local goodInfo = G_ConfigHelper.get("level_prize_item", buyId)
+        local awards = self:_getAwardList(buyId)
+        for i=1,#awards do
+            awards[i].size = awards[i].size*buyCount
+        end
+        if goodInfo.buy_type == ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE then
+            G_Popup.awardSummary(awards)
+        else
+            G_Popup.awardTips(awards)
+        end
+    end
+end
+
+
+return LevelPrizeMainLayer

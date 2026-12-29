@@ -1,0 +1,276 @@
+--
+-- Author: liaolx
+-- Date: 2017-08-22
+--
+local MissionStageScrollBaseLayer = require "app.scenes.mission.stageLayout.MissionStageScrollBaseLayer"
+local BeheadedStageScroller = class("BeheadedStageScroller", MissionStageScrollBaseLayer)
+
+BeheadedStageScroller.FASTSCROLLTIME = 0.1
+BeheadedStageScroller.DELAYSHOWUITIME = 0.1
+BeheadedStageScroller.DELAYPOPCHALLENGETIME = 0.5
+
+----================
+----关卡滚动类
+----stageSceneConfig 关卡地图配置
+----@initIndex 指定跳转的下标(可选)
+----@isGuideJump 是否为新手引导下的跳转
+----================
+function BeheadedStageScroller:ctor(stageSceneConfig, initIndex, isGuideJump)
+    assert(type(stageSceneConfig) == "table", "invalide stageSceneConfig ".. tostring(stageSceneConfig))
+    BeheadedStageScroller.super.ctor(self, stageSceneConfig, initIndex)
+
+    self._isGuideJump = isGuideJump
+    self._totalNum = 0
+    self._jumpIndex = 0
+    self._chapterData = nil
+    self._chapterCfgData = nil
+    self._recordStageData = nil
+    self._maskLayer = nil
+end
+
+
+function BeheadedStageScroller:onEnter()
+    self:showItems()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVNET_BEHEADED_GET_STAGE_BOX, self._onUpdateBox, self)
+end
+
+
+function BeheadedStageScroller:onExit()
+    BeheadedStageScroller.super.onExit(self)
+    uf_eventManager:removeListenerWithTarget(self)
+end
+
+----设置章节的数据
+---@chapterData 章节数据
+---@recordStageData 上次战斗时记录的关卡数据 (可选)
+function BeheadedStageScroller:setChapterData(chapterData,stages, recordStageData)
+    self._chapterData = chapterData
+    --self._chapterCfgData = self._chapterData.cfgData
+    self._recordStageData =  recordStageData
+    self._stages = stages
+
+    local stageDatas = stages
+    local count = #self._items
+    self._totalNum = 0
+
+    local curMaxAttack = G_Me.beheadedData:getMaxStageAttack(self._chapterData.id)
+    for i = 1, count do
+        local item = self._items[i]
+        if stageDatas[i] ~= nil then
+            self._totalNum = self._totalNum + 1
+            item:setData(stageDatas[i], recordStageData)
+            if curMaxAttack == stageDatas[i].id then
+                self._jumpIndex = i
+            end
+        else
+            item:setNothingState()
+        end
+    end
+    --logWarn("totalNum:"..self._totalNum..":"..#stageDatas)
+    if self._initIndex ~= nil then self._jumpIndex = self._initIndex end
+end
+
+--===============
+--设置为指定跳转
+function BeheadedStageScroller:setDetermingJump()
+    self:_toDetermindLayoutDirect(self._jumpIndex)
+
+    self:performWithDelay(function ()
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SHOW_CHALLENGE_PANEL, nil, false, self._jumpIndex)   
+        end, BeheadedStageScroller.DELAYPOPCHALLENGETIME)
+
+    self:performWithDelay(function ()
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SHOW_UI, nil, false, nil)
+    end, BeheadedStageScroller.DELAYSHOWUITIME)
+end
+
+--===============
+--正常跳转，从第一个位置跳转到当前进度的位置
+--===============
+function BeheadedStageScroller:setNormalJump()
+    local exitIndex = G_Me.allChapterData:getExitIndex()
+    if exitIndex ~= nil then
+        self:_toDetermindLayoutDirect(exitIndex)
+        self:performWithDelay(function ()
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SHOW_UI, nil, false, nil)
+        end, BeheadedStageScroller.DELAYSHOWUITIME)
+    else
+        self:_addClickMask()
+        self._isStageScrollOver = false
+        self._enableSendScrollOverEvent = true
+        if self._jumpIndex ~= 1 then
+            self:_toDetermindLayoutDirect(1)
+        else
+            self:_determindLayout(1)
+        end
+        self:_setSelectedIndex(1)
+        self:_jump2Back()
+    end
+end
+
+---=============
+---设置为战斗之后跳转
+---=============
+function BeheadedStageScroller:setAfterBattleJump(stageId)
+    self._jumpIndex = self:_getStageIndex(stageId)
+    --logWarn("selectedIndex:"..self._jumpIndex)
+
+    self:_toDetermindLayoutDirect(self._jumpIndex)
+    self:performWithDelay(function ()
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SHOW_UI, nil, false, nil)
+    end, BeheadedStageScroller.DELAYSHOWUITIME)
+end
+
+function BeheadedStageScroller:_getStageIndex(stageId)
+    local index = 0
+    local stages = self._stages or {}
+    --logWarn("_getStageIndex stageId:"..stageId)
+    for i = 1, #stages do
+        local stage = stages[i]
+        if stage.id == stageId then
+            index = i
+            break
+        end
+    end
+    return index
+end
+
+--================
+--仙界副本跳转首次过关
+---===============
+function BeheadedStageScroller:setAfterBattleFirstClearJump(stageId)
+    self:setAfterBattleJump(stageId)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_DIE_ANIM_PLAY_OVER, self._afterDieJump, self)
+end
+
+---=======================
+---首次进入的跳转
+---=======================
+function BeheadedStageScroller:setFirstShowEnterJump()
+    self:_addClickMask()
+    --logWarn("setFirstShowEnterJump totalNum:"..self._totalNum)
+    self:_toDetermindLayoutDirect(self._totalNum)
+    self:_setSelectedIndex(self._totalNum) -- 先跳转到最后一个BOSS的位置
+    self:_jump2Front()
+end
+
+---播放完星数动画后跳转
+function BeheadedStageScroller:_afterDieJump()
+    uf_eventManager:removeListenerWithEvent(self, G_EVENTMSGID.EVENT_CHAPTER_DIE_ANIM_PLAY_OVER)
+    --先判断当前是否在需要跳转的位置
+    if self._selectedIndex == self._jumpIndex then
+        self:_setSelectedIndex(self._jumpIndex + 1)
+    end
+end
+
+----往前跳转
+function BeheadedStageScroller:_jump2Front()
+    --logWarn("selectedIndex:"..self._selectedIndex)
+    self:performWithDelay(function ()
+        if self._selectedIndex ~= 1 then
+            self:_setSelectedIndex(self._selectedIndex - 1)
+            self:_jump2Front()
+        else    
+            self:_removeClickMask()
+            self:performWithDelay(function ()
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SHOW_UI, nil, false, nil)
+                self._isStageScrollOver = false
+                self._enableSendScrollOverEvent = true
+            end, BeheadedStageScroller.DELAYSHOWUITIME)
+        end
+    end, BeheadedStageScroller.FASTSCROLLTIME)
+end
+
+--往后跳转
+function BeheadedStageScroller:_jump2Back()
+     self:performWithDelay(function ()
+        --logWarn("jumpIndex:"..self._jumpIndex)
+        if self._selectedIndex ~= self._jumpIndex then
+            self:_setSelectedIndex(self._selectedIndex + 1)
+            self:_jump2Back()
+        else    
+            self:_removeClickMask()
+            self:performWithDelay(function ()
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SHOW_UI, nil, false, nil)
+                 self._isStageScrollOver = false
+                self._enableSendScrollOverEvent = true
+            end, BeheadedStageScroller.DELAYSHOWUITIME)
+        end
+    end, BeheadedStageScroller.FASTSCROLLTIME)
+end
+
+function BeheadedStageScroller:_onMissonHelperEnd()
+    self._isMissonHelperStart = false
+end
+
+function BeheadedStageScroller:_onMissonHelperStart()
+    self._isMissonHelperStart = true
+end
+
+function BeheadedStageScroller:_onUpdateBox(decodeBuffer)
+    for i = 1, #self._items do
+        local item = self._items[i]
+        item:freshBox()
+    end
+    
+    if self._isMissonHelperStart then 
+        G_Popup.awardTips(decodeBuffer.awards,function() 
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_GET_BOX_AWARD_AUTO, nil, false)
+        end)
+    else
+        G_Popup.awardSummary(decodeBuffer.awards)
+    end
+end
+
+----
+function BeheadedStageScroller:_createItems()
+    local itemsHolder = display.newNode():addTo(self)
+    self._items = {}
+    local count = #self._stageSceneConfig.stages
+    --logWarn("stages count"..count)
+    for i = 1, count do
+        local item = require("app.scenes.beheaded.BeheadedStageItemNode").new(i, self._stageSceneConfig.stages[i],
+                handler(self,self._onHeroSelected), self._stageSceneConfig.preUrl)
+        self._items[i] = item
+        item:setVisible(false)
+        itemsHolder:addChild(item, count - i)
+    end
+end
+
+---添加点击遮罩
+function BeheadedStageScroller:_addClickMask( )
+    self._maskLayer = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+
+    self._maskLayer:setContentSize(display.width, display.height)
+    self._maskLayer:setAnchorPoint(0.5,0.5)
+    self._maskLayer:setTouchEnabled(true)
+    self._maskLayer:setNodeEventEnabled(true)
+    self._maskLayer:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    self._maskLayer:registerScriptTouchHandler(function(event)
+        return true
+    end)
+
+    self:addChild(self._maskLayer)
+end
+
+---移除遮罩层
+function BeheadedStageScroller:_removeClickMask()
+    if self._maskLayer ~= nil then
+        self:removeChild(self._maskLayer)
+    end
+end
+
+function BeheadedStageScroller:_toDetermindLayoutDirect(index)
+    self._selectedIndex = index
+    self:_determindLayout(index, true)
+    --logWarn("selectedIndex:"..self._selectedIndex)
+    if self._onScrollChange ~= nil then
+        self._onScrollChange(self._selectedIndex)
+    end
+end
+
+function BeheadedStageScroller:_enableTouchMove()
+    return true
+end
+
+return BeheadedStageScroller

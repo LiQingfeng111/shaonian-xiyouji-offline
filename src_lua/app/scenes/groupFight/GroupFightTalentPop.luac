@@ -1,0 +1,227 @@
+--[[
+    [6.0.0]-登仙四圣坛,天赋弹窗
+    by:蓝翼柯
+    date:2021-12.3
+]]
+
+local GroupFightTalentPop = class("GroupFightTalentPop",function()
+    return display.newNode("GroupFightTalentPop")
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local GroupFightConst = require("app.scenes.groupFight.GroupFightConst")
+local GroupFightHelper = require("app.scenes.groupFight.GroupFightHelper")
+
+function GroupFightTalentPop:ctor()
+    self:setNodeEventEnabled(true)
+    self._csbNode     = nil
+    self._isInBattle  = false
+    self._teamTalent = {}
+    self._addTalent = {}
+    self._indexOfId = {}-- 1~6的索引和talentId映射
+    self._isInitBtn = {}
+end
+
+function GroupFightTalentPop:onEnter()
+    self:_initUI()
+    G_HandlersManager.groupFightHandler:sendGroupFightSkillOperation(1)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GROUP_FIGHT_UPDATE_STAGE_INFO,self._onUpdateInfo,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GROUP_FIGHT_TALENT_UPDATE,self._onLvupSuccess,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GROUP_FIGHT_TALENT_ERROR,self._onTalentError,self)
+end
+
+function GroupFightTalentPop:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent()
+        self._csbNode = nil
+    end
+    self._isInitBtn = {}
+end
+
+--初始化视图
+function GroupFightTalentPop:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GroupFightTalentPop","groupFight"))
+    self:addChild(self._csbNode)
+    self:setPositionX(display.cx)
+
+    UpdateNodeHelper.updateCommonFullPop(self,G_lang.get("lang_groupfight_battle_talent"))
+
+    --确认
+    UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_enter"),{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_sure"),
+        callback = function()
+            self:_onClickeEnter()
+        end
+    })
+    --重置
+    UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_reset"),{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_text_reset_word"),
+        callback = function()
+            self:_onClickeReset()
+        end
+    })
+end
+
+--更新视图
+function GroupFightTalentPop:initData()
+    local state = G_Me.groupFightData:getCurStageState()
+    self._isInBattle = state == GroupFightConst.STATE_IN_BATTLE
+
+    --服务器数据
+    local serverTalentData = G_Me.groupFightData:getTeamTalent()
+    local talent = serverTalentData.talent
+    self._teamTalent.talent = talent
+    self._teamTalent.myUsePoint = serverTalentData.myUsePoint
+    self._teamTalent.teamPoint = serverTalentData.teamPoint
+    local addPoint = 0
+    --玩家想增加的等级
+    for  k,v in pairs(self._addTalent) do
+        local levelData = G_Me.groupFightData:getTalentInfo(k)
+        addPoint = addPoint + levelData.cost * v
+    end
+    self._teamTalent.addPoint = addPoint
+
+    if #self._indexOfId == 0 then
+        for k,v in pairs(talent) do
+            self._indexOfId[#self._indexOfId + 1] = k
+        end
+    end
+end
+
+--更新视图
+function GroupFightTalentPop:_updateView()
+    self:_updateTalentNode()
+    self:_updateTipText()
+end
+
+function GroupFightTalentPop:_updateTalentNode()
+    local talent = self._teamTalent.talent
+    for i = 1,GroupFightConst.TEAM_TALENT_COUNT do
+        local id = self._indexOfId[i]
+        local level = talent[id]
+        local node = self._csbNode:getSubNodeByName("ProjectNode_talent_" .. i)
+        local params = {
+            node = node,
+            talentId = id,
+            talentLv = level,
+            talentAddLv = self._addTalent[id] or 0,
+            nodeType = GroupFightHelper.TYPE_LAYER,
+        }
+        GroupFightHelper.updateTalentNode(params)
+
+        if not self._isInitBtn[i] then
+            self._isInitBtn[i] = true
+            node:getSubNodeByName("Panel_button"):addTouchEventListenerEx(function (sender,state)
+                if state == ccui.TouchEventType.ended then
+                    self:_onTalentPop(id)
+                end
+            end)
+        end
+    end
+end
+
+function GroupFightTalentPop:_updateTipText()
+    --队伍已经点了天赋点
+    self._csbNode:updateLabel("Text_team_point_value", self._teamTalent.teamPoint)
+
+    local stagePoint = G_Me.groupFightData:getCurStagePoint()
+    local myPointNode = self._csbNode:getSubNodeByName("Text_point_value")
+    myPointNode:setString(stagePoint - self._teamTalent.myUsePoint)
+    local addValue = self._csbNode:getSubNodeByName("Text_point_value_add")
+    addValue:setString("-" .. self._teamTalent.addPoint)
+    addValue:setVisible(self._teamTalent.addPoint > 0)
+    addValue:setPositionX(myPointNode:getPositionX() + myPointNode:getContentSize().width)
+end
+
+--打开天赋详情弹窗
+function GroupFightTalentPop:_onTalentPop(id)
+    local maxPoint = G_Me.groupFightData:getCurStagePoint()
+    local realLastPoint = maxPoint - (self._teamTalent.myUsePoint or 0)
+    local curLastPoint = realLastPoint - (self._teamTalent.addPoint or 0)
+    local params = {
+        id = id,
+        level = self._teamTalent.talent[id] + (self._addTalent[id] or 0),
+        callback = handler(self,self._callAddTalent),
+        point = curLastPoint,
+    }
+    G_Popup.newPopup(function()
+        return require("app.scenes.groupFight.GroupFightTalentDeityPop").new(params)
+    end)
+end
+
+--天赋养成弹窗回调
+function GroupFightTalentPop:_callAddTalent(id,addValue)
+    if not self._addTalent then
+        return
+    end
+    local curAdd = self._addTalent[id] or 0
+    self._addTalent[id] = curAdd + addValue
+
+    self:initData()
+    self:_updateView()
+end
+
+--收到事件信息服务器返回
+function GroupFightTalentPop:_onUpdateInfo(data)
+    -- self:initData()
+    if self._isInBattle then
+        G_Popup.tip(G_lang.get("lang_groupfight_tip_is_open_battle"))
+        self:removeFromParent()
+        -- return
+    end
+    -- self:_updateView()
+end
+
+--升级成功返回
+function GroupFightTalentPop:_onLvupSuccess(data)
+    local type = rawget(data, "type") or 1
+    if type == 2 then
+        --升级
+        G_Popup.tip(G_lang.get("lang_groupfight_talent_lvup_success"))
+    elseif type == 3 then
+        --重置
+        G_Popup.tip(G_lang.get("lang_groupfight_talent_reset_success"))
+    end
+    self._addTalent = {}
+    self:initData()
+    self:_updateView()
+end
+
+function GroupFightTalentPop:_onTalentError()
+    self._addTalent = {}
+    G_HandlersManager.groupFightHandler:sendGroupFightSkillOperation(1)
+end
+
+--确定按钮点击
+function GroupFightTalentPop:_onClickeEnter()
+    if table.nums(self._addTalent) > 0 then
+        --发协议
+        local sendAddTalent = {}
+        for k,v in pairs(self._addTalent) do
+            sendAddTalent[#sendAddTalent + 1] = {
+                Key = k,
+                Value = v,
+            }
+        end
+        G_HandlersManager.groupFightHandler:sendGroupFightSkillOperation(2,sendAddTalent)
+        return
+    end
+    self:removeFromParent()
+end
+
+--重置按钮点击
+function GroupFightTalentPop:_onClickeReset()
+    if self._teamTalent.myUsePoint and self._teamTalent.myUsePoint == 0 then
+        G_Popup.tip(G_lang.get("lang_groupfight_team_point_reset_none"))
+        return
+    end
+    require("app.common.ConfirmAlert").createConfirmText(nil,G_lang.get("lang_groupfight_talent_reset_confirm_tip"),function()
+        G_HandlersManager.groupFightHandler:sendGroupFightSkillOperation(3)
+    end)
+end
+
+return GroupFightTalentPop

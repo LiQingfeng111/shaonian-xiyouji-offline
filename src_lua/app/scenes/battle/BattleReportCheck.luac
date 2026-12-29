@@ -1,0 +1,697 @@
+--[[
+	战报错误检查,方便快速定位问题
+	liaolx
+	4.1.0
+
+	4.1.2 Mol
+	加入召唤物机制
+	星君检查
+
+	4.2.0 轮回检查
+]]
+
+local BattleReportCheck = class("BattleReportCheck")
+
+
+local BattleFieldConst 	= require("app.scenes.battle.BattleFieldConst")
+local BattleHelper 		= require("app.scenes.battle.BattleHelper")
+
+BattleReportCheck.curCheckAttack 		= 0 		-- 当前比对的攻击序列
+BattleReportCheck.preCheckAttrAttack 	= 0 		-- 上一次比对属性的攻击序列
+BattleReportCheck.isSpecialKnight 		= false 	-- 针对菩提老牛等胚子有历史问题改动成本和风险过大
+
+-- 当前报警值1W亿，这个测试时值可以更改
+BattleReportCheck.HURT_WAING			= 200*10000*10000*10000
+
+
+--检查战报是否有错误
+function BattleReportCheck.checkReport(report)
+
+	local knightsData,summons,oriKnights = BattleHelper.createAllBattleUnit( report )
+
+	BattleReportCheck.checkBattleKnight( knightsData )
+	require("app.scenes.battle.BattleData").reset()
+	-- 伤害报警，如果这次战斗超过某个伤害值就报警
+	local isError,langStr = BattleReportCheck.checkHurtStatistics(report)
+	if isError and DEBUG_FPS then
+		G_Popup.tip(table.concat( langStr, "\n" ))
+		return false,"hurt_statistics"
+	end
+	-- 开始检查
+	BattleReportCheck.curCheckAttack = 0
+	BattleReportCheck.preCheckAttrAttack = 0
+	local rounds = rawget(report,"rounds") or {}
+	for i = 1,#rounds do
+		-- for _,data in pairs(knightsData) do
+		-- 	local round = data:getBuffStartRoundByBuffId(79020101)
+		-- 	if round ~= nil then
+		-- 		if i - round >= 6 then
+		-- 			return false,"miluanIsTooLong"..round.."_"..i
+		-- 		end
+		-- 	end
+		-- end
+		local round = rounds[i]
+		local attacks = rawget(round,"attacks") or {}
+		for j = 1,#attacks do
+			local index = i.."__"..j
+			BattleReportCheck.curCheckAttack = index
+			local errorMsg = BattleReportCheck.checkOneAttack(attacks[j],knightsData,summons, i, oriKnights)
+			if errorMsg then
+				local dumpMsg = G_lang.get("lang_battlecheck_error_tip",{
+					round = i,
+					attack = j,
+					msg = errorMsg
+				})
+				if DEBUG_FPS then
+					G_Popup.tip(dumpMsg)
+					logError(dumpMsg)
+				end
+				return false,errorMsg..index
+			end
+		end
+	end
+	return true,nil
+end
+
+--检查一次攻击是否有错误
+function BattleReportCheck.checkOneAttack(attack,knightsData,summons, round, oriKnights)
+
+	-- 勿删！！！！！ 打印生命序列用，用于测试前端血量更新情况
+	if knightsData then
+		--logWarn(string.format("【%s】 HP = %s",BattleReportCheck.curCheckAttack,knightsData[101].hp))
+	end
+
+	-- 比对前后端属性是否一致（在出手前）
+	local isError,msg = BattleReportCheck.checkServerAttr(attack,knightsData)
+	if isError then
+		return msg
+	end
+
+	--优先处理召唤物登场
+
+	-- 召唤物登场检查
+    for _,summonOrder in pairs(checktable(rawget(attack,"summon_members"))) do
+		-- 召唤者不能已死亡,化身攻击允许召唤者死亡
+		local attackType = rawget(attack, "type") or 0
+		if attackType ~= 5 and attackType ~= 6 and attackType ~= 9 then
+			local dIndex = BattleReportCheck.getIndicateByMember(summonOrder,"pos")
+			if not BattleReportCheck.checkKnightLive(knightsData,dIndex,attack) then
+				return "summon_order DEAD @"
+			end
+		end
+		-- 召唤物必须存在
+		local summonIds = summonOrder.summon_orders
+		if #summonIds == 0 then
+			return "No summonIds @"
+		end
+		for _,summonId in pairs(summonIds) do
+			if summons[summonId] == nil then
+				return string.format( "No summon %s @",summonId)
+			end
+			-- 召唤的位置还有存活的神将
+			local isAlive = BattleReportCheck.checkKnightLive(knightsData,summons[summonId].indicate,attack)
+
+			if isAlive and attackType ~= 9  then
+				return "Summon pos Conflict@"
+			end
+		end
+    end
+    -- 将召唤物添加至战场
+	local summon_members = rawget(attack, "summon_members") or {}
+	-- 本轮召唤队列
+	for _,summonOrder in pairs(summon_members) do
+		local orderSummons = rawget(summonOrder, "summon_orders") or {}
+		-- 一个召唤队列所有的召唤物
+		for _,summonId in pairs(orderSummons) do
+			--从summons中找到召唤物
+			local summonUnitData = summons[summonId]
+			knightsData[summonUnitData.indicate] = summonUnitData
+		end
+	end
+
+	--处理召唤物之后出现星君的问题
+	if rawget(attack, "star_knight") == true then
+		local cIndex = BattleReportCheck.getIndicateByMember(attack,"attack_pos")
+		local cKnight = knightsData[cIndex]
+		if cKnight.isSummon then
+			local knight = oriKnights[cIndex]
+			knightsData[cIndex] = knight
+		end
+	end
+
+	--神将重生检查
+	local rebornKnights = rawget(attack, "reborn_knight") or {}
+	for i = 1, #rebornKnights do
+		local reKnight = rebornKnights[i]
+		-- 重生的位置还有存活的神将
+		local dIndex = BattleReportCheck.getIndicateByMember(reKnight,"reborn_pos")
+		local isAlive = BattleReportCheck.checkKnightLive(knightsData,dIndex,{})
+		if isAlive then
+			return "rebornKnight pos Conflict@"
+		else
+			local knight = oriKnights[dIndex]
+			knight:updateRebornKnight(attack)
+			knightsData[dIndex] = knight
+		end
+	end
+
+
+
+	if attackType == 5 or attackType == 6 then
+		return nil
+	end
+
+	--天赋和攻击id检查
+	local talentId = rawget(attack, "talent_id")
+	if talentId == 0 then
+		return "talentId == 0 @"
+	end
+	local skillId = rawget(attack, "skill_id")
+	if skillId == 0 then
+		return "skillId == 0 @"
+	end
+	--检查代出手
+	local extraSkillType = rawget(attack,"extra_skill_type")
+	if extraSkillType == 1 then
+		local extralPos = rawget(attack,"extra_skill_pos") or nil
+		if extralPos == nil then
+			return "extra_skill_pos @"
+		end
+		if not BattleReportCheck.checkKnightLive(knightsData,extralPos,attack) then
+			return "extralPos DEAD @"
+		end
+	end
+	--检查出手人
+	local attackIndex = BattleReportCheck.getIndicateByMember(attack,"attack_pos")
+	if attackIndex then
+        if attackIndex % 100 == 7 then
+        	attackIndex = nil
+        end
+    end
+    if attackIndex then
+    	if not BattleReportCheck.checkKnightLive(knightsData,attackIndex,attack) then
+			return "attackIndex"..tostring(attackIndex).."attack_pos DEAD"
+		end
+    end
+    -- attackInfo检查
+   	local attackInfos = attack.attack_infos or {}
+    for i=1, #attackInfos do
+    	local info = attackInfos[i]
+
+    	--掩护检查
+        local dIndex = BattleReportCheck.getIndicateByMember(info, "defense_member")
+        if not BattleReportCheck.checkKnightLive(knightsData,dIndex,attack) then
+			return "defense_member DEAD @"
+		end
+
+        local realDefenseMemberIndicate = BattleReportCheck.getIndicateByMember(info, "real_defense_member")
+        if realDefenseMemberIndicate then
+	        if not BattleReportCheck.checkKnightLive(knightsData,realDefenseMemberIndicate,attack) then
+				return "real_defense_member DEAD @"
+			end
+        end
+		-- 轮回检查
+		local status_reset = rawget(info, "status_reset")
+        if status_reset then
+        	local rebornType = checknumber(rawget(status_reset, "type"))
+        	if rebornType == BattleFieldConst.cs.BATTLE_REVIVE_RUNE6 then
+        		--紫金神符6检查
+        		local rIndex = BattleReportCheck.getIndicateByMember(status_reset, "src_member")
+		        if not BattleReportCheck.checkKnightLive(knightsData,rIndex,attack) then
+					return "Reborn Srcmember DEAD @"
+				end
+			end
+        end
+
+        -- hurtInfo检查
+        local hurtInfos = rawget(info, "hurt_infos")
+        if hurtInfos then
+        	for j = 1,#hurtInfos do
+        		local hurtInfo = hurtInfos[j]
+        		local isErr,Msg = BattleReportCheck.checkHurtInfo(knightsData,info,hurtInfo)
+        		if isErr then
+        			return Msg
+        		end
+        	end
+        end
+	end
+
+    --buff伤害检查
+    local buffEffect = rawget(attack,"buff_effects") or {}
+    for i = 1,#buffEffect do
+    	local buff = buffEffect[i]
+    	local index = BattleReportCheck.getIndicateByMember(buff, "member") or BattleReportCheck.getIndicateByMember(attack,"attack_pos")
+
+    	if not BattleReportCheck.checkKnightLive(knightsData,index,attack) then
+			return "BUFF attack_pos DEAD @"
+		end
+    	local buffId = rawget(buff, "id")
+        local buffType = rawget(buff, "type")
+        -- 这个不管了，后端查不出原因，干扰性太强了
+        --local buffValue = rawget(buff, "value")
+        if buffId == nil or buffType == nil  then
+        	return "buff NULL @"
+        end
+        local curBuffs = knightsData[index].buffs
+		if curBuffs[buff.id] == nil then
+			return "curBuffs NULL @"
+		end
+    end
+
+
+    --开始操作BUFF
+    local buffMsg = nil
+    local opBuffs = {} 	--记录一份当前添加BUFF的列表，老逻辑不调整了
+	local addBuff = rawget(attack,"add_buffs")
+	if addBuff == nil then
+		addBuff = rawget(attack,"add_buffs2") or {}
+	else
+		for i = 1,#addBuff do
+			opBuffs[addBuff[i].id] = addBuff[i]
+		end
+	end
+	for i = 1,#addBuff do
+		opBuffs[addBuff[i].id] = addBuff[i]
+	end
+
+    --添加buff
+    buffMsg = nil
+    buffMsg = BattleReportCheck.checkBuff(rawget(attack,"add_buffs"),knightsData,true,attack,opBuffs)
+    if buffMsg then
+    	return "add_buffs "..buffMsg.."@"
+    end
+
+    buffMsg = nil
+    buffMsg = BattleReportCheck.checkBuff(rawget(attack,"add_buffs2"),knightsData,true,attack,opBuffs)
+    if buffMsg then
+    	return "添add_buffs2 "..buffMsg.."@"
+    end
+
+    buffMsg = nil
+    --删除buff
+    buffMsg = BattleReportCheck.checkBuff(rawget(attack,"del_buff_init"),knightsData,false,attack,opBuffs)
+    if buffMsg then
+    	return "del_buff_init "..buffMsg.."@"
+    end
+
+    buffMsg = nil
+    buffMsg = BattleReportCheck.checkBuff(rawget(attack,"del_buff_before"),knightsData,false,attack,opBuffs)
+    if buffMsg then
+    	return "del_buff_before "..buffMsg.."@"
+    end
+
+    buffMsg = nil
+   	buffMsg = BattleReportCheck.checkBuff(rawget(attack,"del_buff"),knightsData,false,attack,opBuffs)
+    if buffMsg then
+    	return "del_buff "..buffMsg.."@"
+    end
+
+    --同序列Buff查重，避免在一次攻击的时候删多个同ID的Buff
+
+    buffMsg = BattleReportCheck.checkOneAttackBuff(attack)
+    if buffMsg then
+    	return "repeatBuff "..buffMsg.."@"
+    end
+
+    --怒气
+    local angers = rawget(attack,"angers") or {}
+    for i = 1,#angers do
+    	local anger = angers[i]
+    	if anger.type ~= 5 then
+	    	local rIndex = BattleReportCheck.getIndicateByMember(anger,"member")
+	    	if not BattleReportCheck.checkKnightLive(knightsData,rIndex,attack) then
+	    		return "angers DEAD @"
+	    	end
+	    end
+    end
+    -- 法宝能量
+    local energys = rawget(attack,"energys") or {}
+    for i = 1,#energys do
+    	local energy = energys[i]
+    	if energy.type ~= 5 then
+	    	local rIndex = BattleReportCheck.getIndicateByMember(energy,"member")
+	    	if not BattleReportCheck.checkKnightLive(knightsData,rIndex,attack) then
+	    		return "energy DEAD @"
+	    	end
+	    end
+    end
+    -- 护盾
+    local shields = rawget(attack, "shield") or {}
+    for _,shield in pairs(shields) do
+
+		local rIndex = BattleReportCheck.getIndicateByMember(shield,"member")
+    	if not BattleReportCheck.checkKnightLive(knightsData,rIndex,attack) then
+    		return "shield DEAD@"
+    	end
+    	-- 护盾Id必须是表中存在的
+    	if type == 1 then
+    		if G_ConfigHelper.tryGet("battle_shield_info",rawget(shield,"sub_type")) == nil then
+    			return "shield Unkown@"
+    		end
+    	end
+    end
+
+	-- 星君登场
+	if rawget(attack, "star_knight") == true then
+		-- 召唤的位置还有存活的神将
+		local dIndex = BattleReportCheck.getIndicateByMember(attack,"attack_pos")
+		local isAlive = BattleReportCheck.checkKnightLive(knightsData,dIndex,{})
+		if isAlive then
+			return "StarKnight pos Conflict@"
+		end
+	end
+
+	--更新神将状态
+	for _,data in pairs(knightsData) do
+		data:updateData(attack, round)
+	end
+
+	--更新召唤物状态
+	for _,data in pairs(summons) do
+		-- 如果召唤物已经登场了，那就会在上面的方法里更新了
+		if not data.isShowBattle then
+			data:updateData(attack, round)
+		end
+	end
+
+	return nil
+end
+
+-->>Function
+--	Destription:	检查单回合的Buff，主要检查是否有重复的操作
+function BattleReportCheck.checkOneAttackBuff(attack)
+
+	--单次攻击所有涉及变化的BUFF
+
+	local buffs = {} 	--采用引用计数的方式，在一次共计内，引用超过两次的Buff都是有问题的
+
+	local function addBuff( _buffs,isAdd )
+		if type(_buffs) ~= "table" then
+			return
+		end
+		for _,_buff in pairs(_buffs) do
+
+			if buffs[_buff.id] == nil then
+				buffs[_buff.id] = 0
+			end
+
+			if isAdd then
+				buffs[_buff.id] = buffs[_buff.id] + 1
+			else
+				buffs[_buff.id] = buffs[_buff.id] -1
+			end
+			local removeId = rawget(_buff, "remove_id") or 0
+			if removeId > 0 then
+				if buffs[removeId] == nil then
+					buffs[removeId] = 0
+				end
+				buffs[removeId] = buffs[removeId] - 1
+			end
+		end
+	end
+
+
+    --添加buff
+    addBuff(rawget(attack,"add_buffs"),true)
+
+    addBuff(rawget(attack,"add_buffs2"),true)
+
+    --删除buff
+    addBuff(rawget(attack,"del_buff_init"))
+
+	addBuff(rawget(attack,"del_buff_before"))
+
+   	addBuff(rawget(attack,"del_buff"))
+
+   	for _buffId,retain in pairs(buffs) do
+   		if math.abs(retain) > 1 then
+   			return _buffId
+   		end
+   	end
+
+   	return nil
+end
+
+function BattleReportCheck.checkBuff(buffs,knightsData,isAdd,attack,opBuffs)
+
+	buffs = checktable(buffs)
+	for i = 1,#buffs do
+		local buff = buffs[i]
+    	local rIndex = BattleReportCheck.getIndicateByMember(buff,"member")
+    	if rIndex then
+
+		    if not BattleReportCheck.checkKnightLive(knightsData,rIndex,attack) then
+				return buff.id
+			end
+			local curBuffs = knightsData[rIndex].buffs
+			if curBuffs[buff.id] and isAdd then
+				return buff.id
+			elseif curBuffs[buff.id] == nil and isAdd ~= true  then
+				return buff.id	--只判断神将上是否有
+			elseif curBuffs[buff.id] == nil and isAdd ~= true and opBuffs[buff.id] == nil then
+				return buff.id	--有可能是原神将已死亡但化身在场的情况
+			end
+			local removeId = rawget(buff,"remove_id")
+			if removeId and removeId > 0 and opBuffs[removeId] == nil then
+				if curBuffs[removeId] == nil then
+					return removeId
+				end
+			end
+    	end
+    end
+
+	return nil
+end
+
+--
+-->>Function
+--	Destription:	获取indicate
+function BattleReportCheck.getIndicateByMember(info,key)
+	BattleHelper.handlerBattleMemberPos(info, key)
+	local member = rawget(info,key)
+    return member and member.indicate or nil
+end
+
+--检查该位置是否存活
+function BattleReportCheck.checkKnightLive(knightsData,pos,attack)
+
+	local isAlive = false
+	local attackType = rawget(attack,"type") or 0
+	if attackType == 9 then
+		return true
+	end
+	if pos then
+		local data = knightsData[pos]
+		isAlive = data ~= nil and data.isDead ~= true or rawget(attack,"star_knight") == true
+
+		if not isAlive then
+			local rebornKnights = rawget(attack,"reborn_knight") or {}
+			for i = 1, #rebornKnights do
+				local knight = rebornKnights[i]
+				if knight.reborn_pos.indicate == pos then
+					isAlive = true
+				end
+			end
+		end
+	end
+
+	if isAlive == false then
+		--logError("Dead Pos = ",tostring(pos))
+	end
+	return isAlive
+end
+
+-->>Function
+--	Destription:	HurtInfo检查
+function BattleReportCheck.checkHurtInfo(knightsData,attackInfo,hurtInfo )
+	--检查破盾
+	if hurtInfo.id == 56 then
+		local rIndex = BattleReportCheck.getIndicateByMember(hurtInfo,"pos")
+		local value = checknumber(rawget(hurtInfo, "value"))
+		-- 必须指定是哪一个护盾
+		if value == 0 then
+			return "shieldBoom Unknown Value@"
+		end
+		-- 破盾者必须有这个护盾
+		local knight = knightsData[rIndex]
+		if knight and knight.shield then
+			if knight.shield[value] == nil then
+				return true,"shieldBoom Error Pos@"
+			end
+		end
+	end
+	return false,nil
+end
+
+
+
+
+
+-->>Function
+--	Destription:	比对前后端属性是否一致（在出手前）
+function BattleReportCheck.checkServerAttr(attack,knightsData)
+
+	-- 不论后端发不发这个字段，线上都不去排查血量不一致的问题（优先排查报错BUG）
+	if not DEBUG_FPS then
+		return false
+	end
+
+	local testParams = rawget(attack, "before_knight_round_test_params")
+    local params = json.decode(testParams)
+    if not params then
+        return false
+    end
+
+    local errorMsg = ""
+	-- 检查 HP
+    errorMsg = BattleReportCheck.checkHp(params["1"],knightsData,1)
+    if errorMsg then
+    	return true,errorMsg
+    end
+    errorMsg = BattleReportCheck.checkHp(params["2"],knightsData,2)
+    if errorMsg then
+    	return true,errorMsg
+    end
+    -- 记录最近一次同步的回合
+    BattleReportCheck.preCheckAttrAttack = BattleReportCheck.curCheckAttack
+	return false
+end
+
+-->>Function
+--	Destription:	比对前后端属性是否一致（在出手前）
+function BattleReportCheck.checkHp(knightHps,knightsData,order)
+    if not knightHps then
+        return nil
+    end
+    for i = 1,6 do
+    	local indicate = BattleHelper.getIndicate(order,i)
+        local clientKnight = knightsData[indicate]
+		local clientHp = clientKnight and clientKnight.hp or 0
+		local serverHp = checknumber(knightHps[i])
+        if math.abs(clientHp - serverHp) > 1 then
+
+        	local tip =  string.format("[%s0%s]hp error",order,i)
+        	if BattleReportCheck.isSpecialKnight then
+        		logDebug(tip)
+			else
+
+        		logError("serverHp = ",string.format("%19.0f",serverHp))
+	        	logError("clientHp = ",string.format("%19.0f",clientHp))
+	        	logError("上次同步："..BattleReportCheck.preCheckAttrAttack)
+            	return tip
+            end
+        end
+    end
+    return nil
+end
+
+-->>Function
+--	Destription:	检查是否有诡异的胚子
+function BattleReportCheck.checkBattleKnight( knightsData )
+
+	--由于代出－－【】】手和偷技能等，只要一方有这个胚子，结果就已经不可靠了，有能力的人可以修正这个问题
+	--[[
+		-- 当菩提2次攻击的目标同第一次不等时会触发
+		-- 老牛变身会触发
+	]]
+
+	BattleReportCheck.isSpecialKnight = false
+	for _,v in pairs(knightsData) do
+
+		local memberData = v.memberData
+		if 	memberData.knight_id 	== 3612 or
+			memberData.knight_id 	== 2703 or
+			memberData.dress_id 	== 506 or
+			memberData.knight_id 	== 3703
+		then
+		 	BattleReportCheck.isSpecialKnight = true
+		 	logError("双方对阵有不可靠胚子，血量不一致仅供参考")
+			return
+		end
+	end
+end
+
+--　前端伤害报警
+function BattleReportCheck.checkHurtStatistics(report)
+	-- 伤害
+	local hurtStatistics = rawget(report, "hurt_statistics") or {}
+
+	local waringList = {}
+	for _,data in pairs(hurtStatistics) do
+		local value = checknumber(rawget(data, "hurt_value"))
+		local attack = rawget(data,"attack") or {}
+		if value >= BattleReportCheck.HURT_WAING then
+
+			local starKnight = rawget(data,"is_star_knight") or false
+			local summonId = rawget(data,"summon_id") or false
+
+			waringList[attack] = {
+				value = value,
+				summonId = summonId,
+				starKnight = starKnight,
+			}
+		end
+	end
+	local isError = false
+	local langStr = {}
+	for pos,data in pairs(waringList) do
+		isError = true
+		local _order 	= rawget(pos,"order") or 0
+		local _pos 		= rawget(pos,"pos") or 0
+		local _value 	= require("app.common.TextHelper").getAmountText(data.value)
+		local indicate 	= BattleHelper.getIndicate(_order,_pos)
+		local strType 	= data.starKnight and "星君" or "神将"
+		strType 		= data.summonId and "召唤物" or "神将"
+		local str 		= string.format("[%d](%s)伤害数值报警%s（%s）",
+			indicate,
+			strType,
+			_value,
+			tostring(data.value)
+		)
+		langStr[#langStr + 1] = str
+		logError(str)
+	end
+
+	return isError,langStr
+end
+
+function BattleReportCheck.checkOrderTotalHurt(report, order, limit)
+	local hurtStatistics = rawget(report, "hurt_statistics") or {}
+	local value = 0
+	for _,data in pairs(hurtStatistics) do
+		local cOrder = data.attack.order
+		if cOrder == order then
+			value = value + checknumber(rawget(data, "hurt_value"))
+		end
+	end
+	if value >= limit then
+		return false, value
+	end
+	return true
+end
+
+--5.4.0	检查战斗结束时双方是否都还存在未阵亡的神将
+function BattleReportCheck.checkFinalKnightAlive(report)
+	local attackKnights = rawget(report, "attack_members_final") or {}
+	local defenceKnights = rawget(report, "defense_members_final") or {}
+	local attackAlive = false
+	local defenceAlive = false
+	for i = 1, #attackKnights do
+		local knight = attackKnights[i]
+		if knight.hp > 0 then
+			attackAlive = true
+		end
+	end
+	for i = 1, #defenceKnights do
+		local knight = defenceKnights[i]
+		if knight.hp > 0 then
+			defenceAlive = true
+		end
+	end
+	if attackAlive and defenceAlive then
+		return true
+	end
+	return false
+end
+
+return BattleReportCheck

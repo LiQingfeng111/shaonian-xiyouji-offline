@@ -1,0 +1,474 @@
+--
+-- Author: Mol
+-- Date: 2020-05-29 14:52:45
+-- 4.9.0 三界逐鹿地图节点
+
+local ThreeGroupConst = require("app.const.ThreeGroupConst")
+local ThreeGroupUIHelper = require("app.scenes.threeGroup.ThreeGroupUIHelper")
+local ThreeGroupRaceMapCellSpirte = class("ThreeGroupRaceMapCellSpirte",function()
+	return cc.Sprite:create(G_Url:getUI_threeGroup(ThreeGroupConst.CELL_RES))
+end)
+
+function ThreeGroupRaceMapCellSpirte:ctor(mapType,i,j,NodeItemClick)
+
+	self._mapType = mapType
+
+	self.x = i
+	self.y = j
+
+	self.type 				= 0		-- 类型，空地，边框，怪物，建筑
+	self.value 				= 0		-- 子类型，对于怪物是怪物ID，对于建筑是建筑类型
+	self.strValue 			= "" 	-- 子类型，字符串的描述
+	self.sData 				= nil 	-- 该节点的服务器数据
+	self.name 				= "" 	-- 缓存的名字
+	self._nodeCfg 			= nil 	-- threegroup_map_info的数据
+	self._isEdge 			= false -- 是否是边框
+	self._rangeType 		= 0 	-- 势力范围类型
+	self._resNode 			= nil
+	self._descNode 			= nil 	-- 描述节点
+	self._nodeEffect 		= nil
+	self._nodeScale 		= 1000
+	self._onNodeItemClick 	= NodeItemClick
+
+	-- 用于计算势力范围的六边索引
+	self.sixEdges 			= {}
+
+	-- 缓存
+	self.lastStrValue 		= nil
+	self.strTable 			= {}
+
+	-- init static var
+	if ThreeGroupRaceMapCellSpirte.SIZE == nil then
+		local cellSize = self:getContentSize()
+		ThreeGroupRaceMapCellSpirte.SIZE = cellSize
+	end
+end
+
+function ThreeGroupRaceMapCellSpirte:initWithMapType( mapType )
+	local cfgInfo = G_ConfigHelper.tryGet("threegroup_map_info",self.x,self.y,mapType)
+	self._nodeCfg = cfgInfo
+	if cfgInfo and
+		-- 资源和怪物的地图配置是通知后端的，前端不去生成
+		cfgInfo.node_type ~= ThreeGroupConst.CELL_TYPE.MONSTER and
+		cfgInfo.node_type ~= ThreeGroupConst.CELL_TYPE.RES
+	then
+		self:updateCell( cfgInfo.node_type,cfgInfo.node_value,nil,cfgInfo.str_value )
+	end
+end
+
+function ThreeGroupRaceMapCellSpirte:updateCell( type,value,sData,strValue )
+
+	type = checknumber(type)
+	value = checknumber(value)
+	-- 给资源点和怪物加一个刷新特效
+	if (type == ThreeGroupConst.CELL_TYPE.MONSTER or type == ThreeGroupConst.CELL_TYPE.RES)
+		and (self.type ~= type ) then
+		local effect = require("app.effect.EffectNode").new("effect_guai_show")
+		self:addChild(effect)
+		effect:setScale(0.6)
+		effect:setPosition(
+			ThreeGroupRaceMapCellSpirte.SIZE.width /2 ,
+			ThreeGroupRaceMapCellSpirte.SIZE.height /2 + 20
+		)
+		effect:play()
+		effect:setAutoRelease(true)
+	end
+	self.type 		= type
+	self.value 		= value
+	self.strValue 	= strValue
+
+	if self.type == 0 then
+		self:onCleanUp(  )
+		return
+	end
+
+	self.sData = sData or G_Me.threeGroupData:getNodeData(type,value)
+
+	-- 先处理建筑物的占领面积
+	if type == ThreeGroupConst.CELL_TYPE.EDGE then
+		-- 边的value = 所属建筑物ID * 1000 + 级别
+		local lv = value % 1000
+		local buildId = math.floor(value/1000)
+
+		local buildData = G_Me.threeGroupData:getBuildData(buildId)
+		local isEdge = buildData and checknumber(buildData.level) >= lv
+
+		self:_loadEdge(isEdge,false)
+
+		if isEdge then
+			return
+		end
+	end
+	-- 更新势力范围
+	if type == ThreeGroupConst.CELL_TYPE.RANGE then
+		self:_loadRange()
+		return
+	end
+	-- 读取地图资源
+	local resCfg = G_ConfigHelper.tryGet("threegroup_resources_info",type,value)
+	if resCfg then
+
+		local isBuild = type == ThreeGroupConst.CELL_TYPE.BUILD
+		self.name = resCfg.build_name 	-- 这是一个粗略的名字
+		self:_initDescNode(resCfg)
+		self:_createCellRes( resCfg,isBuild )
+		self:_loadEdge(isBuild,true)
+		self:_loadRangeCenter()
+	else
+		printError(string.format("unkown type[%s] value[%s] at(%d,%d)",type,value,self.x,self.y))
+	end
+end
+
+-->>Function
+--	Destription:	创建节点的资源形象
+function ThreeGroupRaceMapCellSpirte:_createCellRes( resCfg )
+
+	local resNode = self._resNode
+	local level = self.sData and rawget(self.sData,"level")
+	local buildRes,useEffect,spineId = require("app.scenes.threeGroup.ThreeGroupHelper").getRes(resCfg,level,self._mapType)
+	if buildRes == "" and spineId == 0 then
+		if resNode then
+			resNode:hide()
+		end
+		return
+	end
+
+	--5.4.0 运宝建筑显示spine，如果spineId不为0，资源和特效id在配表检查里检查是否为空
+	if spineId ~= 0 then
+		resNode = self:_createResSpine(resNode,spineId)
+	-- 建筑物使用特效、其他使用png
+	-- 对于一个区块而言（非编辑模式下）是不可能有（建筑物 <-> 其他的类型的转化的）		
+	elseif useEffect then
+		resNode = self:_createResEffect(resNode,buildRes)
+	else
+		resNode = self:_createResButton(resNode,buildRes)
+	end
+	self._resNode = resNode
+
+	resNode:show()
+	-- 设置偏移、缩放、旋转
+	if self._nodeCfg then
+		resNode:center(self,cc.p(self._nodeCfg.offest_x,self._nodeCfg.offest_y))
+		self._nodeScale = self._nodeCfg.scale
+		resNode:setScale(self._nodeScale / 1000)
+		resNode:rotation(self._nodeCfg.rotate)
+	else
+		resNode:center(self)
+		self._nodeScale = 1000
+		resNode:setScale(self._nodeScale / 1000)
+		resNode:rotation(0)
+	end
+end
+
+-->>Function
+--	Destription:	创建特效资源
+function ThreeGroupRaceMapCellSpirte:_createResEffect(resNode,buildRes)
+
+	if resNode == nil then
+		resNode = display.newNode("ThreeGroupRaceMapCellSpirteResNode")
+		self:addChild(resNode)
+	end
+	-- 级别可能发生了变化
+	if buildRes == resNode.effectName then
+		return
+	end
+	resNode:removeAllChildren()
+	resNode.effectName = buildRes
+    local effectNode = require("app.effect.EffectNode").new(buildRes)
+    effectNode:setAnchorPoint(cc.p(0.5, 0.5))
+    if not G_GameSetting:isLowQuality() then
+    	effectNode:play()
+    end
+    effectNode:setName("effect_build")
+    resNode:addChild(effectNode)
+    -- 创建一个触摸区域
+    local layout = ccui.Layout:create()
+    layout:setTouchEnabled(true)
+	layout:setContentSize(cc.size(200,250))
+	layout:setAnchorPoint(cc.p(0.5, 0.5))
+    layout:addTouchEventListenerEx(function(sender, eventType)
+        if eventType == ccui.TouchEventType.ended then
+            local moveOffsetX = math.abs(sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x)
+            local moveOffsetY = math.abs(sender:getTouchEndPosition().y - sender:getTouchBeganPosition().y)
+            if moveOffsetY >10 or moveOffsetX >10 then
+                return
+            else
+            	self._onNodeItemClick(self)
+            end
+        end
+    end)
+	resNode:addChild(layout)
+	layout:setSwallowTouches(true)
+    return resNode
+end
+
+-->>Function
+--	Destription:	创建spine
+function ThreeGroupRaceMapCellSpirte:_createResSpine(resNode,spineId)
+
+	if resNode == nil then
+		resNode = display.newNode("ThreeGroupRaceMapCellSpirteResNode")
+		local spineNode = require("app.common.KnightImg").new(spineId,false,false,false)
+		spineNode:setPositionY(-50)
+		spineNode:setScale(0.6)
+		resNode:addChild(spineNode)
+		self:addChild(resNode)
+
+	    -- 创建一个触摸区域
+	    local layout = ccui.Layout:create()
+	    layout:setTouchEnabled(true)
+		layout:setContentSize(cc.size(600*0.2, 680*0.2))
+		layout:setAnchorPoint(cc.p(0.5, 0))
+		layout:setPositionY(-50)
+	    layout:addTouchEventListenerEx(function(sender, eventType)
+	        if eventType == ccui.TouchEventType.ended then
+	            local moveOffsetX = math.abs(sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x)
+	            local moveOffsetY = math.abs(sender:getTouchEndPosition().y - sender:getTouchBeganPosition().y)
+	            if moveOffsetY >10 or moveOffsetX >10 then
+	                return
+	            else
+	            	self._onNodeItemClick(self)
+	            end
+	        end
+	    end)
+		resNode:addChild(layout)
+		layout:setSwallowTouches(true)
+	end
+
+    return resNode
+end
+
+-- 获取资源节点
+function ThreeGroupRaceMapCellSpirte:getResNode( ... )
+	return self._resNode
+end
+
+-->>Function
+--	Destription:	创建按钮资源
+function ThreeGroupRaceMapCellSpirte:_createResButton( resNode,buildRes )
+	if resNode == nil then
+		resNode = ccui.Button:create(G_Url:getUI_threeGroup(buildRes))
+		resNode:addClickEventListenerEx(handler(self,self._onNodeItemClick),true)
+		resNode:setAnchorPoint(cc.p(0.5,0.5))
+		self:addChild(resNode)
+	else
+		resNode:loadTextureNormal(G_Url:getUI_threeGroup(buildRes))
+	end
+	resNode:setTouchEnabled(self.type ~= ThreeGroupConst.CELL_TYPE.WALL )
+	return resNode
+end
+
+-->>Function
+--	Destription:	创建描述节点
+function ThreeGroupRaceMapCellSpirte:_initDescNode( cfgInfo )
+
+	if self._descNode then
+		self._descNode:removeSelf()
+		self._descNode = nil
+	end
+	local TYPE = ThreeGroupConst.CELL_TYPE
+	if self.type == TYPE.MONSTER
+		or self.type == TYPE.RES
+		or self.type == TYPE.BUILD
+		or self.type == TYPE.FORT
+		or self.type == TYPE.REBORN
+	then
+		local descNode = cc.CSLoader:createNode(G_Url:getCSB("ThreeGroupMapDescNode"..self.type,"threeGroup"))
+		self:addChild(descNode,2)
+		local spriteSize = ThreeGroupRaceMapCellSpirte.SIZE
+		local offestX = self._nodeCfg and self._nodeCfg.offest_x or 0
+    	local offestY = self._nodeCfg and self._nodeCfg.offest_y or 0
+		descNode:pos(spriteSize.width / 2 + offestX, spriteSize.height / 2 + offestY)
+		descNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+		-- 更新描述节点
+		if self.type == TYPE.MONSTER then
+			-- 怪物
+			descNode:updateLabel("Text_name", cfgInfo.build_name)
+			local hp = rawget(self.sData, "cur_hp") or 0
+			descNode:updateLabel("Text_hp_count", "x"..tostring(math.ceil(hp / 1000)))
+		elseif self.type == TYPE.RES then
+			-- 资源
+			local heapCfg = G_ConfigHelper.get("threegroup_resources_heap",self.sData.type,self.sData.lv)
+			self.name = heapCfg["heap_name"..self._mapType]
+			descNode:updateLabel("Text_name", self.name)
+		elseif self.type == TYPE.BUILD
+			or self.type == TYPE.FORT
+			or self.type == TYPE.REBORN
+		then
+			-- 三种建筑
+
+			local nodeCfg = G_ConfigHelper.get("threegroup_node_type",self.type,self.value)
+			if nodeCfg.art_name ~= "" then
+				local isMain = nodeCfg.build_type == ThreeGroupConst.BUILD_TYPE.BASE or self.type == TYPE.REBORN
+				local group = nil
+				if self.type == TYPE.REBORN then
+					group = nodeCfg.belong_race
+				elseif self.type == TYPE.FORT then
+					group = self.sData and self.sData.group or 0
+				end
+				ThreeGroupUIHelper.updateNameNode(descNode,nil,nodeCfg.art_name,isMain,group)
+			else
+				descNode:removeSelf()
+				descNode = nil
+			end
+		end
+		self._descNode = descNode
+	end
+end
+
+-- 更新据点名的种族
+function ThreeGroupRaceMapCellSpirte:updateFortDescNode( group )
+	if not self._descNode then
+		return
+	end
+	ThreeGroupUIHelper.updateGroupSignet( self._descNode,nil,group )
+end
+
+function ThreeGroupRaceMapCellSpirte:_loadEdge( isEdge, isCenter )
+
+	-- 避免重复更新
+	if self._isEdge == isEdge then
+		return
+	end
+	self._isEdge = isEdge
+	local scale = 1.075
+	if self._isEdge then
+		self:setTexture(G_Url:getUI_threeGroup(ThreeGroupConst.EDGE_RES))
+		self:setScale(scale)
+		if not isCenter then
+			self:setLocalZOrder(-1)
+		end
+	else
+		self:setTexture(G_Url:getUI_threeGroup(ThreeGroupConst.CELL_RES))
+		self:setScale(1)
+		self:setLocalZOrder(0)
+	end
+
+	if self._resNode then
+		self._resNode:setScale(self._nodeScale/scale/1000)
+	end
+end
+
+-- 更新势力范围
+function ThreeGroupRaceMapCellSpirte:updateRangeView(  )
+	self:_loadRange(  )
+end
+
+-- 更新势力范围
+function ThreeGroupRaceMapCellSpirte:_loadRange(  )
+	local fortBelong = self:getCellBelong(  )
+	self:_setRangeTexture( fortBelong )
+	if self.type == ThreeGroupConst.CELL_TYPE.REBORN then
+		self:setLocalZOrder(0)
+	else
+		self:setLocalZOrder(-fortBelong)
+	end
+end
+
+--- 获取控制的势力
+function ThreeGroupRaceMapCellSpirte:getCellBelong(  )
+
+	if self.type == ThreeGroupConst.CELL_TYPE.REBORN then
+		return G_Me.threeGroupData:getFortBelongById(self.value)
+	end
+
+	if self.type ~= ThreeGroupConst.CELL_TYPE.RANGE then
+		return nil
+	end
+
+	local strTable = self:docedeStrValue()
+	local fortBelong = nil
+	-- 判断这个点被哪几个势力控制
+	for k,fortId in pairs(strTable) do
+		fortId = checknumber(fortId)
+		local belong = G_Me.threeGroupData:getFortBelongById(fortId)
+		if fortBelong and belong ~= fortBelong then
+			-- 如果同时被两个不同的势力控制，就设为交战区域
+			fortBelong = ThreeGroupConst.GROUP_BATTLE
+			break
+		end
+		fortBelong = belong
+	end
+	return fortBelong
+end
+
+-- 设置势力范围中心点
+function ThreeGroupRaceMapCellSpirte:_loadRangeCenter(  )
+	if self.type == ThreeGroupConst.CELL_TYPE.FORT
+		or self.type == ThreeGroupConst.CELL_TYPE.REBORN then
+		local fortBelong = G_Me.threeGroupData:getFortBelongById(self.value)
+		self:_setRangeTexture( fortBelong )
+	end
+end
+
+-- 设置势力范围贴图
+function ThreeGroupRaceMapCellSpirte:_setRangeTexture( fortBelong )
+	local url
+
+	if fortBelong == ThreeGroupConst.GROUP_NEUTRAL then
+		url = G_Url:getUI_threeGroup("bg_threegroup_cell_06")
+	elseif fortBelong == G_Me.threeGroupData:getPlayerGroup() then
+		url = G_Url:getUI_threeGroup("bg_threegroup_cell_04")
+	elseif fortBelong == ThreeGroupConst.GROUP_BATTLE then
+		url = G_Url:getUI_threeGroup("bg_threegroup_cell_05")
+	else
+		url = G_Url:getUI_threeGroup("bg_threegroup_cell_03")
+	end
+
+	-- 判断当前据点所属势力
+	self._rangeType = fortBelong
+	self:setTexture(url)
+end
+
+function ThreeGroupRaceMapCellSpirte:onCleanUp(  )
+
+	self.sData 				= nil
+	self.type 				= 0
+	self.value 				= 0
+	self.strValue 			= ""
+	self.lastStrValue 		= nil
+	self.strTable 			= {}
+
+	if self._resNode then
+		self._resNode:hide()
+		self._resNode:removeAllChildren()
+		self._nodeEffect 		= nil
+		self._isEdge 			= false
+		self._nodeScale 		= 1000
+	end
+
+	if self._descNode then
+		self._descNode:removeSelf()
+		self._descNode = nil
+	end
+end
+
+-->>Function
+--	Destription:	拆解strValue
+function ThreeGroupRaceMapCellSpirte:docedeStrValue()
+	if self.lastStrValue ~= self.strValue then
+		self.lastStrValue = self.strValue
+		self.strTable = string.split(self.strValue,"|")
+	end
+	assert(#self.strTable > 0,string.format("one range must have one more city [%d,%d]",self.x,self.y))
+	return self.strTable
+end
+
+-->>Function
+--	Destription:	拆解strValue
+function ThreeGroupRaceMapCellSpirte:useStrValue()
+	return self.type == ThreeGroupConst.CELL_TYPE.RANGE
+end
+
+function ThreeGroupRaceMapCellSpirte:showCoordinate( )
+	local ThreeGroupDebugProxy = require("app.scenes.threeGroup.edit.ThreeGroupDebugProxy")
+	ThreeGroupDebugProxy.showCoordinate(self)
+end
+
+function ThreeGroupRaceMapCellSpirte:hideCoordinate( )
+	local ThreeGroupDebugProxy = require("app.scenes.threeGroup.edit.ThreeGroupDebugProxy")
+	ThreeGroupDebugProxy.hideCoordinate(self)
+end
+
+
+return ThreeGroupRaceMapCellSpirte

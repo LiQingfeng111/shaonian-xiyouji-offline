@@ -1,0 +1,405 @@
+--宝物一键升级
+
+local TreasureEnhanceAllNode =  class("TreasureEnhanceAllNode",function()
+    return cc.Node:create()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TypeConverter = require "app.common.TypeConverter"
+local TreasureCommon = require("app.scenes.treasure.TreasureCommon")
+local TreasureInfo = require("app.cfg.treasure_info")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+
+-- param自定义参数
+-- {
+--     cfgData        --宝物配置信息
+--     serverData     --宝物服务器信息
+-- }
+
+--doEnhanceCallback 回调函数很容易报错，千万不要用啊，老代码暂时不改了
+
+function TreasureEnhanceAllNode:ctor(param, doEnhanceCallback)
+
+    assert(param, "TreasureEnhanceAllNode param error~~~~~ ")
+
+    self._cfgData = param.cfgData
+    self._serverData = param.serverData       --宝物数据
+    self._doEnhanceCallback = doEnhanceCallback or nil
+
+    self._curLevel = self._serverData.level   --当前等级
+
+    local maxFosterLevel = G_Me.userData:getUserMaxFosterLevel(4) --限制等级
+    local maxEnhanceLevel = G_Me.treasureData:getMaxEnhanceLevel(self._serverData)   --最大等级
+    maxFosterLevel = math.min(maxFosterLevel, maxEnhanceLevel)
+
+    self._allMaxFoodList = {}  --包含橙色宝物素材列表
+    self._foodList = {} --当前素材列表， 默认不含橙色
+
+    --取所有素材列表，排除红色宝物，包括橙色宝物
+    local allMaxFoodList, totalExp = G_Me.treasureData:getTreasureListForEnhanceFood(self._serverData.id, false, false, {6,7})
+
+    --重新计算允许升到的最大等级
+    totalExp = 0
+    for i=1, #allMaxFoodList do
+        totalExp = totalExp + allMaxFoodList[i].total_exp
+        local targetLevel,leaveExp,needExp = TreasureCommon.getTreasureUpgradePreview(
+            self._serverData, self._cfgData.color, totalExp)
+
+        --超过了等级上限不添加
+        if(targetLevel <= maxFosterLevel) then
+            table.insert(self._allMaxFoodList, allMaxFoodList[i])
+            if targetLevel == maxFosterLevel then
+                break
+            end
+        end
+    end
+
+    self._hasColor4Treasure = false     --是否有紫色宝物
+    self._hasColor5Treasure = false     --是否有橙色宝物
+
+    for i=1, #self._allMaxFoodList do
+        --排除掉经验宝物
+        local cfgData = TreasureInfo.get(self._allMaxFoodList[i].base_id)
+        if cfgData.color == 4 and cfgData.treasure_type ~= TreasureCommon.TREASURE_TYPE_EXP then
+            self._hasColor4Treasure = true
+        elseif cfgData.color == 5 and cfgData.treasure_type ~= TreasureCommon.TREASURE_TYPE_EXP then
+            self._hasColor5Treasure = true
+        end
+
+        --过滤掉橙色宝物和红色宝物
+        if cfgData.color < 5 then
+            table.insert(self._foodList, self._allMaxFoodList[i])
+        end
+    end
+
+    self._selectIdList = {}   --选中要消耗的素材ids
+    
+    self._maxCount = #self._foodList --当前最大宝物个数
+    self._count = self._maxCount   -- 默认消耗宝物个数
+
+    self._addTotalExp = 0  --获得总经验
+    self._moneyNeedCost = 0 --需要消耗的银两
+
+    self._color4Checked = false
+    self._color5Checked = false
+    self._checkBox1 = nil
+    self._checkBox2 = nil
+
+    self._arrowImage = nil
+
+    self:setNodeEventEnabled(true)
+
+end
+
+function TreasureEnhanceAllNode:_initUI()
+
+	self:setPosition(display.cx, display.cy)
+
+    -- 创建弹框
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureEnhanceAllNode", "treasure"))
+    self:addChild(self._csbNode)
+    ccui.Helper:doLayout(self._csbNode)
+
+    self._csbNode:updateButton("Button_get", {visible = false})
+
+    UpdateNodeHelper.updateCommonNormalPop(self,G_lang.get("common_txt_one_key_lvup"))
+
+    --调整关闭按钮层级
+    local btnButton = self._csbNode:getSubNodeByName("Button_close")
+    btnButton:removeFromParent()
+    self._csbNode:addChild(btnButton)
+    btnButton:pos(btnButton:getPositionX(), btnButton:getPositionY())
+
+    local treasurePanel = self._csbNode:getSubNodeByName("Panel_image")
+    local panelSize = treasurePanel:getContentSize()
+
+    local treasureUrl = G_Url:getImage_treasure(self._cfgData.res_id)
+    local treasureImage = ccui.ImageView:create(treasureUrl)
+    treasureImage:setAnchorPoint(cc.p(0.5, 0))
+    treasureImage:setPosition(cc.p(panelSize.width*0.5,0))
+    treasurePanel:addChild(treasureImage,-1)
+
+    self._arrowImage = self._csbNode:getSubNodeByName("Image_arrow")
+    TeamUtils.playBlinkEffect(self._arrowImage)
+
+    local numColor = self._cfgData.color
+    local strAfter = ""
+    if(self._serverData.refine_level > 0)then
+        strAfter = "+"..tostring(self._serverData.refine_level)
+    end
+    local strTreasureName = self._cfgData.name..strAfter
+
+    UpdateNodeHelper.updateQualityLabel(self._csbNode:getSubNodeByName("Text_item_name"),
+        numColor,strTreasureName)
+
+    --当前等级
+    self._csbNode:updateLabel("Text_cur_level",{ 
+        text = G_lang.get("treasure_text_cur_level",{level=self._serverData.level}),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+    self._csbNode:updateLabel("Text_next_level",{ 
+        text = "",
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    self._csbNode:updateLabel("Text_add_level",{ 
+        text = "",
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+
+    self._csbNode:updateButton("Button_sub10", function()
+        self:_onChangeCount(-10)
+    end, 0)
+    self._csbNode:updateButton("Button_sub1", function()
+        self:_onChangeCount(-1)
+    end, 0)
+    self._csbNode:updateButton("Button_add10", function()
+        self:_onChangeCount(10)
+    end, 0)
+    self._csbNode:updateButton("Button_add1", function()
+        self:_onChangeCount(1)
+    end, 0)
+
+    self:_resetCount()
+
+    UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("Node_cancel"), {
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_cancel"),
+        callback = function()
+            -- if #self._selectIdList == 0 then
+                self:removeFromParent(true)
+            -- else
+            --     self:_resetCount()
+            -- end
+        end
+    })
+    UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("Node_confirm"), {
+        state = UpdateButtonHelper.STATE_ATTENTION,
+        desc = G_lang.get("common_btn_sure"),
+        callback = function()
+            self:_onConfirm()
+        end
+    })
+
+    --是否使用紫色和橙色宝物
+    self._checkBox1 = self._csbNode:getSubNodeByName("CheckBox_use1")
+    self._checkBox1:addEventListener(handler(self, self._onCheckBoxClick1))
+    self._checkBox1:setSelected(self._hasColor4Treasure)
+    self._color4Checked = self._checkBox1:isSelected()
+
+    local use1Text = G_lang.get("treasure_text_use_food1")
+    -- if not self._hasColor4Treasure then
+    --     use1Text = use1Text.."("..G_lang.get("common_text_no")..")"
+    -- end
+    UpdateNodeHelper.updateQualityLabel(self._csbNode:getSubNodeByName("Text_use1"),4,use1Text)
+
+    self._checkBox2 = self._csbNode:getSubNodeByName("CheckBox_use2")
+    self._checkBox2:addEventListener(handler(self, self._onCheckBoxClick2))
+    self._checkBox2:setSelected(false)--self._hasColor5Treasure) --默认橙色不勾选
+    self._color5Checked = self._checkBox2:isSelected()
+
+    local use2Text = G_lang.get("treasure_text_use_food2")
+    -- if not self._hasColor5Treasure then
+    --     use1Text = use1Text.."("..G_lang.get("common_text_no")..")"
+    -- end
+    UpdateNodeHelper.updateQualityLabel(self._csbNode:getSubNodeByName("Text_use2"),5,use2Text)
+
+end
+
+--重置
+function TreasureEnhanceAllNode:_resetCount( )
+
+    self._count = 1
+    self:_onChangeCount(self._maxCount)
+
+end
+
+
+function TreasureEnhanceAllNode:_onChangeCount( num )
+    
+    if self._count == 1 and num < 0 then return end
+
+    -- 最少使用1次
+    self._count = math.max(self._count + num, 1)
+    if num == 10 and self._count == 11 then
+        self._count = 10
+    end
+    
+    self._count = math.min(self._count, self._maxCount)
+
+    local totalExp = 0
+
+    self._selectIdList = {}
+
+    for i=1, self._count do
+        totalExp = totalExp + self._foodList[i].total_exp
+        table.insert(self._selectIdList,self._foodList[i].id)
+    end
+
+    local targetLevel,leaveExp,needExp = TreasureCommon.getTreasureUpgradePreview(
+        self._serverData,self._cfgData.color,totalExp)
+
+    self._addTotalExp = totalExp
+
+    self:_updateLevelInfo(targetLevel)
+
+    self:_updateCostInfo()
+
+end
+
+function TreasureEnhanceAllNode:_onCheckBoxClick1(sender,eventType)
+
+    if not self._hasColor4Treasure then
+        self._checkBox1:setSelected(false)
+        --self._checkBox1:setTouchEnabled(false)
+        G_Popup.tip(G_lang.get("treasure_text_no_food1"))
+        return
+    end
+
+    if eventType == ccui.CheckBoxEventType.selected then
+        self._checkBox1:setSelected(true)
+    elseif eventType == ccui.CheckBoxEventType.unselected then
+        self._checkBox1:setSelected(false)
+    end
+
+    self._color4Checked = self._checkBox1:isSelected()
+
+    self:_onCheckBoxClick(1)
+
+end
+
+--素材列表发生变化
+function TreasureEnhanceAllNode:_onCheckBoxClick(index)
+
+    self._foodList = {}
+
+    for i=1, #self._allMaxFoodList do
+        local cfgData = TreasureInfo.get(self._allMaxFoodList[i].base_id)
+     
+        --不能包含红色宝物
+        if cfgData.color < 4 or cfgData.treasure_type == TreasureCommon.TREASURE_TYPE_EXP or 
+            (cfgData.color == 4 and self._color4Checked) or
+            (cfgData.color == 5 and self._color5Checked) then
+            table.insert(self._foodList, self._allMaxFoodList[i])
+        end
+    end
+
+    -- print("tttttttttttttttt food num="..#self._foodList.."  maxCount="..self._maxCount)
+
+    -- dump(self._foodList)
+
+    self._maxCount = #self._foodList
+
+    --不勾选的话
+    if index==1 and not self._color4Checked or
+        index==2 and not self._color5Checked then
+        self:_resetCount()
+    end
+
+end
+
+
+function TreasureEnhanceAllNode:_onCheckBoxClick2(sender,eventType)
+
+    if not self._hasColor5Treasure then
+        self._checkBox2:setSelected(false)
+        --self._checkBox2:setTouchEnabled(false)
+        G_Popup.tip(G_lang.get("treasure_text_no_food2"))
+        return
+    end
+
+    if eventType == ccui.CheckBoxEventType.selected then
+        self._checkBox2:setSelected(true)
+    elseif eventType == ccui.CheckBoxEventType.unselected then
+        self._checkBox2:setSelected(false)
+    end
+
+    self._color5Checked = self._checkBox2:isSelected()
+
+    self:_onCheckBoxClick(2)
+
+end
+
+function TreasureEnhanceAllNode:_updateLevelInfo( targetLevel )
+    self._csbNode:updateLabel("Text_amount", {text=self._count})
+
+    local nextLevel = self._csbNode:updateLabel("Text_next_level",tostring(targetLevel))
+
+    local addLevel = targetLevel - self._curLevel
+
+    local addLevelLable = self._csbNode:updateLabel("Text_add_level",{text=tostring("+"..addLevel),
+        visible = addLevel > 0})
+    self._arrowImage:setVisible(addLevel > 0)
+    self._arrowImage:setPositionX(nextLevel:getPositionX() + nextLevel:getContentSize().width+20)
+
+    addLevelLable:setPositionX(self._arrowImage:getPositionX() + 20)
+
+end
+
+--更新价格
+function TreasureEnhanceAllNode:_updateCostInfo( )
+
+    -- print("ttttttttttotal exp = "..self._addTotalExp )
+
+    self._moneyNeedCost = G_Me.treasureData:getCostForEnhanceFood(self._addTotalExp)
+
+    local numMoneyOwn = G_Me.userData.money
+
+    local numColor = numMoneyOwn >= self._moneyNeedCost and 
+        G_Colors.COLOR_POPUP_DESC_NOTE or G_Colors.COLOR_POPUP_NOTE
+    
+    self._csbNode:updateLabel("Text_cost_money", {text=tostring(self._moneyNeedCost),color = numColor})
+
+    self._csbNode:updateLabel("Text_add_exp", {text=tostring(self._addTotalExp)})
+
+end
+
+
+function TreasureEnhanceAllNode:_onConfirm()
+    
+    if type(self._doEnhanceCallback) == "function" then
+        -- dump(self._selectIdList)
+        for i=1, #self._selectIdList do
+            local treasure = G_Me.treasureData:getTreasureByID(self._selectIdList[i])
+            --可能升级时候断网了 重连后选择的素材已经不存在了
+            if not treasure then
+                return
+            end
+        end
+
+        if #self._selectIdList > 0 then
+            self._doEnhanceCallback(self._moneyNeedCost, self._selectIdList, self._addTotalExp)
+            self:removeFromParent(true)  --发送就直接关掉
+        else
+            G_Popup.tip(G_lang.get("treasure_choose_food_items"))
+        end
+        -- self:removeFromParent(true)
+    end
+
+end
+
+
+function TreasureEnhanceAllNode:onEnter()
+
+    self:_initUI()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO,self._updateCostInfo,self)
+    -- uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_ENHANCE, self._onSuccess,self)
+
+end
+
+function TreasureEnhanceAllNode:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+end
+
+return TreasureEnhanceAllNode
+

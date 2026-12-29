@@ -1,0 +1,209 @@
+--[[
+    4.9.6通用签到数据单元
+]]
+local ComActSignConst = require("app.const.ComActSignConst")
+local ComActSignUnit = class("ComActSignUnit",require("app.data.ActivityBaseData"))
+
+function ComActSignUnit:ctor()
+    ComActSignUnit.super.ctor(self)
+    self._funcId = 0 --功能id
+    self._signMaxDays = 0 --签到最多天数
+    self._signType = 0 --补签类型
+    self._leftAllCount = 999 --剩余全部可签次数(包含可补签)
+    self._version = 0--版本号
+end
+
+--数据初始化
+function ComActSignUnit:initData()
+    ComActSignUnit.super.initData(self)
+    --当前天数
+    self._dayNum = 1
+    --已领奖的Map
+    self._awardMap = {
+        --[[
+            [day] = true
+        ]]
+    }
+    --今日是否签到过
+    self._signed = false
+end
+
+function ComActSignUnit:setFuncId(funcId)
+    self._funcId = funcId
+end
+
+function ComActSignUnit:setVersion(version)
+    self._version = version or 0
+end
+
+function ComActSignUnit:setLeftAllCount(data)
+    if rawget(data,"left_count") then
+        self._leftAllCount = tonumber(data.left_count)
+    end
+end
+
+function ComActSignUnit:setData(data)
+    if type(data) ~= "table" then return end
+    self:reset()  --防止登录时，上次更新时间是本地时间
+    self:cfgInitHandle()
+    self._signed = rawget(data,"signed") or false
+    self:setBaseInfoFromPlayBaseInfo(data)
+    self:updateAwardData(data)
+    self:updateCurDayNumHandle()
+    self:setInit()
+end
+
+function ComActSignUnit:cfgInitHandle()
+     if self._signType == 0 then
+        if self._funcId == G_FunctionConst.FUNC_MONTH_LOGIN then
+            self._signType = ComActSignConst.SIGN_TYPE_1
+        elseif self._funcId == G_FunctionConst.FUNC_THOUSAND_RECHARGE then
+            self._signType = ComActSignConst.SIGN_TYPE_1
+        else
+            local cfgs = G_ConfigHelper.getItemArrByColumnValue("common_activity_login","id",self._funcId)
+            if #cfgs > 0 then
+                self._signType = cfgs[1].sign
+            end
+            self._signMaxDays = #cfgs
+        end
+    end
+end
+
+function ComActSignUnit:updateCurDayNumHandle()
+    if self._startTime > 0 then
+        local timeStart = G_ServerTime:timeFromSelectDay(self._startTime)
+        local num = math.ceil((G_ServerTime:getTime() - timeStart) / 86400)
+        self._dayNum = math.max(1,num)--默认按照真实天数
+        if self._signType == ComActSignConst.SIGN_TYPE_2 then --顺序签到比较特殊
+            if self._signed then
+                self._dayNum = #self._awardMap
+            else
+                self._dayNum = #self._awardMap + 1
+            end
+            if self._dayNum > self._signMaxDays then
+                self._dayNum = self._signMaxDays
+            end
+        end
+    end
+end
+
+--领奖更新
+function ComActSignUnit:updateAwardData(data)
+    local awardDays =  rawget(data,"sign_days") or {}
+    self._awardMap = {}
+    for i = 1,#awardDays do
+        self._awardMap[awardDays[i]] = true
+    end
+end
+
+function ComActSignUnit:updateTodaySigned(data)
+    if rawget(data,"signed") then
+        self._signed = data.signed
+    end
+end
+
+--是否已经签到
+function ComActSignUnit:isDayHasLogin(day)
+    day = day or 0
+    return self._awardMap[day] or false
+end
+
+--获取已签到天数
+function ComActSignUnit:getSignedDay()
+    local totalDay = 0
+    for day,flag in pairs(self._awardMap) do
+        totalDay = totalDay + 1
+    end
+    return totalDay
+end
+
+--是否是今天可签到
+function ComActSignUnit:isTodayCanSign(day)
+    return self._dayNum == day and not self:isDayHasLogin(day)
+end
+
+--是否可补签
+function ComActSignUnit:isCanReSign(day)
+    --可补签类型且不是当天且未签到过
+    if self:isTypeCanResign() and day < self._dayNum and not self:isDayHasLogin(day) then
+        return true
+    end
+    return false
+end
+
+function ComActSignUnit:hasRedPoint(isNotIncludeReSign)
+    if not self:hasCachedData() then return self:hasServerRedpoint() end
+    if not self:isShow() then
+        return false
+    end
+    if self:isExpired() then
+        self:updateCurDayNumHandle()
+    end
+    --今日未签到有红点
+    if not self._signed then
+        return true
+    end
+    if not isNotIncludeReSign then
+        --可补签类型，有可补签就有红点
+        if self:isTypeCanResign() then
+            for i = 1, self._dayNum-1 do
+                if not self._awardMap[i] then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function ComActSignUnit:isTypeCanResign()
+    return self._signType == ComActSignConst.SIGN_TYPE_1
+end
+
+function ComActSignUnit:getDayNum()
+    return self._dayNum
+end
+
+function ComActSignUnit:isAllSigned()
+    return self._leftAllCount == 0
+end
+
+function ComActSignUnit:isOver()
+    local nowTime = G_ServerTime:getTime()
+    if self._rewardTime > 0 then
+        return nowTime >= self._rewardTime
+    end
+    return true
+end
+
+function ComActSignUnit:getSignType()
+    return self._signType
+end
+
+function ComActSignUnit:getVersion()
+    return self._version
+end
+
+function ComActSignUnit:getSignMaxDays()
+    if self._signMaxDays == 0 and self._funcId == G_FunctionConst.FUNC_MONTH_LOGIN then
+        local startTime = self:getTimeInfo()
+        --按这个月的最多天数
+        self._signMaxDays = G_ServerTime:getMonthDayNum(startTime) or 0
+    end
+    return self._signMaxDays
+end
+
+function ComActSignUnit:isWillExpired()
+    if self._funcId == G_FunctionConst.FUNC_MONTH_LOGIN then
+        local _, endTime = self:getTimeInfo()
+
+        local time = G_ServerTime:getTime()
+
+        --结束前五天, 到领奖结束
+        return time + 432000 >= endTime and  time < endTime
+    end
+    return ComActSignUnit.super.isWillExpired(self)
+end
+
+
+return ComActSignUnit

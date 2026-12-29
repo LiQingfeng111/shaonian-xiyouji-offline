@@ -1,0 +1,425 @@
+--
+-- Author: hedl
+-- Date: 2016-11-14 14:10:45
+-- 巅峰对决界面
+
+local LayerBase = require("app.common.LayerBase")
+local BeGodPeakLayer=class("BeGodPeakLayer",LayerBase)
+local storage = require("app.storage.storage")
+local TabLayerController = require("app.common.TabLayerController")
+local BeGodHelper = require("app.scenes.beGod.BeGodHelper")
+local REPORT_FILE_NAME ="begodpeek.data"
+local MAX_PEEK_LOG = 50
+
+local TAB_INDEX_SERVER = 1 --全服
+local TAB_INDEX_AREA = 2 --战区
+
+
+local TOP_BTN_INFO = 
+{
+	[1] = { 
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv1_begod"), 
+		text = G_lang.get("lang_be_god_title_name"),
+	}, 
+}
+function BeGodPeakLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._tabIndex = 1
+
+	self._reportList = {} --录像列表
+	self._intervalTime = 0
+	self._currReportId = nil
+	self._listView = nil
+
+end
+
+function BeGodPeakLayer:onEnter()
+	--self._reportList = {} --录像列表
+	self:_initUI()
+	self:_loadReport()
+
+	--小红点，进过巅峰对决了，小红点消失
+	G_Me.beGodData:setEnterPeek()
+	
+	self:scheduleUpdateWithPriorityLua(handler(self,self._onUpdate), 0) 
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BEGOD_GET_PEEK_INFO,			self._onGetInfo,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BEGOD_GET_PEEK_LOOK,			self._onLookEvent,		self)
+end
+
+function BeGodPeakLayer:onExit()
+
+	self:unscheduleUpdate()
+	uf_eventManager:removeListenerWithTarget(self)
+
+
+	self._textHasNoData = nil
+	self._panelListView = nil
+	self._listView = nil
+
+	if self._tabManager then
+		self._tabManager:removeAll()
+		self._tabManager = nil
+	end
+
+	--清理csb文件
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+function BeGodPeakLayer:_onUpdate(dt)
+	if self._intervalTime > 1 then
+		self._intervalTime = 0
+		self:_updateTime()
+	end
+	self._intervalTime = self._intervalTime + dt
+end
+
+function BeGodPeakLayer:_updateTime()
+	local timeText = BeGodHelper.getEndTimeDesc()
+	self._csbNode:updateLabel("Text_begod_over_num", {
+		text = timeText, 
+	})
+end
+
+function BeGodPeakLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("BeGodPeekLayer","beGod") )
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_dungeon_mainline",alignType=display.CENTER})
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_begod03",false)--5.8.0优化，使用代码创建-封神之战巅峰对决
+	self._csbNode:getSubNodeByName("Image_func_bg"):setVisible(false)
+
+    --返回按钮
+	local nodeBack = self._csbNode:getSubNodeByName("ProjectNode_back")
+	local btnBack = nodeBack:getSubNodeByName("Button_back")
+
+	self._panelListView = self._csbNode:getSubNodeByName("Panel_listView")
+	self._tabManager = TabLayerController.new()
+
+	self._textHasNoData = self._csbNode:updateLabel("Text_haveNoData", {
+		text = G_lang.get("lang_be_god_have_no_report")
+	})
+	self._textHasNoData:setVisible(false)
+
+	btnBack:addClickEventListenerEx(function()
+		G_ModuleDirector:popModule()
+	end)
+	-----------------------
+	--创建标签页
+	local tabs = {
+		{text=G_lang.get("lang_be_god_tab1"),noOpen = false,noOpenTips = ""},
+		{text=G_lang.get("lang_be_god_tab2"),noOpen = false,noOpenTips = ""},
+	}
+	
+	local nodeTabButtons = self._csbNode:getSubNodeByName("ProjectNode_tab")
+	local params = {
+		tabs = tabs,
+		isBig = true,
+	}
+	nodeTabButtons:getSubNodeByName("Image_tab_bg"):setVisible(false)
+	local btnHelp  = self._csbNode:getSubNodeByName("ProjectNode_help"):getSubNodeByName("Button_help")
+	btnHelp:addClickEventListenerEx(handler(self,self._onHelpBtn))
+
+
+	self._tabButtons = require("app.common.TabButtonsHelper").updateTabButtons(nodeTabButtons,params,handler(self,self._onTabChange))
+	self._tabButtons.setSelected(self._tabIndex)
+
+	self:_initBtns()
+	self:_initTopInfo()
+end
+------------------------------------------------------------------------------------------------------------------------------
+--初始化按钮
+function BeGodPeakLayer:_initBtns()
+	--封神之战跳转按钮
+	local imgPath = TOP_BTN_INFO[1].img
+	local button = self._csbNode:updateButton("Button_top1", {
+		normalTexture = imgPath,
+		callback = handler(self, self.onTopBtnClick)
+	})
+	local labelText = TOP_BTN_INFO[1].text
+
+	button:updateLabel("Text_button_title", {
+		text = labelText, 
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+end
+
+--根据 录像id， 对listView的cell做定位
+function BeGodPeakLayer:_updateListViewAtLocation(tabIndex,reportId)
+	if self._reportList[tabIndex] == nil then
+		return
+	end
+
+	local num = #self._reportList[tabIndex]
+	local cellIdx = 0
+	if reportId == nil then
+		return
+	end
+
+	for i=1,num do
+		local itemData = self._reportList[tabIndex][i]
+		if itemData ~= nil and itemData["id"] == reportId then
+			cellIdx = i-1
+			break
+		end
+	end
+	self._listView:setLocation(cellIdx, false)
+end
+
+
+function BeGodPeakLayer:_initTopInfo()
+	local topInfoText = {}
+	topInfoText[1] = G_lang.get("lang_be_god_battle_over_time")
+	local timeFormat = BeGodHelper.getEndTimeDesc()
+
+	self._csbNode:updateLabel("Text_begod_over_num", {
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		text = timeFormat, 
+	})	
+	self._csbNode:updateLabel("Text_begod_over", {
+		text =  topInfoText[1],
+		color = G_Colors.COLOR_SCENE_TIP,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+	
+end
+
+--tab页签切换
+function BeGodPeakLayer:_onTabChange(index)
+	self._tabIndex = index
+	self:_showPanel(index)
+end
+
+-- 显示面板
+function BeGodPeakLayer:_showPanel( tabIndex )
+	if tabIndex == TAB_INDEX_SERVER then
+		if self._reportList[TAB_INDEX_SERVER] == nil then
+			G_HandlersManager.beGodHandler:sendGetFightForKingBattle(tabIndex)
+			return
+		else
+			self:_updateServerReportList()
+		end
+	elseif tabIndex == TAB_INDEX_AREA then
+		if self._reportList[TAB_INDEX_AREA] == nil then
+			G_HandlersManager.beGodHandler:sendGetFightForKingBattle(tabIndex)
+			return
+		else
+			self:_updateAreaReportList()
+		end
+	end
+	
+	local num =  #self._reportList[tabIndex]
+	if num == 0 then
+		self._textHasNoData:setVisible(true)
+	else
+		self._textHasNoData:setVisible(false)
+	end
+
+	self._tabManager:switchTo(tabIndex,self._panelListView)
+	if self._currReportId and self._currReportId > 0 then
+		self:_updateListViewAtLocation(tabIndex,self._currReportId)
+		self._currReportId = 0
+	end
+end
+
+
+-- 更新全服榜
+function BeGodPeakLayer:_updateServerReportList()
+	self:_updateListView(TAB_INDEX_SERVER)
+end
+
+function BeGodPeakLayer:_updateListView(tabIndex)
+	-- 未生成，创建一个
+	local listView = self._tabManager:getLayerByIndex(tabIndex)
+	local isFresh = false
+	if listView == nil then
+		isFresh = true
+		local listSize = self._panelListView:getContentSize()
+		local BeGodConst = require("app.const.BeGodConst")
+		local height = 240
+		if G_Me.beGodData:getBattleType() == BeGodConst.BATTLE_TYPE_2V2 then
+			height = 284
+		end
+		listView = require("app.ui.WListView").new(listSize.width,listSize.height,580,height,true)
+		listView:setFirstCellPaddigTop(6)
+		self._tabManager:insertLayer(tabIndex,listView)
+		
+		listView:setCreateCell(function()
+			return self:_createCell()
+		end)
+	end
+
+	listView:setUpdateCell(function (_,cell,idx )
+		cell:updateCell(self._reportList[tabIndex][idx + 1],self)
+	end)
+	if isFresh then
+		local isNotAni = self._currReportId and self._currReportId > 0
+		listView:setCellNums(#self._reportList[tabIndex],not isNotAni)
+	else
+		listView:updateCellNums(#self._reportList[tabIndex])
+	end
+
+	self._listView = listView
+end
+
+-- 更新普通榜
+function BeGodPeakLayer:_updateAreaReportList()
+	self:_updateListView(TAB_INDEX_AREA)
+end
+
+function BeGodPeakLayer:_createCell()
+	local BeGodConst = require("app.const.BeGodConst")
+	if G_Me.beGodData:getBattleType() == BeGodConst.BATTLE_TYPE_2V2 then
+		local BeGodTwoBattlePeekCell = require("app.scenes.beGod.BeGodTwoBattlePeekCell")
+		return BeGodTwoBattlePeekCell.new(handler(self,self._onLookVideoBtn))
+	else
+		local BeGodPeakCell = require("app.scenes.beGod.BeGodPeakCell")
+		return BeGodPeakCell.new(handler(self,self._onLookVideoBtn))
+	end
+end
+
+function BeGodPeakLayer:_onLookVideoBtn(reportId,reportTime,session)
+
+	--TODO 存储战报信息, 战报数据需要有上限，不然数据会过大, MAX = 50
+	self:_saveReport(reportId,reportTime)
+	self._currReportId = reportId
+	G_HandlersManager.beGodHandler:sendGetFightForKingBattleInfo(reportId,self._tabIndex,session)
+end
+
+
+--创建列表
+function BeGodPeakLayer:_initListView()
+  	local listSize = self._panelListView:getContentSize()
+	self._listView = require("app.ui.WListView").new(listSize.width,listSize.height,580,240,true)
+	self._listView:setName("ScrollView")
+	self._panelListView:addChild(self._listView)
+end
+
+
+function BeGodPeakLayer:_onGetInfo(decodeBuffer)
+
+	local battleType = rawget(decodeBuffer,"battle_type") or 0
+	local reportList = rawget(decodeBuffer,"report") or {}
+
+	
+	--因为是临时数据，直接赋值保存了，不修改该数据结构
+	local reportSaveList = {}
+	for i, reportData in ipairs(reportList) do
+		table.insert(reportSaveList, reportData)
+	end
+
+	table.sort( reportSaveList, function (lItem, rItem )
+		return lItem.time > rItem.time
+	end )
+
+	self._reportList[battleType] = reportSaveList
+
+	self:_showPanel(battleType)
+
+end
+
+
+function BeGodPeakLayer:_onLookEvent(decodeBuffer)
+	G_ModuleDirector:pushModuleWithAni(nil, function()
+        return require("app.scenes.beGod.BeGodBattleReportScene").new(rawget(decodeBuffer,"report"))
+    end)
+end
+
+
+function BeGodPeakLayer:_saveReport(reportId,reportTime)
+	local function popCellOutSize(sizeNum)
+		local valueList = {}
+		for key, value in pairs(self._lookReportList) do
+			table.insert(valueList, value)
+		end
+
+		local valueSize = #valueList
+		if valueSize >= sizeNum then
+			--对录像列表做排序
+			table.sort(valueList, function ( lItem, rItem )
+				--小到大
+				return lItem.time < rItem.time
+			end)
+
+			table.remove(valueList,1)--淘汰最小的
+			self._lookReportList = {}
+			for i, value in ipairs(valueList) do
+				local key = "beGodReport_"..value.reportId
+				self._lookReportList[key] = value
+			end
+		end
+	end
+
+	local filename = storage.rolePath(REPORT_FILE_NAME)
+	local key = "beGodReport_"..reportId
+	local saveData = {
+		reportId = reportId,
+		time = reportTime
+	}
+	self._lookReportList[key] = saveData
+	popCellOutSize(MAX_PEEK_LOG)	
+	storage.save(filename, self._lookReportList )
+end
+
+function BeGodPeakLayer:isReportRead(reportId)
+	local key = "beGodReport_"..reportId
+	local resData = self._lookReportList[key]
+	if resData == nil then
+		return false
+	end
+	return true
+end
+
+function BeGodPeakLayer:_loadReport()
+	local filename = storage.rolePath(REPORT_FILE_NAME)
+	self._lookReportList = storage.load(filename) or {}
+end
+
+function BeGodPeakLayer:onTopBtnClick(sender)
+	 if sender:getName() == "Button_top1" then
+
+		G_ModuleDirector:pushModule(nil,function()
+			return require("app.scenes.beGod.BeGodPVPScene").new()
+		end)
+	 end
+end
+
+
+-- 帮助按钮
+function BeGodPeakLayer:_onHelpBtn( ... )
+
+	require("app.scenes.beGod.BeGodUIHelper").openHelpPop()
+end
+
+
+
+-- 红点更新
+function BeGodPeakLayer:_updateBtnRedPoint( btn, redShow )
+	btn:updateImageView("Image_red_dot", {visible = redShow})
+end
+
+
+function BeGodPeakLayer:_updateSkillRedPoint()
+	local btnTemp = self._csbNode:getSubNodeByName("Button_top1")
+	self:_updateBtnRedPoint(btnTemp, G_Me.beGodData:isSkillPointRed())
+end
+
+
+---收到服务端的红点刷新消息
+function BeGodPeakLayer:_onRedPointUpdate()
+--	self:_updateSkillRedPoint()
+end
+
+
+return BeGodPeakLayer

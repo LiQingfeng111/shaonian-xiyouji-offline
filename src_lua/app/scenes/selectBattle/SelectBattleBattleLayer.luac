@@ -1,0 +1,989 @@
+--[[
+     5.5.1 三清之巅内场战斗表现
+]]
+local Entry = require "app.scenes.battle.entry.Entry"
+local SelectBattleFightKnightNode = require "app.scenes.selectBattle.SelectBattleFightKnightNode"
+
+local EffectNode = require "app.effect.EffectNode"
+local EffectMovingNode = require "app.effect.EffectMovingNode"
+local SelectBattleConst = require("app.const.SelectBattleConst")
+local SelectBattleHelper = require("app.scenes.selectBattle.SelectBattleHelper")
+local TypeConverter = require "app.common.TypeConverter"
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+
+local SelectBattleBattleLayer = class("SelectBattleBattleLayer", function ( ... )
+    return display.newLayer()
+end)
+
+local POS_SELF = 1 --自己存在数组1位置，且是攻击方
+local POS_ENEMY = 2 --敌人，防守方
+
+-- 音频
+local AudioConst = {
+    KNIGHT_ENTER = 9137,		-- 入场
+    KNIGHT_VS = 9138,			-- VS
+    KNIGHT_SUPER_SKILL = 9140,	-- 大技能（会死人的）
+    KNIGHT_BGM = 9145			-- 背景音乐
+}
+
+function SelectBattleBattleLayer:ctor(data, isPlayback)
+    self:setNodeEventEnabled(true)
+
+    -- 是否是回放
+    self._isPlayback = isPlayback
+    -- 战报播放过程中的时间长度
+    self._delta = 0
+    -- 战报播放队列
+    self._entryQueue = nil
+    --是否结束
+    self._isGameEnd = false
+
+    self:_initBattleData(data)
+    self:_initUI()
+
+    -- 播放战报
+    self:_play()
+
+    G_AudioManager:playBGM(AudioConst.KNIGHT_BGM)
+end
+
+function SelectBattleBattleLayer:onCleanup()
+    if self._entryQueue then
+        self._entryQueue:releaseEntry()
+        self._entryQueue = nil
+    end
+
+    self:_clearKnight()
+end
+
+-- 初始化战报数据，建立本地数据
+-- @param data 服务器的战报数据
+function SelectBattleBattleLayer:_initBattleData(data)
+    -- 保存战斗数据
+    data = clone(data)
+    self._battleData = data
+
+    --//巅峰对决
+    --message SelectBattleReport {
+    --    optional uint32 id = 1;
+    --    optional SimpleUser attack = 2;
+    --    optional SimpleUser defense = 3;
+    --    repeated SelectBattleReportItem results = 4;
+    --    optional uint32 time = 6;
+    --    optional uint32 theme_type = 7;
+    --    repeated SelectBattleBuff atk_buffs = 10;
+    --    repeated SelectBattleBuff def_buffs = 11;
+    --}
+
+    --message SelectBattleReportItem {
+    --    optional uint32 result = 1;
+    --    optional uint64 report_id = 2;
+    --}
+
+    --//PVP
+    --message SelectBattleBuff {
+    --    required uint32 seq = 1;
+    --    required uint32 buff_id = 2;
+    --    required uint32 star = 3;
+    --}
+    self._knights = {
+        rawget(data.report, "attack") or {},--我方是攻击方
+        rawget(data.report, "defense") or {} --敌方是防守方
+    }
+
+    self._fightType =  G_Me.selectBattleData:getFightTypeUseThemeType(data.theme_type)
+    self._atkBuffInfos = G_Me.selectBattleData:buffInfoSet(rawget(data.report,"atk_buffs") or {},data.theme_type)
+    self._defBuffInfos = G_Me.selectBattleData:buffInfoSet(rawget(data.report,"def_buffs") or {},data.theme_type)
+
+    self._atkSkillInfos = {}
+    for i = 1, #self._atkBuffInfos do
+        local skillInfo = {}
+        if self._atkBuffInfos[i].buffId and self._atkBuffInfos[i].buffId > 0 then
+            skillInfo = SelectBattleHelper.getSkillInfos(data.theme_type,self._atkBuffInfos[i].buffId)
+        end
+        self._atkSkillInfos[i] = skillInfo
+    end
+
+    self._defSkillInfos = {}
+    for i = 1, #self._defBuffInfos do
+        local skillInfo = {}
+        if self._defBuffInfos[i].buffId and self._defBuffInfos[i].buffId > 0 then
+            skillInfo = SelectBattleHelper.getSkillInfos(data.theme_type,self._defBuffInfos[i].buffId)
+        end
+        self._defSkillInfos[i] = skillInfo
+    end
+
+    self._atkResult = {}
+    self._defResult = {}
+    local isAtkRoundWin = nil --是否攻击方回合胜利
+    local resultData = nil
+    for i = 1, SelectBattleConst.FIGHT_ROUND_NUM do
+        isAtkRoundWin = false
+        resultData = data.report.results[i]
+        if resultData and resultData.result == 1 then
+            isAtkRoundWin = true
+        end
+        table.insert(self._atkResult,#self._atkResult + 1,isAtkRoundWin)
+        table.insert(self._defResult,#self._defResult + 1,not isAtkRoundWin)
+    end
+
+    self._curRound = 0 --当前所在回合
+    self._curFinishRound = 0 --当前完成回合
+    self._flyEffTrainColor = tonumber(G_ConfigHelper.getParameterValue("selectbattle_effect_color")) --开场飞行特效判断条件品质
+end
+
+function SelectBattleBattleLayer:_getFlyEffEntry(side,round)
+    local isActHandle = false
+    local state = {isEnd = false}
+    return function()
+        if isActHandle == false then
+            isActHandle = true
+            self:_flyToPlayerHandle(side,round,state)
+        end
+        return state.isEnd
+    end
+end
+
+function SelectBattleBattleLayer:_getUpdateTrainIconEntry()
+    local isActHandle = false
+    local isFinish = false
+    return function()
+        if isActHandle == false then
+            isActHandle = true
+            self:_updateTrainNode(POS_SELF,self._curRound)
+            self:_updateTrainNode(POS_ENEMY,self._curRound)
+            self:performWithDelay(function()
+                isFinish = true
+                self._curFinishRound = self._curFinishRound + 1
+            end,2)
+        end
+        return isFinish
+    end
+end
+
+function SelectBattleBattleLayer:_initFlyEffPos()
+    self._flyPosTarget = {}
+    self._flyPosStart = {{},{}}
+    local panelHero = self._csbNode:getSubNodeByName("Panel_hero")
+    local panelEnemy = self._csbNode:getSubNodeByName("Panel_enemy")
+    self:_flyStartPosSet(self._flyPosStart[POS_SELF],panelHero)
+    self:_flyStartPosSet(self._flyPosStart[POS_ENEMY],panelEnemy)
+    self:_flyTargetPosSet(self._flyPosTarget,{self._heroKnight,self._enemyKnight})
+end
+
+function SelectBattleBattleLayer:_flyStartPosSet(sourcePosList,buffsPanel)
+    for i = 1, SelectBattleConst.FIGHT_ROUND_NUM do
+        local trainWorldPos = buffsPanel:getSubNodeByName("ProjectNode_pos"..i):convertToWorldSpace(cc.p(0,0))
+        sourcePosList[i] = self:convertToNodeSpace(trainWorldPos)
+        sourcePosList[i].y = sourcePosList[i].y + 40
+    end
+end
+
+function SelectBattleBattleLayer:_flyTargetPosSet(sourcePosList,playerList)
+    for i = 1, 2 do
+        local playerWorldPos = playerList[i]:convertToWorldSpace(cc.p(0,0))
+        sourcePosList[i] = self:convertToNodeSpace(playerWorldPos)
+    end
+end
+
+function SelectBattleBattleLayer:_flyToPlayerHandle(side,round,state)
+    local curStartPos = self._flyPosStart[side][round]
+    local curTargetPos = self._flyPosTarget[side]
+    local trainInfo = nil
+    if side == POS_SELF then
+        trainInfo = self._atkBuffInfos[round]
+    else
+        trainInfo = self._defBuffInfos[round]
+    end
+    if trainInfo.buffId ~= 0 then --有养成
+        local function getFlyEffLevel(trainInfo)
+            --是否热点、品质是否赤金(读策划的参数表)及以上、其他一般   三个特效等级
+            local result = SelectBattleConst.BATTLE_FLY_COLOR_NOR
+            local isHot = G_Me.selectBattleData:isHotBuff(trainInfo.buffId,self._fightType)
+            if isHot then
+                result = SelectBattleConst.BATTLE_FLY_COLOR_TOP
+            else
+                local trainCfg = TypeConverter.convert({type = trainInfo.buffType,value = trainInfo.buffId})
+                if trainCfg and trainCfg.cfg and trainCfg.cfg.color >= self._flyEffTrainColor then
+                    result = SelectBattleConst.BATTLE_FLY_COLOR_MID
+                end
+            end
+            return result
+        end
+        local flyEffLevel = getFlyEffLevel(trainInfo)
+        local startEffect = EffectNode.new(SelectBattleConst.BATTLE_FLY_EFF[flyEffLevel][1], function(event)
+            if event == "finish" then
+                if self._isGameEnd then
+                    state.isEnd = true
+                    return
+                end
+                local moveEffect = EffectNode.new(SelectBattleConst.BATTLE_FLY_EFF[flyEffLevel][2])
+                moveEffect:play()
+                moveEffect:setPosition(curStartPos)
+                self:addChild(moveEffect)
+
+                --移动特效结束回调
+                local AfterMoveFunction = function ()
+                    if self._isGameEnd then
+                        state.isEnd = true
+                        return
+                    end
+                    moveEffect:removeFromParent(true)
+                    local targetEffect = EffectNode.new(SelectBattleConst.BATTLE_FLY_EFF[flyEffLevel][3],function (event)
+                        if event == "finish" then
+                            state.isEnd = true
+                        end
+                    end)
+                    targetEffect:setAutoRelease(true)
+                    targetEffect:play()
+                    targetEffect:setPosition(curTargetPos.x, curTargetPos.y)
+                    self:addChild(targetEffect)
+                end
+
+                local actions = cc.Sequence:create(cc.MoveTo:create(0.2,curTargetPos),cc.CallFunc:create(AfterMoveFunction))
+                moveEffect:runAction(actions)
+
+                --设置移动特效的旋转度
+                local K = 0
+                if curStartPos.x ~= curTargetPos.x then
+                    K = (curTargetPos.y - curStartPos.y) / (curTargetPos.x - curStartPos.x)
+                end
+                local degree = math.deg(math.atan(K))
+                if degree <= 0 and curStartPos.y < curTargetPos.y then
+                    degree = -degree
+                end
+                if degree < 0 and curStartPos.y > curTargetPos.y then
+                    degree = 180 - degree
+                end
+                moveEffect:setRotation(degree)
+            end
+        end)
+        startEffect:setAutoRelease(true)
+        startEffect:play()
+        startEffect:setPosition(curStartPos.x, curStartPos.y)
+        self:addChild(startEffect)
+    else --无养成
+        state.isEnd = true
+    end
+end
+
+function SelectBattleBattleLayer:_getKnightData(identity)
+    return self._knights[identity]
+end
+
+function SelectBattleBattleLayer:_updateTrainNode(side, position)
+    local parent = nil
+    if side == POS_SELF then
+        parent = self:getSubNodeByName("Panel_hero")
+    else
+        parent = self:getSubNodeByName("Panel_enemy")
+    end
+
+    local total = SelectBattleConst.FIGHT_ROUND_NUM
+    local step = not position and 1 or total
+
+    local battleResult = side == POS_SELF and self._atkResult or self._defResult
+    local resultImgs = {
+        G_Url:getText_signet("w_img8d_signet01"), --胜利
+        G_Url:getText_signet("w_img8d_signet02"), --失败
+    }
+    for pos=position or 1, total, step do
+        local node = parent:getSubNodeByName("ProjectNode_pos"..tostring(pos))
+        local stateImg = node:getSubNodeByName("Image_result")
+        stateImg:setVisible(false)
+        local darkImg = node:getSubNodeByName("Img_black_mask")
+        darkImg:setVisible(false)
+        local isBeforeCurRound = pos < self._curRound --是否在当前回合前
+        local isCurRoundOver = pos == self._curRound and self._curRound == self._curFinishRound --当前回合全部结束
+        if (isBeforeCurRound or isCurRoundOver) then
+            stateImg:ignoreContentAdaptWithSize(true)
+            stateImg:loadTexture(battleResult[pos] and resultImgs[1] or resultImgs[2], ccui.TextureResType.localType)
+            stateImg:setVisible(true)
+            stateImg:setCascadeColorEnabled(false) --水印不受影响
+            if battleResult[pos] == false then
+                darkImg:setVisible(true)
+            end
+        end
+        --当前回合，如果与结束回合不一致说明当前是需要变化的(失败方播放被刀砍特效，然后动态显示失败图标；胜利方动态显示胜利图标)
+        if pos == self._curRound and self._curRound ~= self._curFinishRound then
+            stateImg:loadTexture(battleResult[pos] and resultImgs[1] or resultImgs[2], ccui.TextureResType.localType)
+            if battleResult[pos] == false then
+                local openEffect = EffectNode.new("effect_guildboss_hit", function(event)
+                    if event == "finish" then
+                        stateImg:setVisible(true)
+                        stateImg:setScale(3)
+                        stateImg:runAction(cc.EaseBounceOut:create(cc.ScaleTo:create(0.3, 1)))
+                        darkImg:setVisible(true)
+                    end
+                end)
+                openEffect:setAutoRelease(true)
+                openEffect:play()
+                openEffect:setPosition(0, -6)
+                local effNode = node:getSubNodeByName("Node_result_eff")
+                effNode:addChild(openEffect)
+            else
+                stateImg:setVisible(true)
+                stateImg:setScale(3)
+                stateImg:runAction(cc.EaseBounceOut:create(cc.ScaleTo:create(0.6, 1)))
+            end
+        end
+    end
+end
+
+function SelectBattleBattleLayer:_initTrainNodeShow(side)
+    local parent = nil
+    local curSide = side
+    if curSide == POS_SELF then
+        parent = self:getSubNodeByName("Panel_hero")
+    else
+        parent = self:getSubNodeByName("Panel_enemy")
+    end
+
+    local buffInfos = curSide == POS_SELF and self._atkBuffInfos or self._defBuffInfos
+    local skillAllInfos = curSide == POS_SELF and self._atkSkillInfos or self._defSkillInfos
+    for pos=1, SelectBattleConst.FIGHT_ROUND_NUM do
+        local node = parent:getSubNodeByName("ProjectNode_pos"..tostring(pos))
+        node:setScale(UpdateNodeHelper.NODE_SCALE_90)
+        local buffInfo = buffInfos[pos]
+        local iconNodeAll = node:getSubNodeByName("ProjectNode_icon")
+        local iconNode = iconNodeAll:getSubNodeByName("Node_icon")
+        iconNode:setVisible(false)
+        local nameNode = node:getSubNodeByName("Text_name")
+        nameNode:setVisible(false)
+        --当前出战回合选择框
+        node:updateLabel("Image_selected", {
+            visible = pos == self._curRound,
+        })
+        --胜负默认不显示
+        node:updateImageView("Image_result",{visible = false})
+        --默认热点图标不显示
+        iconNodeAll:updateImageView("Img_hot_mark",{visible = false})
+        --默认星级不显示
+        for i = 1, 5 do
+            node:getSubNodeByName("Node_star"..i):setVisible(false)
+        end
+        --默认buff不显示
+        for i = 1, 2 do
+            node:getSubNodeByName("Node_buff"..i):setVisible(false)
+        end
+        if buffInfo.buffId and buffInfo.buffId > 0 then
+            iconNode:setVisible(true)
+            --当前胚子icon
+            UpdateNodeHelper.updateCommonIconNode(node, {
+                type = buffInfo.buffType,
+                value = buffInfo.buffId,
+                scale = UpdateNodeHelper.NODE_SCALE_90,
+            },function (  )
+                local themeType = G_Me.selectBattleData:getThemeType(self._fightType)
+                SelectBattleHelper.openBuffInfoPopup( themeType,buffInfo.buffType,buffInfo.buffId,iconNode )
+            end)
+            local typeCfg = TypeConverter.convert({type = buffInfo.buffType,value = buffInfo.buffId})
+            nameNode:setVisible(true)
+            UpdateNodeHelper.updateQualityLabel(nameNode, typeCfg.cfg.color,typeCfg.cfg.name)
+            --热点
+            local isHot = G_Me.selectBattleData:isHotBuff(buffInfo.buffId,self._fightType)
+            iconNodeAll:updateImageView("Img_hot_mark",{visible = isHot})
+
+            --星级
+            local starNode = nil
+            for i = 1, 5 do
+                starNode = node:getSubNodeByName("Node_star"..i)
+                starNode:setVisible(true)
+                starNode:updateImageView("Image_star",{visible = i <= buffInfo.starNum})
+            end
+            --buff技能显示
+            local skillInfos = skillAllInfos[pos] or {}
+            local skillNode = nil
+            local skllLen = #skillInfos
+            for i = 1, 2 do--buff技能最多有2个
+                skillNode = node:getSubNodeByName("Node_buff"..i)
+                skillNode:setVisible(i <= skllLen)
+                if i <= skllLen then
+                    local skillInfo = skillInfos[i]
+                    skillNode:updateImageView("Image_icon",{
+                        ignoreContentAdaptWithSize = false,
+                        texture = G_Url:getIcon_talent(skillInfo.icon),
+                    })
+                    skillNode:updateImageView("Image_icon_bg",{
+                        ignoreContentAdaptWithSize = false,
+                        texture = G_Url:getUI_frame("img_frame_0"..skillInfo.color)
+                    })
+                    skillNode:updateImageView("Image_icon_pattern",{
+                        ignoreContentAdaptWithSize = false,
+                        texture = G_Url:getUI_frame("img_frame_0"..skillInfo.color.."bg")
+                    })
+                    local buffClickArea = skillNode:getSubNodeByName("Buff_click")
+                    buffClickArea:setSwallowTouches(true)
+                    buffClickArea:addClickEventListenerEx(function (sender)
+                        local params = {skillInfo = skillInfo,side = curSide}
+                        self:_onShowSkillInfo(params)
+                    end)
+                end
+            end
+        end
+    end
+end
+
+--出战选择框跟新
+function SelectBattleBattleLayer:_updateCurRoundFrameSelected()
+    local panelEnemy = self._csbNode:getSubNodeByName("Panel_enemy")
+    local panelHero = self._csbNode:getSubNodeByName("Panel_hero")
+    for pos=1, SelectBattleConst.FIGHT_ROUND_NUM do
+        local nodeEnemy = panelEnemy:getSubNodeByName("ProjectNode_pos"..tostring(pos))
+        local nodeHero = panelHero:getSubNodeByName("ProjectNode_pos"..tostring(pos))
+        --当前出战回合选择框
+        nodeEnemy:updateLabel("Image_selected", {
+            visible = pos == self._curRound,
+        })
+        nodeHero:updateLabel("Image_selected", {
+            visible = pos == self._curRound,
+        })
+    end
+end
+
+function SelectBattleBattleLayer:_updateSpeedBtn()
+    self._speedBtn = self._csbNode:updateButton("Button_speed", {
+        normalTexture = G_Url:getUI_battle("battle_acc0"..self._speed),
+    })
+end
+
+function SelectBattleBattleLayer:_onClickSpeedButton()
+    self._speed = self._speed + 1
+    if self._speed > 3 then
+        self._speed = 1
+    end
+    G_Me.userBehaviorData:setSelectBattleSpeed(self._speed)
+    self:_updateSpeedBtn()
+end
+
+function SelectBattleBattleLayer:_initUI()
+    local layer = cc.CSLoader:createNode(G_Url:getCSB("SelectBattleBattleLayer", "selectBattle"))
+    layer:setContentSize(cc.size(display.width, display.height))
+    ccui.Helper:doLayout(layer)
+
+    self:addChild(layer)
+    self._csbNode = layer
+    if display.height > 1140 then
+        local bg = layer:getSubNodeByName("Image_bg")
+        local bgSize = bg:getContentSize()
+        bg:setScale(display.height / bgSize.height)
+    end
+
+    -- 战场节点，用来显示战斗资源
+    self._battleField = layer:getSubNodeByName("Panel_battlefield")
+    self._battleField:addClickEventListenerEx(function (sender)
+        self:_hideBuffPanel()
+    end)
+    -- 位置适配
+    self._battleField:setPositionY(-80)
+
+    self._speedBtn = layer:updateButton("Button_speed", {
+        callback = handler(self, self._onClickSpeedButton)
+    })
+
+    self:getSubNodeByName("Panel_my_buff"):setSwallowTouches(false)
+    self:getSubNodeByName("Panel_enemy_buff"):setSwallowTouches(false)
+    self:_hideBuffPanel()
+
+    local btnHelp = self._csbNode:getSubNodeByName("ProjectNode_help"):getSubNodeByName("Button_help")
+    btnHelp:addClickEventListenerEx(handler(self,self._onBtnHelp))
+
+    --倍速按钮
+    self._speed = G_Me.userBehaviorData:getSelectBattleSpeed()
+    self:_updateSpeedBtn()
+
+    --胚子列表初始化显示
+    self:_initTrainNodeShow(POS_SELF)
+    self:_initTrainNodeShow(POS_ENEMY)
+    --跟新当前回合选择状态
+    self:_updateCurRoundFrameSelected()
+
+    --skip等测试按钮处理
+    local skip = cc.MenuItemImage:create(
+            G_Url:getText_battle("battle_tiaoguo_01"),
+            G_Url:getText_battle("battle_tiaoguo_01")
+    )
+    skip:setPosition(cc.p(580, 30))
+    skip:registerScriptTapHandler(handler(self, self._onSkipClick))
+
+    skip:setVisible(CONFIG_BATTLE_DEBUG ~= nil and checkbool(CONFIG_BATTLE_DEBUG) or checkbool(self._isPlayback))
+
+    local menuItems = {skip}
+    local menu = cc.Menu:create(unpack(menuItems))
+    self:addChild(menu)
+    menu:setPosition(cc.p(0, 0))
+end
+
+function SelectBattleBattleLayer:_hideBuffPanel()
+    local myPanel = self:getSubNodeByName("Panel_my_buff")
+    local enemyPanel = self:getSubNodeByName("Panel_enemy_buff")
+    myPanel:setVisible(false)
+    enemyPanel:setVisible(false)
+end
+
+
+function SelectBattleBattleLayer:_onBtnHelp()
+    SelectBattleHelper.openHelpPop()
+end
+
+-- 更新方法
+function SelectBattleBattleLayer:_update(dt)
+    local delta = 1/30
+
+    dt = dt or delta
+    self._delta = self._delta + dt
+
+    -- 计算实际上播放具体的一帧需要多少时间，根据倍率不同时间也不同
+    local actualInterval = delta
+    -- 计算累计多出来的时间够播多少帧，可能大于1帧
+    local frames = math.floor(self._delta / actualInterval)
+    local realFrames = math.min(frames, 3)
+
+    for s=1, realFrames do
+        -- 需要扣除每一帧的时间
+        self._delta = self._delta - actualInterval
+        if self._curFinishRound >= SelectBattleConst.FIGHT_ROUND_NUM then
+            self:_onBattleEnd()
+            return
+        end
+        self._entryQueue:updateEntry()
+    end
+end
+
+-- 播放特效
+function SelectBattleBattleLayer:_play()
+    if self._entryQueue then
+        self._entryQueue:releaseEntry()
+        self._entryQueue = nil
+    end
+
+    local entry = Entry.new()
+    entry:retainEntry()
+
+    self._entryQueue = entry
+
+    self:unscheduleUpdate()
+    self:scheduleUpdateWithPriorityLua(handler(self, self._update), 0)
+
+    self._curRound = 0
+    self._curFinishRound = 0
+
+    local function loadReport()
+        if self._curRound >= SelectBattleConst.FIGHT_ROUND_NUM then
+            return
+        end
+        self._curRound = self._curRound + 1
+        self:_loadReport()
+        self:_addOnceEntryToQueue(loadReport)
+        return true
+    end
+
+    loadReport()
+end
+
+function SelectBattleBattleLayer:_loadReport()
+    local attackKnight = self:_getKnightData(POS_SELF)
+    local defenseKnight = self:_getKnightData(POS_ENEMY)
+
+    local hero = self._heroKnight
+    if not hero then
+        hero = SelectBattleFightKnightNode.new(attackKnight)
+        hero:retain()
+        self._heroKnight = hero
+    end
+
+    hero:setKnightData(attackKnight)
+    hero:updateView()
+
+    local enemy = self._enemyKnight
+    if not enemy then
+        enemy = SelectBattleFightKnightNode.new(defenseKnight, true)
+        enemy:retain()
+        self._enemyKnight = enemy
+    end
+
+    enemy:setKnightData(defenseKnight)
+    enemy:updateView()
+
+    -- 隐藏UI先
+    self:_addOnceEntryToQueue(self:_getUIVisibleEntry(false))
+    -- 入场(第一回合开始会有人物入场动画)
+    if self._curRound == 1 then
+        self:_addEntryToQueue(self:_getEnterEntry(hero, enemy))
+    end
+    -- 入场完恢复UI显示
+    self:_addOnceEntryToQueue(self:_getUIVisibleEntry(true))
+    -- vs动画(第一回合播放pk效果)
+    if self._curRound == 1 then
+        self:_addEntryToQueue(self:_getVSEntry(attackKnight, defenseKnight))
+    end
+    --当前第几回合显示(胚子icon上有个选中框)
+    self:_addEntryToQueue(self:_getCurRoundFrameSelectEntry())
+    --第x回合 飘字、播放特效飞到玩家身上效果
+    self:_addEntrySetToQueue(self:_getRoundTipEntry(),self:_getFlyEffEntry(POS_SELF,self._curRound),self:_getFlyEffEntry(POS_ENEMY,self._curRound))
+    -- UI隐藏
+    self:_addOnceEntryToQueue(self:_getUIVisibleEntry(false))
+    -- 战斗
+    self:_addEntryToQueue(self:_getBattleEntry(hero, enemy))
+    -- UI恢复
+    self:_addOnceEntryToQueue(self:_getUIVisibleEntry(true))
+    --胚子icon上跟新当前战斗结果
+    self:_addEntryToQueue(self:_getUpdateTrainIconEntry())
+end
+
+function SelectBattleBattleLayer:_addEntryToQueue(entry)
+    if type(entry) == "function" then
+        self._entryQueue:addEntryToQueue(nil, entry)
+    elseif type(entry) == "table" and entry.isEntry then
+        self._entryQueue:addEntryToQueue(entry, entry.updateEntry)
+    end
+end
+
+function SelectBattleBattleLayer:_addOnceEntryToQueue(entry)
+    if type(entry) == "function" then
+        self._entryQueue:addOnceEntryToQueue(nil, entry)
+    elseif type(entry) == "table" and entry.isEntry then
+        self._entryQueue:addOnceEntryToQueue(entry, entry.updateEntry)
+    end
+end
+
+function SelectBattleBattleLayer:_addEntrySetToQueue(...)
+    local entrySet = Entry.new()
+    self._entryQueue:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+    local entryArr = {...}
+    for i=1, #entryArr do
+        local entry = entryArr[i]
+        if type(entry) == "function" then
+            entrySet:addEntryToNewQueue(nil, entry)
+        elseif type(entry) == "table" and entry.isEntry then
+            entrySet:addEntryToNewQueue(entry, entry.updateEntry)
+        end
+    end
+end
+
+-- 入场动画
+function SelectBattleBattleLayer:_getEnterEntry( hero, enemy )
+    local movingNode = nil
+    return function()
+        if not movingNode then
+            movingNode = EffectMovingNode.new("moving_dazhan_ren", function(effect)
+                if effect == "effect_dazhan_ren_1" then
+                    local effectNode = EffectNode.new("effect_dazhan_ren_1")
+                    effectNode:play()
+                    return effectNode
+                elseif effect == "effect_dazhan_ren_2" then
+                    local effectNode = EffectNode.new("effect_dazhan_ren_1")
+                    effectNode:play()
+                    return effectNode
+                elseif effect == "ren2" then
+                    return self:_resetKnight(enemy)
+                elseif effect == "ren" then
+                    return self:_resetKnight(hero)
+                end
+            end, handler(self, self._onEffectEvent))
+
+            self._battleField:addChild(movingNode)
+            movingNode:center()
+
+            movingNode:play()
+            movingNode:setDouble(self._speed)
+
+        end
+
+        local isFinish = false
+
+        if movingNode:isDone() then
+            self:_relocateKnight(hero, enemy)
+            movingNode:removeFromParent()
+            --初始化战斗前等级特效位置
+            self:_initFlyEffPos()
+            isFinish = true
+        end
+
+        return isFinish
+    end
+end
+
+---- VS动画
+function SelectBattleBattleLayer:_getVSEntry( heroKnightData, enemyKnightData )
+    local movingNode = nil
+    return function()
+        if not movingNode then
+            movingNode = EffectMovingNode.new("moving_dazhan_vs", function(effect)
+                -- 我方
+                if effect == "m" then
+                    local node = cc.CSLoader:createNode(G_Url:getCSB("FireMountainVsLeftNode", "fireMountain"))
+                    self:_updateVsNode(node, heroKnightData)
+                    return node
+                    -- 敌方
+                elseif effect == "n" then
+                    local node = cc.CSLoader:createNode(G_Url:getCSB("FireMountainVsRightNode", "fireMountain"))
+                    self:_updateVsNode(node, enemyKnightData)
+                    return node
+                elseif effect == "h" then
+                    local layer = cc.LayerColor:create(cc.c4b(0, 0, 0, 255), display.width * 2, display.height * 2)
+                    layer:ignoreAnchorPointForPosition(false)
+                    return layer
+                elseif effect == "effect_jjcvs_5" then
+                    local effectNode = EffectNode.new("effect_jjcvs_5")
+                    effectNode:play()
+                    return effectNode
+                elseif effect == "xianshou1" then
+                    return display.newNode()
+                elseif effect == "xianshou2" then
+                    return display.newNode() --不返回对象会报错
+                end
+            end, handler(self, self._onEffectEvent))
+
+            self._battleField:addChild(movingNode)
+            movingNode:center()
+
+            movingNode:play()
+            movingNode:setDouble(self._speed)
+        end
+
+        local isFinish = false
+        if movingNode:isDone() then
+            movingNode:removeFromParent()
+            isFinish = true
+        end
+        return isFinish
+    end
+end
+
+function SelectBattleBattleLayer:_onShowSkillInfo(params)
+    local skillInfo = params.skillInfo
+    local side = params.side
+    local panelHeroBuff = self._csbNode:getSubNodeByName("Panel_my_buff")
+    local panelEnemyBuff = self._csbNode:getSubNodeByName("Panel_enemy_buff")
+    panelHeroBuff:setVisible(side == POS_SELF and true or false)
+    panelEnemyBuff:setVisible(side == POS_ENEMY and true or false)
+
+    local curPanelBuff = side == POS_SELF and panelHeroBuff or panelEnemyBuff
+    local curBuffNode = curPanelBuff:getSubNodeByName("ProjectNode_buff")
+    curBuffNode:updateImageView("Image_icon",{
+        ignoreContentAdaptWithSize = false,
+        texture = G_Url:getIcon_talent(skillInfo.icon),
+    })
+    curBuffNode:updateImageView("Image_icon_bg",{
+        ignoreContentAdaptWithSize = false,
+        texture = G_Url:getUI_frame("img_frame_0"..skillInfo.color)
+    })
+    curBuffNode:updateImageView("Image_icon_pattern",{
+        ignoreContentAdaptWithSize = false,
+        texture = G_Url:getUI_frame("img_frame_0"..skillInfo.color.."bg")
+    })
+    curPanelBuff:updateLabel("Text_skill_name",{
+        text = skillInfo.name,
+        color = G_Colors.getColor(skillInfo.color),
+        outlineColor = G_Colors.getColorOutline(skillInfo.color),
+    })
+    curPanelBuff:updateLabel("Text_buff_desc",{text = skillInfo.desc})
+end
+
+function SelectBattleBattleLayer:_getRoundTipEntry()
+    local movingNode = nil
+    return function()
+        if not movingNode then
+
+            movingNode = EffectMovingNode.new("moving_dazhan_zi_1", function(effect)
+                if effect == "z" then
+                    return display.newSprite(G_Url:getText_system("txt_sys_firemountain_round0"..tostring(self._curRound)))
+                end
+            end, handler(self, self._onEffectEvent))
+
+            self:addChild(movingNode)
+            movingNode:center()
+
+            movingNode:play()
+            movingNode:setDouble(self._speed)
+
+        end
+        local isFinish = false
+        if movingNode:isDone() then
+            movingNode:removeFromParent()
+            isFinish = true
+        end
+
+        return isFinish
+    end
+end
+
+--战斗
+function SelectBattleBattleLayer:_getBattleEntry(hero, enemy)
+    -- 播放一个moving
+    local movingNode = nil
+    return function()
+        if not movingNode then
+            movingNode = EffectMovingNode.new("moving_dazhan_2", function(effect)
+                -- 我方
+                if effect == "ren" then
+                    return self:_resetKnight(hero)
+                    -- 敌方
+                elseif effect == "ren2" then
+                    return self:_resetKnight(enemy)
+                elseif effect == "effect_dazhan_a" then
+                    local effectNode = EffectNode.new("effect_dazhan_b_5")
+                    effectNode:play()
+                    return effectNode
+                elseif effect == "effect_dazhan_a" or effect == "effect_dazhan_a2" then
+                    local effectNode = EffectNode.new("effect_dazhan_b_5")
+                    effectNode:play()
+                    return effectNode
+                end
+            end, handler(self, self._onEffectEvent))
+
+            self._battleField:addChild(movingNode)
+            movingNode:center()
+
+            movingNode:play()
+            movingNode:setDouble(self._speed)
+        end
+
+        local isFinish = false
+        if movingNode:isDone() then
+            self:_relocateKnight(hero, enemy)
+            movingNode:removeFromParent()
+            isFinish = true
+        end
+
+        return isFinish
+    end
+end
+
+function SelectBattleBattleLayer:_resetKnight(knight)
+    if knight:getParent() then
+        knight:removeFromParent()
+    end
+
+    return knight
+end
+
+function SelectBattleBattleLayer:_clearKnight()
+    if self._heroKnight then
+        self._heroKnight:release()
+        self._heroKnight = nil
+    end
+
+    if self._enemyKnight then
+        self._enemyKnight:release()
+        self._enemyKnight = nil
+    end
+end
+
+function SelectBattleBattleLayer:_relocateKnight(hero, enemy)
+    -- 将人物摆放到battlefield上
+    if hero then
+        local heroPosition = self._battleField:convertToNodeSpace(hero:convertToWorldSpace(cc.p(0, 0)))
+        local hero = self:_resetKnight(hero)
+        self._battleField:addChild(hero, 0)
+        hero:setPosition(heroPosition)
+    end
+
+    if enemy then
+        local enemyPosition = self._battleField:convertToNodeSpace(enemy:convertToWorldSpace(cc.p(0, 0)))
+        local enemy = self:_resetKnight(enemy)
+        self._battleField:addChild(enemy, 0)
+        enemy:setPosition(enemyPosition)
+    end
+end
+
+function SelectBattleBattleLayer:_getUIVisibleEntry(visible)
+    return function()
+        if self._heroKnight then
+            self._heroKnight:setUIVisible(visible)
+        end
+        if self._enemyKnight then
+            self._enemyKnight:setUIVisible(visible)
+        end
+        return true
+    end
+end
+
+function SelectBattleBattleLayer:_getCurRoundFrameSelectEntry()
+    return function()
+        self:_updateCurRoundFrameSelected()
+        return true
+    end
+end
+
+function SelectBattleBattleLayer:_updateVsNode(node, knightData)
+    -- 头像
+    UpdateNodeHelper.updateCommonIconNode(node, {
+        type = TypeConverter.TYPE_KNIGHT,
+        value = knightData.base_id,
+        dressId = knightData.dress_id,
+        avatar = knightData.avatar,
+        disableTouch = true,
+    })
+
+    -- 名字
+    node:updateLabel("Text_name", {
+        text = knightData.name,
+        color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    local TextHelper = require "app.common.TextHelper"
+
+    -- 战力
+    node:updateLabel("Text_power", {
+        text = TextHelper.getAmountText(knightData.power),
+        color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+end
+
+function SelectBattleBattleLayer:_onSkipClick()
+    --立即计算战斗最后结果
+    local data = self._battleData
+
+    -- 重新计算武将数据
+    self._knights = {
+        rawget(data.report, "attack") or {},--我方是攻击方
+        rawget(data.report, "defense") or {}
+    }
+
+    --更新武将icon显示
+    self._curRound = SelectBattleConst.FIGHT_ROUND_NUM
+    self._curFinishRound = SelectBattleConst.FIGHT_ROUND_NUM
+    self:_updateTrainNode(POS_SELF)
+    self:_updateTrainNode(POS_ENEMY)
+
+    self:_onBattleEnd()
+end
+
+function SelectBattleBattleLayer:_onBattleEnd()
+    self._isGameEnd = true
+    self:unscheduleUpdate()
+    if self._entryQueue then
+        self._entryQueue:releaseEntry()
+        self._entryQueue = nil
+    end
+    self:_clearKnight()
+    self._battleField:removeAllChildren()
+    self:_showBattleResult()
+end
+
+function SelectBattleBattleLayer:_showBattleResult()
+    local battleSummaryLayer = SelectBattleHelper.getBattleSummaryLayer(self._battleData)
+    display.getRunningScene():addToPopupLayer(battleSummaryLayer)
+end
+
+function SelectBattleBattleLayer:_onEffectEvent(event, _, effect, ...)
+    if event == "sound" then
+        local effectName = effect:getEffectName()
+        if effectName == "moving_dazhan_ren" then
+            G_AudioManager:playSoundById(AudioConst.KNIGHT_ENTER)
+        elseif effectName == "moving_dazhan_vs" then
+            G_AudioManager:playSoundById(AudioConst.KNIGHT_VS)
+        elseif effectName == "moving_dazhan_2" then
+            G_AudioManager:playSoundById(AudioConst.KNIGHT_SUPER_SKILL)
+        end
+    end
+end
+
+
+return SelectBattleBattleLayer

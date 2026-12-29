@@ -1,0 +1,243 @@
+--[[
+    5.1.0 三清之巅 巅峰对决界面
+]]
+local LayerBase = require("app.common.LayerBase")
+local SelectBattlePeekLayer=class("SelectBattlePeekLayer",LayerBase)
+local storage = require("app.storage.storage")
+local TabLayerController = require("app.common.TabLayerController")
+local SelectBattleHelper = require("app.scenes.selectBattle.SelectBattleHelper")
+
+local TAB_INDEX_SERVER = 1 --全服
+local TAB_INDEX_AREA = 2 --战区
+
+function SelectBattlePeekLayer:ctor()
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+    self._tabIndex = 1
+
+    self._reportList = {} --录像列表
+    self._currReportId = nil
+    self._listView = nil
+end
+
+function SelectBattlePeekLayer:onEnter()
+    self:_initUI()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_GET_PEEK_INFO, self._onGetInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_GET_PEEK_LOOK, self._onLookInfoRet, self)
+end
+
+function SelectBattlePeekLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+
+    self._textHasNoData = nil
+    self._panelListView = nil
+    self._listView = nil
+
+    if self._tabManager then
+        self._tabManager:removeAll()
+        self._tabManager = nil
+    end
+
+    --清理csb文件
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+end
+
+function SelectBattlePeekLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SelectBattlePeekLayer","selectBattle") )
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+    local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl="bg_dungeon_mainline",alignType=display.CENTER})
+
+    UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_selectbattle02",true,nil,nil,0.8)--5.8.0优化，使用代码创建-三清巅峰对决
+    UpdateNodeHelper.addHelpAndBackNode(self._csbNode,handler(self,self._onHelpBtn))
+
+    self._panelListView = self._csbNode:getSubNodeByName("Panel_listView")
+    self._tabManager = TabLayerController.new()
+
+    self._textHasNoData = self._csbNode:updateLabel("Text_haveNoData", {
+        text = G_lang.get("lang_select_battle_have_no_report")
+    })
+    self._textHasNoData:setVisible(false)
+    --创建标签页
+    local tabs = {
+        {text=G_lang.get("lang_select_battle_tab1"),noOpen = false,noOpenTips = ""},
+        {text=G_lang.get("lang_select_battle_tab2"),noOpen = false,noOpenTips = ""},
+    }
+
+    local nodeTabButtons = self._csbNode:getSubNodeByName("ProjectNode_tab")
+    local params = {
+        tabs = tabs,
+        isBig = true,
+    }
+    nodeTabButtons:getSubNodeByName("Image_tab_bg"):setVisible(false)
+
+    self._tabButtons = require("app.common.TabButtonsHelper").updateTabButtons(nodeTabButtons,params,handler(self,self._onTabChange))
+    self._tabButtons.setSelected(self._tabIndex)
+end
+
+--根据 录像id， 对listView的cell做定位
+function SelectBattlePeekLayer:_updateListViewAtLocation(tabIndex,reportId)
+    if self._reportList[tabIndex] == nil then
+        return
+    end
+
+    local num = #self._reportList[tabIndex]
+    local cellIdx = 0
+    if reportId == nil then
+        return
+    end
+
+    for i=1,num do
+        local itemData = self._reportList[tabIndex][i]
+        if itemData ~= nil and itemData["id"] == reportId then
+            cellIdx = i-1
+            break
+        end
+    end
+    self._listView:setLocation(cellIdx, false)
+end
+
+--tab页签切换
+function SelectBattlePeekLayer:_onTabChange(index)
+    self._tabIndex = index
+    self:_showPanel(index)
+end
+
+-- 显示面板
+function SelectBattlePeekLayer:_showPanel( tabIndex )
+    if tabIndex == TAB_INDEX_SERVER then
+        if self._reportList[TAB_INDEX_SERVER] == nil then
+            G_HandlersManager.selectBattleHandler:sendGetSelectBattleBattle(tabIndex)
+            return
+        else
+            self:_updateServerReportList()
+        end
+    elseif tabIndex == TAB_INDEX_AREA then
+        if self._reportList[TAB_INDEX_AREA] == nil then
+            G_HandlersManager.selectBattleHandler:sendGetSelectBattleBattle(tabIndex)
+            return
+        else
+            self:_updateAreaReportList()
+        end
+    end
+
+    local num =  #self._reportList[tabIndex]
+    if num == 0 then
+        self._textHasNoData:setVisible(true)
+    else
+        self._textHasNoData:setVisible(false)
+    end
+
+    self._tabManager:switchTo(tabIndex,self._panelListView)
+    if self._currReportId and self._currReportId > 0 then
+        self:_updateListViewAtLocation(tabIndex,self._currReportId)
+        self._currReportId = 0
+    end
+end
+
+-- 更新全服榜
+function SelectBattlePeekLayer:_updateServerReportList()
+    self:_updateListView(TAB_INDEX_SERVER)
+end
+
+function SelectBattlePeekLayer:_updateListView(tabIndex)
+    -- 未生成，创建一个
+    local listView = self._tabManager:getLayerByIndex(tabIndex)
+    local isFresh = false
+    if listView == nil then
+        isFresh = true
+        local listSize = self._panelListView:getContentSize()
+        listView = require("app.ui.WListView").new(listSize.width,listSize.height,580,236,true)
+        listView:setFirstCellPaddigTop(6)
+        self._tabManager:insertLayer(tabIndex,listView)
+
+        listView:setCreateCell(function()
+            return self:_createCell()
+        end)
+
+        listView:setUpdateCell(function (_,cell,idx )
+            cell:updateCell(self._reportList[tabIndex][idx + 1],self)
+        end)
+    end
+
+    if isFresh then
+        local isNotAni = self._currReportId and self._currReportId > 0
+        listView:setCellNums(#self._reportList[tabIndex],not isNotAni)
+    else
+        listView:updateCellNums(#self._reportList[tabIndex])
+    end
+
+    self._listView = listView
+end
+
+-- 更新普通榜
+function SelectBattlePeekLayer:_updateAreaReportList()
+    self:_updateListView(TAB_INDEX_AREA)
+end
+
+function SelectBattlePeekLayer:_createCell()
+    local SelectBattleBattlePeekCell = require("app.scenes.selectBattle.SelectBattleBattlePeekCell")
+    return SelectBattleBattlePeekCell.new(handler(self,self._onLookVideoBtn))
+end
+
+function SelectBattlePeekLayer:_onLookVideoBtn(reportId,reportTime,themeType,selfBuffId,otherBuffId)
+    self._currReportId = reportId
+    self._lookThemeType = themeType
+    self._lookSelfBuffId = selfBuffId
+    self._lookOtherBuffId = otherBuffId
+    G_HandlersManager.selectBattleHandler:sendGetSelectBattleBattleInfo(reportId)
+end
+
+--创建列表
+function SelectBattlePeekLayer:_initListView()
+    local listSize = self._panelListView:getContentSize()
+    self._listView = require("app.ui.WListView").new(listSize.width,listSize.height,580,240,true)
+    self._listView:setName("ScrollView")
+    self._panelListView:addChild(self._listView)
+end
+
+
+function SelectBattlePeekLayer:_onGetInfo(decodeBuffer)
+    local battleType = rawget(decodeBuffer,"battle_type") or 0
+    local reportList = rawget(decodeBuffer,"report") or {}
+
+    --因为是临时数据，直接赋值保存了，不修改该数据结构
+    local reportSaveList = {}
+    for i, reportData in ipairs(reportList) do
+        table.insert(reportSaveList, reportData)
+    end
+
+    table.sort( reportSaveList, function (lItem, rItem )
+        return lItem.time > rItem.time
+    end )
+
+    self._reportList[battleType] = reportSaveList
+
+    self:_showPanel(battleType)
+end
+
+function SelectBattlePeekLayer:_onLookInfoRet(decodeBuffer)
+    local data = {
+        report = rawget(decodeBuffer,"report"),
+        selfSkills = SelectBattleHelper.getSkillInfos(self._lookThemeType,self._lookSelfBuffId),
+        otherSkills = SelectBattleHelper.getSkillInfos(self._lookThemeType,self._lookOtherBuffId),
+        actType = G_FunctionConst.FUNC_SELECT_BATTLE,
+    }
+    G_ModuleDirector:pushModuleWithAni(nil, function()
+        return require("app.scenes.selectBattle.SelectBattleBattleReportScene").new(data)
+    end)
+end
+
+
+-- 帮助按钮
+function SelectBattlePeekLayer:_onHelpBtn( ... )
+    SelectBattleHelper.openHelpPop()
+end
+
+return SelectBattlePeekLayer

@@ -1,0 +1,312 @@
+--[[
+    幻境试炼地图界面
+    au:567
+    date:2021/05/31
+    ver:5.7.0
+]]
+
+local GuildGveMapLayer = class("GuildGveMapLayer",function()
+	return display.newLayer("GuildGveMapLayer")
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local GuildGveUIHelper = require("app.scenes.guildGve.GuildGveUIHelper")
+local GuildGveConst = require("app.const.GuildGveConst")
+
+function GuildGveMapLayer:ctor(chapterId)
+	self:setNodeEventEnabled(true)
+	self._csbNode		= nil
+	self._chapterId		= chapterId
+	self._mapNode		= nil
+	self._initSData		= nil
+	self._loading		= nil
+
+	self:_initUI()
+	self:_addEventListener()
+end
+
+
+
+function GuildGveMapLayer:_addEventListener( )
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_GVE_GET_CHAPTER_INFO,	self._onGetInfo,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_GUILD_MEMBER,	self._onGetMember,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_GVE_ATTACK_MONSTER_SUCCESS,	self._onGetAttackSuccess,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_FLUSH_DATA,			self._onGetFlush,					self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_GVE_OPEN_TREASURE_SUCCESS,	self._onGotAward,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_GVE_GET_CHAPTER_AWARD,	self._updateRedPoint,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_GVE_TEST_OCCUPY,			self._onTestOccupy,		self)
+
+	--拉取帮派成员信息，要生成成员形象
+	G_HandlersManager.guildHandler:sendGetGuildMember()
+end
+
+------------------------------------初始化方法------------------------------------
+
+--初始化界面
+function GuildGveMapLayer:_initUI( )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GuildGveMapLayer","guildGve"))
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	self:addChild(self._csbNode)
+
+	self:_initLoadEffect()
+	--背景图片
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {
+		imgUrl = "bg_shootdraw",
+		alignType = display.CENTER_BOTTOM,
+	})
+	--帮助和返回
+	UpdateNodeHelper.addHelpAndBackNode(self._csbNode, handler(self, self._onHelpClick))
+	--标题
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode, "txt_sys_title_gang09", true)
+
+	self:_initBaseMap()
+	self:_initUIPanel()
+	self:_initMap()
+end
+
+--初始化地图和特效
+function GuildGveMapLayer:_initBaseMap( )
+	local chapterInfo = G_ConfigHelper.get("guildgve_chapter_info", self._chapterId)
+	for i = 1, 2 do
+		self._csbNode:updateImageView("Image_bg_"..i,{
+			texture = G_Url:getJpg_guildGve(chapterInfo.map .. string.format("%02d",i)),
+			ignoreContentAdaptWithSize = false,
+		}):setSwallowTouches(false)
+	end
+	self:_addSceneEffect(chapterInfo.map_effect)
+end
+
+--添加场景特效
+function GuildGveMapLayer:_addSceneEffect( effectName )
+	if G_GameSetting:isEffectEnabled() then
+		if self._bgEffect == nil then
+			local bgEffect = require("app.effect.EffectNode").new(effectName)
+			bgEffect:play()
+			self._csbNode:getSubNodeByName("Node_bg_effect"):addChild(bgEffect)
+			self._bgEffect = bgEffect
+		end
+	end
+end
+
+--初始化地图逻辑层
+function GuildGveMapLayer:_initMap()
+	if not self._initSData then
+		G_HandlersManager.guildGveHandler:sendGuildGveGetChapterInfo(self._chapterId)
+		return
+	elseif self._mapNode then
+		return
+	end
+
+	local scrollView = self._csbNode:getSubNodeByName("ScrollView_bg")
+	scrollView:setSwallowTouches(false)
+	self._mapNode = self:_getMapNode()
+	scrollView:addChild(self._mapNode)
+	self._mapNode:setLocalZOrder(GuildGveConst.ZORDER_MAP)
+
+	-- 地图监听
+	GuildGveUIHelper.addScrollTouchEvent(scrollView, self._mapNode )
+
+	self:_updateScaleNode()
+	self:_updateMap(self._initSData)
+	self:_updateInfo()
+
+	if DEBUG_FPS then
+		-- 打开坐标预览
+		local GuildGveDebugProxy = require("app.scenes.guildGve.edit.GuildGveDebugProxy")
+		GuildGveDebugProxy.initEditTools(self)
+		local nodeEdit = self._csbNode:getSubNodeByName("Node_edit")
+		nodeEdit:updateNodeEx("Button_operate", {visible = false})
+		nodeEdit:updateNodeEx("Button_export", {visible = false})
+		nodeEdit:updateNodeEx("Button_import", {visible = false})
+		nodeEdit:updateNodeEx("Button_coordinate", {visible = true}):pos(200,50)
+	end
+end
+
+--初始化UI层
+function GuildGveMapLayer:_initUIPanel( )
+	self._uiPanel = self._csbNode:getSubNodeByName("Panel_UI")
+	self:_initUIBtn()
+end
+
+--初始化加载特效
+function GuildGveMapLayer:_initLoadEffect()
+	self._loading = require("app.scenes.common.LoadingCloudOpen").new()
+	self._csbNode:addChild(self._loading)
+	if self._initSData then
+		self._loading:finish()
+		self._loading = nil
+	end
+end
+
+--初始化UIBtn
+function GuildGveMapLayer:_initUIBtn( )
+	--排行榜
+	local rankBtn = self._uiPanel:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(rankBtn, {
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		text = G_lang.get("common_title_rank"),
+		callback = handler(self, self._onRankClick),
+	})
+
+	--通关奖励
+	local awardBtn = self._uiPanel:getSubNodeByName("ProjectNode_award")
+	UpdateNodeHelper.updateUIBigButton(awardBtn, {
+		texture = G_Url:getUI_icon("icon_lv1_jiangli"),
+		text = G_lang.get("lang_guild_gve_clear_award"),
+		callback = handler(self, self._onAwardClick),
+		redPoint = G_Me.guildGveData:hasChapterAwardCanGet(),
+	})
+end
+
+--更新章节信息
+function GuildGveMapLayer:_updateInfo( )
+	--添加buff显示
+	local panelInfo = self._csbNode:getSubNodeByName("Panel_info")
+	local buffs = self._mapNode:getCellBuff()
+	local listview = self._csbNode:getSubNodeByName("Panellist_skill")
+	local skillDescNode = self._csbNode:getSubNodeByName("Node_skilldesc")
+	listview:setVisible(#buffs > 0)
+	skillDescNode:setVisible(#buffs > 0)
+	self._touchLayer = GuildGveUIHelper.updateBuffListNode(
+		listview,
+		skillDescNode,
+		buffs
+	)
+
+	panelInfo:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	local chapterInfo = G_ConfigHelper.get("guildgve_chapter_info", self._chapterId)
+	panelInfo:updateLabel("Text_name_value", G_lang.get("lang_guild_gve_map_info", {num = chapterInfo.order, name = chapterInfo.name}))
+	panelInfo:updateLabel("Text_buff_value", {
+		text = G_lang.get("common_text_no"),
+		visible = #buffs <= 0
+	})
+
+
+	local status = G_Me.guildGveData:getChapterStatus(self._chapterId)
+	local statusStr = ""
+	if status == GuildGveConst.CHAPTER_CLEAR_STATUS_NONE or status == GuildGveConst.CHAPTER_CLEAR_STATUS_SIDE then
+		statusStr = G_lang.get("lang_guild_gve_map_status1")
+	elseif status == GuildGveConst.CHAPTER_CLEAR_STATUS_MAIN then
+		statusStr = G_lang.get("lang_guild_gve_map_status2")
+	elseif status == GuildGveConst.CHAPTER_CLEAR_STATUS_PERFECT then
+		statusStr = G_lang.get("lang_guild_gve_map_status3")
+	end
+	panelInfo:updateLabel("Text_status_value", statusStr)
+
+	local panelSize = panelInfo:getContentSize()
+	if #buffs <= 0 then
+		panelInfo:getSubNodeByName("Image_info_bg"):setContentSize(panelSize.width, panelSize.height - 20)
+	else
+		panelInfo:getSubNodeByName("Image_info_bg"):setContentSize(panelSize.width, panelSize.height)
+	end
+end
+
+function GuildGveMapLayer:_getMapNode( )
+	return require("app.scenes.guildGve.GuildGveMapNode").new(self._chapterId, self._uiPanel)
+end
+
+function GuildGveMapLayer:_updateMap( data )
+	self._mapNode:updateMap(data)
+end
+
+function GuildGveMapLayer:_updateScaleNode()
+	GuildGveUIHelper.updateScaleNode( self._csbNode,handler(self,self._updateScaleShow), true)
+end
+
+function GuildGveMapLayer:_updateScaleShow(isToDown,ratio)
+	if self._mapNode then
+		self._mapNode:updateScaleShow(isToDown,ratio)
+	end
+end
+
+function GuildGveMapLayer:_updateRedPoint( )
+	--通关奖励
+	local awardBtn = self._uiPanel:getSubNodeByName("ProjectNode_award")
+	UpdateNodeHelper.updateUIBigButton(awardBtn, {
+		redPoint = G_Me.guildGveData:hasChapterAwardCanGet(),
+	})
+end
+------------------------------------协议处理------------------------------------
+
+--收到主界面协议
+function GuildGveMapLayer:_onGetInfo( data )
+	if self._initSData == nil then
+		self._initSData = data
+		self:_initMap()
+		if self._loading then
+			self._loading:finish()
+			self._loading = nil
+		end
+		return
+	end
+	self:_updateMap(data)
+	self:_updateInfo()
+	self:_updateRedPoint()
+end
+
+function GuildGveMapLayer:_onGetMember( ... )
+	self._mapNode:addMember()
+end
+
+function GuildGveMapLayer:_onGetAttackSuccess( data )
+	self._mapNode:updateAttackCell(data)
+end
+
+function GuildGveMapLayer:_onGotAward( data )
+	self._mapNode:updateBoxCell(data)
+end
+
+-->>Function
+--	Destription:	收到Flush（断线）后重新请求地图数据
+function GuildGveMapLayer:_onGetFlush()
+	buglyPrint("GuildGveMapLayer _onGetFlush" .. tostring(self._chapterId))
+	if self._loading then
+		self._loading:removeSelf()
+		self._loading = nil
+	end
+	self._loading = require("app.scenes.common.LoadingCloudOpen").new()
+	self._csbNode:addChild(self._loading)
+	G_HandlersManager.guildGveHandler:sendGuildGveGetChapterInfo(self._chapterId)
+	self._initSData = nil
+end
+
+function GuildGveMapLayer:_onTestOccupy( data )
+	local newData = {}
+	newData.monster_block = {pos = rawget(data, "pos"), hp = 0}
+	self._mapNode:updateAttackCell(data)
+end
+
+------------------------------------按钮回调------------------------------------
+--点击排行榜
+function GuildGveMapLayer:_onRankClick( )
+	GuildGveUIHelper.showRankPop()
+end
+
+--点击通关奖励
+function GuildGveMapLayer:_onAwardClick( )
+	GuildGveUIHelper.showClearAwardPop()
+end
+
+--点击帮助
+function GuildGveMapLayer:_onHelpClick( )
+	GuildGveUIHelper.showHelpPop()
+end
+
+function GuildGveMapLayer:onExit(  )end
+
+function GuildGveMapLayer:onCleanup( )
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._mapNode then
+		self._mapNode:removeFromParent()
+		self._mapNode = nil
+	end
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+	self._bgEffect = nil
+	self._initSData = nil
+end
+
+return GuildGveMapLayer

@@ -1,0 +1,545 @@
+
+-- DailyDungeonBattleScene
+
+--[==========================[
+
+	日常副本战斗场景
+
+]==========================]
+
+local ConfigHelper = require "app.common.ConfigHelper"
+local TypeConverter = require "app.common.TypeConverter"
+
+local BattleLayer = require "app.scenes.battle.BattleLayer"
+local BattleReportHelper = require "app.scenes.battle.BattleReportHelper"
+local BattleSummaryLayer = require "app.scenes.battle.summary.BattleSummaryLayer"
+local DailyDungeonDropEntry = require "app.scenes.battle.entry.DailyDungeonDropEntry"
+local BattleReportHelper = require "app.scenes.battle.BattleReportHelper"
+
+local daily_dungeon_type_info = require "app.cfg.daily_dungeon_type_info"
+
+local DailyDungeonBattleScene = class("DailyDungeonBattleScene", function(...)
+    return display.newScene("DailyDungeonBattleScene")
+end)
+
+function DailyDungeonBattleScene:ctor(message, info)
+
+	self:setNodeEventEnabled(true)
+
+	-- 数据参数
+	self._info = info
+	self._message = message
+
+	-- 关卡信息
+	self._dungeonInfo = ConfigHelper.find("daily_dungeon_info", "id", info.dungeonId)
+
+	-- 掉落数据缓存
+	self._lastHPAmount = nil
+
+	-- 掉落桃子缓存
+	self._dropEntries = {}
+
+	-- 每一次掉血的累计值
+	self._damageHP = 0
+	-- 总共掉落数
+	self._totalSum = 0
+	self._battleResult = BattleReportHelper.parse(message.battle_report)
+	self._enemyTotalHp = self._battleResult:getMonsterTotalHPAmount()
+	self._knightTotalHp = self._battleResult:getKnightTotalHPAmount()
+	self._enemyLstHp = self._battleResult:getMonsterHPAmount()
+	self._knightLstHp = self._battleResult:getKnightHPAmount()
+	self._enemyCurHp = self._enemyTotalHp
+	self._knightCurHp = self._knightTotalHp
+
+	-- 总回合数
+	self._rounds = 0
+
+	self._nodeLf = cc.CSLoader:createNode("csb/dailyDungeon/DailyDungeonBattleNode.csb")
+	self._nodeLf:setPosition(0,display.cy+40)
+	self:addChild(self._nodeLf,1)
+	self:_initLeftNode()
+
+	local AllTexts = {"Text_title_1","Text_content_1","Text_title_2","Text_content_2","Text_content_3"}
+	for i,name in ipairs(AllTexts) do
+		self._nodeLf:updateLabel(name, {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	end
+
+	local param = {
+		msg = message.battle_report,
+		battleBg = G_Url:getImage_battleBg(self._dungeonInfo.dungeon_battle_background),
+		roundLimit = info.roundLimit
+	}
+	--战斗跳过配置
+	self:_handleSkip(param, info.isPassed)
+
+	local battleLayer = BattleLayer.create(param,handler(self, self._onBattleEvent))
+
+	self:addChild(battleLayer)
+	self._battleLayer = battleLayer
+
+	battleLayer:play()
+	
+end
+
+--战斗跳过处理
+function DailyDungeonBattleScene:_handleSkip(param, isPassed)
+	if type(param) ~= "table" then return end
+	-- 跳过处理 从开放等级高到低顺序处理
+    param.skip = BattleLayer.SkipConst.SKIP_NO
+    -- 普通无条件跳过开放等级最高(60+级)
+    local normalSkip = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SKIP_BATTLE)
+    -- 三星默认可跳过
+    if normalSkip then
+        param.skip = BattleLayer.SkipConst.SKIP_YES
+	else
+		-- 日常副本未通过关卡战斗跳过(高级，60级)
+		local highSkip = G_Responder.funcIsOpened(G_FunctionConst.FUNC_DAILY_DUNGEON_ALL_SKIP)
+		if highSkip then
+			param.skip = BattleLayer.SkipConst.SKIP_YES
+			return
+		end
+    
+		-- 日常副本通过关卡战斗跳过（28级）
+		local passSkip = G_Responder.funcIsOpened(G_FunctionConst.FUNC_DAILY_DUNGEON_SKIP)
+		if passSkip and isPassed then
+			param.skip = BattleLayer.SkipConst.SKIP_YES
+			return
+		end
+
+		-- 回归老玩家跳过（老服80+级）
+        if G_Me.userData:isServerOldPlayerSkip() then
+            local oldPlayerSkip = G_Responder.funcIsOpened(G_FunctionConst.FUNC_OLD_PLAYER_BATTLE_SKIP)
+            if oldPlayerSkip then
+                param.skip =  BattleLayer.SkipConst.SKIP_YES
+                return 
+            end
+        end
+
+        -- 低等级一回合跳过处理（30-级）
+        -- 以上检查都是不能跳过状态，才最后检查低等级跳过是否满足
+		local lowSkip = G_Responder.funcIsOpened(G_FunctionConst.FUNC_BATTLE_SKIP_ONE)
+		local showLowSkip = G_Responder.funcIsVisible(G_FunctionConst.FUNC_BATTLE_SKIP_ONE)
+
+		if lowSkip then
+			param.skip = BattleLayer.SkipConst.SKIP_YES_ONE
+		elseif showLowSkip then
+			param.skip = BattleLayer.SkipConst.SKIP_YES_LIMIT
+			param.skipCondition = false
+			param.skipTip = G_ConfigHelper.get("function_level_info",G_FunctionConst.FUNC_BATTLE_SKIP_ONE).comment
+		end
+	end
+end
+
+function DailyDungeonBattleScene:onEnter()
+
+	-- 注册网络消息接收
+
+	-- 战斗消息
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_DUNGEON_EXECUTE, handler(self, self._onExecuteDailyDungeonEvent), self)
+
+end
+
+function DailyDungeonBattleScene:onExit()
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+end
+
+function DailyDungeonBattleScene:onCleanup()
+
+	for i=1, #self._dropEntries do
+		self._dropEntries[i]:releaseEntry()
+	end
+
+	self._dropEntries = nil
+
+end
+
+function DailyDungeonBattleScene:_updateLeftNode( event,params )
+	if self._dgnType == 1 then
+		if event == BattleLayer.BATTLE_DAMAGE_UPDATE then
+			local identity = params[1]
+			local location = params[2]
+			local damage = params[3]
+
+			if identity ~= 2 then return end
+
+			self._enemyCurHp = self._enemyCurHp + damage
+			local damageAttack = self._enemyTotalHp - self._enemyCurHp
+
+			self._nodeLf:updateLabel("Text_content_1",{text = tostring(math.floor(damageAttack/self._enemyTotalHp*1000) / 10).."%" })
+		elseif event == BattleLayer.BATTLE_FINISH then
+			self._nodeLf:updateLabel("Text_content_1", {text = tostring(math.floor((self._enemyTotalHp - self._enemyLstHp)/self._enemyTotalHp*1000) / 10) .. "%"})
+		end
+	elseif self._dgnType == 2 then
+		if event == BattleLayer.BATTLE_ROUND_UPDATE then
+			self._nodeLf:updateLabel("Text_content_1", tostring(params[1]))
+		elseif event == BattleLayer.BATTLE_FINISH then
+			self._nodeLf:updateLabel("Text_content_1", tostring(self._battleResult:getRoundNum()))
+		end
+	elseif self._dgnType == 3 then
+		if event == BattleLayer.BATTLE_DAMAGE_UPDATE then
+			local identity = params[1]
+			local location = params[2]
+			local damage = params[3]
+
+			if identity ~= 2 then return end
+
+			self._enemyCurHp = self._enemyCurHp + damage
+			local damageAttack = self._enemyTotalHp - self._enemyCurHp
+
+			self._nodeLf:updateLabel("Text_content_1",{text = tostring(math.floor(damageAttack/self._enemyTotalHp*1000) / 10).."%" })
+		elseif event == BattleLayer.BATTLE_FINISH then
+			self._nodeLf:updateLabel("Text_content_1", {text = tostring(math.floor((self._enemyTotalHp - self._enemyLstHp)/self._enemyTotalHp*1000) / 10) .. "%"})
+		end
+	elseif self._dgnType == 4 then
+		if event == BattleLayer.BATTLE_DAMAGE_UPDATE then
+			local identity = params[1]
+			local location = params[2]
+			local damage = params[3]
+
+			if identity ~= 1 then return end
+
+			self._knightCurHp = self._knightCurHp + damage
+
+			self._nodeLf:updateLabel("Text_content_1",{text = tostring(math.floor(self._knightCurHp/self._knightTotalHp*1000) / 10).."%" })
+		elseif event == BattleLayer.BATTLE_FINISH then
+			self._nodeLf:updateLabel("Text_content_1",{text = tostring(math.floor(self._knightLstHp/self._knightTotalHp*1000) / 10).."%" })
+		end
+	end
+end
+
+function DailyDungeonBattleScene:_initLeftNode( )
+	local DgnType = self._info.dungeonType
+	local bg = self._nodeLf:getSubNodeByName("Image_Bg")
+	self._dgnType = DgnType
+	if DgnType == 1 or DgnType == 3 then
+		self._nodeLf:updateLabel("Text_title_1", G_lang.get("lang_daily_dungeon_battle_boss"))
+		self._nodeLf:updateLabel("Text_title_2", G_lang.get("lang_daily_dungeon_battle_lesshp"))
+		self._nodeLf:updateLabel("Text_content_1", "0%")
+		self._nodeLf:updateLabel("Text_content_2", {visible = false})
+		self._nodeLf:updateLabel("Text_content_3", {visible = false})
+		self._nodeLf:updateImageView("Image_icon_2", {visible = false})
+		self._nodeLf:updateImageView("Image_icon_3", {visible = false})
+		bg:setContentSize(274,70)
+		bg:setPositionY(15)
+	elseif DgnType == 2 then
+		self._nodeLf:updateLabel("Text_title_1", G_lang.get("lang_daily_dungeon_battle_round"))
+		self._nodeLf:updateLabel("Text_title_2", G_lang.get("lang_daily_dungeon_battle_lessround"))
+		self._nodeLf:updateLabel("Text_content_1", "1")
+		self._nodeLf:updateLabel("Text_content_2", {visible = false})
+		self._nodeLf:updateLabel("Text_content_3", {visible = false})
+		self._nodeLf:updateImageView("Image_icon_2", {visible = false})
+		self._nodeLf:updateImageView("Image_icon_3", {visible = false})
+		bg:setContentSize(274,70)
+		bg:setPositionY(15)
+	elseif DgnType == 4 then
+		self._nodeLf:updateLabel("Text_title_1", G_lang.get("lang_daily_dungeon_battle_playerhp"))
+		self._nodeLf:updateLabel("Text_title_2", G_lang.get("lang_daily_dungeon_battle_morehp"))
+		self._nodeLf:updateLabel("Text_content_1", "100%")
+		self._nodeLf:updateLabel("Text_content_2", {visible = false})
+		self._nodeLf:updateLabel("Text_content_3", {visible = false})
+		self._nodeLf:updateImageView("Image_icon_2", {visible = false})
+		self._nodeLf:updateImageView("Image_icon_3", {visible = false})
+		bg:setContentSize(274,70)
+		bg:setPositionY(15)
+	elseif DgnType == 5 or DgnType == 6 then
+		self._nodeLf:updateLabel("Text_title_1", G_lang.get("lang_daily_dungeon_battle_killall"))
+		self._nodeLf:updateLabel("Text_title_2", {visible = false})
+		self._nodeLf:updateLabel("Text_content_1", {visible = false})
+		self._nodeLf:updateLabel("Text_content_2", {visible = false})
+		self._nodeLf:updateLabel("Text_content_3", {visible = false})
+		self._nodeLf:updateImageView("Image_icon_2", {visible = false})
+		self._nodeLf:updateImageView("Image_icon_3", {visible = false})
+		bg:setContentSize(274,70)
+		bg:setPositionY(30)
+	end
+end
+
+-- 网络协议事件
+
+function DailyDungeonBattleScene:_onExecuteDailyDungeonEvent(_, message)
+
+	local report = rawget(message, "battle_report")
+	assert(report, "Invalid message without battlereport with id: "..tostring(message.id))
+
+	self._battleLayer:reset(report)
+	self._battleLayer:move()
+	self._battleLayer:play()
+
+	self._info.nextWave = rawget(message, "next_wave") or 0
+
+	self._message = message
+
+end
+
+-- 战斗事件
+
+function DailyDungeonBattleScene:_onBattleEvent(event, ...)
+
+	-- 战斗结束
+
+	self:_updateLeftNode(event, {...})
+
+	if event == BattleLayer.BATTLE_FINISH then
+
+		self._message.battle_report = require("app.scenes.battle.BattleHelper").unCompressReport(self._message.battle_report)
+		-- 累计一下回合数
+		self._rounds = self._rounds + #self._message.battle_report.rounds
+
+		local params = {...}
+		local battleLayer = params[1]
+
+		local info = self._info
+
+		if info.nextWave ~= 0 then
+
+			G_HandlersManager.dailyDungeonHandler:sendExecuteDailyDungeon(info.dungeonId, info.nextWave)
+
+		else
+
+			-- 准备一下用到的基础数据
+
+			local battleParser = BattleReportHelper.parse(self._message.battle_report)
+
+			-- 基础数据数组
+			local baseAwards = {
+				--{desc = G_lang.get("lang_battle_summary_daily_dungeon_desc1"), value = self._message.rank_score},
+			}
+
+			local dungeonType = info.dungeonType
+
+			-- 每种副本不一样
+
+			-- 蟠桃树/人参果
+			if dungeonType == 1 or dungeonType == 3 then
+
+				local total = battleParser:getMonsterTotalHPAmount()
+				local cur = battleParser:getMonsterHPAmount()
+				local damagePercent = tostring(math.floor((total - cur) / total * 1000) / 10).."%"
+
+				table.insert(baseAwards, {
+						desc = G_lang.get("lang_battle_summary_daily_dungeon_desc2"), 
+						value = damagePercent
+					})
+				-- table.insert(baseAwards, {desc = G_lang.get("lang_battle_summary_daily_dungeon_damagescore"), value = self._message.rank_score})
+
+				-- 蟠桃树先屏蔽
+				if dungeonType ~= 1 and self._message.awards and #self._message.awards > 0 then
+					local awards = self._message.awards
+					for i=1, #awards do
+						local award = awards[i]
+						table.insert(baseAwards, {
+							type = award.type,
+							value = award.value,
+							size = award.size,
+							name = dungeonType == 1 and "蟠桃" or nil,
+						})
+					end
+				end
+
+			-- 三打白骨精（突破丹）
+			elseif dungeonType == 2 then
+
+				table.insert(baseAwards, {desc = G_lang.get("lang_daily_dungeon_battle_round"), value = self._rounds})
+				-- table.insert(baseAwards, {desc = G_lang.get("lang_battle_summary_daily_dungeon_roundscore"), value = self._message.rank_score})
+
+			-- 车迟国（法宝经验）
+			elseif dungeonType == 4 then
+
+				local total = battleParser:getKnightTotalHPAmount()
+				local cur = battleParser:getKnightHPAmount()
+				local hpPercent = tostring(math.floor(cur / total * 1000) / 10).."%"
+
+				table.insert(baseAwards, {desc = G_lang.get("lang_battle_summary_daily_dungeon_desc4"), value = hpPercent})
+				-- table.insert(baseAwards, {desc = G_lang.get("lang_battle_summary_daily_dungeon_hpscore"), value = self._message.rank_score})
+
+				if self._message.awards and #self._message.awards > 0 then
+					local awards = self._message.awards
+					for i=1, #awards do
+						local award = awards[i]
+						if award.type ~= TypeConverter.TYPE_TREASURE then
+							table.insert(baseAwards, {
+								type = award.type,
+								value = award.value,
+								size = award.size
+							})
+						end
+					end
+				end
+
+			end
+
+			local isDouble, activityRate = G_Me.activityData.custom:isDailyMissionActive(dungeonType)
+			if isDouble then
+				local awards = self._message.awards or {}
+				table.insert(baseAwards, {dropRate = activityRate, dropAward = awards[1]})
+			end
+
+			table.insert(baseAwards, {desc = G_lang.get("lang_daily_dungeon_bs_text" .. dungeonType), value = ""})
+			
+			-- 失败提示
+			local dungeonTypeInfo = daily_dungeon_type_info.get(dungeonType)
+			assert(dungeonTypeInfo, "Could not find the dungeon type info with id: "..tostring(dungeonType))
+
+			local tips = {
+				dungeonTypeInfo.dungeon_victory_description,
+				G_lang.get("lang_battle_summary_daily_dungeon_desc5")
+			}
+
+			local rankinfo = {
+				today_old = self._message.before_today_rank,
+				today_new = self._message.after_today_rank,
+				histroy_old = self._message.before_history_rank,
+				histroy_new = self._message.after_history_rank
+			}
+
+			-- 创建战斗结算
+
+		    local layer = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_DAILY_DUNGEON, 
+		        {
+		            isWin = self._message.battle_report.is_win,
+		            winType = (dungeonType == 1 or dungeonType == 3) and 1 or nil,	-- 默认没有值，1表示是战斗结束，而且只是个别副本
+		            baseAwards = baseAwards,
+		            dungeonType = dungeonType,
+		            tips = tips,
+		            awards = self._message.awards,
+		            rankinfo = rankinfo,
+		            report = self._message.battle_report
+		        }, 
+		        function()
+		            G_ModuleDirector:popModule()
+		        end
+		    )
+
+		    self:addToPopupLayer(layer)
+
+		end
+
+	-- 战斗掉血
+
+	elseif event == BattleLayer.BATTLE_DAMAGE_UPDATE then
+
+		local params = {...}
+		local identity = params[1]
+		local location = params[2]
+		local damage = params[3]
+
+		if identity ~= 2 or damage >= 0 then return end
+
+		-- 当前敌方
+		local enemies = self._battleLayer:getEnemyKnight()
+		local enemy = enemies[tostring(location)]
+
+		-- 当前敌方总血量
+		local enemyHPAmount = enemy:getHPAmount()
+		local enemyHPTotalAmount = enemy:getTotalHPAmount()
+
+		local dungeonInfo = self._dungeonInfo
+
+		-- 步长奖励
+
+		-- 千分比步长
+		local stepLength = dungeonInfo.step_length_drop
+
+		-- 当次掉血的差值
+		local lastAmount = self._lastHPAmount or enemyHPTotalAmount
+		local amount = lastAmount - enemyHPAmount
+
+		self._lastHPAmount = enemyHPAmount
+
+		-- 掉血千分比
+		local perThousand = (amount + self._damageHP) / enemyHPTotalAmount * 1000
+
+		-- 计算出历经几次，得出该掉落多少桃子
+		-- 如果一次伤害不足步长，则累计起来
+		local dropNum = 0
+		local num = 0
+		if perThousand >= stepLength then
+			num = math.floor(perThousand / stepLength)
+			dropNum = num * dungeonInfo.step_length_drop_num
+		end
+
+		if num > 0 then
+			self._damageHP = (self._damageHP + amount) % (num * stepLength / 1000 * enemyHPTotalAmount)
+		else
+			self._damageHP = self._damageHP + amount
+		end
+
+		-- print(string.format("lastAmount: %s, amount: %s, perThousand: %s, stepLength: %s, dropNum: %s, damageHP: %s", lastAmount, amount, perThousand, stepLength, dropNum, self._damageHP))
+
+		-- 额外奖励
+
+		-- 上一次血量百分比
+		local lastAmountPercent = lastAmount / enemyHPTotalAmount * 100
+		local curAmoutPercent = enemyHPAmount / enemyHPTotalAmount * 100
+
+		-- 找最近的额外掉落项
+		local extraPercents = {}
+		for i=1, 4 do
+			extraPercents[i] = dungeonInfo[string.format("dungeon_extra_point%s", i)]
+		end
+		-- 按从大到小排序
+		table.sort(extraPercents, function(a, b)
+			return a > b
+		end)
+
+		local lastStart, lastEnd = nil, nil
+		
+		-- 先找起始
+		for i=1, 4 do
+			if lastAmountPercent > extraPercents[i] then
+				lastStart = i
+				break
+			end
+		end
+
+		-- 然后是结束
+		if lastStart then
+			for i=lastStart, 4 do
+				if curAmoutPercent >= extraPercents[i] then
+					if curAmoutPercent > 0 then
+						lastEnd = i - 1
+					else
+						lastEnd = i
+					end
+					break
+				end
+			end
+		end
+
+		-- print(string.format("lastStart: %s, lastEnd: %s, lastAmountPercent: %s, curAmoutPercent: %s", lastStart, lastEnd, lastAmountPercent, curAmoutPercent))
+
+		-- 额外累计的数量
+		local extraNum = 0
+		if lastStart and lastEnd then
+			for i=lastStart, lastEnd do
+				extraNum = extraNum + dungeonInfo[string.format("peach_stage_%s_drop_num", i)]
+			end
+			-- print(string.format("extraNum: %s", extraNum))
+		end
+
+		local totalSum = dropNum + extraNum
+
+		-- 累计总数量
+		self._totalSum = self._totalSum + totalSum
+
+		-- print("================================= totalSum: "..tostring(self._totalSum))
+
+		-- 播放动画
+
+		-- 定义掉落范围尺寸，尺寸按照boss的尺寸定义好
+		local size = cc.size(1400, 500)
+
+		for i=1, totalSum do
+			local dropEntry = DailyDungeonDropEntry.create(dungeonInfo.drop_icon, enemy, self._battleLayer, nil, size)
+			self._battleLayer:addEntryToNewQueue(dropEntry, dropEntry.updateEntry)
+
+			-- 保存起来
+			dropEntry:retainEntry()
+			self._dropEntries[#self._dropEntries + 1] = dropEntry
+		end
+	end
+end
+
+return DailyDungeonBattleScene

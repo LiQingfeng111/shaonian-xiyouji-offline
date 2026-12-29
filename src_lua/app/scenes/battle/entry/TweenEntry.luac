@@ -1,0 +1,299 @@
+-- TweenEntry
+
+local TweenEntry = class("TweenEntry", require "app.scenes.battle.entry.Entry")
+
+function TweenEntry:ctor(tweenJsonName, data, objects, battleField, eventHandler)
+    
+    local configCache = battleField:getConfigCache()
+    local tweenJson = configCache:getConfig(tweenJsonName)
+
+    -- 检查一下当前tween有没有finish事件或者forever事件
+    local hasFinish = false
+    local hasForever = false
+
+    for k, value in pairs(tweenJson.events) do
+        hasFinish = hasFinish or (value == "finish")
+        hasForever = hasForever or (value == "forever")
+    end
+
+    assert(hasFinish or hasForever, "There is not finish event or forever event in this tweenJson: "..tostring(tweenJsonName))
+
+    self._tweenJson = tweenJson
+    
+    self._tweenJsonName = tweenJsonName
+    
+    --print("TweenEntry:ctor: "..tweenJsonName.." is created-----------------")
+   
+    -- 根节点
+    self._node = display.newNode()
+    self._node:retain()
+    self._node:setCascadeOpacityEnabled(true)
+    self._node:setCascadeColorEnabled(true)
+    
+    -- 用来保存tweenstep数据用数组
+    self._tweenStepArr = {}
+    
+    -- 保存所有显示节点的数组
+    self._tweenArr = {}
+    
+    -- 替身节点容器，主要是用来模拟sp在绑定对象位置区域的位置的
+    self._replaceNodes = {}
+
+    TweenEntry.super.ctor(self, data, objects, battleField, eventHandler)
+    
+end
+
+function TweenEntry:initEntry()
+    
+    TweenEntry.super.initEntry(self)
+    
+--    print("TweenEntry:initEntry: "..self._tweenJsonName.." is inited")
+    
+    if self._tweenArr then
+        for k, tween in pairs(self._tweenArr) do
+            if tween.isEntry then
+                tween:initEntry()
+                if tween:getObject():getParent() then
+                    tween:getObject():removeFromParent()
+                end
+            elseif tween.clipNode and tween.clipNode:getParent() then
+                tween.clipNode:removeFromParent()
+            elseif tween:getParent() then
+                tween:removeFromParent()
+            end
+        end
+    end
+    
+    self._tweenStepArr = {}
+    
+    self:addEntryToQueue(self, self.update, self._eventHandler)
+    
+end
+
+function TweenEntry:getObject() return self._node end
+
+function TweenEntry:getTotalFrame()
+    for k, v in pairs(self._tweenJson.events) do
+        if v == "finish" then
+            return tonumber(string.sub(k, 2))
+        end
+    end
+    assert(false, "could not find the finish frame")
+end
+
+function TweenEntry:update(frameIndex)
+
+    local fx = string.gsub("f0", "%d", frameIndex)
+    local tweenJson = self._tweenJson
+
+    local event = tweenJson.events[fx]
+    
+    -- 优先找遮罩层
+    local maskKey = nil
+    for k, v in pairs(tweenJson) do
+        if v.mask_info then
+            maskKey = k
+            self._tweenStepArr[k] = self._tweenStepArr[k] or self:_tweenStep(k, v)
+            self._tweenStepArr[k](frameIndex, event)
+        end
+    end
+    
+    for k, v in pairs(tweenJson) do
+        if k ~= "events" and k ~= maskKey then
+            self._tweenStepArr[k] = self._tweenStepArr[k] or self:_tweenStep(k, v)
+            self._tweenStepArr[k](frameIndex, event)
+        end
+    end
+
+    if event == "finish" then
+        for k, tween in pairs(self._tweenArr) do
+            if tween.isEntry then
+                tween:stop()
+            end
+        end
+    end
+    
+    return event == "finish", event
+end
+
+function TweenEntry:_tweenStep(key, tweenNode)
+    
+    local tween = nil
+
+    local stepFunc = nil
+    local frameCounts = 0
+    local isTweenAni = false
+
+    local stepFuncCache = {}
+
+    return function(frameIndex, event)
+        
+        local fx = string.gsub("f0", "%d", frameIndex)
+        
+        if tweenNode[fx] then
+
+            stepFunc = nil
+            frameCounts = 0
+            
+            if tweenNode[fx].remove then
+
+                if tween then
+                    if tween.isEntry then
+                        tween:stop()
+                        tween:getObject():removeFromParent()
+                    else
+                        tween:removeFromParent()
+                    end
+                    tween = nil
+                end
+                return
+            end
+            
+            if not tween then
+                tween = self:createDisplayWithTweenNode(key, frameIndex, tweenNode, self._tweenArr[key])
+                assert(tween, tostring(self._tweenJsonName).." tween could not be nil with key: "..tostring(key))
+                
+                if not self._tweenArr[key] then
+                    if tween.isEntry then
+                        tween:retainEntry()
+                    elseif tween.clipNode then
+                        tween.clipNode:retain()
+                    else
+                        tween:retain()
+                    end
+                else
+                    if tween.isEntry then
+                        tween:initEntry()
+                    end
+                end
+                
+                -- 将mask数据保存至target
+                self._tweenArr[key] = tween
+            end
+
+            local curKeyFrame = tweenNode[fx]
+            local nextKeyFrame = tweenNode[curKeyFrame.nextFrame] or curKeyFrame
+
+            isTweenAni = checkbool(curKeyFrame.nextFrame)
+
+            -- 带remove的可能也是下一个补间，这个时候要过滤掉
+            if not nextKeyFrame.remove then
+
+                stepFunc = stepFuncCache[fx] or self:_getStepFunc(tween, curKeyFrame, nextKeyFrame)
+                stepFuncCache[fx] = stepFunc
+
+                if self._battleField:isLastFrame() or event == "finish" or event == "forever" then
+                    -- 执行递进函数
+                    stepFunc(frameCounts)
+                    -- 非补间动画，所以执行完之后就可以去掉递进函数了
+                    if not isTweenAni then
+                        stepFunc = nil
+                        frameCounts = 0
+                    end
+                end
+            end
+            
+        elseif stepFunc then
+
+            frameCounts = frameCounts + 1
+
+            if self._battleField:isLastFrame() or event == "finish" or event == "forever" then
+                -- 执行递进函数
+                stepFunc(frameCounts)
+                -- 非补间动画则执行完就移除递进函数了
+                if not isTweenAni then
+                    stepFunc = nil
+                    frameCounts = 0
+                end
+            end
+        end
+    end
+    
+end
+
+-- 获取一个运算的递进函数
+function TweenEntry:_getStepFunc(tween, curKeyFrame, nextKeyFrame)
+
+    local start = curKeyFrame.start
+    local nextStart = nextKeyFrame.start
+    local duration = curKeyFrame.frames and curKeyFrame.frames - 1 or 1
+
+    return function(frameCounts)
+
+        local percent = frameCounts / duration
+
+        if tween._refPosition then
+            tween:setPosition(
+                tween._originalPosition.x + start.x - tween._refPosition.x + (nextStart.x - start.x) * percent,
+                tween._originalPosition.y + start.y - tween._refPosition.y + (nextStart.y - start.y) * percent
+            )
+        else
+            tween:setPosition(
+                start.x + (nextStart.x - start.x) * percent,
+                start.y + (nextStart.y - start.y) * percent
+            )
+        end
+
+        -- 旋转
+        tween:setRotation(start.rotation + (nextStart.rotation - start.rotation) * percent)
+        -- 缩放
+        tween:setScale(
+            (start.scaleX + (nextStart.scaleX - start.scaleX) * percent),
+            (start.scaleY + (nextStart.scaleY - start.scaleY) * percent)
+        )
+        -- 透明度
+        if nextStart.opacity then
+            tween:setOpacity(start.opacity + (nextStart.opacity - start.opacity) * percent)
+        end
+
+    end
+
+end
+
+function TweenEntry:createDisplayWithTweenNode(tweenNode, frameIndex, tween)
+    assert(false, "Please override this method to return display node and order with tweenNode: "..tweenNode)
+end
+
+function TweenEntry:getTweenNode(key)
+    return self._tweenArr[key]
+end
+
+function TweenEntry:destroyEntry()
+    
+    TweenEntry.super.destroyEntry(self)
+    
+    -- print("TweenEntry:destroyEntry: "..self._tweenJsonName.." is destroyed")
+    
+    for k, tween in pairs(self._tweenArr) do
+        if tween.isEntry then
+            tween:releaseEntry()
+        elseif tween.clipNode then
+            tween.clipNode:release()
+        else
+            tween:release()
+        end
+    end
+    
+    if self._node then
+        if self._node:getParent() then
+            self._node:removeFromParent()
+        end
+        self._node:release()
+        self._node = nil
+    end
+    
+    self._tweenStepArr = nil
+    self._tweenNode = nil
+
+    -- 释放替身节点
+    for i=1, #self._replaceNodes do
+        local node = self._replaceNodes[i]
+        node:removeFromParent()
+    end
+
+    self._replaceNodes = {}
+
+    
+end
+
+return TweenEntry

@@ -1,0 +1,995 @@
+--[[
+	Author:			muzhou
+	Data:			2021年3月1日
+	Description:	镇压花果山主界面
+	Version:		5.5.0
+]]
+
+-- local TypeConverter = require("app.common.TypeConverter")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local GuardMountHelper = require("app.scenes.guardMount.GuardMountHelper")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local GuardMountConst = require("app.const.GuardMountConst")
+local EffectNode = require("app.effect.EffectNode")
+local EffectMovingNode = require("app.effect.EffectMovingNode")
+
+local GuardMountMainLayer = class("GuardMountMainLayer", function()
+	return display.newLayer("GuardMountMainLayer")
+end)
+
+function GuardMountMainLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._guardMountTimer = nil                --活动结束计时器
+	self._csbNode = nil
+	self._produceNodes = {}
+    self._awardProduceList = {}
+    self._spineId = 0						--代表玩家的spine
+    self._battleBossPos = 2						--boss的编号，控制左右挂机平a特效
+    self._battleType = 1					--挂机战斗类型，1：平a，2：技能
+    self._battleRound = 0					--普通战斗回合数
+    self._isBattleStart = false				--挂机战斗是否开始
+    self._spineNodeInfo = {}				--保存3个敌人spine节点的信息
+    self._bossPanel = nil					--主boss的信息
+    self._isBossPanelShow = false			--主boss是否显示
+    self._isBossPanelAnimInit = false			--是否播放了主boss的入场动画
+end
+
+function GuardMountMainLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUARD_MOUNT_GET_INFO, self._updateAllInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUARD_MOUNT_GET_AWARD, self._onGetAward, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUARD_MOUNT_PRODUCE_NOTICE, self._updateAllAwardInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_ACHIEVEMENT_UPDATE, self._updateFirstAwardRedPoint,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUARD_SHOW_BOX_AWARD, self._showEventBoxAward,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUARD_SHOW_BUFF_INFO, self._showEventBuffInfo,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUARD_SHOW_STAGE_INFO, self._openStagePopup,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUARD_BATTLE_TYPE, self._playAppearByType,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUARD_BATTLE_DO_ATTACK, self._playAttackByType,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUARD_BATTLE_DEATH, self._playDeathByType,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUARD_BATTLE_DEATH_NEW_APPEAR, self._playBossDeathAndAppearAnim,self)
+	--监听触发的事件类型
+	G_SpeedManager:switchSpeedVaild(false, true)
+	self:_initUI()
+	self:_initTopMenu()
+	self:_initPanelAwardInfo()
+	self:_initListView()
+	GuardMountHelper.openDialogue()
+	G_HandlersManager.guardMountHandler:sendGuardmountGetInfo()
+end
+
+function GuardMountMainLayer:_showEventBoxAward()
+	local awards = G_Me.guardMountData:getChallengeBoxAwards()
+    G_Popup.awardSummary(awards, "", G_lang.get("lang_common_summary_tip3"))
+end
+
+function GuardMountMainLayer:_showEventBuffInfo()
+	local buffInfo = G_Me.guardMountData:getBuffListById(GuardMountConst.BUFF_TYPE_AWARD)
+    if buffInfo and buffInfo.id then
+        local GuardMountBuffSummaryPop = require("app.scenes.guardMount.GuardMountBuffSummaryPop")
+        local buffNode = GuardMountBuffSummaryPop.new(buffInfo.id,buffInfo.data_id,G_lang.get("lang_guard_mount_event_buff_award_tip"))
+        display.getRunningScene():addToPopupLayer(buffNode)
+    end
+end
+
+--判断是否触发事件
+function GuardMountMainLayer:_updateTouchEvent()
+    local eventType = G_Me.guardMountData:getEventType()
+    if eventType > 0 then
+		G_ModuleDirector:pushModule(nil, function()
+            return require("app.scenes.guardMount.GuardMountEventPanel").new(function()
+     			G_Popup.newPopup(function ()
+					G_Me.guardMountData:setEventType(0)
+					return require("app.scenes.guardMount.GuardMountEventPop").new(eventType)
+				end,nil ,nil ,eventType == GuardMountConst.EVETN_TYPE_CHALLENGE)
+        	end)
+        end,true)
+    end
+end
+
+function GuardMountMainLayer:onExit()
+	G_SpeedManager:switchSpeedVaild(true, true)
+	self:stopAllActions()
+	self._produceNodes = {}
+    self._awardProduceList = {}
+    self:_removeTimer()
+    self._spineNodeInfo = {}
+    G_HandlersManager.guardMountHandler:sendGuardmountLeave()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._battleBossPos = 2
+    	self._battleType = 1
+    	self._battleRound = 0
+    	self._isBattleStart = false
+    	self._isBossPanelAnimInit = false
+		self._csbNode = nil
+	end
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+--添加计时器
+function GuardMountMainLayer:_addTimer()
+    self:_removeTimer()
+    self:_updateTimeInfo()
+    self._guardMountTimer = GlobalFunc.addTimer(1,function(dt)
+        self:_updateTimeInfo()
+    end)
+end
+
+--移除计时器
+function GuardMountMainLayer:_removeTimer()
+    if self._guardMountTimer then
+        GlobalFunc.removeTimer(self._guardMountTimer)
+        self._guardMountTimer = nil
+    end
+end
+
+--刷新时间
+function GuardMountMainLayer:_updateTimeInfo()
+	local timeLimit = tonumber(G_ConfigHelper.getParameterValue("guardmount_produce_time_max"))
+    local produceStartTime = G_Me.guardMountData:getProduceStartTime()
+    local curTime = G_ServerTime:getTime()
+    local awardTime = curTime - produceStartTime
+    if awardTime > timeLimit then awardTime = timeLimit end
+    local time = G_ServerTime:fromatHHMMSS(awardTime)
+
+	self._csbNode:updateLabel("Text_time_info", {text = G_lang.get("lang_guard_mount_produce_time", {time = time} )})
+	--更新特殊挑战事件
+	self:_updateEventChallenge()
+	--触发buff刷新处理
+	local buffFatherNode = self._csbNode:getSubNodeByName("Node_buff")
+	for i = 1, #GuardMountConst.SHOW_BUFF_TYPES do
+		local buffType = GuardMountConst.SHOW_BUFF_TYPES[i]
+		local buffNode = buffFatherNode:getChildByName(tostring(buffType))
+		if buffNode ~= nil and G_Me.guardMountData:isBuffInListHasDoneByType(buffType) then
+			buffNode:removeFromParent()
+		end
+	end
+end
+
+
+--UI界面初始化
+function GuardMountMainLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GuardMountMainLayer", "guardMount"))
+    self:addChild(self._csbNode)
+
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	local scrollBg = self._csbNode:getSubNodeByName("ScrollView_bg")
+	scrollBg:setInnerContainerSize(cc.size(display.width, display.DESIGN_HEIGHT))
+	local innerSize = scrollBg:getInnerContainerSize()
+	UpdateNodeHelper.addBgAndEffect(scrollBg, {
+		imgUrl = "bg_guardmount01",
+        alignType = display.CENTER,
+		effect = "effect_changjing_zshgs",
+		posx = innerSize.width/2,
+		posy = innerSize.height/2,
+		force = true,
+	})
+	scrollBg:jumpToPercentVertical(90)
+	self._csbNode:updateLabel("Text_cur_stage", {
+        text= G_lang.get("lang_guard_mount_stage_num_title"),
+        color = G_Colors.COLOR_SCENE_TIP,
+        outlineColor = true,
+    })
+    self._csbNode:updateLabel("Text_next_stage", {
+        text= G_lang.get("lang_guard_mount_next_stage_num_title"),
+        color = G_Colors.COLOR_SCENE_TIP,
+        outlineColor = true,
+    })
+    self._csbNode:updateLabel("Text_event_time",{
+        outlineColor = true,
+	})
+
+    self._spineId = tonumber(G_ConfigHelper.getParameterValue("guardmount_spine_id"))
+    local knightImg = GuardMountHelper.addSpine(self._spineId)
+    self._csbNode:getSubNodeByName("Node_spine"):addChild(knightImg)
+    self._csbNode:getSubNodeByName("Panel_boss1"):addClickEventListenerEx(function()
+    	self:_openStagePopup()
+	end)
+end
+
+--更新顶部按钮信息
+function GuardMountMainLayer:_initTopMenu()
+    UpdateNodeHelper.addHelpAndBackNode(self._csbNode,
+        function()
+            local subTitles = {}
+            local contents = {}
+            for i=1, 3 do
+                subTitles[#subTitles + 1] = G_lang.get("lang_guard_mount_main_layer_help_title"..i)
+                contents[#contents + 1] = G_lang.get("lang_guard_mount_main_layer_help_content"..i)
+            end
+
+            local title = G_lang.get("lang_text_help_title")
+            G_Popup.newHelpPopupWithSubTitle(title, subTitles, contents)
+        end,
+        function()
+            G_ModuleDirector:popModule()
+        end)
+    UpdateNodeHelper.addFuncImageTitle(self._csbNode, "txt_sys_title_guardmount01",true)
+
+    local nodeShop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(nodeShop,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_shop"),
+		callback = handler(self, self._openShop),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").GUARD_MOUNT_SHOP),
+	})
+
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._openRankPopup),
+		text = G_lang.get("common_title_rank"),
+	})
+
+	local nodeAward = self._csbNode:getSubNodeByName("ProjectNode_first_award")
+	UpdateNodeHelper.updateUIBigButton(nodeAward,
+	{
+		callback = handler(self, self._openFirstAwardPopup),
+		text = G_lang.get("common_text_first_award"),
+	})
+
+	local nodeEvent = self._csbNode:getSubNodeByName("ProjectNode_event")
+	UpdateNodeHelper.updateUIBigButton(nodeEvent,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_mijing"),
+		callback = handler(self, self._openEventPopup),
+		text = G_lang.get("lang_guard_mount_event_popup_type1"),
+	})
+
+	local nodeFunc = self._csbNode:getSubNodeByName("ProjectNode_func")
+	UpdateNodeHelper.updateUIBigButton(nodeFunc,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_spiritual"),
+		callback = handler(self, self._openSpiritualScene),
+		text = G_lang.get("lang_guard_mount_spirtual_name"),
+	})
+	self._bossPanel = self._csbNode:getSubNodeByName("Panel_boss1"):setVisible(false)
+
+	local bossBottomEffect =  EffectNode.new("effect_shanti01_changjing_zshgs")
+	bossBottomEffect:play()
+	self._csbNode:getSubNodeByName("Node_boss1_bottom"):addChild(bossBottomEffect)
+end
+
+function GuardMountMainLayer:_updateFirstAwardRedPoint()
+	local nodeAward = self._csbNode:getSubNodeByName("ProjectNode_first_award")
+	UpdateNodeHelper.updateUIBigButton(nodeAward,
+	{
+		redPoint = G_Me.guardMountData:hasAchieveRedPoint()
+	})
+end
+
+function GuardMountMainLayer:_updateEventChallenge()
+	local eventInfo =  G_Me.guardMountData:getEventInfoByStage()
+	local isShow = false
+	local isRedPoint = false
+	local endTime = 0
+	local timeStr = ""
+	if eventInfo then
+		local isReceive = eventInfo.extern_param2
+	    local hasAward,hasComplet =GlobalFunc.parseUnit32Data(isReceive,true)
+	    endTime = eventInfo.end_time
+	    local isInTime = endTime - G_ServerTime:getTime() > 0
+	    if endTime == 0 then isInTime = true end
+		if hasComplet == 1 and hasAward == 0 and isInTime  then
+			isRedPoint = true
+		end
+		if isInTime and hasAward == 0 then
+			isShow = true
+			timeStr = G_ServerTime:fromatHHMMSS(endTime - G_ServerTime:getTime())
+		end
+	end
+
+	local nodeEvent = self._csbNode:getSubNodeByName("ProjectNode_event")
+	UpdateNodeHelper.updateUIBigButton(nodeEvent,
+	{
+		redPoint = isRedPoint,
+		visible = isShow,
+	})
+	self._csbNode:updateLabel("Text_event_time",{
+		text = timeStr,
+		visible = endTime > 0 and isShow,
+	})
+end
+
+function GuardMountMainLayer:_updateTopInfo()
+	local curStage = G_Me.guardMountData:getCurStage()
+	local stageNum = require("app.cfg.guardmount_stage_info").getLength()
+	local curStageStr = ""
+	if curStage < stageNum then
+		curStageStr = G_lang.get("lang_guard_mount_stage_num",{num = curStage + 1})
+	else
+		curStageStr = G_lang.get("lang_guard_mount_stage_has_pass")
+	end
+	self._csbNode:updateLabel("Text_cur_stage_num", {
+        text= curStageStr,
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = true,
+    })
+	local nextStageStr = ""
+	local nextData = GuardMountHelper.getNextAchievmentData(1411,curStage)
+	if nextData then
+		nextStageStr = G_lang.get("lang_guard_mount_produce_unlock",{num = nextData.maxValue})
+	else
+		nextStageStr = G_lang.get("lang_guard_mount_stage_next_open")
+	end
+	self._csbNode:updateLabel("Text_next_stage_num", {
+        text= nextStageStr,
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = true,
+    })
+end
+
+function GuardMountMainLayer:_initPanelAwardInfo( ... )
+	local challengeButton = self._csbNode:getSubNodeByName("ProjectNode_button_challenge")
+	UpdateButtonHelper.updateNormalButton(challengeButton,{
+        desc = G_lang.get("common_btn_challenge"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = handler(self, self._openStagePopup),
+    })
+
+	local awardButton = self._csbNode:getSubNodeByName("ProjectNode_button_award")
+    UpdateButtonHelper.updateNormalButton(awardButton,{
+        desc = G_lang.get("common_btn_get_award"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = function()
+        	G_HandlersManager.guardMountHandler:sendGuardmountAward(true)
+        end,
+    })
+
+    self._csbNode:updateLabel("Text_award_tip", {
+        text= G_lang.get("lang_guard_mount_bottom_award_tip"),
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = true,
+    })
+
+    self._csbNode:updateLabel("Text_not_award_tip", {
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = true,
+    })
+    self._csbNode:updateLabel("Text_time_info", {
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = true,
+    })
+    self._csbNode:updateLabel("Text_limit_stage_tip", {
+        text = G_lang.get("lang_guard_mount_bottom_limit_stage_tip"),
+        color = G_Colors.COLOR_SCENE_NOTE,
+        fontSize = 26,
+        outlineColor = true,
+    })
+    self._panelAwardInfo = self._csbNode:getSubNodeByName("Panel_award_info")
+    self._panelAwardInfo:addClickEventListenerEx(function()
+        self:_openAwardInfoPop(false)
+	end)
+	self._csbNode:getSubNodeByName("Panel_listView"):setTouchEnabled(true)
+	self._csbNode:getSubNodeByName("Panel_listView"):setSwallowTouches(true)
+    self._csbNode:getSubNodeByName("Button_buff_info"):addClickEventListenerEx(function()
+        self:_openAwardInfoPop(true)
+    end)
+end
+
+--更新底部奖励相关信息
+function GuardMountMainLayer:_updatePanelAwardInfo()
+	local hasAward = G_Me.guardMountData:canGetAwards()
+	local awardButton = self._csbNode:getSubNodeByName("ProjectNode_button_award")
+    UpdateButtonHelper.updateNormalButton(awardButton,{
+        visible = G_Me.guardMountData:getCurStage() > 0,
+        state = hasAward and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_GRAY,
+    })
+    local notAwardTipNode = self._csbNode:updateLabel("Text_not_award_tip", {
+    	text= G_Me.guardMountData:getCurStage() > 0 and G_lang.get("lang_guard_mount_bottom_not_award_tip") or
+        G_lang.get("lang_guard_mount_bottom_cannot_award_tip"),
+        visible = not hasAward,
+    })
+    notAwardTipNode:setPositionX(G_Me.guardMountData:getCurStage() > 0 and 238 or display.cx)
+
+    self._csbNode:updateLabel("Text_time_info", {
+        visible = G_Me.guardMountData:getCurStage() > 0
+    })
+    --挑战按钮更新
+	local nextStage = G_Me.guardMountData:getCurStage() + 1
+	local stageNum = require("app.cfg.guardmount_stage_info").getLength()
+    local challengeButton = self._csbNode:getSubNodeByName("ProjectNode_button_challenge")
+	UpdateButtonHelper.updateNormalButton(challengeButton,{
+        visible = nextStage <= stageNum
+    })
+    self._csbNode:updateLabel("Text_limit_stage_tip", {
+        visible = nextStage > stageNum
+    })
+    --灵阵红点
+	local unLockStage = tonumber(G_ConfigHelper.getParameterValue("guardmount_lingzhen_stage"))
+	local nodeFunc = self._csbNode:getSubNodeByName("ProjectNode_func")
+	UpdateNodeHelper.updateUIBigButton(nodeFunc,
+	{
+		redPoint = G_Me.guardMountData:hasRedPointInSpirtual(),
+		visible = nextStage > unLockStage,
+	})
+end
+
+--类型判断，1为平a攻击，2为技能攻击
+function GuardMountMainLayer:_playAppearByType()
+	if self._battleType%2 == 1 then
+		self:_bossApearEffect(self._battleBossPos,true)
+	else
+		self:_bossApearEffect(2)
+		self:_bossApearEffect(3,true)
+	end
+	self._isBattleStart = true
+end
+
+function GuardMountMainLayer:_updateBossInfo()
+	local nextStage = G_Me.guardMountData:getCurStage() + 1
+	local stageNum = require("app.cfg.guardmount_stage_info").getLength()
+	if nextStage > stageNum then nextStage = stageNum end
+    local curStageCfg = G_ConfigHelper.get("guardmount_stage_info",nextStage)
+    --初始化左右两侧怪物
+    self._spineNodeInfo = {}
+    if curStageCfg then
+    	local buffId = curStageCfg.buff
+    	for i=1,GuardMountConst.MAIN_LAYER_BOSS_NUM do
+    		local spineScale = 0.8
+    		local isVisible = false
+    		local curBoss = self._csbNode:getSubNodeByName("Node_boss"..i)
+    		curBoss:removeAllChildren()
+    		--对中间boss的进行额外操作
+    		if i == GuardMountConst.MAIN_LAYER_BOSS_BOSS then
+    			local buffFatherNode = self._csbNode:getSubNodeByName("Node_boss1_buff")
+    			buffFatherNode:removeAllChildren()
+    			if buffId > 0 then
+    				local buffNode = GuardMountHelper.addBuffNode({id = buffId,buffType = 0})
+					buffFatherNode:addChild(buffNode)
+    			end
+				spineScale = 1
+				-- isVisible = true
+				self._isBossPanelShow = G_Me.guardMountData:getCurStage() + 1 <= stageNum
+				curBoss:setVisible(self._isBossPanelShow)
+    		end
+    		local knightImg = GuardMountHelper.addSpine(curStageCfg["res_"..i],{scale = spineScale})
+    		curBoss:addChild(knightImg)
+    		curBoss:setVisible(isVisible)
+    		local nodeInfo = {
+    			posY = curBoss:getPositionY(),
+    			opacity = curBoss:getOpacity(),
+    		}
+    		self._spineNodeInfo[#self._spineNodeInfo + 1] = nodeInfo
+    	end
+    end
+    if not self._isBattleStart then self:_playAppearByType() end
+    if self._isBossPanelShow and not self._isBossPanelAnimInit then
+    	self:_playBossAppearAnim()
+    	self._isBossPanelAnimInit = true
+    end
+end
+
+--boss入场动画
+function GuardMountMainLayer:_playBossAppearAnim()
+	--入场的前置操作
+	if self._bossPanel == nil then return end
+    self:_spinVisibleCall(1,true)
+	self._bossPanel:setVisible(true)
+	self._bossPanel:stopAllActions()
+	self._bossPanel:setScale(0)
+	self._bossPanel:setPosition(327,1400)
+	local moveTo = cc.MoveTo:create(2,cc.p(327,930))
+	local scaleTo = cc.ScaleTo:create(2,1)
+	local action = cc.Spawn:create(moveTo,scaleTo)
+	self._bossPanel:runAction(action)
+end
+
+--boss死亡加入场动效
+function GuardMountMainLayer:_playBossDeathAndAppearAnim()
+	self._bossPanel:stopAllActions()
+	self._bossPanel:setPosition(327,930)
+	self._bossPanel:setScale(1)
+	local curEffectNode = self._csbNode:getSubNodeByName("Node_boss_effect1")
+	local effectNode = EffectNode.new("effect_dazhan_die_huaguoshan",
+    function( eventName )
+    	self:_spinVisibleCall(1,false)
+        if eventName == "finish" then
+        	--下坠
+	       	local moveTo = cc.MoveTo:create(1,cc.p(327,550))
+			local scaleTo = cc.ScaleTo:create(1,0.4)
+			local actionDeath = cc.Spawn:create(moveTo,scaleTo)
+			--降临
+			local callFunc = cc.CallFunc:create(function()
+    			self:_spinVisibleCall(1,true)
+				self._bossPanel:setScale(0)
+				self._bossPanel:setPosition(327,1400)
+			end)
+			local moveToNew = cc.MoveTo:create(3,cc.p(327,930))
+			local scaleToNew = cc.ScaleTo:create(3,1)
+			local actionNew = cc.Spawn:create(moveToNew,scaleToNew)
+			local actionSeq = cc.Sequence:create(actionDeath)
+			if self._isBossPanelShow then
+				actionSeq = cc.Sequence:create(actionDeath,callFunc,actionNew)
+			end
+			self._bossPanel:runAction(actionSeq)
+        end
+    end)
+    curEffectNode:addChild(effectNode)
+    effectNode:setPositionY(60)
+    effectNode:play()
+    effectNode:setDouble(4)
+    effectNode:setAutoRelease(true)
+end
+
+--左右敌方出现特效，一次性，需挂载特效节点，自动释放
+--i代表敌方位置
+function GuardMountMainLayer:_bossApearEffect(i,doNext)
+    self:_spinVisibleCall(i,false)
+	local curEffectNode = self._csbNode:getSubNodeByName("Node_boss_effect"..i)
+	local effectNode = EffectNode.new("effect_zbsx_over",
+    function( eventName )
+        if eventName == "finish" then
+            self:runAction(cc.Sequence:create(
+            cc.CallFunc:create(function()
+            	self:_spinVisibleCall(i,true)
+            end),
+            cc.DelayTime:create(0.1),
+            cc.CallFunc:create(function()
+            	if doNext then
+					uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUARD_BATTLE_DO_ATTACK, nil, false)
+            	end
+            end)
+            ))
+        end
+    end
+    )
+    curEffectNode:addChild(effectNode)
+    effectNode:setPositionY(60)
+    effectNode:play()
+    effectNode:setDouble(1)
+    effectNode:setAutoRelease(true)
+end
+
+--人物显隐，需挂载spine节点和isVisible
+function GuardMountMainLayer:_spinVisibleCall(i,isVisible)
+	-- body
+	local curSpinNode = self._csbNode:getSubNodeByName("Node_boss"..i)
+	curSpinNode:setVisible(isVisible)
+end
+
+--人物被受击后的动作
+function GuardMountMainLayer:_spinShowBeAttack(i,isShow)
+	local curSpinNode = self._csbNode:getSubNodeByName("Node_boss"..i)
+	if not isShow then
+		curSpinNode:setPositionY(self._spineNodeInfo[i].posY)
+		curSpinNode:setOpacity(self._spineNodeInfo[i].opacity)
+		curSpinNode:stopAllActions()
+	else
+		local moveBy1 = cc.MoveBy:create(0.2,cc.p(0,10))
+		local moveBy2 = cc.MoveBy:create(0.2,cc.p(0,-10))
+		local fadeOut = cc.FadeOut:create(0.2)
+		local fadeIn = cc.FadeIn:create(0.2)
+		local actionUp = cc.Spawn:create(moveBy1,fadeOut)
+		local actionDown = cc.Spawn:create(moveBy2,fadeIn)
+		local repeatForever = cc.RepeatForever:create(cc.Sequence:create(cc.DelayTime:create(0.2),actionUp,actionDown))
+		curSpinNode:runAction(repeatForever)
+	end
+	-- body
+end
+
+--战斗特效，挂载在节点上，自动释放
+function GuardMountMainLayer:_bossNormalAttack(i)
+	local nextStage = G_Me.guardMountData:getCurStage() + 1
+	local stageNum = require("app.cfg.guardmount_stage_info").getLength()
+	if nextStage > stageNum then nextStage = stageNum end
+    local curStageCfg = G_ConfigHelper.get("guardmount_stage_info",nextStage)
+    local meImg = GuardMountHelper.addSpine(self._spineId)
+    local otherImg = GuardMountHelper.addSpine(curStageCfg["res_"..i],{scale = 1})
+
+    local isLeft = i%2 == 1
+    self:_spinVisibleCall(i,false)
+	self._csbNode:getSubNodeByName("Node_spine"):setVisible(false)
+    -- 播放一个moving
+    local movingNode = nil
+    if not movingNode then
+        movingNode = EffectMovingNode.new(isLeft and "moving_dazhan01_huaguoshan" or "moving_dazhan02_huaguoshan", function(effect)
+            -- 我方
+            if effect == "ren" then
+                return meImg
+            -- 敌方
+            elseif effect == "ren2" then
+                return otherImg
+            elseif effect == "effect_dazhan_a" then
+                local effectNode = EffectNode.new("effect_dazhan_b_5")
+                effectNode:play()
+                return effectNode
+            elseif effect == "effect_dazhan_a" or effect == "effect_dazhan_a2" then
+                local effectNode = EffectNode.new("effect_dazhan_b_5")
+                effectNode:play()
+                return effectNode
+            end
+        end,function(event)
+			if event == "finish" then
+				self:_spinVisibleCall(i,true)
+				self._csbNode:getSubNodeByName("Node_spine"):setVisible(true)
+				uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUARD_BATTLE_DEATH, nil, false)
+			end
+
+        end)
+		local scrollBg = self._csbNode:getSubNodeByName("ScrollView_bg")
+        scrollBg:addChild(movingNode)
+        movingNode:setPosition(325,540)
+        movingNode:setAutoRelease(true)
+        movingNode:play()
+    end
+
+    if movingNode:isDone() then
+        movingNode:removeFromParent()
+    end
+end
+
+--自己放技能
+function GuardMountMainLayer:_bossSkillAttackOne()
+	local scrollBg = self._csbNode:getSubNodeByName("ScrollView_bg")
+	local effectNode = EffectNode.new("effect_daji01_huaguoshan_dasheng",
+    function( eventName )
+        if eventName == "finish" then
+        	self:_bossSkillAttackTwo()
+        end
+    end
+    )
+    scrollBg:addChild(effectNode)
+    effectNode:setPosition(320,520)
+    effectNode:play()
+    effectNode:setDouble(1)
+    effectNode:setAutoRelease(true)
+end
+
+--敌方吃到技能
+function GuardMountMainLayer:_bossSkillAttackTwo()
+	self:_spinShowBeAttack(2,true)
+	self:_spinShowBeAttack(3,true)
+	local scrollBg = self._csbNode:getSubNodeByName("ScrollView_bg")
+	local effectNode = EffectNode.new("effect_shouji01_huaguoshan_dasheng",
+    function( eventName )
+        if eventName == "finish" then
+        	self:_spinShowBeAttack(2,false)
+        	self:_spinShowBeAttack(3,false)
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUARD_BATTLE_DEATH, nil, false)
+        end
+    end
+    )
+    scrollBg:addChild(effectNode)
+    effectNode:setPosition(320,570)
+    effectNode:play()
+    effectNode:setDouble(1)
+    effectNode:setAutoRelease(true)
+end
+
+function GuardMountMainLayer:_playAttackByType()
+	if self._battleType%2 == 1 then
+		self:_bossNormalAttack(self._battleBossPos)
+	else
+		self:_bossSkillAttackOne()
+	end
+	-- body
+end
+
+--敌方阵亡，需挂载在节点上，自动释放
+function GuardMountMainLayer:_bossDeathEffect(i,doNext)
+    self:_spinVisibleCall(i,true)
+    --先显示一下人物
+    self:runAction(cc.Sequence:create(cc.DelayTime:create(0.1),
+    	cc.CallFunc:create(function()
+    		self:_spinVisibleCall(i,false)
+    		local curEffectNode = self._csbNode:getSubNodeByName("Node_boss_effect"..i)
+			local effectNode = EffectNode.new("effect_dazhan_die_huaguoshan",
+		    function( eventName )
+		        if eventName == "finish" then
+		            self:runAction(cc.Sequence:create(cc.CallFunc:create(function()
+		    			self:_spinVisibleCall(i,false)
+		            	if self._battleType % 2 == 1 then
+		            		self._battleBossPos = self._battleBossPos + 1
+			            	if self._battleBossPos > 3 then
+			            		self._battleRound = self._battleRound + 1
+			            		self._battleBossPos = 2
+			            	end
+			            	--参数控制
+			            	if self._battleRound >= GuardMountConst.LAYER_BATTLE_ROUND_PLAY_SKILL then
+			            		self._battleType = self._battleType + 1
+			            		self._battleRound = 0
+			            	end
+		            	else
+		            		if doNext then
+		            			self._battleBossPos = 2
+		            			self._battleRound = 0
+		            			self._battleType = self._battleType + 1
+		            		end
+		            	end
+		            end),
+		            cc.DelayTime:create(0.1),
+		            cc.CallFunc:create(function()
+		            	if doNext then
+			            	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUARD_BATTLE_TYPE, nil, false)
+		            	end
+		            end)
+		            ))
+		        end
+		    end
+		    )
+		    curEffectNode:addChild(effectNode)
+		    effectNode:setPositionY(60)
+		    effectNode:play()
+		    effectNode:setScale(0.6)
+		    effectNode:setDouble(4)
+		    effectNode:setAutoRelease(true)
+    	end)
+    	))
+end
+
+--播放死亡动画
+function GuardMountMainLayer:_playDeathByType()
+	if self._battleType%2 == 1 then
+		self:_bossDeathEffect(self._battleBossPos,true)
+	else
+		self:_bossDeathEffect(2)
+		self:_bossDeathEffect(3,true)
+	end
+end
+
+function GuardMountMainLayer:_updateAllInfo( ... )
+	self:_addTimer()
+	self:_updateBuffInfo()
+	self:_updateAwards()
+	self:_updateBossInfo()
+	self:_updatePanelAwardInfo()
+	self:_updateTopInfo()
+	self:_updateTouchEvent()
+	self:_updateFirstAwardRedPoint()
+end
+
+function GuardMountMainLayer:_updateAllAwardInfo()
+	self:_updatePanelAwardInfo()
+	self:_updateAwards()
+end
+
+--更新buff信息
+function GuardMountMainLayer:_updateBuffInfo( ... )
+	local buffInfoList = G_Me.guardMountData:getBuffList()
+	local offsetX = 0
+	local buffFatherNode = self._csbNode:getSubNodeByName("Node_buff")
+	buffFatherNode:removeAllChildren()
+	for i=1,#buffInfoList do
+		local buffType = buffInfoList[i].data_id
+		local buffId = buffInfoList[i].id
+		local buffNode,sideLength,spaceX = GuardMountHelper.addBuffNode({id = buffId,buffType = buffType,showTime = true})
+		offsetX = (i-1)*(sideLength+spaceX)/2
+		buffNode:setPositionX(offsetX*2)
+		buffNode:setName(tostring(buffType))
+		buffFatherNode:addChild(buffNode)
+	end
+	buffFatherNode:setPositionX(display.cx-offsetX)
+end
+
+function GuardMountMainLayer:_updateAwards( ... )
+	--先移除
+	for i=1,#self._produceNodes do
+		self._produceNodes[i]:removeFromParent()
+	end
+	self._produceNodes = {}
+	--添加奖励
+	local sideLength,spaceX,scale,xOffset = 100,15,0.8,5		--分别为icon框边长，icon间距，icon的缩放
+	local buffId = G_Me.guardMountData:getProduceBuffId()
+	local awards = G_Me.guardMountData:getAllProduceAwards()
+
+	local scrollView = self._csbNode:getSubNodeByName("ScrollView_icons")
+	local awardStartX = 0
+	local buffLength = 0
+	if buffId > 0 then
+		local buffNode,sideLength,spaceX = GuardMountHelper.addBuffNode({scale=scale,
+			spaceX = spaceX,
+			id =buffId,
+			buffType = GuardMountConst.BUFF_TYPE_PRODUCE,
+			isAward = true
+		})
+		awardStartX = awardStartX+sideLength+spaceX
+		local posX = sideLength/2
+		buffNode:setPosition(posX, 350)
+		self._produceNodes[#self._produceNodes+1] = buffNode
+		RoundEffectHelper.addCommonIconRoundEffect(buffNode)
+		scrollView:addChild(buffNode)
+		buffLength = 1
+	end
+
+	local nodeAward = self._csbNode:getSubNodeByName("Node_award")
+	local WidgetTools = require("app.common.WidgetTools")
+	local iconList = {}
+	if #awards > 0 then
+		iconList = WidgetTools.createIconsInPanel(nodeAward, {awards=awards,
+		leftMargin=awardStartX - 5, --多余的偏移量，需要消除
+		xOffset=xOffset,
+		scale=0.8
+	})
+	end
+	--单独加流光特效
+    for i =1,#iconList do
+    	if awards[i] and awards[i].effect then
+	       	RoundEffectHelper.addCommonIconRoundEffect(iconList[i])
+    	end
+		self._produceNodes[#self._produceNodes+1] = iconList[i]
+    end
+
+	local awardLength = #awards
+	local iconLength = buffLength + awardLength
+	if iconLength > 4 then
+    	scrollView:setBounceEnabled(true)
+    	scrollView:setSwallowTouches(true)
+    else
+    	scrollView:setBounceEnabled(false)
+    end
+    local innerContainWidth = awardStartX + (awardLength-1)*(spaceX+5) + awardLength*sideLength*scale
+	scrollView:setInnerContainerSize(cc.size(innerContainWidth,scrollView:getInnerContainerSize().height))
+end
+
+--打开首通奖励
+function GuardMountMainLayer:_openFirstAwardPopup( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.guardMount.GuardMountFirstAwardPop").new()
+	end)
+end
+
+--打开排行榜
+function GuardMountMainLayer:_openRankPopup( )
+	G_Popup.newPopup(function ()
+		return require("app.scenes.guardMount.GuardMountRankPop").new()
+	end)
+end
+
+--打开商店
+function GuardMountMainLayer:_openShop( )
+	local ShopConst = require("app.const.ShopConst")
+	G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.GUARD_MOUNT_SHOP)
+	end)
+end
+
+--触发事件弹窗
+function GuardMountMainLayer:_openEventPopup( )
+	G_Popup.newPopup(function()
+        return require("app.scenes.guardMount.GuardMountEventPop").new(GuardMountConst.EVETN_TYPE_CHALLENGE)
+    end,nil,nil,true)
+end
+
+--关卡信息
+function GuardMountMainLayer:_openStagePopup( )
+	local nextStage = G_Me.guardMountData:getCurStage() + 1
+	local stageNum = require("app.cfg.guardmount_stage_info").getLength()
+	if nextStage <= stageNum then
+		G_Popup.newPopup(function ()
+			return require("app.scenes.guardMount.GuardMountStagePop").new(nextStage)
+		end)
+	else
+		G_Popup.tip(G_lang.get("lang_guard_mount_bottom_limit_stage_tip"))
+	end
+end
+
+--打开挂机奖励时间信息
+function GuardMountMainLayer:_openAwardInfoPop( isOpen )
+	local actionNode = self._csbNode:getSubNodeByName("Node_award_info")
+	local scaleAction = cc.ScaleTo:create(0.1, 0)
+	if isOpen then
+		self:_updateListView()
+		actionNode:setScale(0)
+		self._panelAwardInfo:setVisible(true)
+		scaleAction = cc.ScaleTo:create(0.1, 1)
+	end
+	local callFunc = cc.CallFunc:create(function()
+		if not isOpen then
+			self._panelAwardInfo:setVisible(false)
+		end
+    end)
+
+	local seq = cc.Sequence:create(scaleAction,callFunc)
+	actionNode:runAction(seq)
+end
+
+--挂机信息列表展示
+function GuardMountMainLayer:_initListView()
+	local curStage = G_Me.guardMountData:getCurStage()
+	self._csbNode:updateLabel("Text_listview_award_tip", {
+		text = G_lang.get("lang_guard_mount_produce_award_effec"),
+        color = G_Colors.COLOR_SCENE_NOTE,
+    })
+   	self._csbNode:updateLabel("Text_listview_time_tip", {
+		text = G_lang.get("lang_guard_mount_unlock_stage",{num = curStage}),
+        color = G_Colors.COLOR_SCENE_TIP,
+        outlineColor = true,
+    })
+    self._csbNode:updateLabel("Text_listview_tip", {
+		text = G_lang.get("lang_guard_mount_produce_award_tip"),
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = true,
+    })
+
+  	self._awardProduceList = {}
+	local curVersion = tonumber(G_ConfigHelper.getParameterValue("guardmount_produce1_version"))
+    for i=1,GuardMountConst.PRODUCE_AWARD_NUM do
+    	local produceInfoCfg = G_ConfigHelper.get("guardmount_produce1_info",i,curVersion)
+		local produce = {}
+		produce.type = produceInfoCfg.type
+		produce.value = produceInfoCfg.value
+		produce.unLock = produceInfoCfg.start_stage
+		produce.effect = 0
+		produce.id = produceInfoCfg.id
+    	if curStage > 0 then
+			produce.effect = G_ConfigHelper.get("guardmount_stage_info",curStage)["produce"..i.."_speed"]
+    	end
+		self._awardProduceList[#self._awardProduceList + 1] = produce
+    end
+    --排个序
+ 	table.sort( self._awardProduceList, function(a,b)
+ 		if a.lock == b.lock then
+ 			return a.id < b.id
+ 		end
+	    return a.unLock < b.unLock
+    end )
+    --创建列表
+    local panel     = self._csbNode:getSubNodeByName("Panel_listView")
+    local panelSize = panel:getContentSize()
+    self._listView  = require("app.ui.WListView").new(
+        panelSize.width,
+        panelSize.height,
+        390,
+        50
+    )
+    panel:addChild(self._listView)
+    self._listView:setCreateCell(function ( )
+        return require("app.scenes.guardMount.GuardMountAwardDesCell").new()
+    end)
+
+    self._listView:setUpdateCell(function ( _, cell, idx )
+        cell:updateCell(self._awardProduceList[idx + 1],idx)
+    end)
+    self._listView:setCellNums(#self._awardProduceList)
+end
+
+--挂机信息列表更新
+function GuardMountMainLayer:_updateListView()
+	local curStage = G_Me.guardMountData:getCurStage()
+	self._csbNode:updateLabel("Text_listview_time_tip", {
+		text = G_lang.get("lang_guard_mount_unlock_stage",{num = curStage}),
+    })
+	for i =1,#self._awardProduceList do
+		local produce =  self._awardProduceList[i]
+		if curStage > 0 then
+			produce.effect = G_ConfigHelper.get("guardmount_stage_info",curStage)["produce"..i.."_speed"]
+    	end
+	end
+    self._listView:setCellNums(#self._awardProduceList)
+end
+
+--挂机领奖返回
+function GuardMountMainLayer:_onGetAward( decodeBuffer )
+	local isAward = rawget(decodeBuffer,"is_auto")	--是否挂机奖励领取：false为成就领取
+	local awards = rawget(decodeBuffer,"awards") or {}
+	local buffInfo = rawget(decodeBuffer,"buff_stage") or nil
+	if #awards > 0 then
+ 		G_Popup.awardSummary(awards,nil,nil,function()
+ 			if buffInfo and isAward then
+				local GuardMountBuffSummaryPop = require("app.scenes.guardMount.GuardMountBuffSummaryPop")
+				local buffNode = GuardMountBuffSummaryPop.new(buffInfo.id,buffInfo.data_id,nil)
+				display.getRunningScene():addToPopupLayer(buffNode)
+ 			end
+
+ 		end)
+	end
+	if isAward then
+		self:_updateBuffInfo()
+		self:_updateAwards()
+		self:_updatePanelAwardInfo()
+	else
+		self:_updateEventChallenge()
+	end
+
+end
+
+function GuardMountMainLayer:_openSpiritualScene()
+	G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.guardMount.GuardMountSpiritualScene").new()
+	end)
+end
+
+return GuardMountMainLayer

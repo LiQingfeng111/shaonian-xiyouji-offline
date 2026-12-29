@@ -89,6 +89,17 @@ function scanEntrances(limit) {
     else ok++;
     if (limit && ok + fail >= limit) break;
   }
+  // 正式入口映射里的 luaScene / allScenes 才是原版真实场景模块，
+  // 逐一 require 并把它们的传递依赖纳入闭包（避免只按 CSB 名推断漏模块）
+  for (const v of Object.values(map.map || {})) {
+    if (!v) continue;
+    const names = [v.luaScene].concat(v.allScenes || []);
+    for (const n of names) {
+      if (!n) continue;
+      if (!fs.existsSync(path.join(LUA_ROOT, n.replace(/\./g, '/') + '.luac'))) continue;
+      rt.requireModule(n);
+    }
+  }
   // 主城 ctor 会额外加载原版配置/控件/特效模块，一并纳入依赖闭包
   rt.doString('local M = require("app.scenes.mainCity.MainCityLayer"); return M.new() and true or false');
   console.log('SCAN ok=' + ok + ' fail=' + fail + ' loaded=' + rt.stats.modulesLoaded);

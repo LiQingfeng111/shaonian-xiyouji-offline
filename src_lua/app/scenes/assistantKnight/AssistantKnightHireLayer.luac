@@ -1,0 +1,591 @@
+--[[
+	Author:			Mol
+	Data:			2018年7月20日
+	Description:	神将雇佣主界面
+	Version:		3.1.0
+]]
+
+local AssistantKnightHireLayer = class("AssistantKnightHireLayer",function ( ... )
+	return display.newLayer("AssistantKnightHireLayer")
+end)
+local AssistantKnightConst = require("app.const.AssistantKnightConst")
+
+function AssistantKnightHireLayer:ctor(functionId,params)
+	self:setNodeEventEnabled(true)
+
+	self._csbNode 			= nil
+	self._actionNum			= 0
+	self._nodeKnight 		= {}
+	self._functionId 		= functionId 			--对应的功能ID，代表是哪个模块调用的该功能
+	self._params 			= params 				--对应模块需要的参数信息
+	self._hireKnightData	= {}					--当前雇佣台的信息
+	self._hireSkilType		= {}					--当前雇佣台的技能类别，用于计算是否相同
+	self._currentHireNum	= 0						--当前雇佣台雇佣的数量
+	self._openHireNums		= 0						--当前雇佣台开启的数量
+	self._cost				= 0						--元宝消耗
+
+end
+
+function AssistantKnightHireLayer:onEnter( ... )
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_AK_HIRE, 			self._onHire, 			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RTW_CHALLENGE,		self._onChallenge,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECHARGE_SUCCESS,	self._onCharge,			self)
+
+	self:_initUI()
+end
+
+function AssistantKnightHireLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("AssistantKnightHireLayer","assistantKnight"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	--描边
+	self._csbNode:getSubNodeByName("panel_desc"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_challenge"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	-- 返回按钮
+	self._csbNode:getSubNodeByName("ProjectNode_back"):updateButton(
+		"Button_back",
+		handler(self, self._onBackClick)
+	)
+	self._csbNode:updateLabel("Text_title",{
+		text = G_lang.get("lang_ak_lend_title",{
+			chapterName = G_Me.roadToWestData:getChapterInfo(self._params.chapterId).name,
+			missionId = G_Me.roadToWestData:getMissionNum(self._params.missionId,self._params.chapterId)
+		}),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+	local tabNode = self._csbNode:getSubNodeByName("ProjectNode_tab_buttons")
+		local params = {
+			tabs = {
+				{text = G_lang.get("lang_ak_hire_tab")},
+			},
+			isBig = true
+		}
+		self._tabButtons = require("app.common.TabButtonsHelper").updateTabButtons(
+			tabNode,
+			params,
+			handler(self,self._showPage)
+		)
+		self._tabButtons.setSelected(1)
+	end
+--[[
+	<<--Function-->>
+	Destription:	显示页迁内容
+]]
+function AssistantKnightHireLayer:_showPage( index )
+
+	self:_initOpenHireNums()
+	-- 底部描述
+	self._csbNode:updateLabel("txt_hire",{
+		text = G_lang.get("lang_ak_hire_nums",{
+			now = 0,
+			max = self._openHireNums,
+		}),
+	})
+	self._csbNode:updateLabel("txt_attr",G_lang.get("lang_ak_hire_attr",{percent = 0}))
+	self._csbNode:updateLabel("txt_add_score",G_lang.get("lang_ak_hire_score",{score = 0}))
+   	self._csbNode:getSubNodeByName("img_arrow_score"):setVisible(false)
+   	self._csbNode:getSubNodeByName("img_arrow_attr"):setVisible(false)
+	self:_initHireKnight()
+    local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+	--挑战按钮
+	local btnChallenge = self._csbNode:getSubNodeByName("Button_challenge")
+	UpdateButtonHelper.updateChallengeButton(btnChallenge,{
+		callback = handler(self, self._onChallengeClick)
+	})
+    --3.3.5 扫荡按钮
+    UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Button_sweep"),{
+    	desc 		= G_lang.get("common_btn_sweep_single"),
+    	state 		= UpdateButtonHelper.STATE_NORMAL,
+		callback 	= handler(self,self._onSweepClick),
+        visible 	= self._params.isCanSweep or false,
+    })
+    -- 如果开启扫荡则调整挑战的位置
+    if self._params.isCanSweep then
+		btnChallenge:setPositionX(display.width * 0.72)
+		self._csbNode:getSubNodeByName("Node_challenge"):setPositionX(display.width * 0.72)
+    else
+		btnChallenge:setPositionX(display.cx)
+		self._csbNode:getSubNodeByName("Node_challenge"):setPositionX(display.cx)
+    end
+end
+--播放上下浮动动画
+function AssistantKnightHireLayer:playFloatEffectWithoutFade( node )
+	if not node then return end
+	node:setVisible(true)
+	if self._actionNum >=2 then return end
+	local action1 = cc.MoveBy:create(1, cc.p(0, 10))
+	local action2 = cc.MoveBy:create(1, cc.p(0, -10))
+	local seq = cc.Sequence:create(action1,action2)
+	local rep = cc.RepeatForever:create(seq)
+	self._actionNum = self._actionNum + 1
+	node:runAction(rep)
+end
+
+--[[
+	<<--Function-->>
+	Destription:	充值回调
+]]
+function AssistantKnightHireLayer:_onCharge( ... )
+	local isEnough = G_Me.userData.gold >= self._cost
+	local color = G_Colors.COLOR_SCENE_DESC_NOTE
+	if not isEnough then
+		color =  G_Colors.COLOR_POPUP_NOTE
+	end
+	self._csbNode:updateLabel("Text_gold",{
+		text = self._cost,
+		color = color
+	})
+end
+--[[
+	<<--Function-->>
+	Destription:	初始化雇佣台信息
+]]
+function AssistantKnightHireLayer:_initHireKnight( ... )
+	--雇佣栏位
+	local openHireNums = self._openHireNums
+	local hireNums = AssistantKnightConst.HIRE_NUMS
+	local AssistantKnightUIHelper =  require("app.scenes.assistantKnight.AssistantKnightUIHelper")
+	local AssistantKnightSpineNode =  require("app.scenes.assistantKnight.AssistantKnightSpineNode")
+	for i = 1,hireNums do
+		self._nodeKnight[i] = AssistantKnightSpineNode.new()
+		local panel = self._csbNode:getSubNodeByName("panel_knight"..i)
+	    panel:getSubNodeByName("node_knight"):addChild(self._nodeKnight[i])
+	    panel:getSubNodeByName("node_skill"):setVisible(false)
+		panel:updateLabel("txt_player_name",{visible = false})
+		--根据屏幕比调整位置
+		panel:setPositionY(display.cy-150)
+		if i <= openHireNums then
+			--开启则增加响应
+			self._nodeKnight[i]:update(
+				AssistantKnightConst.NODE_STATE_NORMAL,
+				function()
+					self:_onChooseKnightClick(i)
+				end
+			)
+		else
+			--置灰
+			self._nodeKnight[i]:update(
+				AssistantKnightConst.NODE_STATE_GRAY,
+				function ( ... )
+					G_Popup.tip(G_lang.get("lang_ak_hire_limit"))
+				end
+			)
+		end
+	end
+end
+--[[
+	<<--Function-->>
+	Destription:	根据功能Id获取今天开启的护佑台数量并保存
+]]
+function AssistantKnightHireLayer:_initOpenHireNums( ... )
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local openNums = string.split(ConfigHelper.find("parameter_info","key","roadtowest_rent_knight_num").content, "|")
+	self._openHireNums = tonumber(openNums[self._params.chapterId])
+end
+--[[
+	<<--Function-->>
+	Destription:	选择助战神将回调
+]]
+function AssistantKnightHireLayer:_onHire( data )
+	--
+ 	local AssistantKnightUIHelper = require("app.scenes.assistantKnight.AssistantKnightUIHelper")
+ 	G_Me.assistantKnightData:setHireData(data.pos,{
+ 		friendId = data.friendId,
+		knightId = data.knightId,
+		rankLevel = data.rankLevel,
+		starLevel = data.starLevel
+ 	})
+	self._hireKnightData[data.pos] = data
+	--更新头像和名称
+	self._nodeKnight[data.pos]:update(
+    	AssistantKnightConst.NODE_STATE_ON,
+    	function()
+				self:_onChooseKnightClick(data.pos)
+		end,
+		{
+    		knightId 	= data.knightId,
+    		rankLevel 	= data.rankLevel,
+    		starLevel 	= data.starLevel,
+    })
+
+	--更新属性加成 && 租借数量 && 消耗
+	local numNow = 0
+	local attrPercent = 0
+	local extraScores = 0
+	self._cost = 0
+	for i =1,self._openHireNums do
+		if self._hireKnightData[i] ~= nil then
+			numNow = numNow + 1
+			attrPercent = attrPercent + self._hireKnightData[i].attrPercent
+			extraScores = extraScores + self._hireKnightData[i].score
+			self._cost = self._cost + self._hireKnightData[i].cost
+		end
+	end
+	self._currentHireNum = numNow
+	self._csbNode:updateLabel("txt_hire",G_lang.get("lang_ak_hire_nums",{
+		now = numNow,
+		max = self._openHireNums,
+	}))
+	local isEnough = G_Me.userData.gold >= self._cost
+	local color = G_Colors.COLOR_SCENE_DESC_NOTE
+	if not isEnough then
+		color =  G_Colors.COLOR_POPUP_NOTE
+	end
+	self._csbNode:updateLabel("Text_gold",{
+		text = self._cost,
+		color = color
+	})
+	self._csbNode:updateLabel("txt_attr",G_lang.get("lang_ak_hire_attr",{
+		percent = attrPercent
+	}))
+	self._csbNode:updateLabel("txt_add_score",G_lang.get("lang_ak_hire_score",{
+		score = extraScores
+	}))
+	--特效
+   	self:playFloatEffectWithoutFade(self._csbNode:getSubNodeByName("img_arrow_score"))
+   	self._isAction = false
+   	self:playFloatEffectWithoutFade(self._csbNode:getSubNodeByName("img_arrow_attr"))
+	--更新好友名称
+	local panel = self._csbNode:getSubNodeByName("panel_knight"..data.pos)
+	local nodeSkill = panel:getSubNodeByName("node_skill")
+	panel:updateLabel("txt_player_name",{
+		visible = true,
+		text = data.userName,
+		color = G_Colors.getColor(data.color),
+		outlineColor = G_Colors.getColorOutline(data.color)
+	})
+
+	--更新技能Node_skill
+	local skillInfo = G_Me.assistantKnightData:getKnightSkillInfo(data.knightId)
+	--更新名称显示
+	nodeSkill:setVisible(true)
+	skillInfo.isName = true
+	AssistantKnightUIHelper.updateSkillNode(
+    	nodeSkill,
+    	AssistantKnightUIHelper.NODE_STATE_ICON,
+    	skillInfo,
+    	function ( ... )
+    		G_Popup.newPopup(function ( ... )
+    			return require("app.scenes.assistantKnight.AssistantKnightSkillPopup").new(skillInfo.skillType)
+    		end)
+    	end
+    )
+    self._hireSkilType[data.pos] = skillInfo.skillType
+    --如果两个技能相同则提示
+    if self._hireSkilType[1] ~= nil and self._hireSkilType[2] == self._hireSkilType[1] then
+	    if not G_Me.userBehaviorData:getCommonCheck("assistant_same_skill") then
+			require("app.common.ConfirmAlert").createConfirmWithCheckBox(
+	        	G_lang.get("lang_ak_hire_same_skill_title"),
+	            G_lang.get("lang_ak_hire_same_skill_content"),
+	            nil,nil,
+	        	function ( selected )
+	        		G_Me.userBehaviorData:setCommonCheck("assistant_same_skill",selected)
+	        	end
+	        )
+	    end
+	end
+end
+
+--[[
+	<<--Function-->>
+	Destription:	返回
+]]
+function AssistantKnightHireLayer:_onBackClick( ... )
+	G_ModuleDirector:popModule()
+end
+--[[
+	<<--Function-->>
+	Destription:	打开技能信息帮助面板
+]]
+function AssistantKnightHireLayer:_onSkillHelpClick( ... )
+	G_Popup.newPopup(function ()
+		return require("app.scenes.assistantKnight.AssistantKnightSkillPopup").new()
+	end)
+end
+--[[
+	<<--Function-->>
+	Destription:	选择要租借的神将
+]]
+function AssistantKnightHireLayer:_onChooseKnightClick( pos )
+
+	local layer = require("app.scenes.assistantKnight.AssistantKnightHireChooseLayer").new(pos)
+	display.getRunningScene():addToPopupLayer(layer)
+end
+--[[
+	<<--Function-->>
+	Destription:	挑战
+]]
+function AssistantKnightHireLayer:_onChallengeClick( ... )
+
+	if not self:_challengeCheck() then
+		return
+	end
+	local missionId = self._params.missionId
+	local cost = self._cost or 0
+	local params = {}
+	for i = 1,#self._hireKnightData do
+		if self._hireKnightData[i] ~= nil then
+			local param = {
+				friend_id 	= self._hireKnightData[i].friendId,
+				base_id 	= self._hireKnightData[i].knightId
+			}
+			params[#params+1] = param
+		end
+	end
+	--元宝判断
+	local toGoldConfirm = function (  )
+		G_Responder.enoughGold(cost,function()
+			if cost > 0 and
+				not G_Me.userBehaviorData:getCommonCheck("assistant_knight_challenge2") then
+
+				require("app.common.ConfirmAlert").createConfirmWithCheckBox(
+		        	G_lang.get("lang_ak_challenge_popup_title"),
+		            G_lang.get("lang_ak_hire_confirm",{cost = cost}),
+		            function()
+		            	G_HandlersManager.roadToWestHandler:sendChallenge(missionId,params,false)
+		        	end,
+		        	nil,
+		        	function ( selected )
+		        		G_Me.userBehaviorData:setCommonCheck("assistant_knight_challenge2",selected)
+		        	end
+		        )
+			else
+				G_HandlersManager.roadToWestHandler:sendChallenge(missionId,params,false)
+			end
+		end)
+	end
+	--如果没雇佣全提示去雇佣
+	if self._currentHireNum < self._openHireNums and
+		not G_Me.userBehaviorData:getCommonCheck("assistant_knight_challenge") then
+
+		require("app.common.ConfirmAlert").createConfirmWithCheckBox(
+        	G_lang.get("lang_ak_challenge_popup_title"),
+            G_lang.get("lang_ak_challenge_popup_content"),
+            function()
+            	toGoldConfirm()
+        	end,
+        	nil,
+        	function ( selected )
+        		G_Me.userBehaviorData:setCommonCheck("assistant_knight_challenge",selected)
+        	end
+        )
+	else
+		toGoldConfirm()
+	end
+
+end
+
+-->>Function
+--	Destription:	次数判断
+function AssistantKnightHireLayer:_challengeCheck( ... )
+
+	if G_Me.roadToWestData:getLeftChanllageTimes() <= 0 then
+		--没次数直接返回
+		G_Popup.tip(G_lang.get("lang_rtw_challenge_nil"))
+		return false
+	elseif not G_Me.roadToWestData:getChapterIsOpen(self._params.chapterId) then
+		--时间
+		G_Popup.tip(G_lang.get("lang_rtw_challenge_close"))
+		G_ModuleDirector:popModule()
+		return false
+	end
+	return true
+end
+
+-->>Function
+--	Destription:	扫荡
+function AssistantKnightHireLayer:_onSweepClick( ... )
+	--目前仅用于通天之路了
+	if not self:_challengeCheck() then
+		return
+	end
+	local leftCount = G_Me.roadToWestData:getLeftChanllageTimes()
+	local score 	= G_Me.roadToWestData:getScores() 	--获取当前的积分
+	G_Popup.newPopup(function()
+        return require("app.scenes.common.CommonOneKeyCountNode").new(leftCount,leftCount, function (count)
+           local missionId = self._params.missionId
+        	G_Popup.newPopup(function ( ... )
+				return require("app.scenes.common.CommonOneKeyPop").new({
+					id 		= missionId,
+					count 	= count,
+					eventName = G_EVENTMSGID.EVENT_RTW_CHALLENGE,
+					updateData = function ( node,data )
+						--更新积分描述
+						local addScores = rawget(data,"add_score") or 0
+						node:updateLabel("Text_desc",G_lang.get("common_get_score")..addScores)
+					end,
+					updateSummary = function ( node )
+						--更新总的积分描述
+						node:updateLabel("Text_desc",G_lang.get("lang_rtw_total_scores",{
+							scores = G_Me.roadToWestData:getScores() - score
+						}))
+					end
+				},
+				function ( ... )
+					G_HandlersManager.roadToWestHandler:sendChallenge(missionId,{},true)
+				end)
+			end)
+        end)
+    end)
+
+end
+
+--[[
+	<<--Function-->>
+	Destription:	挑战回调
+]]
+function AssistantKnightHireLayer:_onChallenge( decodeBuffer )
+
+	if type(decodeBuffer) ~= "table" then return end
+
+    local battleReport 	= rawget(decodeBuffer, "battle_report") or nil
+    local isFast 		= rawget(decodeBuffer,"is_fast") or false
+    --有战报进入战斗
+    if battleReport and not isFast then
+		local isSkipBattle = G_Me.userBehaviorData:getLocalCommonCheck("road_to_west_skip_setting")
+		if isSkipBattle then
+			G_Popup.newPopup(function()
+	        	return self:_getNormalSummaryLayer(decodeBuffer),function(event)
+	        		if G_Popup.EVENT_POPUP_CLOSE == event then
+	        			G_Me.roadToWestData:setSkipData(self._skipData)
+    					G_Me.assistantKnightData:setBattleEnd(true)
+    					G_ModuleDirector:popModule()
+	        		end
+	        	end
+	   		end,nil,0)
+
+		else
+			G_ModuleDirector:pushModuleWithAni(nil, function()
+	            return require("app.scenes.roadToWest.RoadToWestBattleScene").new(decodeBuffer)
+	        end)
+		end
+    end
+end
+
+function AssistantKnightHireLayer:_getNormalSummaryLayer(decodeBuffer)
+	local ConfigHelper = require("app.common.ConfigHelper")
+
+    local report = rawget(decodeBuffer,"battle_report") or nil
+    report = require("app.scenes.battle.BattleHelper").unCompressReport(report)
+    local stageId = rawget(decodeBuffer,"stage_id") or 0
+    local maxStageId = rawget(decodeBuffer,"max_stage_id") or 0
+    local knightIdList = rawget(decodeBuffer,"friend_knight_base_ids") or {}
+    local extraScore = 0
+    --玩家技能
+    for i = 1,#knightIdList do
+        local knightInfo = ConfigHelper.get("knight_info",knightIdList[i])
+        extraScore = extraScore + G_Me.assistantKnightData:getExtraScoreAndCost(knightInfo.color).score
+    end
+    --怪物技能
+    local chapterId = G_Me.roadToWestData:getOpenChapterId()
+    --正常奖励
+    local getAwards = rawget(decodeBuffer, "awards") or {}
+    --失败文本
+    local tips = {G_lang.get("lang_ak_battle_tip_fail")}
+    --积分/奖励积分
+    local desc = nil
+    if extraScore > 0 then
+         desc = G_lang.get("lang_ak_battle_score",{
+            score = rawget(decodeBuffer,"add_score") or 0,
+            extra = extraScore
+        })
+    else
+        desc = G_lang.get("common_score_title").. (rawget(decodeBuffer,"add_score") or 0)
+    end
+    table.insert( getAwards,{
+        desc = desc,
+        value = ""
+    })
+
+    local turns = #(rawget(report,"rounds") or {})
+    local isWin = rawget(report,"is_win")
+    local BattleSummaryLayer    = require "app.scenes.battle.summary.BattleSummaryLayer"
+    local battleResultLayer  = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_ROAD_TO_WEST,{
+        isWin = isWin,
+        baseAwards = getAwards,
+        tips = tips,
+        --分析战报是否跳关了？
+        clearDesc = self:_isSkip(chapterId,stageId,maxStageId,isWin,turns),
+        report = report
+    })
+    return battleResultLayer
+end
+
+--[[
+    <<--Function-->>
+    Destription:    是否跳关
+]]
+function AssistantKnightHireLayer:_isSkip(chapterId,challengeId,openId,isWin,turns)
+    self._skipData = nil
+    local isSkip = false
+    if not isWin then
+        return ""
+    end
+    local firstMissionId = G_Me.roadToWestData:getFirstMissionId(chapterId)
+    --默认没有跳关
+    local clearDesc = G_lang.get("lang_ak_battle_tip_win",{turn = turns})
+    local skipNum = openId - challengeId
+    local lastOpenId = G_Me.roadToWestData:getOpenMissionId(chapterId)
+    if skipNum > 1 and openId > lastOpenId then
+        clearDesc = G_lang.get("lang_ak_battle_tip_skip",{
+            turn    = turns,
+            num     = openId - firstMissionId + 1
+        })
+        isSkip = true
+    elseif skipNum == 1 and openId > lastOpenId then
+        --如果赢了还没有跳关，那就记录为最新的一关
+        isSkip = false
+        G_Me.roadToWestData:setLastMission(openId)
+    elseif openId <= lastOpenId then
+        --如果挑战的是旧的关卡
+        isSkip = false
+        G_Me.roadToWestData:setLastMission(challengeId)
+    end
+    --记录跳关的信息
+    self._skipData = {
+        lastId = challengeId - firstMissionId + 1,
+        newId = openId - firstMissionId + 1,
+        isLast =  openId <= lastOpenId,
+        skipNum = skipNum,
+        skipTurns = turns,
+        isSkip = isSkip
+    }
+    --在计算完是否跳关后才能重置最大关卡
+    G_Me.roadToWestData:setOpenMissionId(openId,chapterId)
+
+    if G_Me.roadToWestData:getCharpterLimitId(chapterId) == challengeId then
+        clearDesc = G_lang.get("lang_ak_battle_tip_all_clear")
+    end
+
+    return clearDesc
+end
+
+--[[
+	<<--Function-->>
+	Destription:	清理数据缓存
+]]
+function AssistantKnightHireLayer:_clearData( ... )
+
+	G_Me.assistantKnightData:clearHireData()
+	self._nodeKnight 		= {}
+	self._functionId 		= nil 					--对应的功能ID，代表是哪个模块调用的该功能
+	self._hireKnightData	= {}					--当前雇佣台的信息
+	self._hireSkilType		= {}					--当前雇佣台的技能类别，用于计算是否相同
+	self._currentHireNum	= 0						--当前雇佣台雇佣的数量
+	self._openHireNums		= 0						--当前雇佣台开启的数量
+	self._actionNum 		= 0
+end
+
+function AssistantKnightHireLayer:onExit( ... )
+	uf_eventManager:removeListenerWithTarget(self)
+	self:_clearData()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+end
+
+return AssistantKnightHireLayer

@@ -1,0 +1,635 @@
+
+-- WeaponSoulTalentLayer.lua
+
+--[===========================[
+
+	灵武天赋界面
+
+]===========================]
+
+local WeaponSoulUIHelper = require "app.scenes.weaponSoul.WeaponSoulUIHelper"
+local NumberChanger = require "app.ui.number.NumberChanger"
+local WeaponSoulConst =  require("app.const.WeaponSoulConst")
+local ConfigHelper = require "app.common.ConfigHelper"
+
+local WeaponSoulTalentLayer = class("WeaponSoulTalentLayer", function()
+	return cc.Layer:create()
+end)
+
+function WeaponSoulTalentLayer:ctor(control)
+
+	-- 当前灵武id
+	self._curWeaponId = nil
+	-- 当前灵武的数据
+	self._curWeaponData = nil
+
+	-- 从DressMainLayer传过来的控制句柄，用来获取当前玩家选择操作的
+	self._control = control
+
+	self:registerScriptHandler(function(event)
+        if event == "enter" then
+            self:onEnter()
+        elseif event == "exit" then
+            self:onExit()
+        elseif event == "cleanup" then
+            self:onCleanup()
+        end
+    end)
+
+    self._numberChangers = nil
+    self._lastPower = nil
+
+end
+
+function WeaponSoulTalentLayer:onEnter()
+
+	self._numberChangers = {}
+
+	-- 获取当前选中的灵武，可能没有
+	local selectId = self._control:getSelectedWeaponId()
+
+	-- 灵武id
+	self._curWeaponId = selectId
+
+	-- 当前选择的灵武的数据，可能为空
+	local weaponSoulData = G_Me.weaponSoulData
+	self._curWeaponData = weaponSoulData:getWeaponDataById(selectId)
+
+	-- 布局
+	local csbLayer = cc.CSLoader:createNode(G_Url:getCSB("WeaponSoulTalentLayer", "weaponSoul"))
+	self:addChild(csbLayer)
+	self._csbLayer = csbLayer
+
+	-- 适配
+	local contentSize = self:getParent():getContentSize()
+	csbLayer:setContentSize(contentSize)
+	ccui.Helper:doLayout(csbLayer)
+
+	-- 初始化滑动框内容位置
+	self:_initScrollView()
+
+	-- 更新界面
+	self:_updateView()
+
+	-- 播放入场
+	self._control:lock()
+
+	local resId = self:_getWeaponSoulRes()
+
+	WeaponSoulUIHelper.playEnterKnightAni(
+		self._csbLayer:getSubNodeByName("ProjectNode_dress_knight"),
+		{
+			resId = resId,
+			isDress = checkbool(self._curWeaponData),
+		},
+		function()
+			self._control:unlock()
+		end
+	)
+
+	-- 事件注册
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LINGWU_TALENT_UP, self._onWeaponLevelUp, self)
+
+end
+
+function WeaponSoulTalentLayer:onExit()
+
+	-- 消除灵武spine做动画用的缓存，必须在csb销毁之前
+	WeaponSoulUIHelper.destroyDressKnight(self._csbLayer:getSubNodeByName("Panel_knight_container"))
+
+	self._csbLayer:removeFromParent(true)
+	self._csbLayer = nil
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	if self._numberChangers then
+		for handler in pairs(self._numberChangers) do
+			handler:stop()
+		end
+
+		self._numberChangers = {}
+	end
+
+end
+
+--[====================[
+
+	选中某个灵武的回调函数
+
+	@param weaponSoulData 灵武数据
+
+]====================]
+
+function WeaponSoulTalentLayer:onSelectedWeapon(weaponId)
+
+	local selectedDressId = weaponId
+	local curDressId = self._curWeaponId
+
+	-- 更新当前选择
+	if curDressId ~= selectedDressId then
+
+		self._curWeaponData = G_Me.weaponSoulData:getWeaponDataById(weaponId)
+		self._curWeaponId = selectedDressId
+
+		local resId = self:_getWeaponSoulRes()
+
+		-- 隐藏UI元素，这里主要是穿戴按钮（如果显示）
+		self:_setEnhanceUIVisible(false)
+		-- 界面锁定，不让其他人点击
+		self._control:lock()
+
+		WeaponSoulUIHelper.playSwitchKnightAni(
+			self._csbLayer:getSubNodeByName("ProjectNode_dress_knight"),
+			{
+				resId = resId,
+				isDress = checkbool(self._curWeaponData),
+			},
+			function()
+				self:_setEnhanceUIVisible(true)
+				self._control:unlock()
+				self:_updateView()
+			end
+		)
+		-- 清理滚动数字
+		if self._numberChangers then
+			for handler in pairs(self._numberChangers) do
+				handler:stop()
+			end
+
+			self._numberChangers = {}
+		end
+		-- 清理动画
+		local parent = self._csbLayer:getSubNodeByName("ProjectNode_dress_knight")
+		parent:removeChildByName("Knight_enhance_ani")
+	end
+
+end
+
+-- 获取灵武资源
+-- @return 返回灵武资源id
+
+function WeaponSoulTalentLayer:_getWeaponSoulRes()
+
+	local weaponSoulInfo = self:_getWeaponSoulInfo()
+
+	return weaponSoulInfo.res_id
+end
+
+-- 获取灵武本地数据
+-- @return 返回灵武数据
+
+function WeaponSoulTalentLayer:_getWeaponSoulInfo()
+	return require("app.common.ConfigHelper").get("ling_wu_info", self._curWeaponData.id)
+end
+
+function WeaponSoulTalentLayer:_getWeaponSoulTalentInfo()
+	local weaponSoulInfo = self:_getWeaponSoulInfo()
+	local curWeaponData = G_Me.weaponSoulData:getWeaponDataById(self._curWeaponId)
+	local talentInfo = require("app.cfg.ling_wu_talent_info").get(weaponSoulInfo.id, curWeaponData.talentLv)
+	return talentInfo
+end
+
+function WeaponSoulTalentLayer:_getWeaponSoulTalentInfoById()
+	local curWeaponData = G_Me.weaponSoulData:getWeaponDataById(self._curWeaponId)
+	local talentInfo = G_ConfigHelper.match("ling_wu_talent_info",function(info)
+		return curWeaponData.id == info.id
+	end, true)
+	return talentInfo
+end
+
+
+function WeaponSoulTalentLayer:_initScrollView()
+	for i = 2,4 do
+		local posY = self._csbLayer:getSubNodeByName("Text_title_"..i):getPositionY()
+		local posX = self._csbLayer:getSubNodeByName("Text_title_"..i):getPositionX()
+		self._csbLayer:getSubNodeByName("Text_title_"..i):setPositionY(posY - (i - 1) * 1)
+		self._csbLayer:getSubNodeByName("Text_title_"..i):setPositionX(posX)
+	end
+
+	for i = 3,4 do
+		local posX = self._csbLayer:getSubNodeByName("Text_title_"..i):getPositionX()
+		self._csbLayer:getSubNodeByName("Text_title_"..i):setPositionX(posX + 10)
+	end
+
+	local talentDescCfgList = G_ConfigHelper.match("ling_wu_talent_info",function(info)
+		return self._curWeaponData.id == info.id and 2 == info.talent_type
+	end, true)
+
+
+	for i = 1,4 do
+		local posY = self._csbLayer:getSubNodeByName("Text_title_"..i):getPositionY()
+		local posX = self._csbLayer:getSubNodeByName("Text_title_"..i):getPositionX()
+		self._csbLayer:getSubNodeByName("Text_title_"..i):setPositionY(posY - 90)
+		self._csbLayer:getSubNodeByName("Text_title_"..i):setPositionX(posX + 100)
+		self._csbLayer:updateLabel("Text_title_"..i,{
+			text = G_lang.get("lang_weapon_soul_talent_desc"..i,{content = talentDescCfgList[i].description}),
+			color = G_Colors.COLOR_QUALITY[G_Colors.WHITE_ID],
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		})
+		if self._curWeaponData.talentLv >= talentDescCfgList[i].talent_level then
+			self._csbLayer:updateLabel("Text_title_"..i,{
+				text = G_lang.get("lang_weapon_soul_talent_desc"..i,{content = talentDescCfgList[i].description}),
+				color = G_Colors.COLOR_QUALITY[G_Colors.RED_ID],
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			})
+		end
+	end
+
+	self._csbLayer:getSubNodeByName("ScrollView"):setPositionY(50)
+	self._csbLayer:getSubNodeByName("ScrollView"):setPositionX(254)
+	self._csbLayer:getSubNodeByName("ScrollView"):setContentSize(470,120)
+	local scrollSize = self._csbLayer:getSubNodeByName("ScrollView"):getContentSize()
+	self._csbLayer:getSubNodeByName("ScrollView"):setInnerContainerSize(cc.size(scrollSize.width,scrollSize.height+70))
+end
+
+function WeaponSoulTalentLayer:_updateScrollView()
+	local talentDescCfgList = G_ConfigHelper.match("ling_wu_talent_info",function(info)
+		return self._curWeaponData.id == info.id and 2 == info.talent_type
+	end, true)
+	for i = 1,4 do
+		self._csbLayer:updateLabel("Text_title_"..i,{
+			text = G_lang.get("lang_weapon_soul_talent_desc"..i,{content = talentDescCfgList[i].description}),
+			color = G_Colors.COLOR_QUALITY[G_Colors.WHITE_ID],
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		})
+		if self._curWeaponData.talentLv >= talentDescCfgList[i].talent_level then
+			self._csbLayer:updateLabel("Text_title_"..i,{
+				text = G_lang.get("lang_weapon_soul_talent_desc"..i,{content = talentDescCfgList[i].description}),
+				color = G_Colors.COLOR_QUALITY[G_Colors.RED_ID],
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			})
+		end
+	end
+end
+
+-- 更新界面
+function WeaponSoulTalentLayer:_updateView()
+	if not self._csbLayer then
+		return
+	end
+	-- 本地数据，主角的和灵武的
+	self._curWeaponData = G_Me.weaponSoulData:getWeaponDataById(self._curWeaponId)
+	self:_updateScrollView()
+	local weaponSoulInfo = self:_getWeaponSoulInfo()
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+
+	-- 更新武将信息
+	local knightNode = self._csbLayer:getSubNodeByName("ProjectNode_dress_knight")
+
+	self._csbLayer:updateLabel("Text_forge_title",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	local resId = self:_getWeaponSoulRes()
+
+	WeaponSoulUIHelper.updateDressKnightInfo(knightNode, {
+		weaponId = self._curWeaponId,
+		resId = resId,
+		isDress = checkbool(self._curWeaponData),
+		name = weaponSoulInfo and weaponSoulInfo.name or G_Me.userData.name,
+		color = weaponSoulInfo and weaponSoulInfo.color or knightData.cfgData.color,
+		showStar = checkbool(self._curWeaponData),
+		star = self._curWeaponData and self._curWeaponData.star or 0,
+		hideBubble = true,
+		control = self._control,
+	})
+
+	-- 灵武技能按钮
+	self._csbLayer:updateLabel("Text_dress_star", {
+		text = G_lang.get("lang_weapon_soul_preview"),
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	self._csbLayer:updateButton("Button_dress_star", handler(self, self._onDressStarPreviewClick))
+	self._csbLayer:updateButton("Button_dress_star_0", handler(self, self._onDressStarHelpClick))
+
+	-- 进度条
+	-- 先查找当前等级的强化数据
+
+	-- 升星数据，得是下一级
+	local talentLv = self._curWeaponData.talentLv
+	local maxLevelInfo = G_Me.weaponSoulData:getWeaponMaxTalentInInfo(self._curWeaponId)
+	local nextLevel = talentLv < maxLevelInfo and talentLv + 1 or maxLevelInfo
+	local nxTalentInfo = require("app.cfg.ling_wu_talent_info").get(weaponSoulInfo.id, nextLevel)
+	local curTalentInfo = {
+		needLevel = nxTalentInfo.total_level,
+		curLevel = nxTalentInfo.talent_level,
+	}
+	local lastLevel = curTalentInfo and curTalentInfo.needLevel or 0
+
+	local talentDescCfgList = G_ConfigHelper.match("ling_wu_talent_info",function(info)
+		return self._curWeaponData.id == info.id
+	end, true)
+
+	self._csbLayer:updateLabel("Text_title_attack", {
+		text = G_lang.get("lang_weapon_soul_talent_text",{cur = self._curWeaponData.talentLv,total = #talentDescCfgList - 1}),
+		color = cc.c3b(251,255,242),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	-- 强化数据
+	local level = self._curWeaponData.level
+	if level < lastLevel then
+		-- 升级至XX级，可升至XX级/少年，您的灵武已达到强化上限了哦！
+		self._csbLayer:updateLabel("Text_star_desc", {
+			text = curTalentInfo and G_lang.get("lang_weapon_soul_talent_desc", {level = lastLevel, star = curTalentInfo.curLevel}) or G_lang.get("lang_dress_max_desc"),
+			color = G_Colors.COLOR_SCENE_TIP,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			visible = true
+		})
+		self._csbLayer:getSubNodeByName("Panel_cost_node"):setVisible(false)
+		self._csbLayer:getSubNodeByName("ProjectNode_dress_enhance"):setVisible(false)
+		self._csbLayer:getSubNodeByName("ProjectNode_dress_enhance_cost"):setVisible(false)
+		self._csbLayer:getSubNodeByName("Text_star_desc"):setPositionY(250)
+		return
+	else
+		self._csbLayer:getSubNodeByName("Panel_cost_node"):setVisible(true)
+		self._csbLayer:getSubNodeByName("ProjectNode_dress_enhance"):setVisible(true)
+		self._csbLayer:getSubNodeByName("ProjectNode_dress_enhance_cost"):setVisible(true)
+		self._csbLayer:getSubNodeByName("Text_star_desc"):setVisible(false)
+	end
+	local id = self._curWeaponData.id
+	local talentLevel = self._curWeaponData.talentLv
+	local talentDescCfgList = G_ConfigHelper.match("ling_wu_talent_info",function(info)
+		return self._curWeaponData.id == info.id
+	end, true)
+	local talentInfo = talentLevel + 1 < #talentDescCfgList and ConfigHelper.get("ling_wu_talent_info",id, talentLevel + 1) or nil
+	-- 消耗资源
+	local costs = {}
+
+	-- 有下一级强化或者升星才显示消耗资源
+	if talentInfo then
+		-- 根据等级决定当前消耗是从强化表里取还是升星表
+		local costInfo = talentInfo
+		assert(costInfo, string.format("Invalid costInfo: %s", tostring(talentInfo)))
+		local costKey = "talent_"
+
+		-- 消耗类型序数填的是2和3
+		for i=1, 1 do
+			local costType = costInfo[costKey.."type_"..tostring(i)]
+			local costValue = costInfo[costKey.."value_"..tostring(i)]
+			local costSize = costInfo[costKey.."size_"..tostring(i)]
+			if costType ~= 0 then
+				local amount = G_Responder.getNumByTypeAndValue(costType, costValue)
+				local needAmount = costSize
+				local amountColor = amount >= needAmount and G_Colors.COLOR_SCENE_ADD_PROPERTY or G_Colors.COLOR_POPUP_NOTE
+				local param = {
+					type = costType,
+					value = costValue,
+					size = costSize,
+					amount = amount,
+					needAmount = needAmount,
+					amountColor = amountColor,
+					enough = amount >= needAmount,
+					outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+				}
+				costs[#costs + 1] = param
+			end
+		end
+
+		-- 资源消耗
+		for i=1, 2 do
+			local costNode = self._csbLayer:getSubNodeByName("ProjectNode_cost_node"..tostring(i))
+			if costs[i] then
+				WeaponSoulUIHelper.updateCostNode(costNode, costs[i])
+				costNode:setVisible(true)
+			else
+				costNode:setVisible(false)
+			end
+		end
+
+		local costNode = self._csbLayer:getSubNodeByName("ProjectNode_dress_enhance_cost")
+		costNode:setVisible(false)
+	else
+		-- 都隐藏
+		for i=1, 2 do
+			local costNode = self._csbLayer:getSubNodeByName("ProjectNode_cost_node"..tostring(i))
+			costNode:setVisible(false)
+		end
+
+		local costNode = self._csbLayer:getSubNodeByName("ProjectNode_dress_enhance_cost")
+		costNode:setVisible(false)
+	end
+
+	-- 强化/升星按钮
+	local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+
+	local btn = self._csbLayer:getSubNodeByName("ProjectNode_dress_enhance")
+	local effect = btn:getChildByName("Button_round_effect")
+
+	if not effect then
+		local RoundEffectHelper = require "app.common.RoundEffectHelper"
+		effect = RoundEffectHelper.addNormalBtnRoundEffect(btn)
+		effect:setName("Button_round_effect")
+	end
+
+	UpdateButtonHelper.updateNormalButton(btn, {
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("common_txt_one_key_lvup"),
+		callback = function()
+			if self._fromGuard then
+				local _,curBreakLevel = G_Me.weaponSoulData:getCurGuardBreakLevelById(self._curWeaponId)
+				self._lastGuardTupoLv = curBreakLevel
+			end
+			local weaponSoulData = G_Me.weaponSoulData:getWeaponDataById(self._curWeaponId)
+			-- 配表上限
+			local ling_wu_talent_info = require("app.cfg.ling_wu_talent_info")
+			local weaponTalentUpInfo = ling_wu_talent_info.get(id, talentLevel + 1)
+			local costInfo = {
+				type = weaponTalentUpInfo["talent_type_1"],
+				value = weaponTalentUpInfo["talent_value_1"],
+				size = weaponTalentUpInfo["talent_size_1"]
+			}
+			-- 资源不足
+			local featherCount = G_Responder.getNumByTypeAndValue(costInfo.type,costInfo.value)
+			if featherCount < costInfo.size then
+				G_Popup.tip(G_lang.get("lang_wing_enhance_lack_item"))
+				G_Popup.newPopup(function ()
+					return require("app.scenes.common.guiderPop.ItemGuiderPop").new(costInfo.type, costInfo.value)
+				end)
+				return
+			end
+			-- 记录等级和战力
+			self._lastLevel = weaponSoulData.level
+			self._lastPower = G_Me.userData.power
+			local oneEnhance = G_Responder.funcIsOpened(G_FunctionConst.FUNC_WEAPON_SOUL)
+			if oneEnhance then 
+				G_Popup.newPopup(function ( ... )
+					return require("app.scenes.weaponSoul.WeaponSoulOneKeyNode").new(self._curWeaponId,WeaponSoulConst.ONE_KEY_TALENT)
+				end)
+			else
+				G_HandlersManager.weaponSoulHandler:sendLingWuTalent(self._curWeaponId, 1)
+				self:stopAllActions()
+			end
+		end,
+		visible = checkbool(talentInfo)
+	})
+end
+
+-- 隐藏/开启界面UI元素，主要是针对界面切换动画的时候，哪些应该随之隐藏\开启
+
+function WeaponSoulTalentLayer:_setEnhanceUIVisible(visible)
+	-- 穿戴按钮
+	-- self._csbLayer:getSubNodeByName("ProjectNode_wear"):setVisible(visible)
+
+end
+
+function WeaponSoulTalentLayer:_onDressStarHelpClick()
+	local title = G_lang.get("lang_weapon_soul_talent_title")
+	local subtitles = {}
+	local contents = {}
+	for i =1 ,1 do
+		subtitles[i] = G_lang.get("lang_weapon_soul_talent_title1")
+		contents[i] = G_lang.get("lang_weapon_soul_talent_content1")
+	end
+	G_Popup.newHelpPopupWithSubTitle(title, subtitles, contents)
+end
+
+
+function WeaponSoulTalentLayer:_onDressStarPreviewClick()
+	local curAttrList = G_Me.weaponSoulData:getAllTalentAttrByid(self._curWeaponId)
+	G_Popup.newPopup(function ()
+		return require("app.scenes.weaponSoul.WeaponSoulAttrPop").new(curAttrList)
+	end)
+end
+
+
+function WeaponSoulTalentLayer:_playEnhanceAni(callback)
+
+	local parent = self._csbLayer:getSubNodeByName("ProjectNode_dress_knight")
+	parent:removeChildByName("Knight_enhance_ani")
+
+	local EffectNode = require "app.effect.EffectNode"
+
+	local node = EffectNode.new("effect_zbsx_over", callback)
+
+	parent:addChild(node)
+	node:setAutoRelease(true)
+	node:setPositionY(100)
+	node:play()
+
+	node:setName("Knight_enhance_ani")
+
+end
+
+-- 灵武强化通知
+
+function WeaponSoulTalentLayer:_onWeaponLevelUp()
+
+	local curWeaponData = G_Me.weaponSoulData:getWeaponDataById(self._curWeaponId)
+
+	-- 播放动画
+	self:_playEnhanceAni(function(event)
+		if event == "finish" then
+			local weaponSoulInfo = self:_getWeaponSoulTalentInfoById()
+			local level = curWeaponData.talentLv
+			local lastLevel = self._curWeaponData.talentLv or 1
+			local bAttr1,bAttr2,bAttr3,bAttr4 = nil,nil,nil,nil
+			local bValue1,bValue2,bValue3,bValue4 = 0,0,0,0
+
+			local talentDescCfgList = G_ConfigHelper.match("ling_wu_talent_info",function(info)
+				return curWeaponData.id == info.id and 2 == info.talent_type
+			end, true)
+
+			for i = lastLevel+1,level + 1 do
+				local isSpecial = false
+				for j = 1,#talentDescCfgList do
+					if talentDescCfgList[j].talent_level + 1 == i then
+						isSpecial = true
+					end
+				end
+				if isSpecial == false then
+					if weaponSoulInfo[i].basic_type_1 ~= nil then
+						bAttr1 = GlobalFunc.getAttrDesc(weaponSoulInfo[i].basic_type_1,weaponSoulInfo[i].basic_value_1)
+					end
+					if weaponSoulInfo[i].basic_type_2 ~= nil then
+						bAttr2 = GlobalFunc.getAttrDesc(weaponSoulInfo[i].basic_type_2,weaponSoulInfo[i].basic_value_2)
+					end
+					if weaponSoulInfo[i].basic_type_3 ~= nil then
+						bAttr3 = GlobalFunc.getAttrDesc(weaponSoulInfo[i].basic_type_3,weaponSoulInfo[i].basic_value_3)
+					end
+					bValue1 = weaponSoulInfo[i].basic_value_1 + bValue1
+					bValue2 = weaponSoulInfo[i].basic_value_2 + bValue2
+					bValue3 = weaponSoulInfo[i].basic_value_3 + bValue3
+				else
+					if weaponSoulInfo[i].basic_type_1 ~= nil then
+						bAttr4 = GlobalFunc.getAttrDesc(weaponSoulInfo[i].basic_type_1,weaponSoulInfo[i].basic_value_1)
+					end
+					bValue4 = weaponSoulInfo[i].basic_value_1 + bValue4
+				end
+			end
+
+			local attrs = {bAttr1,bAttr2,bAttr3,bAttr4}
+			local values = {bValue1,bValue2,bValue3,bValue4}
+			local realValue = {}
+			for i = 1,#values do
+				if values[i] ~= 0 then
+					realValue[#realValue + 1] = values[i]
+				end
+			end
+			
+			self:_updateView()
+			local summary = {}
+			local realAttr = {}
+			local realValue = {}
+			for i=1, #values do
+				local value = values[i]
+				self._curWeaponData = curWeaponData
+				-- 创建飘字
+				local handler = nil
+				handler = NumberChanger.new(
+					0,
+					value,
+					function()
+						self._curWeaponData = curWeaponData
+						self:_updateView()
+						-- 销毁handler
+						self._numberChangers[handler] = nil
+					end
+				)
+				-- 保存在numberChangers里
+				self._numberChangers[handler] = true
+
+				if attrs[i] ~= nil then
+					realAttr[#realAttr + 1] =  attrs[i]
+					realValue[#realValue + 1] = values[i]
+				end
+			end
+
+			for j = 1,#realAttr do
+				summary[#summary + 1] = {
+					content = G_lang.get("equip_text_property_add", {type = realAttr[j], value = realValue[j]}),
+					startPosition = cc.p(0, 60),
+					dstPosition = cc.p(150,190),
+					finishCallback = function()
+						if self:isRunning() then
+							if self._numberChangers[handler] then
+								handler:play()
+							end
+						end
+					end,
+				}
+			end
+
+			G_Popup.textSummary(summary)
+			-- 战力飘字
+			local isShowDiff = false
+			for i = 1,#G_Me.userData.weaponSoulId do
+				if self._curWeaponId == G_Me.userData.weaponSoulId[i].id then
+					isShowDiff = true
+					break
+				end
+			end
+
+			if isShowDiff then
+				local diffPower = G_Me.userData.power - self._lastPower
+				G_Popup.newPowerAddEffect(diffPower, display.cy + 120, 0.4)
+			end
+		end
+
+	end)
+end
+
+
+return WeaponSoulTalentLayer

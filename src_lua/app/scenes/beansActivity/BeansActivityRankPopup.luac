@@ -1,0 +1,318 @@
+--
+-- Author: hedl
+-- Date: 2016-12-10 13:37:32
+--
+-- 排行榜弹框
+local BeansActivityRankPopup = class("BeansActivityRankPopup", function ( ... )
+	return display.newNode()
+end)
+
+local parameter_info = require("app.cfg.parameter_info")
+
+local BeansActivityConst = require("app.const.BeansActivityConst")
+local SchedulerHelper = require("app.common.SchedulerHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TabButtonsHelper = require("app.common.TabButtonsHelper")
+
+local WListView = require("app.ui.WListView")
+local BeansActivityRankCell = require("app.scenes.beansActivity.BeansActivityRankCell")
+local BeansActivityRankRewardCell = require("app.scenes.beansActivity.BeansActivityRankRewardCell")
+local TabLayerController = require("app.common.TabLayerController")
+
+-- 页签定义
+local TAB_INDEX_RANK = 1
+local TAB_INDEX_RANK_REWARD = 2
+
+local MAX_RANK_SIZE = 50
+function BeansActivityRankPopup:ctor( ... )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil 		-- 布局
+	self._lastViewIndex = nil 	-- 上次的列表ID
+
+
+	self._beansRankList = nil 	-- 排行数据
+	self._tabBtns = nil 		-- 页签
+	self._refreshBtn = nil 		--刷新按钮
+	self._handler = nil
+	self._selfRank = 0			--我的排行
+	self._selfScore = 0			--我的积分
+
+	--进入排行榜积分条件
+	local parameterInfo = parameter_info.get(BeansActivityConst.RANK_SCORE_ID)
+	self._topScore = tonumber(parameterInfo.content)
+	
+end
+
+function BeansActivityRankPopup:onEnter( ... )
+	self:_initUI()
+	self._selfRank = 0
+	self._selfScore = 0
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BEANS_ACTIVITY_GET_RANK,	self._onGetRank,	self)
+end
+
+function BeansActivityRankPopup:onExit( ... )
+	--移除当前选中的tab项
+	if self._tabManager then
+		self._tabManager:removeAll()
+		self._tabManager = nil
+	end
+	
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	if self._handler ~= nil then
+		SchedulerHelper.cancelCountdown(self._handler)
+		self._handler = nil
+	end
+
+	self._tabBtns = nil
+	self._lastViewIndex = nil 
+	self._refreshBtn = nil
+
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+
+function BeansActivityRankPopup:_onRefreshBtn( ... )
+	G_HandlersManager.beansActivityHandler:sendLotteryLadder()
+
+	self._handler = SchedulerHelper.newCountdown(1,1,function ( time, remainDuration, key )
+		UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+		{
+			state = UpdateButtonHelper.STATE_GRAY,
+			desc = tostring(math.ceil(remainDuration))
+		})
+	end,
+	function ( ... )
+		UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+		{
+			state = UpdateButtonHelper.STATE_NORMAL,
+			desc = G_lang.get("common_btn_to_refresh")
+		})
+
+		self._handler = nil
+	end)
+
+	UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+	{
+		state = UpdateButtonHelper.STATE_GRAY,
+		desc = 1,
+	})
+end
+
+
+-- 初始化
+function BeansActivityRankPopup:_initUI( ... )
+	
+	self._tabManager = TabLayerController.new()
+	
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("BeansActivityRankPopup","beansActivity"))
+	self:addChild(self._csbNode)
+	self:center()
+
+	-- 通用接口更新
+	UpdateNodeHelper.updateCommonFullPop(self,G_lang.get("common_title_rank"))
+	self._refreshBtn = self._csbNode:getSubNodeByName("ProjectNode_refresh")
+	self._panelList =self._csbNode:getSubNodeByName("Panel_list")
+	
+	UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+		{state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_to_refresh"),
+		callback = handler(self, self._onRefreshBtn),
+    })
+	
+	local tabs = {}
+	for i=1,2 do
+		tabs[i] = {text = G_lang.get("lang_beans_activity_title" .. i)}
+	end
+
+	local nodeTabButtons = self._csbNode:getSubNodeByName("ProjectNode_tab_buttons")
+	local params = {
+        tabs = tabs,
+        defaultIndex = 1,
+        isBig = false,
+        bgWidth = 596,
+    }
+
+    -- 更新页签
+    self._tabBtns = TabButtonsHelper.updateTabButtons(nodeTabButtons,params,handler(self,self._showPanel))
+
+    -- 更新排名积分
+    self:_updateRank()
+    self:_updateScore()
+	self:_updateTopInfo()
+	
+end
+
+
+-- 更新进入豪华版提示
+function BeansActivityRankPopup:_updateTopInfo( ... )
+	local infoText = ""
+	local posX = -124
+	-- 排行榜
+	if self._lastViewIndex == TAB_INDEX_RANK then
+		infoText = G_lang.get("lang_beans_activity_enter")
+	-- 奖励
+	elseif self._lastViewIndex == TAB_INDEX_RANK_REWARD then
+		infoText = G_lang.get("lang_beans_activity_reward")
+		posX = -144
+	end
+
+	local titleUI = self._csbNode:getSubNodeByName("Text_top_title")
+	local scoreUI = self._csbNode:updateLabel("Text_top_score", self._topScore)
+	local infoUI = self._csbNode:updateLabel("Text_top_info", infoText)
+
+	titleUI:setPositionX(posX)
+	scoreUI:setPositionX(titleUI:getPositionX() + titleUI:getContentSize().width)
+	infoUI:setPositionX(scoreUI:getPositionX() + scoreUI:getContentSize().width)
+	
+end
+
+
+-- 更新排名
+function BeansActivityRankPopup:_updateRank( ... )
+	local rank = self._selfRank
+	local score = self._selfScore
+	-- 0，未上榜
+	if rank == 0 then
+		self._csbNode:updateLabel("Text_my_rank", G_lang.get("common_text_no_rank"))
+	else
+
+		-- 只有积分大于阀值，才显示排行榜
+		if score > self._topScore then
+			self._csbNode:updateLabel("Text_my_rank", rank)
+		-- 否则，还是未上榜
+		else
+			self._csbNode:updateLabel("Text_my_rank", G_lang.get("common_text_no_rank"))
+		end
+	end
+	
+end
+
+
+
+-- 更新积分
+function BeansActivityRankPopup:_updateScore( ... )
+	local score = self._selfScore
+	self._csbNode:updateLabel("Text_my_score", score)
+end
+
+
+
+
+-- 更新普通榜
+function BeansActivityRankPopup:_updateRankList( ... )
+	-- 未生成，创建一个
+	local listView = self._tabManager:getLayerByIndex(TAB_INDEX_RANK)
+	if listView == nil then
+		listView = WListView.new(self._panelList:getContentSize().width,self._panelList:getContentSize().height- 35,548,105)
+		--listView:setPositionY(5)
+		--listView:setFirstCellPaddigTop(5)
+		listView:setPositionY(10)
+		self._tabManager:insertLayer(TAB_INDEX_RANK,listView)
+		
+		listView:setCreateCell(function ( view, idx )
+			return BeansActivityRankCell.new()
+		end)
+	end
+
+
+	listView:setUpdateCell( function ( view,cell,idx )
+		cell:setInfo(self._beansRankList[idx + 1], idx)
+	end)
+
+	listView:setCellNums(MAX_RANK_SIZE)
+	
+	self._refreshBtn:setVisible(true)
+end
+
+
+-- 更新排行奖励
+function BeansActivityRankPopup:_updateRankRewardList( ... )
+	local listView = self._tabManager:getLayerByIndex(TAB_INDEX_RANK_REWARD)
+	if listView == nil then
+	
+		listView = WListView.new(self._panelList:getContentSize().width,self._panelList:getContentSize().height - 35,548,105)
+		--listView:setPositionY(5)
+		--listView:setFirstCellPaddigTop(5)
+		listView:setPositionY(10)
+		self._tabManager:insertLayer(TAB_INDEX_RANK_REWARD,listView)
+		
+		listView:setCreateCell(function ( view, idx )
+			return BeansActivityRankRewardCell.new()
+		end)
+	end
+
+	local rankRewardList = G_Me.beansActivityData:getRankRewardList()
+	
+	listView:setUpdateCell(function ( view,cell,idx )
+		cell:setInfo(rankRewardList[idx + 1])
+	end)
+
+	listView:setCellNums(#rankRewardList)
+	self._refreshBtn:setVisible(false)
+end
+
+
+
+
+-- 显示面板
+function BeansActivityRankPopup:_showPanel( tabIndex )
+	
+	self._lastViewIndex = tabIndex
+	-- 根据列表更新
+	self:_updateRank()
+	self:_updateScore()
+	self:_updateTopInfo()
+	if tabIndex == TAB_INDEX_RANK then
+		if self._beansRankList == nil then
+			G_HandlersManager.beansActivityHandler:sendLotteryLadder()
+			return
+		else
+			self:_updateRankList()
+		end
+	elseif tabIndex == TAB_INDEX_RANK_REWARD then
+		self:_updateRankRewardList()
+	end
+	
+	self._tabManager:switchTo(tabIndex,self._panelList)
+end
+
+-- 获取到排行
+function BeansActivityRankPopup:_onGetRank( decodeBuffer )
+	self._beansRankList = {}
+	local TextHelper = require("app.common.TextHelper")
+
+	self._selfRank  = rawget(decodeBuffer,"self_rank") or 0
+	self._selfScore  = rawget(decodeBuffer,"self_score") or 0
+	-- 列表内容初始化
+	local rankList = rawget(decodeBuffer,"info") or {}
+	for i,data in ipairs(rankList) do
+		local user = data.user
+		local item = {}
+		item.id = user.uid
+		item.rank = i
+		item.score = data.score
+		item.baseId = user.base_id
+		item.name = user.name
+		item.title = user.title
+		item.simpleUser = user
+		item.power = TextHelper.getAmountText(user.power)
+
+		-- 积分达到要求，进入排行榜
+		if item.score >= self._topScore then
+			table.insert(self._beansRankList, item)
+		end
+
+		
+	end
+
+	-- 显示
+	self:_showPanel(self._lastViewIndex)
+end
+
+return BeansActivityRankPopup

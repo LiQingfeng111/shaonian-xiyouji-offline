@@ -1,0 +1,908 @@
+---============
+--玩法界面
+---============
+local SoulPveStageLayer = class("SoulPveStageLayer", function ()
+	return display.newLayer()
+end)
+
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+local TypeConverter = require "app.common.TypeConverter"
+local EffectNode = require "app.effect.EffectNode"
+
+
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+
+local SchedulerHelper = require "app.common.SchedulerHelper"
+
+local SoulPveConst = require "app.const.SoulPveConst"
+local CommonBuyCount = require("app.common.CommonBuyCount")
+
+
+function SoulPveStageLayer:ctor(chapter,hasProcess,bossShow,itemParams)  --从章节选择进入的肯定是bossShow
+
+	self._csbNode = nil
+	--当前章节
+	self._chapter = chapter
+	--敌人
+	self._items = {}
+	--进来的时候是否有进度
+	self._hasProcess = hasProcess
+	--进来的时候是不是要过场动画
+	self._isBossShow = bossShow
+	--获取途径进来时的材料信息
+	self._itemParams = itemParams
+	--关卡
+	self._stage = 0
+	--楼梯特效
+	self._nodeEffectStair=nil 
+    --是否结算界面
+	self._getAward = false
+    --是否是结果
+	self._isResult = false
+	--当前的敌人下标
+	self._itemIndex = 1 
+	--上一次随机数
+	self._lastRandom = 0
+    --本章的关卡数量
+    self._stageCount = 0
+    --本章的关卡编号 1,2,3,4,5
+    self._stageNumber = 0
+
+    self._hasAward = false
+
+    self:setNodeEventEnabled(true)
+end
+
+
+function SoulPveStageLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_PVE_ENTER_CHAPTER,self._onEnterChapter,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_PVE_CHALLENGE_STAGE,self._onChallengeStage,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_PVE_GIVE_UP_CHAPTER,self._onGiveUpChapter,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_PVE_CHECK_STAGE,self._onCheckStage,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_PVE_BUY_CHECK_COUNT,self._onBuyCheckCount,self)
+  
+    if not self._isResult then
+		G_Me.soulPveData:setChapter(self._chapter) --如果不是result那么刷新一下当前进度
+	end
+
+	self:_initView()
+	--发送消息
+	--先判断是不是结果
+	self:_updateStageView()
+    self:_nextStep()
+
+end
+
+function SoulPveStageLayer:_nextStep()
+	if self._isResult then
+	    --是结果
+		self._isResult=false
+		--隐藏一下award
+		
+		--这里判断是不是boss关卡 如果是boss关卡 那么谈奖励 如果不是boss关卡 那就楼梯
+		local stageType = G_Me.soulPveData:getStageType(self._stage)
+		if stageType == SoulPveConst.STAGE_TYPE_BOSS then
+            self._getAward = true
+
+		    G_Popup.newPopupWithTouchEnd(function()
+				return require("app.scenes.soulPve.SoulPveAwardPop").new(self._chapter,self._stageNumber,self._stageCount,nil),function(event)
+					if event == G_Popup.EVENT_POPUP_CLOSE then
+				    	--点击按钮，这时候应该是退出了吧
+				    	self:_exitScene()
+					end
+				end
+			end)
+
+		else
+			--这里就是楼梯的节奏
+			--点击楼梯 进入下一关
+			
+			--刷新特效
+		    self._nodeEffectStair = EffectNode.new("effect_xlxd_road")
+		    self._nodeEffectStair:setScale(1.25)
+		    self._nodeEffectStair:play()
+		    local buttonStair = self._csbNode:getSubNodeByName("Button_stair")
+		    buttonStair:addChild(self._nodeEffectStair)
+		    self._nodeEffectStair:setPosition(115,145)
+            self._csbNode:updateButton("Button_stair", function ( )
+			    self:_goToNextStage()
+			end)
+	  	end
+	else
+		--以免误点到后边楼梯
+		self._csbNode:updateButton("Button_stair", function()		   
+	    end)
+        if  self._getAward == false then
+		    G_HandlersManager.soulPveHandler:sendEnterChapter(self._chapter)
+	    end
+	end
+end
+
+function SoulPveStageLayer:_goToNextStage()
+	local args = {
+		chapter = self._chapter,
+		hasProgress = self._hasProcess,
+		bossShow = false
+	}
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SOUL_PVE_CHANGE_STAGE, nil, false, args)
+	self:removeFromParent()
+end
+
+function SoulPveStageLayer:_initView()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SoulPveStageLayer", "soulPve"))
+	self:addChild(self._csbNode)
+
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_xuanling",false)--5.8.0优化，使用代码创建-玄灵仙岛
+	self._csbNode:getSubNodeByName("Node_top"):setVisible(false)
+
+    local btnGiveUp = self._csbNode:getSubNodeByName("Button_give_up")
+	btnGiveUp:addClickEventListenerEx(function(sender)
+		--判断 如果背包里没有东西 直接按照取消处理
+		if  #G_Me.soulPveData:getBagAwards() == 0 then 
+			--取消
+			G_HandlersManager.soulPveHandler:sendGiveUpChapter(SoulPveConst.BACK_CONFIRM_CANCEL)
+		else
+	        require("app.common.ConfirmAlert").createConfirmCustom(G_lang.get("lang_soul_pve_back_title"),
+				G_lang.get("lang_soul_pve_back_con"),
+				function ()
+	                G_HandlersManager.soulPveHandler:sendGiveUpChapter(SoulPveConst.BACK_CONFIRM_OK)
+				end, 
+				function ()
+					G_HandlersManager.soulPveHandler:sendGiveUpChapter(SoulPveConst.BACK_CONFIRM_CANCEL)
+				end,
+				G_lang.get("lang_soul_pve_back_ok"),
+				G_lang.get("lang_soul_pve_back_cancel"))
+    	end
+	end)
+	btnGiveUp:updateLabel("Text_button_title_give_up", {
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+	self._csbNode:updateButton("Button_back", function()
+	   	G_ModuleDirector:popModule()
+	end)
+	
+	self._csbNode:updateButton("Button_help",function ( )
+		self:_openHelpPop()
+	end)
+    
+    --布阵
+	self._csbNode:updateButton("Button_formation", function ()
+		G_Popup.newPopup(function()
+	        return require("app.scenes.team.lineup.LineUpPop").new()
+	    end)
+	end)
+
+	self._csbNode:getSubNodeByName("Button_formation"):updateLabel("Text_title_formation", {
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        text = G_lang.get("common_icon_formation")
+    })
+
+ --    local btnGet = self._csbNode:getSubNodeByName("ProjectNode_button_check")
+	-- UpdateButtonHelper.updateNormalButton(btnGet,{
+	-- 	state = UpdateButtonHelper.STATE_GRAY,
+	-- 	callback = handler(self,self._checkAll),
+	-- 	desc = G_lang.get("lang_soul_pve_buy_check"),
+	-- })
+    --boss按钮
+    local btnBoss = self._csbNode:getSubNodeByName("ProjectNode_button_boss")
+	UpdateButtonHelper.updateNormalButton(btnBoss,{
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		callback = handler(self,self._bossShowOK),
+		desc = G_lang.get("lang_soul_pve_boss_show"),
+		visible = false
+	})
+
+
+    --buff弹出窗
+	self._panelBuff = self._csbNode:getSubNodeByName("ProjectNode_buff_pop")
+	self._panelBuff:setLocalZOrder(100)
+	self._panelBuff:setVisible(false)
+	for i=1,SoulPveConst.MAX_ATTR do
+		self._panelBuff:updateLabel("Text_title_attr"..tostring(i),{
+			text = "",
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+		})
+		self._panelBuff:updateLabel("Text_num_attr"..tostring(i),{
+			text = "",
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+		})
+	end
+	local mask2 = self._panelBuff:getSubNodeByName("Panel_mask")
+	mask2:setSwallowTouches(true)
+	mask2:setTouchEnabled(true)
+	mask2:addTouchEventListener(handler(self,self._onPanelConTouchBuff))
+
+	self:_initUIBigBtn()
+    self:_initOutline()
+    
+    --特效
+    if G_GameSetting:isEffectEnabled() then
+	    local effectNode = EffectNode.new("effect_xlxd_bg")
+	    effectNode:play()
+	    self._csbNode:getSubNodeByName("Node_effect"):addChild(effectNode)
+    end
+    self:_setBottomNodeVisible(false)
+    self:_addMaskLayer()
+
+    --Ipad分辨率，特殊处理 
+    if  GlobalFunc.isIpadPx() then --如果分辨率比例为3:4,则排版稍微修改下	
+        self._csbNode:getSubNodeByName("Image_bg"):setPositionY(self._csbNode:getSubNodeByName("Image_bg"):getPositionY()+50) 
+    end
+    
+    --*******************
+    --2.8.5改动
+    --*******************
+    self._csbNode:updateButton("Button_check_add",function ( ... )
+	    self:_showBuyCheckCount()
+	end)
+	--*******************
+	self:_deityCostTip()
+end
+
+function SoulPveStageLayer:_initUIBigBtn( )
+	local nodeShop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(nodeShop,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_shop"),
+		callback = handler(self, self._openShop),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").SOUL_PVE_SHOP),
+	})
+
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._openRankPopup),
+		text = G_lang.get("common_title_rank"),
+	})
+
+	--本章背包
+    local nodePackage =self._csbNode:getSubNodeByName("ProjectNode_pack") 
+    UpdateNodeHelper.updateUIBigButton(nodePackage,
+	{
+		texture = G_Url:getUI_icon("main_lv2_baoguo"),
+		callback = handler(self, self._openPackage),
+		text = G_lang.get("lang_soul_pve_chapter_package"),
+	})
+
+    --buff按钮 
+    local nodeBuff=self._csbNode:getSubNodeByName("ProjectNode_attr") 
+    UpdateNodeHelper.updateUIBigButton(nodeBuff,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_wingtianfu"),
+		callback = handler(self, self._onBuffClick),
+		text = G_lang.get("lang_soul_pve_attr"),
+	})
+    
+    --查看按钮
+    local nodeCheck=self._csbNode:getSubNodeByName("ProjectNode_check") 
+    UpdateNodeHelper.updateUIBigButton(nodeCheck,
+	{
+		texture = G_Url:getUI_icon("icon_view01"),
+		callback = handler(self, self._checkAll),
+		text = G_lang.get("lang_soul_pve_buy_check"),
+	})
+end
+
+function SoulPveStageLayer:_initOutline( )
+    --文字添加下划线
+    self._csbNode:updateLabel("Text_award",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+    self._csbNode:updateLabel("Text_award_value_1",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+    self._csbNode:updateLabel("Text_award_value_2",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+    self._csbNode:updateLabel("Text_attr",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+	self._csbNode:updateLabel("Text_attr_value",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})	
+	self._csbNode:updateLabel("Text_boss",{
+		text = G_lang.get("lang_soul_pve_title_boss"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+	self._csbNode:updateLabel("Text_boss_value",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})	
+	self._csbNode:updateLabel("Text_check",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+	self._csbNode:updateLabel("Text_check_value",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+	self._csbNode:updateLabel("Text_left_check",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+	self._csbNode:updateLabel("Text_check_free",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		visible = false
+	})
+
+	self._csbNode:updateLabel("Text_di",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+
+	self._csbNode:updateLabel("Text_stage_number",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+
+	self._csbNode:updateLabel("Text_guan",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+
+	--boss
+	self._csbNode:updateLabel("Text_boss_value",{
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+end
+
+function SoulPveStageLayer:_deityCostTip( )
+	if self._itemParams == nil then return end
+	
+	local itemType = self._itemParams.type
+	local itemValue = self._itemParams.value
+	local ItemConst = require("app.const.ItemConst")
+	local typeRight = itemType == TypeConverter.TYPE_ITEM
+	if not typeRight then return end
+
+	local valueRight = itemValue == ItemConst.ITEM_SOUL_DEITY_ITEM_ID or itemValue == ItemConst.ITEM_SOUL_DEITY_ITEM_GOLD_ID
+	if valueRight then
+		--开启八卦通神后首次进入提醒
+		if G_Responder.funcIsOpened(G_FunctionConst.FUNC_SOUL_DEITY) and 
+			not G_Me.userBehaviorData:getCommonTipSetting("soul_deity_first_soul_pve") then
+			require("app.common.ConfirmAlert").createConfirmText(nil, G_lang.get("lang_soul_pve_deity_tip"))
+		end
+	end
+end
+
+--用于刷新洞察这一块的UI
+function SoulPveStageLayer:_updateCheckNum( )
+    self._csbNode:updateLabel("Text_check_num",G_lang.get("lang_soul_pve_title_left_check_count",{num =G_Me.soulPveData:getLeftCheckNumber()}))
+end
+--此函数用途是更新左上角的各种属性，还有获得的buff等UI处理
+function SoulPveStageLayer:_updateStageView()
+	self._stageCount = G_Me.soulPveData:getStageCount(self._chapter)
+	self._stageNumber = G_Me.soulPveData:getStageNum(G_Me.soulPveData:getCurrentStage())
+
+	if self._isBossShow then
+        self._csbNode:updateLabel("Text_stage_number",self._stageCount)
+	else
+		if self._isResult then
+            self._csbNode:updateLabel("Text_stage_number",self._stageNumber - 1)
+        else
+ 			self._csbNode:updateLabel("Text_stage_number",self._stageNumber)
+        end
+  	   
+	end
+    -- 本关boss
+
+    local bossId = G_Me.soulPveData:getChapterBossType() 
+    local bossName = ""
+    if bossId ~= nil and bossId ~= 0 then 
+       bossName = ConfigHelper.get("soul_islands_statue_info",bossId).name    
+    end
+    -- body
+	self._csbNode:updateLabel("Text_boss_value",{
+		text = bossName
+	})
+
+	
+	--*****************
+	--2.8.5版本优化内容
+	--*****************
+	--第几章
+	self._csbNode:updateLabel("Text_chapter",{
+		text = G_lang.get("lang_soul_pve_chapter_number",{chapter = G_Me.soulPveData:getChapter()})
+	})
+	--剩余购买次数
+ 	self:_updateCheckNum()
+    --*****************
+
+    -- 本关属性
+    if G_Me.soulPveData:getCurrentStage() and  G_Me.soulPveData:getCurrentStage()~= 0 then 
+
+    	 -- 本关获得东西
+	    local cfg = ConfigHelper.get("soul_islands_stage_info",G_Me.soulPveData:getCurrentStage())
+	    local strName,strValue =GlobalFunc.getAttrDesc(cfg.attr_type,
+	    	                                           cfg.attr_size)
+
+	    self._csbNode:updateLabel("Text_attr_value",{
+			text =G_lang.get("lang_soul_pve_attr_title",{name = strName,value = strValue}) 
+		})
+
+	    --产出类型
+		local awradType = G_Me.soulPveData:getAwardType()
+		local awardTag = awradType == SoulPveConst.AWARD_TYPE_PURPLE_GOLD and "rew2_" or ""
+		awardTag = awradType == SoulPveConst.AWARD_TYPE_RED_GOLD and "rew3_" or awardTag
+	    -- 第一个
+	    local type1 = cfg[awardTag.."item1_type"]
+	    local value1 = cfg[awardTag.."item1_value"]
+	    local size1 = cfg[awardTag.."item1_size"]
+	    local textRes1 = self._csbNode:getSubNodeByName("Text_award_value_1")
+	    if type1 ~= 0 and size1 > 0 then
+			self._hasAward = true
+		    local params1 = require("app.common.TypeConverter").convert({type=type1,value=value1,size = size1})
+		    self._csbNode:updateImageView("Image_award_icon_1", {texture = params1.icon_mini,ignoreContentAdaptWithSize = false})
+		    textRes1:setString(tostring(size1))
+		else
+			self._hasAward = false
+		end
+
+	    local nodeAward = self._csbNode:getSubNodeByName("Node_award")
+	    --第二个 （策划 一定有暂时不判断）
+	    local type2 = cfg[awardTag.."item2_type"]
+	    local value2 = cfg[awardTag.."item2_value"]
+	    local size2 = cfg[awardTag.."item2_size"]
+	    local textRes2 = self._csbNode:getSubNodeByName("Text_award_value_2")
+	    local imageRes2 = self._csbNode:getSubNodeByName("Image_award_icon_2")
+	    if type2 > 0 and value2 > 0 then
+		   
+		    local params2 = require("app.common.TypeConverter").convert({type=type2,value=value2,size = size2})
+		    self._csbNode:updateImageView("Image_award_icon_2", {texture = params2.icon_mini,ignoreContentAdaptWithSize = false})
+		    textRes2:setString(tostring(size2))
+		    textRes2:setVisible(true)
+			imageRes2:setVisible(true)
+			nodeAward:setPositionX(6)
+		else
+			textRes2:setVisible(false)
+			imageRes2:setVisible(false)
+			nodeAward:setPositionX(40)
+		end
+    end
+    self:_updateBuffPanel()
+end
+--进入关卡回调
+function SoulPveStageLayer:_onEnterChapter(data)
+    self._stage = rawget(data, "stage_id") or 0
+    --也存入data中一个
+    G_Me.soulPveData:setCurrentStage(self._stage)
+    G_Me.soulPveData:setChapterBossType(rawget(data,"boss_type") or 0)
+    G_Me.soulPveData:setLeftCheckNumber(rawget(data,"left_check_count") or 0)
+    G_Me.soulPveData:setChapterCheckedBuy(rawget(data,"bought_check_count") or 0)
+    if self._isBossShow then
+    	self:_bossShow()
+    else   	
+        self:_initEnemy()
+    end
+    self:_updateStageView()
+  	--这部分是洞察部分
+	local stageType = G_Me.soulPveData:getStageType(self._stage) 
+    if stageType == SoulPveConst.STAGE_TYPE_BOSS  or self._isBossShow  then
+    	self:_setBottomNodeVisible(false)
+    else
+    	self:_setBottomNodeVisible(true)
+	    if not rawget(data, "has_checked") then
+		 --    local btnGet = self._csbNode:getSubNodeByName("ProjectNode_button_check")
+			-- UpdateButtonHelper.updateNormalButton(btnGet,{
+			-- 	state = UpdateButtonHelper.STATE_ATTENTION,
+			-- })
+
+			local nodeCheck=self._csbNode:getSubNodeByName("ProjectNode_check") 
+		    nodeCheck:setVisible(true)
+		else
+			--这里，如果洞察过了 要亮起来
+			for i=1, #self._items do
+				self._items[i]:check(rawget(data,"monsters")[i] or 0,false) 
+		    end
+	        local nodeCheck=self._csbNode:getSubNodeByName("ProjectNode_check") 
+		    nodeCheck:setVisible(false)
+	    end
+ 	end 
+end
+
+function SoulPveStageLayer:_onChallengeStage(data)
+     --当下次凯旋回来的时候就是结果，否则就不是，这边标注一下   
+    local report = rawget(data, "battle_report")
+ --    local isWin =false
+ --    if  report ~=nil then
+ --    	isWin = rawget(report, "is_win")
+	-- end
+	local isWin = rawget(report,"is_win") or false
+    if isWin then
+    	self._isResult=true
+    	local stageType = G_Me.soulPveData:getStageType(self._stage)
+		if stageType == SoulPveConst.STAGE_TYPE_BOSS then
+		    G_Me.soulPveData:resetProcess()  --击败boss 当前进度清空
+		    G_Me.soulPveData:useChallengeNumber() --使用掉次数
+	    end
+    end
+    --刷新一下最大章节
+    local maxChapterId = rawget(data, "max_chapter_id")
+    if maxChapterId then
+   		G_Me.soulPveData:setMaxChapter(maxChapterId)  
+    end
+    --刷新一下下一关的关卡，表示进度
+    local nextStageId = rawget(data,"next_stage_id")
+    if nextStageId then
+    	G_Me.soulPveData:setCurrentStage(nextStageId)  
+	end
+    local pos = rawget(data, "monster_pos") or 0
+    --后端从0开始，lua从1开始，所以要pos+1
+    self._items[pos + 1]:active(data,self._stage)
+
+	if self._scheduleHandler then
+		SchedulerHelper.cancelCountdown(self._scheduleHandler)
+		self._scheduleHandler= nil
+	end
+    
+    self._layerColor:setTouchEnabled(true)
+   
+end
+
+function  SoulPveStageLayer:_onGiveUpChapter(data)
+  -- 1 放弃后重置进度
+  -- 2 获得奖励要弹窗，并且要重置进度
+    --首先是要重置进度
+    G_Me.soulPveData:resetProcess()  --进度清空
+	G_Me.soulPveData:setCurrentStage(0)   --进度清空
+    local choice =rawget(data, "choice")
+    if choice == SoulPveConst.BACK_CONFIRM_OK then
+    	--弹窗显示
+    	--使用掉次数
+        G_Me.soulPveData:useChallengeNumber() 
+
+	    G_Popup.newPopupWithTouchEnd(function()
+			return require("app.scenes.soulPve.SoulPveAwardPop").new(self._chapter,self._stageNumber-1,self._stageCount,nil),function(event)
+				if event == G_Popup.EVENT_POPUP_CLOSE then
+					    	--点击按钮，这时候应该是退出了吧
+			    	self:_exitScene()
+				end
+			end
+		end)
+
+    else
+    	self:_exitScene()
+    end
+	-- body
+end
+
+function SoulPveStageLayer:_onCheckStage(data)	
+	G_Me.soulPveData:addCheckedNumber()
+	self:_updateCheckNum()
+	--洞察之后按钮变灰色	
+ --    local btnGet = self._csbNode:getSubNodeByName("ProjectNode_button_check")
+	-- UpdateButtonHelper.updateNormalButton(btnGet,{
+	-- 	state = UpdateButtonHelper.STATE_GRAY,
+	-- 	desc = G_lang.get("lang_soul_pve_buy_check"),
+	-- })
+	local nodeCheck=self._csbNode:getSubNodeByName("ProjectNode_check") 
+    nodeCheck:setVisible(false)
+
+	--播放洞察特效等
+	for i=1, #self._items do
+		self._items[i]:check(rawget(data,"monster_info")[i] or 0,true)  --里边的数据就是data中的
+    end
+    self._layerColor:setTouchEnabled(true)
+end
+
+function SoulPveStageLayer:_addMaskLayer()
+    self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+    self._layerColor:setContentSize(display.width, display.height)
+    self._layerColor:setAnchorPoint(0.5,0.5)
+    self:addChild(self._layerColor)
+    
+    self._layerColor:setTouchEnabled(false)
+    self._layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    self._layerColor:registerScriptTouchHandler(function(event)
+        return true
+    end)
+end
+
+function SoulPveStageLayer:_onBuffClick( )
+	if not self._panelBuff:isVisible() and #G_Me.soulPveData:getAttrbutes() == 0 then
+		G_Popup.tip(G_lang.get("lang_soul_pve_no_buff_tips"))
+		return
+	end
+	
+	-- 弹出效果，后边优化
+	-- if  self._panelBuff:isVisible()==false then
+	-- 	self._panelBuff:setVisible(true)
+	-- 	self._panelBuff:setScale(0)
+	-- 	self._panelBuff:runAction(cc.EaseBackOut:create(cc.Spawn:create(cc.ScaleTo:create(0.3,1))))
+	-- else
+	-- 	self._panelBuff:setVisible(false)
+	-- end
+
+	self._panelBuff:setVisible(not self._panelBuff:isVisible())
+end
+
+function SoulPveStageLayer:_onPanelConTouchBuff( sender,state )
+	if state == ccui.TouchEventType.began then
+		self._panelBuff:setVisible(false)
+	end
+end
+
+function SoulPveStageLayer:_updateBuffPanel( )
+	for i=1,SoulPveConst.MAX_ATTR do
+		self._panelBuff:updateLabel("Text_title_attr"..tostring(i),{
+			text = "",
+		})
+		self._panelBuff:updateLabel("Text_num_attr"..tostring(i),{
+			text = "",
+		})
+	end
+	local buffs = G_Me.soulPveData:getAttrbutes()
+	if self._panelBuff ~= nil then
+		for i=1,#buffs do
+			local tBuff =  buffs[i] 
+			local strName,strValue = "",""
+			if(tBuff ~= nil)then
+				strName,strValue = tBuff.attrName..":","+"..tBuff.attrValue
+			end
+			self._panelBuff:updateLabel("Text_title_attr"..tostring(i),{text=strName})
+			local textNumAttr = self._panelBuff:getSubNodeByName("Text_num_attr"..tostring(i))
+			textNumAttr:setString(strValue)
+		end
+	end
+	-- --根据个数来自适应
+	local imageBg = self._panelBuff:getSubNodeByName("Image_bg")
+	local size = imageBg:getContentSize()
+
+	local offSetY = 0
+	if #buffs == 1 then
+		offSetY = 130
+	else
+		offSetY = (SoulPveConst.MAX_ATTR - #buffs )*19
+	end
+	imageBg:setContentSize(size.width,160-offSetY)
+end
+
+function SoulPveStageLayer:_bossShowOK( )
+	-- body
+	--bossShowOK
+	local args = {
+		chapter = self._chapter,
+		hasProgress = self._hasProcess,
+		bossShow = false
+	}
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SOUL_PVE_CHANGE_STAGE, nil, false, args)
+	self:removeFromParent()
+end
+
+function SoulPveStageLayer:_bossShow()
+	-- body
+	--self._layerColor:setTouchEnabled(true)
+	local boss = require("app.scenes.soulPve.SoulPveItem").new(nil,0,true,nil)  --下标从0开始 后端需求
+	self._csbNode:getSubNodeByName("Node_item"):addChild(boss)
+	boss:setPosition(SoulPveConst.ITEM_POINTS[1][1].point)
+	boss:showTrue(G_Me.soulPveData:getChapterBossType())
+	local talkText = ConfigHelper.get("soul_islands_statue_info",G_Me.soulPveData:getChapterBossType()).buff_name
+	boss:bossShowtalk(talkText,true)
+	
+	if self._scheduleHandler then
+		SchedulerHelper.cancelCountdown(self._scheduleHandler)
+		self._scheduleHandler= nil
+	end
+
+	self._scheduleHandler = SchedulerHelper.newSchedule(function()
+        boss:bossShowtalk(talkText,true)
+	end, 5)
+    
+    local btnGet = self._csbNode:getSubNodeByName("ProjectNode_button_boss")
+    btnGet:setVisible(true)
+
+  --  self._csbNode:getSubNodeByName("Node_award"):setVisible(false)
+end
+
+function SoulPveStageLayer:_initEnemy()
+    local stageType = G_Me.soulPveData:getStageType(self._stage) 
+    --分为是不是boss
+    local monsterNumber = 0
+    local isBoss=false
+    if stageType == SoulPveConst.STAGE_TYPE_BOSS then
+       --boss关卡 点亮并且没有洞察 并且一个位置
+        monsterNumber = 1  
+        isBoss= true  
+    --    self._csbNode:getSubNodeByName("Node_award"):setVisible(false)
+    else
+	    monsterNumber=ConfigHelper.get("soul_islands_chapter_info",self._chapter).monster_num		
+    end
+    local points = SoulPveConst.ITEM_POINTS[monsterNumber]	
+	for i=1,monsterNumber do
+	    --这里后边判断，如果是boss或者洞察过的 那么全亮
+
+		local mapItem = require("app.scenes.soulPve.SoulPveItem").new(handler(self,self._onItemClick),i,isBoss,handler(self,self._onCheckOver))  --下标从0开始 后端需求
+		self._csbNode:getSubNodeByName("Node_item"):addChild(mapItem)
+		mapItem:setPosition(points[i].point)
+		if points[i].up then
+			mapItem:setTextUp()
+		end
+		if points[i].bubbleLeft then
+			mapItem:setBubbleLeft(true)
+		end
+		self._items[i]=mapItem
+
+		if isBoss then
+			mapItem:showTrue(G_Me.soulPveData:getChapterBossType())
+		else
+			--如果不是boss 那么就选择bubbleId
+			mapItem:setBubbleId(self:_getRandomBubbleId(SoulPveConst.BUBBLE_MIN,SoulPveConst.BUBBLE_MAX))
+		end
+    end 
+    self._items[1]:stoneTalk(true)
+    self._itemIndex = self._itemIndex+1 
+    --加入定时器
+    if stageType ~= SoulPveConst.STAGE_TYPE_BOSS then
+
+    	if self._scheduleHandler then
+			SchedulerHelper.cancelCountdown(self._scheduleHandler)
+			self._scheduleHandler = nil
+		end
+
+    	self._scheduleHandler = SchedulerHelper.newSchedule(function()
+    	    if self._itemIndex > #self._items then
+            	self._itemIndex = 1
+        	end
+            self._items[self._itemIndex]:stoneTalk(true)
+            self._itemIndex = self._itemIndex+1 
+           
+   		end, 3)
+    end
+end
+
+function SoulPveStageLayer:_getRandomBubbleId(min,max)
+	-- body
+	--该递归函数如果max - min < #_items 则会引起无限循环，所以稍作处理下
+	if max - min < #self._items then
+		return 0
+	end
+	local r = math.random(min,max)
+	local isRepeat = false
+	for i = 1 , #self._items do
+		if r == self._items[i]:getBubbleId() then
+			isRepeat = true
+			break
+		end
+	end
+	if isRepeat then 
+		return self:_getRandomBubbleId(min,max)
+	end
+	return r
+end
+--排行榜回调
+function SoulPveStageLayer:_openRankPopup()
+	G_Popup.newPopup(function ()
+		return require("app.scenes.soulPve.SoulPveStageRankPop").new()
+	end)
+end
+
+function SoulPveStageLayer:_openPackage()
+	local packItemList = {}
+	packItemList = GlobalFunc.combineSameItems(G_Me.soulPveData:getBagAwards())
+	G_Popup.newPopup(function()
+        return require("app.scenes.soulPve.SoulPveStagePackPopup").new(packItemList)
+    end)
+end
+
+function SoulPveStageLayer:_openShop( ... )
+	local ShopConst = require("app.const.ShopConst")
+	G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.SOUL_PVE_SHOP)
+	end)
+end
+
+function SoulPveStageLayer:_openHelpPop()
+	local subTitles = {G_lang.get("lang_soul_pve_rule_title"),G_lang.get("lang_soul_pve_stage_rule_title")}
+	local subContents = {G_lang.get("lang_soul_pve_rule_content"),G_lang.get("lang_soul_pve_stage_rule_content")}
+	G_Popup.newHelpPopupWithSubTitle(G_lang.get("lang_soul_pve_help_title"),subTitles,subContents)
+end
+
+function SoulPveStageLayer:_onItemClick(idx) --仍然从1开始
+    G_HandlersManager.soulPveHandler:sendChallengeStage(idx-1)   
+end
+function SoulPveStageLayer:_onCheckOver( )
+	-- body
+ 	self._layerColor:setTouchEnabled(false)
+end
+function SoulPveStageLayer:_onShowTrue()
+	-- body
+	self._layerColor:setTouchEnabled(false)
+end
+--洞察
+function SoulPveStageLayer:_checkAll()  
+  --  if G_Me.soulPveData:getCheckedNumber()>=G_Me.soulPveData:getMaxCheckNumber() then
+    if G_Me.soulPveData:getLeftCheckNumber()<=0 then
+    	-- 瓢字
+        self._showBuyCheckCount()
+    else
+    	G_HandlersManager.soulPveHandler:sendCheckStage()
+    end
+end
+
+function SoulPveStageLayer:_setBottomNodeVisible(visible)
+	self._csbNode:getSubNodeByName("Node_check_stage"):setVisible(visible) 
+	self._csbNode:getSubNodeByName("Node_award"):setVisible(visible and self._hasAward)
+	-- body
+end
+
+--******************
+--2.8.5版本功能
+--******************
+--购买洞察次数
+function SoulPveStageLayer:_showBuyCheckCount( )
+    local CommonBuyCount = require("app.common.CommonBuyCount")
+    local functionType = G_VipConst.FUNC_TYPE_SOUL_PVE_CHECK
+    local buyedCount = G_Me.soulPveData:getBuyCheckCount()
+    local maxBuyNum,initNum,priceId = CommonBuyCount.getFuncCostValues(functionType)
+    local totalCount = maxBuyNum
+    local canBuyCount = totalCount - buyedCount
+    
+    if canBuyCount <= 0 then --次数用完
+        G_Popup.tip(G_lang.get("lang_soul_pve_no_more_buy_check_count"))
+    else
+        local function onBuyChange(count)
+            return G_Me.soulPveData:getBuyCheckCountTotalCost(count)
+        end
+
+        local function onSureClick(count)
+            G_HandlersManager.soulPveHandler:sendBuyCheckCount(count)
+        end
+
+        require("app.common.ConfirmAlert").createCommonBuyCountMulti(G_lang.get("lang_soul_pve_title_buy_check_count"),
+            canBuyCount,onBuyChange,onSureClick)
+    end
+end
+--购买成功后的回调，刷新界面等其他骚操作
+function SoulPveStageLayer:_onBuyCheckCount()
+    self._csbNode:updateLabel("Text_check_num",G_lang.get("lang_soul_pve_title_left_check_count",{num =G_Me.soulPveData:getLeftCheckNumber()}))
+	G_Popup.tip(G_lang.get("lang_soul_pve_buy_count_success"))
+end
+
+--退出方法
+function SoulPveStageLayer:_exitScene()
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SOUL_PVE_CHANGE_STAGE, nil, false)
+	self:removeFromParent()
+end
+
+--****************
+function SoulPveStageLayer:onExit()
+	self._items={}
+	
+	if self._scheduleHandler then
+		SchedulerHelper.cancelCountdown(self._scheduleHandler)
+		self._scheduleHandler= nil
+	end
+	if self._layerColor then
+		self._layerColor:removeFromParent(true)
+        self._layerColor = nil
+	end
+
+	if self._nodeEffectStair then
+		self._nodeEffectStair:removeFromParent(true)
+		self._nodeEffectStair = nil
+	end
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode then
+		self._csbNode:removeFromParent(true)
+	    self._csbNode = nil
+	end
+end
+return SoulPveStageLayer

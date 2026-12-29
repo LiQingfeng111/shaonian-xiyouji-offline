@@ -1,0 +1,588 @@
+--
+-- Author: wanqiang
+-- Date: 2017-11-08 14:56:44
+--
+--金宝幻化
+local TreasureTransform = class("TreasureTransform",function()
+	return cc.Layer:create()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local TreasureInfo = require "app.cfg.treasure_info"
+local TreasureCommon = require "app.scenes.treasure.TreasureCommon"
+
+function TreasureTransform:ctor()
+	self._csbNode = nil
+
+
+	self._selectInfo = {}     --宝物选择信息
+
+	self._toId = nil    --要幻化成宝物baseId
+
+	self._aroundEffect = nil  --幻化按钮流光特效
+
+	self._bgEffect = nil      --场景特效
+
+	self._touchLockLayer = nil
+
+	self:setNodeEventEnabled(true)
+end
+
+function TreasureTransform:onEnter()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureTransform", "knightTransform"))
+	self:addChild(self._csbNode)
+	--适配
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self:_initUI()
+
+	self:_addBgEffect()
+
+	self:_updateUI()
+
+	--self:_addTimer()	
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_TRANSFORM_CHOICE_FROM, self._onChoiceFrom, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_TRANSFORM_CHOICE_TO, self._onChoiceTo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_TRANSFORM_SUCCESS, self._onTransformSuccess, self)
+end
+
+--初始化数据
+function TreasureTransform:_initData()
+	local selectIds = {}
+	local selectData = self._selectInfo.selectData
+	self._selectInfo.selectIds = selectIds
+	self._selectInfo.selectOneId = nil
+
+	if selectData then
+		for kId,v in pairs(selectData) do
+			if G_Me.treasureData:getTreasureByID(kId) then
+				selectIds[#selectIds + 1] = kId
+				if self._selectInfo.selectOneId == nil then
+					self._selectInfo.selectOneId = kId
+				end
+			else
+				selectData[kId] = nil
+			end
+		end
+	end
+end
+
+function TreasureTransform:_initUI()
+	--选择幻化宝物的按钮
+	local fromChoiceButton = self._csbNode:updateButton("Button_choice_from", function()
+		self:_openChoiceKnightFromLayer()
+	end)
+	self:_addSpark2Button(fromChoiceButton)
+
+	--选择幻化成哪个宝物的按钮
+	local toChoiceButton = self._csbNode:updateButton("Button_choice_to", function()
+		self:_openChoiceKnightToLayer()
+	end)
+	self:_addSpark2Button(toChoiceButton)
+
+	--幻化预览
+	self._csbNode:updateButton("Button_preview", function()
+		self:_openPreviewPop()
+	end)
+
+	self._csbNode:updateLabel("Text_preview",{
+		text  = G_lang.get("lang_knight_transfrom_preview_title"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	local transformButton = self._csbNode:getSubNodeByName("ProjectNode_transform")
+	UpdateButtonHelper.updateBigButton(transformButton,{
+		desc  = G_lang.get("lang_knight_transfrom_btn_text"),
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		callback = handler(self,self._onKnightTransformClick)
+	})
+
+	self._csbNode:updateLabel("Text_tip",{
+		text = G_lang.get("lang_goldTreasure_choice_to_tip_1"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	self._csbNode:getSubNodeByName("Node_item_cost1"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_item_cost2"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_choice"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	self._csbNode:updateLabel("Text_choice_title",G_lang.get("lang_goldTreasure_transfrom_choice_choose_str"))
+
+	local layer = ccui.Layout:create()
+	self._touchLockLayer = layer
+	layer:setContentSize(display.width,display.height)
+	layer:setTouchEnabled(false)
+	self:addChild(layer,1)
+end
+
+function TreasureTransform:_addBgEffect()
+	if G_GameSetting:isEffectEnabled() then
+		self._bgEffect = require("app.effect.EffectNode").new("effect_BG_lianhuatai")
+		self._bgEffect:play()
+		self._bgEffect:setPosition(display.cx, display.cy)
+		self:addChild(self._bgEffect, 3)
+	end
+end
+
+function TreasureTransform:_updateUI()
+	self:_updateKnightImage()
+	self:_updatePartUI()
+end
+
+--更新UI
+function TreasureTransform:_updatePartUI()
+	local selectIds = self._selectInfo.selectIds
+
+	self:_removeRoudEffect()
+
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	local itemCostNode1 = self._csbNode:getSubNodeByName("Node_item_cost1") --限时消耗
+	local itemCostNode2 = self._csbNode:getSubNodeByName("Node_item_cost2") --正常消耗
+	local btnPreview = self._csbNode:getSubNodeByName("Button_preview")
+	itemCostNode1:setVisible(false)
+	itemCostNode2:setVisible(false)
+	btnPreview:setVisible(false)
+
+	if selectIds and #selectIds > 0 and self._toId then
+		--幻化消耗的道具UI更新,优先限时类道具
+		local itemCost = self:getTreasureItemCost(self._toId,selectIds)
+		local totalSize = itemCost.size
+		local costSize1 = G_Responder.getNumByTypeAndValue(itemCost.type,itemCost.valueBound)
+		costSize1 = math.min(costSize1,totalSize)
+		if costSize1 > 0 then
+			local costParam = {
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				type = itemCost.type,
+				value = itemCost.valueBound,
+				size = costSize1
+			}
+			local cParams = TypeConverter.convert(costParam)
+			itemCostNode1:updateLabel("Text_item_title",G_lang.get("lang_knight_transfrom_item_cost_title",{itemName = cParams.cfg.name}))
+			UpdateNodeHelper.updateCommonCostMiniNode(itemCostNode1:getSubNodeByName("ProjectNode_cost"),costParam)
+			itemCostNode1:setVisible(true)
+		end
+
+		if costSize1 < totalSize then
+			local costParam = {
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				type = itemCost.type,
+				value = itemCost.value,
+				size = totalSize - costSize1
+			}
+			local cParams = TypeConverter.convert(costParam)
+			itemCostNode2:updateLabel("Text_item_title",G_lang.get("lang_knight_transfrom_item_cost_title",{itemName = cParams.cfg.name}))
+			UpdateNodeHelper.updateCommonCostMiniNode(itemCostNode2:getSubNodeByName("ProjectNode_cost"),costParam)
+			itemCostNode2:setVisible(true)
+		end
+
+		--给幻化按钮添加流光特效
+		local haveItemNum = G_Responder.getNumByTypeAndValue(itemCost.type,itemCost.value) + costSize1
+		if haveItemNum >= itemCost.size then
+			local RoundEffectHelper = require("app.common.RoundEffectHelper")
+			self._aroundEffect = RoundEffectHelper.addBigBtnRoundEffect(self._csbNode:getSubNodeByName("ProjectNode_transform"))
+		end
+
+		--选择一个，幻化预览才显示
+		btnPreview:setVisible(#selectIds == 1)
+	end
+
+	--更新左右选择按钮可见性
+	self._csbNode:getSubNodeByName("Button_choice_from"):setVisible(self._selectInfo.selectOneId == nil)
+	self._csbNode:getSubNodeByName("Button_choice_to"):setVisible(self._selectInfo.selectOneId ~= nil and self._toId == nil)
+	--虚影
+	self._csbNode:getSubNodeByName("Image_ba_xuying"):setVisible(self._selectInfo.selectOneId == nil)
+end
+
+function TreasureTransform:_updateKnightImage()
+	local selectIds = self._selectInfo.selectIds
+
+	local leftTreasureNode = self._csbNode:getSubNodeByName("Node_knight_left")
+	local rightTreasureNode = self._csbNode:getSubNodeByName("Node_knight_right")
+	leftTreasureNode:removeAllChildren()
+	rightTreasureNode:removeAllChildren()
+
+
+	--更新左边宝物
+	local serverData =nil
+	if self._selectInfo.selectOneId then
+		serverData = G_Me.treasureData:getTreasureByID(self._selectInfo.selectOneId)
+		local oneKId = serverData.id
+		local treasureImg = self:_createTreasureImage(oneKId,handler(self,self._openChoiceKnightFromLayer))
+		leftTreasureNode:addChild(treasureImg)
+
+		local treasureInfo = G_ConfigHelper.get("treasure_info",serverData.base_id)
+        --宝物特效
+    	local TreasureUIHelper = require("app.scenes.treasure.TreasureUIHelper")
+    	TreasureUIHelper.playGildEffect(treasureImg,treasureInfo,serverData)
+		treasureImg:setName("leftKnight")
+
+		--选择数量大于1才显示
+		local choiceNode = self._csbNode:getSubNodeByName("Node_choice")
+		choiceNode:setVisible(#selectIds > 1)
+		choiceNode:updateLabel("Text_choice_num",#selectIds)
+	else
+		self._csbNode:getSubNodeByName("Node_choice"):setVisible(false)
+	end
+
+	--更新右边宝物，宝物形象不会变
+	if self._toId then
+		local treasureImg = self:_createRightTreasureImage(self._toId,handler(self,self._openChoiceKnightToLayer))
+		rightTreasureNode:addChild(treasureImg)
+		treasureImg:setName("rightKnight")
+
+		serverData = G_Me.treasureData:getTreasureByID(self._selectInfo.selectOneId)
+		if serverData then
+			local treasureInfo = G_ConfigHelper.get("treasure_info",serverData.base_id)
+	        --宝物特效
+	    	local TreasureUIHelper = require("app.scenes.treasure.TreasureUIHelper")
+	    	TreasureUIHelper.playGildEffect(treasureImg,treasureInfo,serverData)
+	    end
+	end
+end
+
+--移除流光特效
+function TreasureTransform:_removeRoudEffect()
+	if self._aroundEffect then
+		self._aroundEffect:removeFromParent()
+		self._aroundEffect = nil
+	end
+end
+
+
+function TreasureTransform:_onChoiceFrom(selectInfo)
+	--若选择档次不同，需清除要幻化的宝物
+	if self._selectInfo.selectIndex ~= selectInfo.selectIndex then
+		self._selectInfo.selectIndex = selectInfo.selectIndex
+		self._toId = nil
+	end
+
+	self._selectInfo.selectData = selectInfo.selectData
+
+	self:_initData()
+
+	self._toId = nil
+
+	self:_updateUI()
+end
+
+function TreasureTransform:_onChoiceTo(toId)
+	self._toId = toId
+	self:_updateUI()
+end
+
+function TreasureTransform:_createTreasureImage(treasureId,clickCallBack)
+	local treasureData = G_Me.treasureData:getTreasureByID(treasureId)
+    local cfgData = TreasureInfo.get(treasureData.base_id)
+
+    local imageUrl = G_Url:getImage_treasure(1)
+    local treasureImage = ccui.ImageView:create(imageUrl)
+    treasureImage:loadTexture(G_Url:getImage_treasure(cfgData.res_id))
+    treasureImage:setScale(1.2)
+    treasureImage:setAnchorPoint(cc.p(0.5,0))
+    treasureImage:setPositionY(0)
+    treasureImage:runAction(cca.loop(cca.seq({cca.moveBy(1.5,0,8),
+        cca.moveBy(1.5,0,-8)})))
+    self:_addKnightImageTouchListeber(treasureImage,clickCallBack)
+	treasureImage:setTouchEnabled(true)
+
+	return treasureImage
+end
+function TreasureTransform:_createRightTreasureImage(treasureId,clickCallBack)
+    local cfgData = TreasureInfo.get(treasureId)
+
+    local imageUrl = G_Url:getImage_treasure(1)
+    local treasureImage = ccui.ImageView:create(imageUrl)
+    treasureImage:loadTexture(G_Url:getImage_treasure(cfgData.res_id))
+    treasureImage:setScale(1.2)
+    treasureImage:setAnchorPoint(cc.p(0.5,0))
+    treasureImage:setPositionY(0)
+    treasureImage:runAction(cca.loop(cca.seq({cca.moveBy(1.5,0,8),
+        cca.moveBy(1.5,0,-8)})))
+    self:_addKnightImageTouchListeber(treasureImage,clickCallBack)
+	treasureImage:setTouchEnabled(true)
+
+	return treasureImage
+end
+
+function TreasureTransform:_addKnightImageTouchListeber(treasureImg,clickCallBack)
+	treasureImg:addTouchEventListener(function(sender,state)
+		if state == ccui.TouchEventType.began then
+			G_AudioManager:playSoundById(52)
+			treasureImg:setScale(1.25)
+		elseif state == ccui.TouchEventType.ended then
+			treasureImg:setScale(1.2)
+			if type(clickCallBack) == "function" then
+				clickCallBack()
+			end
+		elseif state == ccui.TouchEventType.canceled then
+			treasureImg:setScale(1.2)
+		end
+	end)
+end
+
+--给按钮加闪烁特效
+function TreasureTransform:_addSpark2Button(node)
+	local fadeout = cc.FadeTo:create(1, 80)
+    local fadein = cc.FadeTo:create(1, 255)
+    local seq = cc.Sequence:create(fadeout, fadein)
+    local repeatAction = cc.RepeatForever:create(seq)
+    node:runAction(repeatAction)
+end
+
+function TreasureTransform:getTreasureItemCost(treasureId,selectIds)
+	local TreasureAwakenInfo = require("app.cfg.goldtreasure_awaken_info")
+
+	local info = ConfigHelper.get("treasure_transform_info",treasureId)
+
+	--消耗金宝数量
+	--金宝觉醒，红宝精炼
+	local ids = selectIds or {}
+	--胚子
+	local cardNum = 0
+	for i = 1,#ids do
+		local treasureData = G_Me.treasureData:getTreasureByID(ids[i])
+		local awakenMaxInfo = TreasureAwakenInfo.get(treasureId,treasureData.awaken_level)
+		if  awakenMaxInfo then 
+			for j= 0,treasureData.awaken_level do
+				local awakenInfo = TreasureAwakenInfo.get(treasureId,j)
+				cardNum = cardNum + awakenInfo.cost_card
+			end
+		end
+
+		local refinMaxInfo = ConfigHelper.get("treasure_purify_info",treasureData.refine_level ,info.color)
+		if  refinMaxInfo then 
+			for j= 0,treasureData.refine_level - 1 do
+				local refinInfo = ConfigHelper.get("treasure_purify_info",j,info.color)
+				cardNum = cardNum + refinInfo.cost_card
+			end
+		end
+			
+		--本身要消耗1
+		cardNum = cardNum + 1
+		
+	end
+	local itemInfo = {
+		type  = info.transform_type,
+		value = info.transform_value,
+		valueBound = info.transform_bound_value,  --限时道具类型
+		size  = info.transform_size * cardNum
+	}
+
+	return itemInfo
+end
+function TreasureTransform:_onTransformSuccess(data)
+	local selectIds = self._selectInfo.selectIds or {}
+
+	local sAwards = data.reduce or {}
+	local awards = {}
+	awards[#awards + 1] = {
+		type  = TypeConverter.TYPE_TREASURE,
+		value = self._toId,
+		size  = #selectIds
+	}
+	--消耗数据，最后不显示
+	-- for i = 1,#sAwards do
+	-- 	local award = sAwards[i]
+	-- 	awards[#awards + 1] = {
+	-- 		type = award.type,
+	-- 		value = award.value,
+	-- 		size = award.size
+	-- 	}
+	-- end
+	
+	self._selectInfo = {}
+	self._toId = nil
+	self:_playTransformSuccessEffect(awards)
+
+	self._csbNode:getSubNodeByName("Button_preview"):setVisible(false)
+	self._csbNode:getSubNodeByName("Node_choice"):setVisible(false)
+	self:_removeRoudEffect()
+	self._touchLockLayer:setTouchEnabled(true)
+end
+
+--播放幻化成功的特效
+function TreasureTransform:_playTransformSuccessEffect(awards)
+	local leftTreasureNode = self._csbNode:getSubNodeByName("Node_knight_left")
+	local rightTreasureNode = self._csbNode:getSubNodeByName("Node_knight_right")
+	local rightImgage = ccui.Helper:seekNodeByName(rightTreasureNode,"rightKnight")
+	if rightImgage then 
+		rightImgage:setVisible(false)
+	end
+
+	G_AudioManager:playSoundById(9146)
+	local effect1 = self:_createEffectNode("effect_knight_transform_1",function(eventName)
+		if eventName == "finish" then
+			--播放左边的特效之后播右边特效
+			local effect2 = self:_createEffectNode("effect_knight_transform_2",function(eventName)
+				if eventName == "finish" then
+					G_Popup.awardTips(awards)
+					if rightImgage then
+						rightImgage:setVisible(true)
+					end
+					self:_onTransformSuccessFinish()
+				end
+			end)
+			rightTreasureNode:addChild(effect2)
+			
+			local effect5 = self:_createEffectNode("effect_knight_transform_5")
+			rightTreasureNode:addChild(effect5,1)
+
+			local action = cc.Sequence:create(cc.DelayTime:create(0.15),cc.CallFunc:create(function()
+				local effect3 = self:_createEffectNode("effect_knight_transform_3")
+				rightTreasureNode:addChild(effect3,1)
+			end))
+			rightTreasureNode:runAction(action)
+			self:_playTransformSuccessRightKnightEffect()
+		end
+	end)
+	local effect5 = self:_createEffectNode("effect_knight_transform_5")
+	leftTreasureNode:addChild(effect1)
+	leftTreasureNode:addChild(effect5)
+	self:_playTransformSuccessLeftKnightEffect()
+end
+
+function TreasureTransform:_onTransformSuccessFinish()
+	self:_updatePartUI()
+	self._touchLockLayer:setTouchEnabled(false)
+end
+
+--幻化成功左边宝物动作特效
+function TreasureTransform:_playTransformSuccessLeftKnightEffect()
+	local leftTreasureNode = self._csbNode:getSubNodeByName("Node_knight_left")
+	local treasureImg = ccui.Helper:seekNodeByName(leftTreasureNode,"leftKnight")
+	if treasureImg == nil then return end
+
+	local scaleAction = cc.ScaleTo:create(0.08,0.8)
+	local moveAction = cc.EaseSineIn:create(cc.MoveBy:create(0.08,cc.p(0,600)))
+	local removeSelf = cc.RemoveSelf:create()
+
+	local seqAction = cc.Sequence:create(scaleAction,moveAction,removeSelf)
+	treasureImg:runAction(seqAction)
+end
+
+--幻化成功右边宝物动作特效
+function TreasureTransform:_playTransformSuccessRightKnightEffect()
+	local rightTreasureNode = self._csbNode:getSubNodeByName("Node_knight_right")
+	local treasureImg = ccui.Helper:seekNodeByName(rightTreasureNode,"rightKnight")
+	if treasureImg == nil then return end
+	treasureImg:setTouchEnabled(false)
+
+	local delayAction = cc.DelayTime:create(0.16)
+	local scaleActionBig = cc.ScaleTo:create(0.08,1.4)
+	local scaleActionSmall = cc.ScaleTo:create(0.08,1.2)
+	local finishFunc = cc.CallFunc:create(function()
+		local upDown = cc.Sequence:create(cc.MoveBy:create(1, cc.p(0, 10)), cc.MoveBy:create(1, cc.p(0, -10)))
+		local repeatAction = cc.RepeatForever:create(upDown)
+		treasureImg:runAction(repeatAction)
+	end)
+
+	local seqAction = cc.Sequence:create(delayAction,scaleActionBig,scaleActionSmall,finishFunc)
+	treasureImg:runAction(seqAction)
+end
+
+function TreasureTransform:_createEffectNode(name,eventFunc)
+	local effect = require("app.effect.EffectNode").new(name,eventFunc)
+	effect:setPosition(0,0)
+	effect:setAutoRelease(true)
+	effect:play()
+
+	return effect
+end
+
+function TreasureTransform:_openChoiceKnightFromLayer()
+	local TreasureTransformChoiceLayer = require("app.scenes.knightTransform.TreasureTransformChoiceLayer")
+	local layer = TreasureTransformChoiceLayer.new(self._selectInfo.selectData,self._selectInfo.selectIndex)
+    display.getRunningScene():addToPopupLayer(layer)
+end
+
+function TreasureTransform:_openChoiceKnightToLayer()
+	local layer = require("app.scenes.knightTransform.TreasureTransformChoiceToLayer").new(self._selectInfo)
+    display.getRunningScene():addToPopupLayer(layer)
+end
+
+function TreasureTransform:_openPreviewPop()
+	G_Popup.newPopup(function()
+		local fromKnightDatas = G_Me.treasureData:getTreasureByID(self._selectInfo.selectOneId)
+		return require("app.scenes.knightTransform.TreasureTransformPreviewPop").new(fromKnightDatas,self._toId)
+	end)
+end
+
+function TreasureTransform:_onKnightTransformClick()
+
+	local selectIds = self._selectInfo.selectIds
+
+	--判断是否选择了需要幻化的宝物
+	if selectIds == nil or #selectIds <= 0 then
+		G_Popup.tip(G_lang.get("lang_goldTreasure_choice_from_tip"))
+		return
+	end
+
+	--判断是否选择幻化后的宝物
+	if self._toId == nil then
+		G_Popup.tip(G_lang.get("lang_goldTreasure_choice_to_tip"))
+		return
+	end
+
+	--判断道具是否足够
+	local costParams = {}
+	local isCanTransform = true
+	local itemCost = self:getTreasureItemCost(self._toId,selectIds)
+	--判断限时情况
+	local costSize1 = G_Responder.getNumByTypeAndValue(itemCost.type,itemCost.valueBound)
+	if costSize1 > 0 then
+		costParams[#costParams+1] = {
+			type = itemCost.type,
+			value = itemCost.valueBound,
+			size = costSize1 > itemCost.size and itemCost.size or costSize1
+		}
+	end
+	if costSize1 < itemCost.size then
+		local params = {
+			type = itemCost.type,
+			value = itemCost.value,
+			size = itemCost.size - costSize1
+		}
+		isCanTransform = G_Responder.enoughGood(params)
+		costParams[#costParams+1] = params
+	end
+
+	--条件都满足，发幻化请求
+	if isCanTransform then
+		G_Popup.newPopup(function()
+				return require("app.scenes.knightTransform.KnightTransformConfirmPop").new(TypeConverter.TYPE_TREASURE,costParams,function()
+				if self._toId == nil then
+					G_Popup.tip(G_lang.get("lang_knight_transfrom_tryagain_tip"))
+					return 
+				end
+				G_HandlersManager.knightTransformHandler:sendTreasureMagic(selectIds,self._toId)
+			end)
+		end)
+	end
+end
+
+
+function TreasureTransform:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	if self._bgEffect then
+		self._bgEffect:removeFromParent()
+		self._bgEffect = nil
+	end
+
+	if self._touchLockLayer then
+		self._touchLockLayer:removeFromParent()
+		self._touchLockLayer = nil
+	end
+
+	self._aroundEffect = nil
+end
+
+return TreasureTransform

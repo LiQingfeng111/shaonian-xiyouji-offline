@@ -1,0 +1,1347 @@
+--TreasureEnhanceLayer.lua
+
+--[====================[
+
+    宝物强化主界面
+    作者：kaka
+
+]====================]
+
+local TreasureEnhanceLayer=class("TreasureEnhanceLayer",function()
+	return cc.Layer:create()
+end)
+
+
+local TreasureInfo = require("app.cfg.treasure_info")
+local TreasureCommon = require("app.scenes.treasure.TreasureCommon")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local EffectNode = require("app.effect.EffectNode")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require ("app.common.UpdateNodeHelper")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+-- local ItemConst = require("app.const.ItemConst")
+-- local TypeConverter = require ("app.common.TypeConverter")
+local TeamHelper = require("app.scenes.team.TeamHelper")
+
+local TREASURE_NORMAL_SCALE = EquipCommon.EQUIP_NORMAL_SCALE
+
+
+function TreasureEnhanceLayer:ctor( treasureId, posId )
+	-- body
+	self:setNodeEventEnabled(true)
+
+	self._treasureId = treasureId or 0
+    self._posId = posId or 0    --装备阵容位
+
+	self._treasureData = nil            --当前宝物实时数据
+	self._treasureCfgData = nil         --当前宝物配置数据
+	self._moneyNeedCost = 0             --需要消耗的银币
+
+    self._isPlaying = false  	--是否正在播放特效
+    self._lastEnhanceLevel = 0          --上次强化等级
+    self._lastEnhanceExp = 0            --上次强化经验
+
+    self._lastMasterLevel = 0  --当前强化大师等级
+    self._lastTargetLevel = 0  --上级强化大师目标等级
+    self._nextTargetLevel = 0  --下级强化大师目标等级
+
+    self._lastAttrTable = {}         --养成影响战斗力属性表
+    self._lastMasterAttrTable = {}   --强化大师影响战斗力属性表
+
+    self._parentLayer = nil
+	self._treasureImage = nil
+
+	--UI widgets
+	self._csbNode = nil
+
+    self._masterResultNode = nil
+
+	self._treasureFoodList = {}      --待吞噬的宝物widgets
+	self._treasureChooseIdList = {}  --选中的要吞噬的宝物IDS
+	self._loadingBarPreview = nil
+	self._loadingBarProgress = nil
+
+	self._autoAddButton = nil
+	self._upgradeButton = nil
+	self._isFastLvupOpen = false
+	self._isAutoState = true  --自动添加按钮状态 是否是自动添加素材状态
+
+    self._btnEffectNode = nil  --按钮特效
+
+    self._totalExpNode = nil   --经验宝物总经验显示节点
+
+end
+
+--初始化宝物数据
+function TreasureEnhanceLayer:_initData( ... )
+
+	-- body
+	self._treasureData = G_Me.treasureData:getTreasureByID(self._treasureId)
+    assert(self._treasureData, "TreasureEnhanceLayer:_treasureData error id="..self._treasureId)
+
+	self._treasureCfgData = TreasureInfo.get(self._treasureData.base_id)
+	assert(self._treasureCfgData, "TreasureEnhanceLayer:_treasureCfgData error id="..self._treasureData.base_id)
+
+end
+
+--UI界面初始化
+function TreasureEnhanceLayer:_initUI( ... )
+	-- body
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureEnhanceLayer","treasure"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._autoAddButton = self._csbNode:getSubNodeByName("Button_auto_add")
+
+	self._upgradeButton = self._csbNode:getSubNodeByName("Button_upgrade")
+
+	self._isFastLvupOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_TREASURE_FAST_LVUP)
+
+	UpdateButtonHelper.updateBigButton(self._autoAddButton,{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_auto_add"),
+		callback = handler(self,self._onAutoAddClick)})
+
+	UpdateButtonHelper.updateBigButton(self._upgradeButton,{
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = self._isFastLvupOpen and G_lang.get("common_txt_one_key_lvup") or
+			G_lang.get("common_btn_upgrade"),
+		callback = handler(self,self._onUpgradeClick)})
+
+	local textProgressExp = self._csbNode:getSubNodeByName("Text_progress_exp")
+	self._csbNode:updateLabel("Text_progress_exp", {color = G_Colors.COLOR_POPUP_PROG_NUM,
+		outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize=2, fontSize=20} )
+
+	self._totalExpNode = self._csbNode:getSubNodeByName("Node_total_exp")
+	self._totalExpNode:setVisible(false)
+
+	--调整消耗银币位置
+	local moneyImage = self._csbNode:getSubNodeByName("Image_money")
+	local moneyLabel= self._csbNode:getSubNodeByName("Text_cost_money")
+	if self._isFastLvupOpen then
+		moneyImage:setPositionX(moneyImage:getPositionX() - 175)
+		moneyLabel:setPositionX(moneyLabel:getPositionX() - 175)
+	end
+
+	self._treasureImage = self._csbNode:getSubNodeByName("Image_treasure")
+    self._treasureImage:setScale(TREASURE_NORMAL_SCALE)
+    self._treasureImagePos = cc.p(self._treasureImage:getPositionX(),self._treasureImage:getPositionY())
+    self._treasureImage:setSwallowTouches(false)
+    self._treasureImage:setTouchEnabled(true)
+    self._treasureImage:addTouchEventListenerEx(handler(self,self._onTreasureTouch))
+
+	self._loadingBarPreview = self._csbNode:getSubNodeByName("LoadingBar_preview")
+	self._loadingBarProgress = self._csbNode:getSubNodeByName("LoadingBar_progress")
+
+	--待吞噬宝物
+	self._treasureFoodList = {}
+
+	for i=1,5 do
+		local foodCsbNode = self._csbNode:getSubNodeByName("ProjectNode_food"..tostring(i))
+		local foodNode = require("app.scenes.treasure.TreasureEnhanceFood").new(i, foodCsbNode,
+			handler(self,self._onAddTreasureClick), handler(self,self._onCloseTreasureClick))
+		self._treasureFoodList[i] = foodNode
+	end
+
+	--self:updateView()
+
+	self:_addStaticEffects()
+
+end
+
+
+function TreasureEnhanceLayer:_addStaticEffects( ... )
+	-- body
+	local treasureBgImage = self._csbNode:getSubNodeByName("Image_treasure_bg")
+	local parentSize = treasureBgImage:getContentSize()
+	TeamUtils.playEffect("effect_bwqh_zhen2", {x=parentSize.width/2,y=parentSize.height*0.93},
+		treasureBgImage)
+
+end
+
+--点击宝物形象
+function TreasureEnhanceLayer:_onTreasureTouch( sender,state )
+    -- body
+    -- if self._posId == 0 then
+    --     return
+    -- end
+
+    if(state == ccui.TouchEventType.began)then
+        return true
+
+    elseif(state == ccui.TouchEventType.moved)then
+
+    elseif(state == ccui.TouchEventType.ended or state ==  ccui.TouchEventType.canceled )then
+
+        local moveOffset = sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x
+
+        if  math.abs(moveOffset) <= 20 then
+            if self._parentLayer then
+                self._parentLayer:onClickBack()
+            end
+        end
+    end
+end
+
+--获取宝物引导
+function TreasureEnhanceLayer:_showGetTresaure( )
+	TeamHelper.newPopupByItemType("treasure")
+end
+
+-- --点击宝物按钮
+-- function TreasureEnhanceLayer:_onTreasureClick( sender )
+-- 	-- body
+-- 	--G_Popup.tip("功能暂未开放")
+
+-- 	-- G_ModuleDirector:pushModule(nil, function()
+-- 	-- 	return require("app.scenes.treasure.TreasureDetailLayer").new(self._treasureData)
+-- 	-- end,true)
+-- end
+
+--检查是否有多余的可吞食宝物  自动添加不能添加品质高的宝物
+--auto 是否自动添加
+--noSort 是否不排序
+--exceptColors 需要排除的颜色数组
+function TreasureEnhanceLayer:_getFoodTreasures( auto, noSort, exceptColors )
+	-- body
+	local list, totalExp = G_Me.treasureData:getTreasureListForEnhanceFood(self._treasureData.id, auto, noSort, exceptColors)
+	return list, totalExp
+end
+
+--点击添加宝物按钮
+function TreasureEnhanceLayer:_onAddTreasureClick( )
+
+	if self:_checkEnhanceForbidden() then
+		return
+	end
+
+	-- body
+	local foodList = self:_getFoodTreasures(false, false)
+
+	if #foodList > 0 then
+		--dump(self._treasureChooseIdList)
+		G_ModuleDirector:pushModule(nil, function()
+			return require("app.scenes.treasure.TreasureEnhanceFoodLayer").new(foodList, self._treasureChooseIdList,
+				self._treasureData, handler(self,self._onChoseTreasuresOk))
+		end,true)
+	else
+		--G_Popup.tip(G_lang.get("treasure_no_food_items"))
+		self:_showGetTresaure()
+	end
+
+end
+
+--点击放弃宝物按钮
+function TreasureEnhanceLayer:_onCloseTreasureClick( index )
+	-- body
+
+	local index = index or 1
+
+	if(index <= #self._treasureChooseIdList)then
+		self._treasureChooseIdList[index] = 0
+	end
+
+	self:_updateChoseTreasures()
+end
+
+--自动添加
+function TreasureEnhanceLayer:_autoAddTreasures( treasureList )
+	-- body
+	local idList = {}
+
+	--先删掉下再添加上来
+	self._treasureChooseIdList = {}
+	self:_updateChoseTreasures()
+
+	--延迟一会 --TODO
+	self:performWithDelay(function ( ... )
+
+		local totalExp = 0
+
+		local maxFosterLevel, needUserLevel, errorTips = G_Me.userData:getUserMaxFosterLevel(4)
+
+        --最多选择5个
+        for i=1,5 do
+        	if i <= #treasureList then
+        		totalExp = totalExp + treasureList[i].total_exp
+				local targetLevel,leaveExp,needExp = TreasureCommon.getTreasureUpgradePreview(
+					self._treasureData, self._treasureCfgData.color, totalExp)
+
+				--超过了等级上限不添加
+				if(targetLevel <= maxFosterLevel) then
+        			idList[#idList+1] = treasureList[i].id
+        		else
+        			--G_Popup.tip(G_lang.get(errorTips)) --"treasure_choose_food_limit",{level=maxFosterLevel+1}))
+        			break
+        		end
+        	end
+        end
+
+        self._treasureChooseIdList = idList
+        self:_updateChoseTreasures()
+
+    end,0.2)
+
+end
+
+--点击自动添加
+function TreasureEnhanceLayer:_onAutoAddClick( sender )
+
+	if self:_checkEnhanceForbidden() then
+		return
+	end
+
+	if self._isFastLvupOpen then
+		if not self._isAutoState then
+			self:_doNormalUpgrade()
+		else
+			self:_doAutoAdd()
+		end
+	else
+		self:_doAutoAdd()
+	end
+
+end
+
+--获取吞噬材料列表
+function TreasureEnhanceLayer:_getChoseFoodTreasures( ... )
+	-- body
+	local list = self._treasureChooseIdList or {}
+	local realIDList = {}
+	for i=1,#list do
+		if(list[i] > 0)then
+			realIDList[#realIDList+1] = list[i]
+		end
+	end
+	return realIDList
+end
+
+--检查升级是否达到上限
+function TreasureEnhanceLayer:_checkEnhanceForbidden( )
+
+	if self._isPlaying then
+        return true
+    end
+
+	--等级达到上限
+	if G_Me.treasureData:isEnhanceLimited(self._treasureData) then
+		return true
+	end
+
+	--玩家等级受限
+	if G_Me.treasureData:isEnhanceBreaked(self._treasureData) then
+		return true
+	end
+
+end
+
+--普通升级
+function TreasureEnhanceLayer:_doNormalUpgrade( ... )
+	-- body
+	local idList = self:_getChoseFoodTreasures() or {}
+
+	--没有选择素材
+	if (#idList < 1) then
+		G_Popup.tip(G_lang.get("treasure_choose_food_items"))
+		return
+	end
+
+	local showWarning = false
+	local isTreaurelistOld = false
+	local totalExp = 0
+
+	for i=1, #idList do
+		local treasure = G_Me.treasureData:getTreasureByID(idList[i])
+		if not treasure then
+			isTreaurelistOld = true
+			break
+		else
+			totalExp = totalExp + treasure.total_exp
+		end
+
+		local cfgData = TreasureInfo.get(treasure.base_id)
+
+		if cfgData["color"] >= 4 and cfgData["treasure_type"] ~= TreasureCommon.TREASURE_TYPE_EXP then
+			showWarning = true
+		end
+	end
+
+	--可能升级时候断网了 重连后选择的素材已经不存在了
+	if isTreaurelistOld then
+		return
+	end
+
+
+	if showWarning then
+		require("app.common.ConfirmAlert").createConfirmText(nil, G_lang.get("treasure_choose_food_warning"),
+        	function ()
+            	self:_doUpgrade(self._moneyNeedCost, idList, totalExp)
+           	end)
+	else
+		self:_doUpgrade(self._moneyNeedCost, idList, totalExp)
+	end
+
+end
+
+--发送升级协议
+function TreasureEnhanceLayer:_doUpgrade(moneyCost, idList, totalExp )
+
+	--聊天跳转出去再回来
+	if not self._treasureData then return end
+
+	local configHelper = require("app.common.ConfigHelper")
+	local cfgData = configHelper.get("treasure_info",self._treasureData.base_id)
+	local maxLevel = G_Me.treasureData:getMaxEnhanceLevel()
+
+	--算出可能存储的最大总经验
+	local maxExp = 0
+	for i=1, maxLevel do
+		maxExp = maxExp + configHelper.get("treasure_lvup_info",i,cfgData.color).exp
+	end
+
+	-- dump(self._treasureData.total_exp)
+	-- dump(totalExp)
+	-- dump(maxExp)
+	--当前经验+吞噬总经验超过最大等级允许的总经验
+	if totalExp + self._treasureData.total_exp >  maxExp then
+		G_Popup.tip(G_lang.get("treasure_level_exp_over_limit"))
+		return
+	end
+
+	G_Responder.enoughMoney(moneyCost,function()
+    	self._lastEnhanceLevel = self._treasureData.level  --记录升级前等级
+    	self._lastEnhanceExp = self._treasureData.exp
+		self._isPlaying = true
+
+		self._nextTargetLevel, self._lastTargetLevel, self._lastMasterLevel = G_Me.teamData:getTreasureMasterTargetLevel(3, self._posId)
+
+		if self._posId > 0 then
+	        local knightData =  G_Me.teamData:getKnightDataByPos(self._posId)
+	        self._lastAttrTable = G_Me.teamData:getKnightTreasureAttrsByID(knightData.serverData.id)
+	        self._lastMasterAttrTable = G_Me.teamData:getKnightMasterAttrsByID(knightData.serverData.id)
+	    end
+
+		G_HandlersManager.treasureHandler:sendUpgradeTreasure(self._treasureId,idList)
+	end)
+end
+
+--自动添加宝物
+function TreasureEnhanceLayer:_doAutoAdd( )
+	-- body
+	local foodList = self:_getFoodTreasures(true)
+
+	if #foodList == 0 then
+		self:_showGetTresaure()
+		--G_Popup.tip(G_lang.get("treasure_no_good_food_items"))
+		return
+	end
+
+	self:_changeAutoButtonState(false)
+
+	local isSame = true  --是否跟上次选择的一样
+
+	--最多选择5个  如果跟之前选的5个一样就不处理
+	if #foodList == #self._treasureChooseIdList then
+		for i=1, 5 do
+  			if i<=#foodList and i<=#self._treasureChooseIdList
+  				and self._treasureChooseIdList[i] ~= foodList[i].id then
+  				isSame = false
+  				break
+  			end
+  		end
+  	else
+  		isSame = false
+  	end
+
+    if not isSame then
+    	self:_autoAddTreasures(foodList)
+    	self:_playButtonAnimation(false)
+    end
+
+end
+
+--一键升级
+function TreasureEnhanceLayer:_doFastUpgrade( ... )
+
+	--清空选中的素材
+	self._treasureChooseIdList = {}
+	self:_updateChoseTreasures()
+
+	--经过排序的 已过滤掉橙色和红色宝物
+	local foodList, totalExp = self:_getFoodTreasures(false, false, {6,7})
+
+	if #foodList > 0 then
+		G_Popup.newPopup(function()
+	        return require("app.scenes.treasure.TreasureEnhanceAllNode").new(
+	        	{cfgData=self._treasureCfgData, serverData=self._treasureData},
+	        	handler(self, self._doUpgrade))
+	    end,false)
+	else
+		self:_showGetTresaure()
+	end
+
+end
+
+--点击升级
+function TreasureEnhanceLayer:_onUpgradeClick( sender )
+
+	if self:_checkEnhanceForbidden() then
+		return
+	end
+
+	if self._isFastLvupOpen then
+		self:_doFastUpgrade()
+	else
+		self:_doNormalUpgrade()
+	end
+
+end
+
+--选取吞噬宝物ok
+function TreasureEnhanceLayer:_onChoseTreasuresOk( idList,totalExp )
+	-- body
+
+	--dump(idList)
+	--dump(self._treasureChooseIdList)
+
+	if #idList == 0 then
+		return   -- 如果没有选择 则维持原样
+	end
+
+	self._treasureChooseIdList = idList or {}
+	self:_updateChoseTreasures()
+end
+
+--切换自动添加按钮的显示状态
+function TreasureEnhanceLayer:_changeAutoButtonState( isAutoState )
+	-- body
+	if not self._isFastLvupOpen then
+		return
+	end
+
+	self._isAutoState = isAutoState
+
+	UpdateButtonHelper.updateBigButton(self._autoAddButton,{
+		desc = isAutoState and G_lang.get("common_btn_auto_add") or
+			G_lang.get("common_btn_upgrade")
+	})
+
+end
+
+--更新选中吞噬宝物后UI
+function TreasureEnhanceLayer:_updateChoseTreasures( ... )
+	-- body
+	local totalExp = 0
+
+	local foodList = self:_getFoodTreasures(true, false)
+
+	local showBtnEffect = #(foodList)>0
+
+	for i=1,#self._treasureFoodList do
+
+		local foodNode = self._treasureFoodList[i]
+		local treasureId = i <= #self._treasureChooseIdList and self._treasureChooseIdList[i] or 0
+
+		if treasureId > 0 then
+			local treasureData = G_Me.treasureData:getTreasureByID(treasureId)
+			foodNode:updateView(treasureData)
+			if treasureData then
+				totalExp = totalExp + treasureData.total_exp
+			end
+			showBtnEffect = false
+		else
+			foodNode:updateView(nil)
+		end
+
+	end
+
+	--没有选中素材，按钮变为自动状态
+	self:_changeAutoButtonState(totalExp == 0)
+
+	--升级效果预览
+	self:_showUpgradeAttrPreview(totalExp)
+
+    --自动添加按钮特效
+    self:_playButtonAnimation(false) --showBtnEffect)
+
+end
+
+--升级效果预览
+function TreasureEnhanceLayer:_showUpgradeAttrPreview( addExp )
+	-- body
+	if not self._treasureData then return end
+
+	local currLevel = self._treasureData.level
+	local maxEnhanceLevel = G_Me.treasureData:getMaxEnhanceLevel(self._treasureData)
+
+	local targetLevel,leftExp,needExp = TreasureCommon.getTreasureUpgradePreview(
+		self._treasureData,self._treasureCfgData.color,addExp)
+
+	targetLevel = targetLevel > currLevel and targetLevel or currLevel
+
+	targetLevel = targetLevel >= maxEnhanceLevel and maxEnhanceLevel or targetLevel
+
+	local levelAdd = targetLevel - currLevel
+	local percent = levelAdd > 0 and 100 or (leftExp/needExp * 100)
+
+	--当前强化属性
+	local attrs = TreasureCommon.getAttrsDescription(self._treasureId, "enhance")
+    local attrNum = math.min(table.nums(attrs),TreasureCommon.ENHANCE_ATTR_NUM)
+
+	--dump(attrs)
+    --下级强化属性
+    local nextAttrs = TreasureCommon.getAttrsDescription(self._treasureId, "enhance", targetLevel)
+    local nextAttrNum = math.min(table.nums(nextAttrs),TreasureCommon.ENHANCE_ATTR_NUM)
+	--dump(nextAttrs)
+
+    local maxValueWidth = 0
+
+    for i=1, TreasureCommon.ENHANCE_ATTR_NUM do
+
+    	local attr_value = 0
+        if attrNum >= i then
+            attr_value = attrs[i].value
+        end
+
+    	local addValue = 0
+
+	    --算出增加的百分比
+	    if nextAttrNum >= i then
+	     	addValue = nextAttrs[i].value - attr_value
+	    end
+
+        self._csbNode:updateLabel("Text_add_"..i,
+            { text = nextAttrNum >= i and "+"..addValue..nextAttrs[i].value_suffix
+                    or "",
+              visible = nextAttrNum >= i and targetLevel >  currLevel})
+        self._csbNode:updateImageView("Image_arrow"..i, {
+        	visible = nextAttrNum >= i and targetLevel >  currLevel})
+
+		local addText = self._csbNode:getSubNodeByName("Text_add_"..i)
+        addText:stopAllActions()
+   		TeamUtils.playBlinkEffect(addText)
+   		addText:setVisible(addValue>0)
+
+        local arrowImage = self._csbNode:getSubNodeByName("Image_arrow"..i)
+   		arrowImage:stopAllActions()
+   		TeamUtils.playBlinkEffect(arrowImage)
+   		arrowImage:setVisible(addValue>0)
+
+		local numText = self._csbNode:getSubNodeByName("Text_num_"..i)
+
+   		if numText:getContentSize().width > maxValueWidth then
+            maxValueWidth = numText:getContentSize().width
+        end
+
+    end
+
+    --调整增加属性和箭头
+    for i=1, TreasureCommon.ENHANCE_ATTR_NUM do
+
+        local numText = self._csbNode:getSubNodeByName("Text_num_"..i)
+        local addNumText = self._csbNode:getSubNodeByName("Text_add_"..i)
+        local arrowImage = self._csbNode:getSubNodeByName("Image_arrow"..i)
+        arrowImage:setPositionX(numText:getPositionX()+maxValueWidth+10)
+        addNumText:setPositionX(arrowImage:getPositionX()+10)
+
+    end
+
+
+    self._loadingBarPreview:setVisible(true)
+	self._loadingBarPreview:setPercent(percent)
+
+
+	local totalCost = G_Me.treasureData:getCostForEnhanceFood(addExp)
+	--需要消耗的银两
+	self._moneyNeedCost = totalCost
+
+	self:_updateEnhanceCostInfo()
+
+
+	local strLevelAdd = levelAdd > 0 and "+"..tostring(levelAdd) or ""
+	self._csbNode:updateLabel("Text_level_add", {text=strLevelAdd})
+	local addLevelText = self._csbNode:getSubNodeByName("Text_level_add")
+    addLevelText:stopAllActions()
+    TeamUtils.playBlinkEffect(addLevelText)
+
+
+	local needExp = G_Me.treasureData:getNeedEnhanceExp(self._treasureData)
+	local percent = (self._treasureData.exp/needExp)*100
+
+	self._csbNode:updateLabel("Text_progress_exp",{text = addExp>0 and G_lang.get("treasure_get_exp",{exp=addExp})
+		or G_lang.get("treasure_current_exp",{cur_exp=self._treasureData.exp, need_exp=needExp})})
+
+	--preview loadingbar 动画
+	self._loadingBarPreview:stopAllActions()
+    TeamUtils.playBlinkEffect(self._loadingBarPreview)
+
+end
+
+--更新进度条
+function TreasureEnhanceLayer:_updateEnhanceCostInfo( ... )
+
+	local numMoneyOwn = G_Me.userData.money
+
+	local numColor = numMoneyOwn >= self._moneyNeedCost and
+		G_Colors.COLOR_SCENE_DESC_NOTE or G_Colors.COLOR_POPUP_NOTE
+
+	self._csbNode:updateLabel("Text_cost_money", {text=tostring(self._moneyNeedCost),color = numColor})
+
+end
+
+
+--更新进度条
+function TreasureEnhanceLayer:_updateExpBar( ... )
+
+	if not self._treasureData then return end
+
+	-- body
+	local needExp = G_Me.treasureData:getNeedEnhanceExp(self._treasureData)
+	local curExp = self._treasureData.exp
+
+	--达到上限了
+	local isEnhanceLimit = G_Me.treasureData:isEnhanceLimited(self._treasureData, true)
+	if isEnhanceLimit then
+		curExp = needExp
+	end
+
+	local percent = (curExp/needExp)*100
+	self._csbNode:updateLabel("Text_progress_exp",{
+		text=G_lang.get("treasure_current_exp",{cur_exp=curExp, need_exp=needExp})})
+
+	self._loadingBarProgress:setPercent(percent)
+
+	self._loadingBarPreview:setVisible(false)
+
+end
+
+function TreasureEnhanceLayer:_playButtonAnimation(isPlay)
+
+	if not self._treasureData then return end
+
+	local isEnhanceLimit = G_Me.treasureData:isEnhanceLimited(self._treasureData, true)
+	local isEnhanceBreak = G_Me.treasureData:isEnhanceBreaked(self._treasureData, true)
+
+	isPlay = isPlay and (not isEnhanceLimit) and (not isEnhanceBreak)
+
+    if self._btnEffectNode == nil and isPlay then
+        --self._btnEffectNode = self:playAnimation("scaleChange",function() end)
+	    self._btnEffectNode = RoundEffectHelper.addBigBtnRoundEffect(self._autoAddButton)
+	elseif self._btnEffectNode and not isPlay then
+		self._btnEffectNode:removeFromParent(true)
+        self._btnEffectNode = nil
+    end
+end
+
+--更新宝物
+function TreasureEnhanceLayer:_updateTreasureView()
+
+    self:_updateTreasureName()
+
+	--恢复位置
+    self._treasureImage:setPosition(self._treasureImagePos.x,self._treasureImagePos.y)
+
+    --self._csbNode:updateImageView("Image_treasure",G_Url:getImage_treasure(1))
+
+    self._csbNode:updateImageView("Image_treasure",
+        G_Url:getImage_treasure(self._treasureCfgData.res_id))
+    --treasureImage:addClickEventListenerEx(handler(self,self._onTreasureClick))
+
+  	self._treasureImage:stopAllActions()
+    EquipCommon.playFloatEffect(self._treasureImage)
+
+    --宝物特效
+    local TreasureUIHelper = require("app.scenes.treasure.TreasureUIHelper")
+    TreasureUIHelper.playGildEffect(self._treasureImage,self._treasureCfgData,self._treasureData)
+end
+
+function TreasureEnhanceLayer:_updateTreasureName( )
+
+	if not self._treasureData then return end
+
+	local strAfter = ""
+	if(self._treasureData.refine_level > 0)then
+		strAfter = "+"..tostring(self._treasureData.refine_level)
+	end
+
+    UpdateNodeHelper.updateQualityLabel(self._csbNode:getSubNodeByName("Text_treasureName"),
+		self._treasureCfgData.color, self._treasureCfgData.name..strAfter, 26)
+end
+
+--更新强化属性
+function TreasureEnhanceLayer:_updateEnhanceLabels( showAni )
+
+	if not self._treasureData then return end
+
+	--当前等级强化属性
+	local attrs = TreasureCommon.getAttrsDescription(self._treasureId, "enhance")
+    local attrNum = math.min(table.nums(attrs),TreasureCommon.ENHANCE_ATTR_NUM)
+
+	--未强化到最大上限
+	--取消达到上限显示面板  2016.2.17
+	if 1 then -- not G_Me.treasureData:isEnhanceLimited(self._treasureData,true) then
+
+	    for i=1, TreasureCommon.ENHANCE_ATTR_NUM do
+	        self._csbNode:updateLabel("Text_title_"..i,
+	            { text = attrNum >= i and attrs[i].type..attrs[i].type_suffix or "",
+	            visible = attrNum >= i and attrs[i].growth > 0,
+	            color = G_Colors.COLOR_SCENE_TIP,
+              	fontSize=24,
+              	outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+              	outlineSize = 2 })
+	        self._csbNode:updateLabel("Text_num_"..i,
+	            { --text = attrNum >= i and tostring(attrs[i].value) or "",
+	            visible = attrNum >= i and attrs[i].growth > 0,
+	            color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+              	fontSize=24,
+              	outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+              	outlineSize = 2 })
+
+	        if attrNum >= i then
+		        if showAni then
+		        	self._csbNode:getSubNodeByName("Text_num_"..i):updateTxtValue(
+		        		tostring(attrs[i].value)..attrs[i].value_suffix)
+		        else
+		        	self._csbNode:updateLabel("Text_num_"..i,
+		        		tostring(attrs[i].value)..attrs[i].value_suffix)
+		        end
+		    end
+
+	        self._csbNode:updateLabel("Text_add_"..i,{
+	        	visible = false,
+	        	color =  G_Colors.COLOR_SCENE_ADD_PROPERTY,
+            	fontSize=24,
+            	outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            	outlineSize = 2})
+
+	        self._csbNode:updateImageView("Image_arrow"..i, {visible = false})
+	    end
+
+	end
+
+end
+
+--更新等级和消耗
+function TreasureEnhanceLayer:_updateLevelAndCost( withAni )
+
+	self._csbNode:updateLabel("Text_treasure_level", {
+		text=G_lang.get("common_text_level"),
+		color =  G_Colors.COLOR_SCENE_TIP,
+        fontSize=26,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2})
+
+	self._csbNode:updateLabel("Text_level", {
+		text=tostring(self._treasureData.level),
+		withNumAni = withAni or false,
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        fontSize = 26,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2})
+
+	self._csbNode:updateLabel("Text_level_add", {
+		text="",
+		color =  G_Colors.COLOR_SCENE_ADD_PROPERTY,
+        fontSize=26,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2})
+
+	self._csbNode:updateLabel("Text_cost_money", {
+		text="0",
+		color =  G_Colors.COLOR_SCENE_DESC_NOTE,
+        fontSize=22,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2})
+
+	--等级限制
+	local maxFosterLevel, needUserLevel = G_Me.userData:getUserMaxFosterLevel(4)
+	self._csbNode:updateLabel("Text_title_need_level",{
+		text = G_lang.get("common_text_role_open",{level=needUserLevel}),
+        color = G_Colors.COLOR_POPUP_NOTE,
+        fontSize=22,
+        visible = G_Me.treasureData:isEnhanceBreaked(self._treasureData, true) and
+        	not G_Me.treasureData:isEnhanceLimited(self._treasureData,true),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+end
+
+--更新经验宝物总经验
+function TreasureEnhanceLayer:_updateTotalExp( withAni )
+
+	self._totalExpNode:setVisible(false)
+
+	--经验宝物 显示总经验
+    if self._treasureCfgData.treasure_type == TreasureCommon.TREASURE_TYPE_EXP then
+		self._totalExpNode:setVisible(true)
+    	self._totalExpNode:updateLabel("Text_title_total_exp",{
+    		text = G_lang.get("common_text_total_exp"),
+    		color = G_Colors.COLOR_SCENE_TIP,
+            fontSize=24,
+	        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		    outlineSize = 2
+	    })
+        self._totalExpNode:updateLabel("Text_total_exp",{
+        	text = self._treasureData.total_exp,
+        	withNumAni = withAni or false,
+        	color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+            fontSize=24,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		    outlineSize = 2
+        })
+    end
+
+end
+
+
+--刷新界面数据
+function TreasureEnhanceLayer:updateView( treasureId )
+
+    if type(treasureId) == "number" and treasureId ~= self._treasureId then
+        self._treasureId = treasureId
+        self:_initData()
+        self._treasureChooseIdList = {}
+    end
+
+    if not self._treasureData or not self._treasureCfgData then return end
+
+    self:_updateChoseTreasures()
+
+    self:_updateTreasureView()
+
+	self:_updateEnhanceLabels()
+	self:_updateLevelAndCost()
+	self:_updateExpBar()
+	self:_updateTotalExp()
+
+end
+
+
+-- body
+function TreasureEnhanceLayer:_finishMasterEffect(summaryList)
+
+	--战斗力增加飘字
+    -- G_Popup.newPowerAddEffect(nil, display.height*0.6, 0.5)
+
+    if self._posId > 0 then
+        local knightData =  G_Me.teamData:getKnightDataByPos(self._posId)
+        local lastPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 3, self._lastMasterAttrTable)
+        local nowPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 0)
+        G_Popup.newPowerAddEffect(nowPower-lastPower,display.height*0.58, 0.5)
+        -- print("ddddddddd lastPower= "..lastPower.."   nowPower ="..nowPower)
+
+    end
+
+    self:_finishEnhance()
+
+    self._masterResultNode = nil
+
+    EquipCommon.playResetEffect(self._treasureImage, TREASURE_NORMAL_SCALE,
+        {x=self._treasureImagePos.x, y=self._treasureImagePos.y})
+
+    if type(summaryList) == "table" then
+
+        local summary = {}
+
+        local dst = self._parentLayer:getMasterBtnPos()
+
+        table.insert(summary, {
+            content = G_lang.get("equip_master_new_level",{
+                name=G_lang.get("equip_master_tab_4"), level=self._lastMasterLevel+1}),
+            dstPosition = dst, group = 1
+        } )
+
+        for i=1, #summaryList do
+            table.insert(summary, {content = summaryList[i],
+                dstPosition = dst, group = 1,
+                finishCallback = #summaryList==i and function()
+                   self._parentLayer:playMasterBtnAni()
+                end or nil} )
+        end
+
+        G_Popup.textSummary(summary)
+    end
+
+end
+
+--添加强化大师达成效果
+function TreasureEnhanceLayer:_playMasterEffect( summaryList )
+    -- body
+
+    local nextTargetLevel, lastTargetLevel, masterLevel = G_Me.teamData:getTreasureMasterTargetLevel(3, self._posId)
+
+    self._nextTargetLevel = lastTargetLevel
+
+    --强化大师等级提升
+    if masterLevel > self._lastMasterLevel then
+
+    	self:performWithDelay(function ( ... )
+
+	        G_Popup.newPopup(function()
+	            self._masterResultNode =  require("app.scenes.equip.EquipMasterActiveNode").new(3,
+	                self._lastTargetLevel,self._nextTargetLevel,  masterLevel, self._lastMasterLevel, handler(self,self._finishMasterEffect))
+	            return self._masterResultNode
+	        end,false)
+	    end, 0.5)
+
+        return true
+
+    end
+
+    return false
+
+end
+
+--播放升级动画
+function TreasureEnhanceLayer:_playLevelUpEffect()
+
+	if not self._treasureData then return end
+
+	--飘字特效
+    EquipCommon.playLevelUpEffect(2, nil,
+        	{x=self._treasureImagePos.x, y=self._treasureImagePos.y+60},
+        self._treasureImage:getParent())
+
+	local lastAttrs = TreasureCommon.getAttrsDescription(self._treasureId, "enhance", self._lastEnhanceLevel)
+	--dump(lastAttrs)
+    local lastAttrNum = math.min(table.nums(lastAttrs),TreasureCommon.ENHANCE_ATTR_NUM)
+
+    local levelupAttrs = TreasureCommon.getAttrsDescription(self._treasureId, "enhance")
+	--dump(levelupAttrs)
+
+    local attrNum = math.min(table.nums(levelupAttrs),TreasureCommon.ENHANCE_ATTR_NUM)
+
+    local summaryList = {}
+
+    local newLevel = false
+
+    -- if self._posId > 0 then
+    --     newLevel = self:_playMasterEffect(summaryList)
+    -- end
+
+    local dstLabel = self._csbNode:getSubNodeByName("Text_treasure_level")
+    local dst = dstLabel:convertToWorldSpace(cc.p(0.5,0.5))
+    local summary = G_lang.get("treasure_text_upgrade_title",
+    	{level = math.max(self._treasureData.level - self._lastEnhanceLevel,1)})
+    local dstSize = dstLabel:getContentSize()
+    table.insert(summaryList, {content = summary,dstPosition = cc.p(dst.x+dstSize.width/2, dst.y),
+    	group= newLevel and 2 or 1, finishCallback = handler(self, self._playAttrNumberChangeAni)} )
+
+    for i=1, TreasureCommon.ENHANCE_ATTR_NUM do
+        if attrNum >= i then
+            dstLabel = self._csbNode:getSubNodeByName("Text_num_"..i)
+            dst = dstLabel:convertToWorldSpace(cc.p(0.5,0.5))
+
+            local addValue = 0
+
+            local attr_value = 0
+            if lastAttrNum >= i then
+                attr_value = lastAttrs[i].value
+            end
+
+            addValue = levelupAttrs[i].value - attr_value
+
+            if addValue > 0 then
+	            summary = G_lang.get("equip_text_property_add",
+	                {
+	                    type = levelupAttrs[i].type,
+	                    value = addValue..levelupAttrs[i].value_suffix,
+	                })
+
+	            table.insert(summaryList, {group= newLevel and 2 or 1, content = summary, dstPosition = cc.p(dst.x+20, dst.y)})
+	        end
+        end
+    end
+
+    -- G_Popup.newPowerAddEffect(nil, display.height*0.6, 0.5)
+    if self._posId > 0 then
+
+        local lastPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 2, self._lastAttrTable)
+        local nowPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 0)
+        local difPower = nowPower - lastPower
+        G_Popup.newPowerAddEffect(difPower,display.height*0.58, 0.5)
+        -- print("ddddddddd lastPower= "..lastPower.."   nowPower ="..nowPower)
+    end
+
+    --飘字效果
+    G_Popup.textSummary(summaryList)
+
+end
+
+function TreasureEnhanceLayer:_updateAfterEatEffect( ... )
+
+	local parentSize = self._treasureImage:getContentSize()
+
+	G_AudioManager:playSoundById(9084)
+
+	--判断有没有升级
+	local levelup = self._lastEnhanceLevel < self._treasureData.level
+
+    if levelup then
+    	TeamUtils.playEffect("effect_fbqh_sj",  --effect_bwjl_1
+	    	{x=parentSize.width/2-10,y=parentSize.height/2+60}, self._treasureImage,"finish",function()
+
+			end)
+		self:_playLevelUpEffect()
+	else
+
+		TeamUtils.playEffect("effect_fbqh_zjy",
+    		{x=parentSize.width/2-10,y=parentSize.height/2+60}, self._treasureImage,"finish",function()
+
+			end)
+		self:_playAddExpEffect()
+	end
+
+	self._isPlaying = false --提前让按钮可点
+end
+
+
+--属性数字变动效果
+function TreasureEnhanceLayer:_playAttrNumberChangeAni( ... )
+    -- body
+
+    --强化大师未达成
+    if not self:_playMasterEffect() then
+        self:_finishEnhance()
+    end
+
+    --数字跳动完后再update
+    --self:updateView()
+    self:_updateEnhanceLabels(true)
+    self:_updateLevelAndCost(true)
+	self:_updateExpBar()
+    self:_updateTotalExp(true)
+
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_TREASURE_ENHANCE_DELAY)
+
+end
+
+function TreasureEnhanceLayer:_finishEnhance( ... )
+
+    -- body
+    self._isPlaying = false
+
+    self:_playExpBlinkEffect()
+
+    self:_setBtnsEnable(true)
+
+end
+
+--播放经验增加动画
+function TreasureEnhanceLayer:_playAddExpEffect()
+
+
+    local summaryList = {}
+
+    --经验数据label位置
+    local attrLabel = self._csbNode:getSubNodeByName("Text_progress_exp")
+    local dst = attrLabel:convertToWorldSpace(cc.p(0.5,0.5))
+    local labelSize = attrLabel:getContentSize()
+
+    local titleText = G_lang.get("treasure_text_get_exp",
+    	{exp = math.max(self._treasureData.exp - self._lastEnhanceExp,1)})
+
+    table.insert(summaryList, {content = titleText, dstPosition = cc.p(dst.x+labelSize.width/2, dst.y),
+        --finishCallback = handler(self, self._updateExpBar
+        finishCallback = function()
+    		self:_updateLevelAndCost(true)
+			self:_updateExpBar()
+    		self:_updateTotalExp(true)
+    		self:_finishEnhance()
+        end})
+
+    --飘字效果
+    G_Popup.textSummary(summaryList)
+
+end
+
+
+---播放经验条闪烁效果
+function TreasureEnhanceLayer:_playExpBlinkEffect()
+
+    --进度条
+    local progressImageBg = self._csbNode:getSubNodeByName("Image_progress_bg")
+	local parentSize = progressImageBg:getContentSize()
+    local effectNode = TeamUtils.playEffect("effect_qhzb_d",
+    	{x=parentSize.width*0.48,y=parentSize.height*0.5}, progressImageBg,"finish")
+    effectNode:setScaleX(1.03)
+end
+
+
+---播放吞噬效果
+function TreasureEnhanceLayer:_playEatEffect( callback )
+	-- body
+	local hasCallBack = false
+
+	for i=1,#self._treasureFoodList do
+		local treasureId = i <= #self._treasureChooseIdList and self._treasureChooseIdList[i] or 0
+
+		if treasureId > 0 then
+
+			local widget = self._treasureFoodList[i]:getCsbNode()
+			local pos = {x = 0 ,y = 40}
+
+			--TeamUtils.playEffect("effect_qhzb_shandian",pos,widget,"hide",function()
+				TeamUtils.playEffect("effect_fbqh_dl",{x=pos.x,y=pos.y+80},widget,"hide",function()
+
+					-- if not hasCallBack then
+					-- 		if(#self._treasureChooseIdList > 0)then
+					-- 			self._treasureChooseIdList = {}
+					-- 			self:_updateChoseTreasures()
+					-- 		end
+				 --    end
+
+				    local action1 = cc.ScaleTo:create(0.25,0)
+				    local action2 = cc.MoveTo:create(0.25,self._treasureImagePos)
+				    local spawn = cc.Spawn:create(action1,action2)
+				    local cb = cc.CallFunc:create(function ( ... )
+				    	-- body
+				    end)
+
+				    if not hasCallBack then
+
+						hasCallBack = true
+
+				    	cb = cc.CallFunc:create(function ( ... )
+				    		if callback then
+								callback()
+							end
+							if(#self._treasureChooseIdList > 0)then
+								self._treasureChooseIdList = {}
+								self:_updateChoseTreasures()
+							end
+				    	end)
+				    end
+
+				    local actionSeq = cc.Sequence:create(spawn, cb, cc.RemoveSelf:create())
+
+					local effectNode = EffectNode.new("effect_fbqh_quan")
+
+					--effectNode:setAutoRelease()
+					effectNode:play()
+					effectNode:setScale(1)
+					effectNode:setPosition(widget:getPositionX(),widget:getPositionY()+40)
+					widget:getParent():addChild(effectNode)
+					effectNode:runAction(actionSeq)
+				end)
+			--end)
+		end
+	end
+end
+
+function TreasureEnhanceLayer:_onRefineSuccess( data )
+	-- body
+	--更新宝物数据
+	self._treasureData = G_Me.treasureData:getTreasureByID(self._treasureId)
+
+    self:_updateTreasureName()
+
+end
+
+--升级成功
+function TreasureEnhanceLayer:_onEnhanceSuccess( data )
+	-- body
+
+	if data.ret == 1 then
+
+		--self._isPlaying = false
+
+		self:_setBtnsEnable(false)
+
+		self:_initData()  --重新取下数据
+
+		if(#self._treasureChooseIdList > 0)then
+			self:_playEatEffect(function()
+				self:_updateAfterEatEffect()
+			end)
+		else
+			self:_updateAfterEatEffect()
+		end
+
+	else
+		self._isPlaying = false
+	end
+
+end
+
+--宝物相关数据发生改变  断网重连情况
+function TreasureEnhanceLayer:_onTreasureUpdate( ... )
+	-- body
+	self:_initData()
+	self._treasureChooseIdList = {}
+
+	self:updateView()
+end
+
+--设置宝物素材触摸状态
+function TreasureEnhanceLayer:_setBtnsEnable( enable )
+	-- body
+
+	for i=1,#self._treasureFoodList do
+		local foodNode = self._treasureFoodList[i]
+		foodNode:setBtnEnable(enable)
+	end
+
+end
+
+function TreasureEnhanceLayer:setParent(parent)
+    -- body
+    self._parentLayer = parent
+end
+
+--是否正在播放动画
+function TreasureEnhanceLayer:isPlayingEffect( ... )
+	-- body
+	return self._isPlaying
+end
+
+--使用成功时的反馈飘字
+function TreasureEnhanceLayer:_useItemSuccess(msg)
+	local awards = rawget(msg,"awards") or {}
+	if #awards>0 then
+ 		G_Popup.awardTips(awards)
+	end
+end
+
+function TreasureEnhanceLayer:onEnter( ... )
+
+	self:_initData()
+
+	-- body
+	self:_initUI()
+
+	self:updateView()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_LIST_UPDATE,self._onTreasureUpdate,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_ENHANCE,self._onEnhanceSuccess,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_REFINE,self._onRefineSuccess,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO,self._updateEnhanceCostInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVNET_USE_ITEM_SUCCESS, self._useItemSuccess,self) --使用成功的事件监听
+
+end
+
+function TreasureEnhanceLayer:onExit( ... )
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+    display.getRunningScene():clearTextSummary()
+
+	if self._masterResultNode then
+        self._masterResultNode:removeFromParent(true)
+        self._masterResultNode = nil
+    end
+
+	-- body
+	self:_playButtonAnimation(false)
+
+	if(self._csbNode ~= nil)then
+		self._csbNode:stopAllActions()
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+return TreasureEnhanceLayer

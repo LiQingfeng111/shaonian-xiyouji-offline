@@ -1,0 +1,171 @@
+-- RoundEntry
+
+local CounterAttackEntry = require "app.scenes.battle.entry.CounterAttackEntry"
+
+local RoundEntry = class("RoundEntry", require "app.scenes.battle.entry.Entry")
+
+function RoundEntry:ctor(data, objects, battleField, roundLabel, roundLimit)
+
+    self._roundLabel = roundLabel
+    self._roundLimit = roundLimit or 20
+
+    RoundEntry.super.ctor(self, data, objects, battleField)
+end
+
+
+function RoundEntry:initEntry()
+
+    RoundEntry.super.initEntry(self)
+
+    local round = self._data
+    local knights = self._objects
+    local battleField = self._battleField
+
+    local AttackEntry = require "app.scenes.battle.entry.AttackEntry"
+    local attackIndex = 0
+    local debugData =  self._battleField._debugData or {}
+    if round.round_index == debugData.setRound then
+        attackIndex = debugData.setAttack or 0
+    end
+
+
+    local function nextAttack()
+        attackIndex = attackIndex + 1
+        local attackData = round.attacks[attackIndex]
+        -- dump(attackData)
+        if not attackData then return true end
+        
+        --检测到灵武后手动更新一下灵火数量，然后跳过
+        local ling_huos = rawget(attackData,"ling_huos")
+        local type = rawget(attackData,"type")
+        if ling_huos and not type then
+            --更新灵火数量
+            battleField:updateLingWuInfo(ling_huos,rawget(attackData,"skill_id"))
+            self:addOnceEntryToQueue(nil, nextAttack)
+            return true
+        end
+        -- 1表示技能攻击，2表示反击攻击，3表示天赋技能 4通用反弹攻击效果 5化身 6 佛果 7血战比武 8血战比武删除buff 9召喚物攻擊
+        if attackData.type == 1 or attackData.type == 3 or
+            attackData.type == 4 or attackData.type == 5 or attackData.type == 6 or
+            attackData.type == 8 or attackData.type == 9  then
+            local attack = AttackEntry.new(attackData, knights, battleField)
+            self:addEntryToQueue(attack, attack.updateEntry)
+        elseif attackData.type == 2 then
+            local attackDatas = {}
+            repeat
+                attackDatas[#attackDatas + 1] = attackData
+                attackIndex = attackIndex + 1
+                attackData = round.attacks[attackIndex]
+            until not attackData or attackData.type ~= 2
+
+            -- 最后一个是不合格的，所以要-1剔除掉
+            attackIndex = attackIndex - 1
+
+            local attack = CounterAttackEntry.new(attackDatas, knights, battleField)
+            self:addEntryToQueue(attack, attack.updateEntry)
+        elseif attackData.type == 7 then
+            local info = attackData.attack_infos[1]
+            if info.type == 10 then
+                local roundNum = info.value
+                self._roundLabel:setString(roundNum)
+            end
+
+            if info.value ~= 0 and self._duelBackgroundEntry == nil then
+                local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+                local showEntry = require("app.scenes.battle.entry.SpEntry").new({
+                        spId = BattleFieldConst.sp.DUEL_CUT_SP,
+                        x = display.cx,
+                        y = GlobalFunc.isIpadPx() and display.cy - 100 or display.cy,
+                    },
+                    nil,
+                    self._battleField)
+                    self._battleField:addToSuperSpNode(showEntry:getObject())
+                    showEntry:setEventHandler(function(event)
+                    if event == "finish" then
+                        -- 气氛背景
+                        local DuelBackgroundEntry = require "app.scenes.battle.entry.DuelBackgroundEntry"
+                        local duelBackgroundEntry = DuelBackgroundEntry.new("fabao0902201@640x1400@noshadow", nil, self._battleField)
+                        duelBackgroundEntry:fadeIn()
+                        self:addEntryToNewQueue(duelBackgroundEntry, duelBackgroundEntry.updateEntry)
+
+                        self._duelBackgroundEntry = duelBackgroundEntry
+                        self._duelBackgroundEntry:retainEntry()
+                    end
+                end)
+                self:addEntryToQueue(showEntry, showEntry.updateEntry, nil)
+                local attack = AttackEntry.new(attackData, knights, battleField)
+                self:addEntryToQueue(attack, attack.updateEntry)
+            -- 如果有背景则做渐隐的动画然后移除
+            elseif info.value == 0 then
+                self._duelBackgroundEntry:releaseEntry()
+                self._duelBackgroundEntry = nil
+
+                local cardNode = self._battleField:getCardNode()
+                local children = cardNode:getChildren()
+                for i=1, #children do
+                    local child = children[i]
+                    child:setContinueHide(false)
+                    child:setCardAllVisible(true)
+                end
+                local roundStr = G_lang.get("common_battle_round_pro",{cur=round.round_index,all=self._roundLimit})
+                self._roundLabel:setString(roundStr)
+            end
+        else
+            assert(false, "Unknown attack type: "..tostring(attackData.type))
+        end
+
+        if not attackData then return true end
+        if CONFIG_BATTLE_DEBUG then
+            battleField:dispatchEvent(battleField.BATTLE_SOMEONE_ATTACK, attackIndex, attackData)
+        end
+        if DEBUG_FPS then
+           --self:_cheackWaring(attackData,attackIndex)
+        end
+        self:addOnceEntryToQueue(nil, nextAttack)
+
+        return true
+    end
+
+    self:addOnceEntryToQueue(nil, nextAttack)
+
+end
+
+function RoundEntry:_cheackWaring( attackData,attackIndex )
+
+    local testParams = rawget(attackData, "before_knight_round_test_params")
+    local params = json.decode(testParams)
+    if not params then
+        return
+    end
+    local errorMsg = ""
+    errorMsg = self:_checkHp(params["1"],1,errorMsg)
+    errorMsg = self:_checkHp(params["2"],2,errorMsg)
+
+    if errorMsg ~= "" then
+        G_Popup.assert(errorMsg == "",string.format("第%s次出手:%s",attackIndex,errorMsg))
+        self._battleField:pauseBattle()
+    end
+end
+
+function RoundEntry:_checkHp( knightHps,order,errorMsg )
+    if not knightHps then
+        return
+    end
+    local msg = ""
+    for i = 1,6 do
+        local clientKnight = self._battleField:getKnightByIdAndPos(order,i)
+        local clientHp = clientKnight and clientKnight:getHPAmount() or 0
+
+        local serverHp = checknumber(knightHps[i])
+        if math.abs(clientHp - serverHp) > 1 then
+            msg = msg .."\n"..(string.format("[order = %s][pos = %s]前后端Hp不一致：Client = %s,Server = %s",order,i,clientHp,serverHp))
+        end
+    end
+    if msg ~= "" then
+        return errorMsg.."\n"..msg
+    else
+        return errorMsg
+    end
+end
+
+return RoundEntry

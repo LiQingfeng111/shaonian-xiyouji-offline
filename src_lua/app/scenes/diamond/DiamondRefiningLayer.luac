@@ -1,0 +1,480 @@
+-- @Author: wangqiang
+-- @Date:   2017-04-28 11:48:29
+--[[
+	宝石炼化界面
+]]
+local DiamondRefiningLayer=class("DiamondRefiningLayer",function()
+	return cc.Layer:create()
+end)
+local EffectNode = require ("app.effect.EffectNode")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TypeConverter = require "app.common.TypeConverter"
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local Url = require "app.setting.Url"
+local DiamondComposeFragmentItem = require("app.scenes.diamond.DiamondComposeFragmentItem")
+local DiamondCommon = require("app.scenes.diamond.DiamondCommon")
+
+
+local FramesInterval = 1/30    	--帧率
+local TotalFrames = 4     		--移动总帧数 
+local MoveRadius = 192    		--碎片移动轨迹半径
+local FragmentSize = cc.size(122,122)    --碎片ITEM size
+
+function DiamondRefiningLayer:ctor( parentLayer )
+	-- body
+	self:setNodeEventEnabled(true)
+
+	self._panelCon = nil
+	self._csbNode = nil
+	self._panelConSize = nil
+	self._panelHash = nil
+
+	self._refinBtnNode =nil
+	self._fragmentList = {} --三个item槽
+	self.RefinList  = {} --炼化选择列表
+	self._choosedColor = 0 --已选品质
+	self._choosedNum = 0 --已选个数
+	self._choosedIds = {} --已选id
+
+	self._circleBg = nil            --圆盘底图
+	self._centerX = 0    ----圆心坐标   圆盘中心点  固定的
+    self._centerY = 0  
+    self._newId = 0
+
+    self._fixedListener = nil
+    self._autoAddBtn = nil
+    self._isAutoPeiyang = false
+    self._isPlayingEffect = false
+    self._parentLayer = parentLayer
+
+end
+
+--UI界面初始化
+function DiamondRefiningLayer:_initUI( ... )
+	-- body
+	self._csbNode = cc.CSLoader:createNode("csb/diamond/DiamondRefiningLayer.csb")
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._circleBg = self:getSubNodeByName("Image_bg_bg")
+	local size = self._circleBg:getContentSize()
+	
+	self._centerX = size.width/2
+	self._centerY = size.height/2
+
+	
+	--自动添加
+    self._autoAddBtn = self._csbNode:getSubNodeByName("Node_autoAdd")
+    UpdateButtonHelper.updateBigButton(self._autoAddBtn, 
+        {
+            desc = G_lang.get("lang_diamond_autoSetin"),
+            state = UpdateButtonHelper.STATE_NORMAL,
+            callback = function()
+                G_Popup.newPopup(function() 
+                    local list = G_Me.diamondData:getRefinList() or {}
+                    return require("app.scenes.diamond.DiamondRefinTypeLayer").new(list, handler(self, self._onQualityConfirm))
+                end, false, nil, true)
+                
+            end
+        })
+    --炼化
+    self._refinBtnNode = self._csbNode:getSubNodeByName("Node_refin")
+    UpdateButtonHelper.updateBigButton(self._refinBtnNode , 
+    {
+        desc = G_lang.get("lang_diamond_refinText"),
+        state = UpdateButtonHelper.STATE_ATTENTION,
+        callback = function()
+           self:_sendRefin()
+        end
+    })
+    self._stopBtnNode = self._csbNode:getSubNodeByName("Node_stop")
+    UpdateButtonHelper.updateBigButton(self._stopBtnNode , 
+    {
+        desc = G_lang.get("common_btn_stop"),
+        state = UpdateButtonHelper.STATE_NORMAL
+    })
+    self._fixedListener = self._stopBtnNode:addClickWithFixedPriority(function()
+        self:_onStopClick()
+    end)
+    self:_setBtnStopVisible(false)
+   	--tips
+   	-- 定位
+    self._csbNode:updateLabel("Text_Tips", {
+        text = G_lang.get("lang_diamond_refinCangetNew"),
+        color = G_Colors.COLOR_SCENE_TIP,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+        fontSize = 20
+    })
+	self:_initFragmentIdList()
+    self:_updateItems()
+
+end
+--确认选择
+function DiamondRefiningLayer:_onQualityConfirm( selectedList )
+    if selectedList == nil then return end
+    G_Me.diamondData:setRefinList(selectedList)
+    self:_autoAdd()
+end
+
+--动画播放完，奖励，还原 layer
+function DiamondRefiningLayer:_composePlayOver(callback)
+	--self._layerColor:setTouchEnabled(true)
+	local newId = self._newId
+	local data =  G_Me.diamondData:getDiamond(newId)
+	self._choosedIds = {}
+    self._choosedNum = 0
+    self:_updateItems()
+
+    
+
+	local awards = {}
+    local tips = 3  --根据颜色显示不同消息
+
+
+    awards[1] = {type = TypeConverter.TYPE_DIAMOND, value = data.id,level = DiamondCommon.getEnhanceLv(data.id), size=1}
+    local resultNode = G_Popup.awardTips(awards, "", G_lang.get("lang_common_summary_tip"..tips))
+    --自己控制节奏
+    if self._isAutoPeiyang == true then
+        self._stopBtnNode:performWithDelay(function()
+            self:_awardPlayOver()
+        end, 1)
+    else
+        self:_awardPlayOver()
+    end
+end
+--奖励播放完
+function DiamondRefiningLayer:_awardPlayOver()
+    self._isPlayingEffect = false
+    if self._isAutoPeiyang == true then
+        self:_autoAdd(self._isChecked)
+    else
+        self._parentLayer:unlock()
+    end
+    
+end
+--------动画播放
+function DiamondRefiningLayer:playPrepareComposeAnimation()
+    self._isPlayingEffect = true
+	local actions = {}
+    local delayTime = 0.1
+    local delayAction =  cca.delay(delayTime)
+    for i=1, #self._fragmentList do 
+        local action1 = cca.callFunc(function() 
+            local effect = EffectNode.new("effect_dsdc_dian")
+            --table.insert(self._fragmentEffectList,effect)
+            effect:setPosition(-5, 0)
+            effect:play()
+            effect:setAutoRelease(true)
+            --不自动删除  碎片移到中间后再删
+            self._fragmentList[i]:addChild(effect)
+
+         end)
+
+        local action2 = cca.callFunc(function() 
+            local effect = EffectNode.new("effect_db_xx")
+            effect:setPosition(-5, 0)
+            --table.insert(self._fragmentEffectList,effect)
+            effect:play()
+            effect:setAutoRelease(true)
+            --不自动删除  碎片移到中间后再删
+            self._fragmentList[i]:addChild(effect)
+         end)
+
+        table.insert(actions, action1)
+        table.insert(actions, action2)
+        table.insert(actions, delayAction)
+    end
+    table.insert(actions, cca.callFunc(function() 
+            self:_playRoundAnimation()
+        end))
+
+    self._circleBg:runAction(cca.seq(actions))
+    for i=1, #self._fragmentList do 
+        self:performWithDelay(function ( ... )
+            G_AudioManager:playSoundById(9031) 
+        end, (i-1)*0.18)
+    end
+
+end
+function DiamondRefiningLayer:_playRoundAnimation()
+
+    --当前帧
+    self._currentFrame = 1
+    
+    --起始点坐标    
+    self._startPoints = {}
+
+    for i,v in ipairs(self._fragmentList) do
+        --v:showNumLabel(false)
+        --k 斜率
+        local _x,_y = v:getPosition()
+       
+        local k = (_y-self._centerY)/(_x-self._centerX)
+
+        --坐标系旋转角度
+        local angle = 0
+        if _x < self._centerX then
+            angle = math.atan(k)+math.pi
+        elseif _x > self._centerX then
+            angle = math.atan(k)
+        else
+            if _y > self._centerY then
+                angle = math.pi*0.5
+            else
+                angle = math.pi*1.5
+            end
+        end
+        local _t ={x = _x, y = _y, angle = angle}
+        table.insert(self._startPoints,_t)
+    end
+
+    self._frameTimer = GlobalFunc.addTimer(FramesInterval, 
+    	handler(self, self._updateFragmentsPosition))
+end
+--更新碎片位置
+function DiamondRefiningLayer:_updateFragmentsPosition()
+
+    --提前播放合成动画
+    if self._currentFrame == TotalFrames then
+
+        self._currentFrame = 1   --设置为默认
+        
+        if self._frameTimer ~= nil then
+            GlobalFunc.removeTimer(self._frameTimer)
+            self._frameTimer = nil
+        end
+
+        --先把所有的隐藏掉
+        for i=1, #self._fragmentList do
+            self._fragmentList[i]:setVisible(false)
+        end
+
+
+        self:_playComposeAnimation()
+        
+        return
+    end
+    
+    --每帧移动的x像素，未进行坐标转换之前的
+    for i=1, #self._fragmentList do
+        local _t = self._startPoints[i]
+        local distance = math.pow((_t.y-self._centerY)*(_t.y-self._centerY)+(_t.x-self._centerX)*(_t.x-self._centerX),1/2)
+        local _diff = math.abs(distance/TotalFrames)
+
+        local currentX = distance - self._currentFrame*_diff
+        local currentY = 50*math.sin(math.pi/distance*(currentX))
+
+        local _currentX = currentX*math.cos(_t.angle)+currentY*math.sin(_t.angle)+self._centerX
+        local _currentY = -currentY*math.cos(_t.angle)+currentX*math.sin(_t.angle)+self._centerY
+
+        self._fragmentList[i]:setPosition(cc.p(_currentX,_currentY))
+    end
+
+    self._currentFrame = self._currentFrame + 1
+
+end
+--合成时播放动画
+function DiamondRefiningLayer:_playComposeAnimation()
+
+    --爆炸动画
+    self._composeEffectNode = EffectNode.new("effect_db_dx", function(event, frameIndex)
+        if event == "appear" then
+            self._composeEffectNode:setVisible(false)
+            self:_composePlayOver()
+        end
+    end)
+
+    --播放碎片合成音效
+    G_AudioManager:playSoundById(9032)
+
+    --自动销毁
+    self._composeEffectNode:setAutoRelease(true)
+    self._composeEffectNode:play()
+
+    local pageSize = self._circleBg:getContentSize()
+    self._composeEffectNode:setPosition(cc.p(pageSize.width/2-10, pageSize.height*0.61))  --398.5/  圆盘坐标/父节点高  
+    self._circleBg:addChild(self._composeEffectNode,100) 
+
+end
+--自动选择
+function DiamondRefiningLayer:_autoAdd( )
+    --没有选择品质
+    local list = G_Me.diamondData:getRefinList(selectedList)
+    local num = 0
+    for k,v in pairs(list) do
+        num = num + 1
+    end
+    if num <= 0 then
+        G_Popup.tip(G_lang.get("lang_diamond_atleastChooseOneRefin"))
+        self._isAutoPeiyang = false
+        self:_setBtnStopVisible(false)
+        return 
+    end
+
+    --符合条件宝石数量是否达到
+	local choosedIds = G_Me.diamondData:autoGetRefinDiamond() or {}
+	if #choosedIds == 3 then
+		self._choosedIds = choosedIds
+		self._choosedNum = #self._choosedIds
+		self:_updateItems()
+        self._isAutoPeiyang = true
+        self:_sendRefin()
+	else
+		G_Popup.tip(G_lang.get("lang_diamond_thisNothreeSame"))
+        self._isAutoPeiyang = false
+        self:_setBtnStopVisible(false)
+	end
+
+end
+--发送炼化
+function DiamondRefiningLayer:_sendRefin( )
+    if self._isPlayingEffect  then return end
+    if #self._choosedIds ~= 3 then
+        G_Popup.tip(G_lang.get("lang_diamond_needThreetxewf"))
+        self._isAutoPeiyang = false
+        self:_setBtnStopVisible(false)
+        return
+    end
+    if self._isAutoPeiyang then
+        self:_setBtnStopVisible(true)
+    end
+    --self._layerColor:setTouchEnabled(false)
+    self._newId = 0
+    self._parentLayer:lock()
+    G_HandlersManager.DiamondHandler:sendGemChange(self._choosedIds[1],self._choosedIds[2],self._choosedIds[3])
+end
+function DiamondRefiningLayer:_onDiamondChange( deBuffer )
+
+    self._newId = deBuffer.new_id
+   --
+    if deBuffer.ret ~= 1 then
+        return
+    end
+    self:playPrepareComposeAnimation()
+end
+--停止自动炼化
+function DiamondRefiningLayer:_onStopClick( ... )
+    -- body
+    self._isAutoPeiyang = false
+    self:_setBtnStopVisible(false)
+
+end
+function DiamondRefiningLayer:_setBtnStopVisible( bool )
+    -- body
+    self._stopBtnNode:setVisible(bool)
+    self._autoAddBtn:setVisible(not bool)
+    self._refinBtnNode:setVisible(not bool)
+    if bool then
+        self._parentLayer:lock()
+    else
+        self._parentLayer:unlock()
+    end
+    
+end
+function DiamondRefiningLayer:_onClickRefinItem(sender,state )
+	-- body
+	if(state == ccui.TouchEventType.began)then
+		return true
+	elseif(state == ccui.TouchEventType.ended)then
+		local moveOffsetY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+		local moveOffsetX = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+		if(moveOffsetX <= 20 and moveOffsetY <= 20)then
+			local layer = require("app.scenes.diamond.DiamondRefinChooseLayer").new(clone(self._choosedIds),
+				self._choosedNum,function(choosedIds,num) 
+
+					self:_chooseLayerBack(choosedIds,num)
+				end)
+			display.getRunningScene():addToPopupLayer(layer)
+		end
+	elseif(state == ccui.TouchEventType.canceled)then
+
+	end
+end
+function DiamondRefiningLayer:_chooseLayerBack(choosedIds,num)
+	self._choosedIds = choosedIds
+	self._choosedNum = num
+	self:_updateItems()
+end
+--初始化碎片数据
+function DiamondRefiningLayer:_initFragmentIdList( ... )
+    
+    self._fragmentIdList = {}
+
+    --3个
+    for i=1, 3 do 
+    	self._fragmentIdList[i] = self._choosedIds[i]
+    end
+
+end
+function DiamondRefiningLayer:_updateFrags()
+	--动画碎片整理
+	if #self._fragmentList > 0 then
+        for i,v in ipairs(self._fragmentList)do
+            --v:stopAllActions()
+            v:removeFromParent(true)
+        end
+        self._fragmentList = {}
+    end
+
+	local angles =  {90,-30,-150}
+	for i=1,#angles do
+        if self._fragmentList[i] == nil then
+            self._fragmentList[i] = DiamondComposeFragmentItem.new(self._fragmentIdList[i],handler(self,self._onClickRefinItem))  
+            self._circleBg:addChild(self._fragmentList[i])
+
+            --不是第一次进来直接设定位置
+            if self._firstEnter then
+            	self._fragmentList[i]:setPosition(cc.p(self._centerX,self._centerY))
+            else
+            	local x01 = self._centerX+MoveRadius*math.cos(math.rad(angles[i])) 
+            	local y01 = self._centerY+MoveRadius*math.sin(math.rad(angles[i]))
+            	self._fragmentList[i]:setPosition(cc.p(x01, y01))
+            end
+
+            --注册点击事件
+           -- self._fragmentList[i]:setClickEvent(handler(self, self._onClickRefinItem))
+
+        else
+            --只需要刷新
+            self._fragmentList[i]:updateFragment()
+        end
+    end
+
+end
+--更新炼化选择框
+function DiamondRefiningLayer:_updateItems()
+	self:_initFragmentIdList()
+	self:_updateFrags()
+	
+end
+function DiamondRefiningLayer:onEnter( ... )
+	-- body
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIAMOND_GEM_CHANGE, self._onDiamondChange, self)
+
+
+end
+
+
+function DiamondRefiningLayer:onExit( ... )
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._refinBtnNode =nil
+    if self._frameTimer ~= nil then
+        GlobalFunc.removeTimer(self._frameTimer)
+        self._frameTimer = nil
+    end
+    if self._fixedListener ~= nil then
+        local dispatcher = cc.Director:getInstance():getEventDispatcher()
+        dispatcher:removeEventListener(self._fixedListener)
+        self._fixedListener = nil
+    end
+
+end
+
+return DiamondRefiningLayer

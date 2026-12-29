@@ -1,0 +1,306 @@
+--仙域副本一键挑战结果弹窗
+
+local MissionFastExecutePopupLayout = require("app.scenes.mission.MissionFastExecutePopupLayout")
+
+local NightmareFastExcutePopupLayout = class("NightmareFastExcutePopupLayout",MissionFastExecutePopupLayout)
+
+local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+local TypeConverter = require "app.common.TypeConverter"
+local FragmentInfo = require "app.cfg.fragment_info"
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+function NightmareFastExcutePopupLayout:ctor(stageId, time, stageIndex,level)
+    NightmareFastExcutePopupLayout.super.ctor(self,stageId, time, stageIndex)
+    local stageData = G_Me.nightmareData:getStageDataById(self._stageId)
+    self._level = level or 1
+end
+
+function NightmareFastExcutePopupLayout:onEnter( ... )
+    local bool = G_Responder.funcIsOpened(G_FunctionConst.FUNC_MISSION_FAST)
+    self._delayReqSec = bool and 0.05 or 0.1
+
+    self._content = cc.CSLoader:createNode(G_Url:getCSB("MissionBattleReport", "mission"))
+    self:addChild(self._content)
+    self:setPosition(display.cx, display.cy)
+    self:setTouchSwallowEnabled(false)
+
+    UpdateNodeHelper.updateCommonNormalPop(self, G_lang.get("mission_fast_excute"), function ( ... )
+        self:_onClose()
+    end)
+
+    local btnStop = self:getSubNodeByName("Button_finish")
+    UpdateButtonHelper.updateNormalButton(self:getSubNodeByName("Button_finish"),{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_stop"),
+    })
+    btnStop:setPositionX(0)
+    --提升事件的优先级
+    self._handlerBtnStop = btnStop:addClickWithFixedPriority(function()
+        self:_onClose()
+    end)
+
+    local btnBack2Team = self._content:getSubNodeByName("Button_back2team")
+    btnBack2Team:setVisible(false)
+
+    local btnAgain = self._content:getSubNodeByName("Button_again")
+    UpdateButtonHelper.updateNormalButton(btnAgain,{
+        callback = handler(self,self._onBtnAgainClick)
+    })
+    btnAgain:setVisible(false)
+
+    self._dropFragments = {} ---创建要显示掉落进度的数组
+
+    --修行道具
+    local ItemInfo = require "app.cfg.item_info"
+    local isNeedShowPracticeDrop = G_Me.teamData:isNeedShowDropItemInfo(G_FunctionConst.FUNC_NIGHTMARE)
+    local itemSize = {width = 0, height = 0}
+    if isNeedShowPracticeDrop then
+        local tipNode = cc.CSLoader:createNode(G_Url:getCSB("MissionDropTipsNode", "mission"))
+        itemSize = tipNode:getSubNodeByName("Image_bg"):getContentSize()
+        local curTaskId = G_Me.teamData:getCurPracticeTaskId()
+        local ConfigHelper = require("app.common.ConfigHelper")
+        local buddhismInfo = ConfigHelper.get("practice_buddhism_info",curTaskId)
+        local dropItem = {
+            type = TypeConverter.TYPE_ITEM,
+            value = buddhismInfo.drop_id,
+            node = tipNode,
+            needNum = buddhismInfo.condition_num
+        }
+
+        table.insert(self._dropFragments, dropItem)
+    end
+
+    ---排列掉落
+    local tipsNode = self:getSubNodeByName("Node_dropTips")
+    tipsNode:setLocalZOrder(200)
+    local dropCount = #self._dropFragments
+    local biggestWidth = 0
+    for i = 1, dropCount do
+        local fragment = self._dropFragments[i]
+        local node = fragment.node
+        tipsNode:addChild(node)
+        node:setPosition(0, (dropCount - i) * (itemSize.height + 3))
+        --更新单条里的文字顺序
+        local textTitle = node:getSubNodeByName("Text_tip_title")
+        local textValue = node:getSubNodeByName("Text_tip_value")
+        local imageBg = node:getSubNodeByName("Image_bg")
+        local imageBgSize = imageBg:getContentSize()
+        local fragmentInfo
+        local fragmentNum
+        if fragment.type == TypeConverter.TYPE_ITEM then
+            fragmentInfo = ItemInfo.get(fragment.value)
+            fragmentNum = G_Me.propsData:getPropItemNum(fragment.value)
+            textValue:setString("  " .. tostring(fragmentNum) .. "/" .. tostring(fragment.needNum))
+        end
+
+        textTitle:setString(G_lang.get("mission_drop_tip", {item = fragmentInfo.name}))
+
+        local totalWidth = 0
+        local titleSize = textTitle:getContentSize()
+        local valueSize = textValue:getContentSize()
+        totalWidth = titleSize.width + valueSize.width
+        local finalWidth = totalWidth + 32
+        biggestWidth = biggestWidth < finalWidth and finalWidth or biggestWidth
+        imageBg:setContentSize(finalWidth, imageBgSize.height)
+        textTitle:setPositionX(- totalWidth / 2)
+        textValue:setPositionX(- totalWidth / 2 + titleSize.width)
+    end
+
+    --将所有的背景设置为最长的那个
+    for i = 1, dropCount do 
+        local fragment = self._dropFragments[i]
+        local node = fragment.node
+        local imageBg = node:getSubNodeByName("Image_bg")
+        local imageBgSize = imageBg:getContentSize()
+        imageBg:setContentSize(biggestWidth, imageBgSize.height)
+    end
+
+    self._reportList = self:getSubNodeByName("ListView_reportList")
+    self._currentTime = 0
+
+    self:_startExecute(true)
+    
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NIGHTMARE_BATTLE_FAST, self._onExecuteCallBack, self)
+    
+end
+---添加一条扫荡数据
+function NightmareFastExcutePopupLayout:_addItem(exp, money ,awards, addAwards)
+    local newItem =  require("app.scenes.nightmare.NightmareFastExecuteItemLayout").new()
+    newItem:setupData(self._currentTime,money,exp,awards, addAwards)
+    self._reportList:pushBackCustomItem(newItem)
+    self._reportList:refreshView()
+    self._reportList:scrollToBottom(0.1 ,false)
+    
+    
+    if self._currentTime == self._totalTime then
+        self:_addSummaryItem()
+        self:_excuteAutoStop()
+    end
+
+    for i = 1, #awards do
+        local award = awards[i]
+        if award.type == TypeConverter.TYPE_FRAGMENT or award.type == TypeConverter.TYPE_ITEM   then
+            self:_updateDropTips(award.type, award.value, award.size)
+        end
+    end
+
+    G_AudioManager:playSoundById(9097)
+end
+
+--扫荡总结
+function NightmareFastExcutePopupLayout:_addSummaryItem()
+    local summaryItem = cc.CSLoader:createNode(G_Url:getCSB("MissionBattleReportSummaryItem", "mission"))
+    local frame = ccui.Layout:create()
+    local panelHolder = summaryItem:getSubNodeByName("Panel_holder")
+    panelHolder:setCascadeTouchEnable(false)
+    frame:setContentSize(panelHolder:getContentSize())
+    frame:addChild(summaryItem)
+    summaryItem:setNodeEventEnabled(true)
+    summaryItem:setTouchSwallowEnabled(false)
+    summaryItem:setAnchorPoint(0, 0)
+    summaryItem:setPosition(0, 0)
+    frame:setAnchorPoint(0, 0)
+    frame:setPosition(0, 0)
+    summaryItem:updateLabel("Label_expValue", self._totalExp)
+    summaryItem:updateLabel("Label_moneyValue", self._totalMoney)
+    --
+    summaryItem:getSubNodeByName("Node_top"):setVisible(false)
+
+    ----将所有的奖励合并相同的种类，并且排序
+    local awards = {}
+    for i = 1, #self._totalItems do
+        local dropItem = self._totalItems[i]
+        local find = false
+        for j = 1, #awards do
+            local award = awards[j]
+            if award.type == dropItem.type and award.value == dropItem.value then
+                award.size = award.size + dropItem.size
+                find = true
+                break
+            end
+        end
+        if not find then
+            awards[#awards + 1] = dropItem
+        end
+    end
+
+    local MissionUtils = require "app.scenes.mission.MissionUtils"
+    awards = MissionUtils.sortAllDropItems(awards)
+
+
+    local CreateIconNodeHelper = require("app.common.CreateIconNodeHelper")
+    local dropList = summaryItem:getSubNodeByName("ListView_dropList")
+    -- dropList:setGravity(ccui.ListViewGravity.bottom)
+    local outframe
+    local count = #awards
+    local dropItem
+    local award = {}
+    -- local MissionUtils = require "app.scenes.mission.MissionUtils"
+    for i = 1, count do
+        table.merge(award, awards[i])
+        -- 名字需要显示
+        award.nameVisible = false
+        -- 名字要换行
+        award.ignoreContentSize = false
+        -- 不需要显示等级
+        award.levelVisible = false
+        award.disableTouch = true
+        award.needVisible = G_Me.equipData:isUpRankMaterialNeed(award.type,award.value)
+        dropItem = CreateIconNodeHelper.createCommonIconItemNode()
+        dropItem:setPosition(60,48)
+        UpdateNodeHelper.updateCommonIconItemNode(dropItem, award)
+        -- dropItem:setScale(0.8)
+        outframe = ccui.Layout:create()
+        outframe:setTouchEnabled(false)
+        outframe:setContentSize(100,100)
+        outframe:addChild(dropItem)
+
+        MissionUtils.updateActivtiyItem(outframe, award.type, award.value)
+        dropList:pushBackCustomItem(outframe)
+    end
+
+    local lastIndex = self._currentTime
+    self._reportList:pushBackCustomItem(frame)
+    self._reportList:scrollToBottom(0.1 ,false)
+
+    self._isStop = true
+    self._reportList:refreshView()
+
+    G_AudioManager:playSoundById(9098)
+end
+
+--[[
+一键挑战协议回调
+奖励：银两和经验小图标显示，将魂大图标显示
+]]
+function NightmareFastExcutePopupLayout:_onExecuteCallBack(data)
+	local serverData = data
+    self._currentTime = self._currentTime + 1
+    
+    local exp = 0
+    local money = 0
+    local awards = rawget(serverData,"awards") or {}
+    for i = 1, #awards do
+        local award = awards[i]
+        self._totalItems[#self._totalItems + 1] = award
+    end
+
+    if self._currentTime <= self._totalTime then
+        local addAwards = {}
+        self:_addItem(exp, money, awards, addAwards)  
+    end
+
+    if not self._isStop then
+        self:_checkExecute()
+    end
+end
+
+--改变挑战结束底部按钮状态：停止和确认切换
+function NightmareFastExcutePopupLayout:_changeBotBtnStatus( ... )
+	 -- body
+    if self._content == nil then return end
+    local btnBack2Team = self._content:getSubNodeByName("Button_back2team")
+    local btnFinished = self._content:getSubNodeByName("Button_finish")
+    local btnAgain = self._content:getSubNodeByName("Button_again")
+
+    btnBack2Team:setVisible(false)
+    btnAgain:setVisible(false)
+    if self._isStop then
+        UpdateButtonHelper.updateNormalButton(btnFinished,{
+            desc = G_lang.get("common_btn_sure")
+        })
+    else
+        btnFinished:setPositionX(0)
+        UpdateButtonHelper.updateNormalButton(btnFinished,{
+            desc = G_lang.get("common_btn_stop")
+        })
+    end
+end
+
+---开始执行
+function NightmareFastExcutePopupLayout:_startExecute(isReStart)
+    if isReStart then
+        self._totalMoney = 0
+        self._totalExp = 0
+        self._totalItems = {}
+        self._isStop = false
+        self._reportList:removeAllItems()
+        self._reportList:refreshView()
+        self:_changeBotBtnStatus()
+    end
+    self:_doFastExecute()
+end
+
+--获取当前剩余的挑战次数
+function NightmareFastExcutePopupLayout:_getNowLeaveFightCount( ... )
+    -- body
+    local leftTime, _ = G_Me.fairyLandData:getChallengeNum()
+
+    return leftTime
+end
+
+function NightmareFastExcutePopupLayout:_doFastExecute()
+   	G_HandlersManager.nightmareHandler:sendNightmareExecuteStage(self._stageId,1,self._level,true)
+end
+
+return NightmareFastExcutePopupLayout

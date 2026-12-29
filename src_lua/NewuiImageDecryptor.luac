@@ -1,0 +1,263 @@
+-- NewuiImageDecryptor.lua (Complete Implementation)
+local NewuiImageDecryptor = class("NewuiImageDecryptor")
+
+function NewuiImageDecryptor:ctor()
+    self._decryptionKey = nil
+    self._isInitialized = false
+    self._decryptedImages = {}
+    self._tempDir = cc.FileUtils:getInstance():getWritablePath() .. "temp_decrypted/"
+    self:_initialize()
+end
+
+function NewuiImageDecryptor:_initialize()
+    print("[NewuiImageDecryptor] Initializing decryption system...")
+    
+    -- 创建临时目录
+    if not cc.FileUtils:getInstance():isDirectoryExist(self._tempDir) then
+        cc.FileUtils:getInstance():createDirectory(self._tempDir)
+        print("[NewuiImageDecryptor] Created temp directory:", self._tempDir)
+    end
+    
+    local keyFiles = {
+        "keys/newui_images_key.json",
+        "newui_images_key.json",
+        "src/newui_images_key.json"
+    }
+    
+    for _, keyFile in ipairs(keyFiles) do
+        if cc.FileUtils:getInstance():isFileExist(keyFile) then
+            self:_loadDecryptionKey(keyFile)
+            print("[NewuiImageDecryptor] Found key file:", keyFile)
+            break
+        end
+    end
+    
+    if self._decryptionKey then
+        self._isInitialized = true
+        print("[NewuiImageDecryptor] Initialization successful!")
+        print("[NewuiImageDecryptor] Key mode:", self._decryptionKey.mode)
+        print("[NewuiImageDecryptor] Key length:", string.len(self._decryptionKey.key))
+    else
+        print("[NewuiImageDecryptor] ERROR: No encryption key found!")
+    end
+end
+
+function NewuiImageDecryptor:_loadDecryptionKey(keyFile)
+    local keyData = cc.FileUtils:getInstance():getStringFromFile(keyFile)
+    if keyData and keyData ~= "" then
+        local keyInfo = json.decode(keyData)
+        if keyInfo and keyInfo.mode and keyInfo.key then
+            self._decryptionKey = keyInfo
+            print("[NewuiImageDecryptor] Key loaded successfully:", keyInfo.mode)
+        else
+            print("[NewuiImageDecryptor] ERROR: Invalid key format in", keyFile)
+        end
+    else
+        print("[NewuiImageDecryptor] ERROR: Cannot read key file", keyFile)
+    end
+end
+
+function NewuiImageDecryptor:shouldDecryptImage(imagePath)
+    return self._isInitialized and self:_isNewuiImage(imagePath)
+end
+
+function NewuiImageDecryptor:_isNewuiImage(imagePath)
+    local normalizedPath = string.lower(imagePath)
+    return string.find(normalizedPath, "newui/") and self:_isImageFile(normalizedPath)
+end
+
+function NewuiImageDecryptor:_isImageFile(filePath)
+    local ext = string.lower(string.match(filePath, "%.([^%.]+)$") or "")
+    return ext == "png" or ext == "jpg" or ext == "jpeg"
+end
+
+function NewuiImageDecryptor:getDecryptedImagePath(originalPath)
+    if not self:shouldDecryptImage(originalPath) then
+        return originalPath
+    end
+    
+    -- 检查是否已经解密过
+    if self._decryptedImages[originalPath] then
+        local decryptedPath = self._decryptedImages[originalPath]
+        if cc.FileUtils:getInstance():isFileExist(decryptedPath) then
+            return decryptedPath
+        else
+            -- 文件被删除了，重新解密
+            self._decryptedImages[originalPath] = nil
+        end
+    end
+    
+    -- 执行解密
+    local decryptedPath = self:_decryptImage(originalPath)
+    if decryptedPath then
+        self._decryptedImages[originalPath] = decryptedPath
+        return decryptedPath
+    end
+    
+    -- 解密失败，返回原路径
+    print("[NewuiImageDecryptor] Failed to decrypt:", originalPath)
+    return originalPath
+end
+
+function NewuiImageDecryptor:_decryptImage(imagePath)
+    if not self._decryptionKey then
+        print("[NewuiImageDecryptor] ERROR: No decryption key available")
+        return nil
+    end
+    
+    print("[NewuiImageDecryptor] Decrypting:", imagePath)
+    
+    -- 尝试不同的路径来读取加密文件
+    local encryptedData = nil
+    local searchPaths = {
+        imagePath,
+        "res/" .. imagePath,
+        imagePath
+    }
+    
+    for _, path in ipairs(searchPaths) do
+        encryptedData = cc.FileUtils:getInstance():getDataFromFile(path)
+        if encryptedData then
+            print("[NewuiImageDecryptor] Found encrypted data at:", path)
+            break
+        end
+    end
+    
+    if not encryptedData then
+        print("[NewuiImageDecryptor] ERROR: Cannot read encrypted file:", imagePath)
+        return nil
+    end
+    
+    -- 转换为字节数组
+    local dataSize = encryptedData:getSize()
+    local bytes = {}
+    for i = 0, dataSize - 1 do
+        bytes[i + 1] = encryptedData:getByteAtIndex(i)
+    end
+    
+    -- 检查是否真的是加密的数据（简单的PNG/JPG文件头检查）
+    if self:_isAlreadyDecrypted(bytes) then
+        print("[NewuiImageDecryptor] File is already decrypted, using directly:", imagePath)
+        return imagePath
+    end
+    
+    -- 解密数据
+    local decryptedBytes = self:_xorDecrypt(bytes, self._decryptionKey.key)
+    
+    -- 验证解密后的数据
+    if not self:_isValidImageData(decryptedBytes) then
+        print("[NewuiImageDecryptor] WARNING: Decrypted data may not be valid image")
+    end
+    
+    -- 创建临时文件路径
+    local fileName = string.match(imagePath, "([^/]+)$") or "unknown"
+    local tempPath = self._tempDir .. string.gsub(fileName, "[/\\]", "_")
+    
+    -- 写入解密后的数据
+    if self:_writeBytesToFile(decryptedBytes, tempPath) then
+        print("[NewuiImageDecryptor] Decrypted to:", tempPath)
+        return tempPath
+    else
+        print("[NewuiImageDecryptor] ERROR: Failed to write decrypted file:", tempPath)
+        return nil
+    end
+end
+
+function NewuiImageDecryptor:_isAlreadyDecrypted(bytes)
+    if #bytes < 4 then return false end
+    
+    -- PNG文件头: 89 50 4E 47
+    if bytes[1] == 0x89 and bytes[2] == 0x50 and bytes[3] == 0x4E and bytes[4] == 0x47 then
+        return true
+    end
+    
+    -- JPG文件头: FF D8 FF
+    if bytes[1] == 0xFF and bytes[2] == 0xD8 and bytes[3] == 0xFF then
+        return true
+    end
+    
+    return false
+end
+
+function NewuiImageDecryptor:_isValidImageData(bytes)
+    if #bytes < 4 then return false end
+    
+    -- PNG文件头: 89 50 4E 47
+    if bytes[1] == 0x89 and bytes[2] == 0x50 and bytes[3] == 0x4E and bytes[4] == 0x47 then
+        return true
+    end
+    
+    -- JPG文件头: FF D8 FF
+    if bytes[1] == 0xFF and bytes[2] == 0xD8 and bytes[3] == 0xFF then
+        return true
+    end
+    
+    return false
+end
+
+function NewuiImageDecryptor:_xorDecrypt(encryptedBytes, hexKey)
+    -- 将16进制密钥转换为字节数组
+    local keyBytes = {}
+    for i = 1, string.len(hexKey), 2 do
+        local hexByte = string.sub(hexKey, i, i + 1)
+        keyBytes[#keyBytes + 1] = tonumber(hexByte, 16)
+    end
+    
+    -- XOR解密 (兼容版本，不使用bit库)
+    local decryptedBytes = {}
+    for i = 1, #encryptedBytes do
+        local keyIndex = ((i - 1) % #keyBytes) + 1
+        local encByte = encryptedBytes[i]
+        local keyByte = keyBytes[keyIndex]
+        
+        -- 手动实现XOR运算
+        local result = 0
+        local power = 1
+        for bit = 0, 7 do
+            local encBit = math.floor(encByte / power) % 2
+            local keyBit = math.floor(keyByte / power) % 2
+            if encBit ~= keyBit then
+                result = result + power
+            end
+            power = power * 2
+        end
+        
+        decryptedBytes[i] = result
+    end
+    
+    return decryptedBytes
+end
+
+function NewuiImageDecryptor:_writeBytesToFile(bytes, filePath)
+    -- 创建目录
+    local dir = string.match(filePath, "(.+)/[^/]+$")
+    if dir and not cc.FileUtils:getInstance():isDirectoryExist(dir) then
+        cc.FileUtils:getInstance():createDirectory(dir)
+    end
+    
+    -- 将字节数组转换为字符串
+    local dataStr = ""
+    for i = 1, #bytes do
+        dataStr = dataStr .. string.char(bytes[i])
+    end
+    
+    -- 写入文件
+    return cc.FileUtils:getInstance():writeStringToFile(dataStr, filePath)
+end
+
+function NewuiImageDecryptor:cleanup()
+    -- 清理临时文件
+    print("[NewuiImageDecryptor] Cleaning up temporary files...")
+    -- 注意：这里应该递归删除临时目录，但cocos2d-lua可能没有提供相应API
+    -- 可以考虑定期清理或者游戏退出时清理
+end
+
+local g_newuiImageDecryptor = nil
+function GetNewuiImageDecryptor()
+    if not g_newuiImageDecryptor then
+        g_newuiImageDecryptor = NewuiImageDecryptor.new()
+    end
+    return g_newuiImageDecryptor
+end
+
+return NewuiImageDecryptor

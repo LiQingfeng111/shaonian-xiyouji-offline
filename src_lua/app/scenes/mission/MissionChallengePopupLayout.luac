@@ -1,0 +1,498 @@
+
+local MissionStageChallengeBaseLayer = require "app.scenes.mission.stageLayout.MissionStageChallengeBaseLayer"
+local MissionChallengePopupLayout = class("MissionChallengePopupLayout", MissionStageChallengeBaseLayer)
+
+
+local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+local TypeConverter = require "app.common.TypeConverter"
+
+----最多的扫荡次数
+MissionChallengePopupLayout.MAXATTACKTIME = 10
+MissionChallengePopupLayout.HEROSCALE = 1.25
+MissionChallengePopupLayout.HAS_INSTANCE = false ---标记是否已经有一个弹出窗口的实例。
+
+---========================
+---关卡挑战弹窗
+---========================
+--@showGuideHand 是否显示引导的手指
+function MissionChallengePopupLayout:ctor(showGuideHand)
+    MissionChallengePopupLayout.super.ctor(self)
+    self._stageIndex = nil
+    self._inforData = nil
+    self._stageData = nil
+    self._firstDownFunc = nil
+    self._firstDownData = nil
+    self._holderSize = 0
+    self._hasSendExecute = false
+    self._showGuideHand = showGuideHand
+    self:setPosition(display.cx, 0)
+end
+
+function MissionChallengePopupLayout:onEnter()
+    MissionChallengePopupLayout.HAS_INSTANCE = true
+
+    self:_initUI()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_GET_FIRST_DOWN_DATA, self._onShowFirstDown, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_RESET_STAGE, self._onRestCallBack, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO, self._onVitChange, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_GET_NEW_FIRST_DOWN, self._onNewFirstDown, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_CLOSE_CHALLENGE_PANEL, self._onRemove, self)
+    
+    if G_Me.allChapterData:isExpired() then
+        G_Me.allChapterData:setReset()
+    end
+    
+end
+
+function MissionChallengePopupLayout:onExit()
+    MissionChallengePopupLayout.super.onExit(self)
+    
+    uf_eventManager:removeListenerWithTarget(self)
+    self:removeChild(self._content)
+    self._firstDownFunc = nil
+    MissionChallengePopupLayout.HAS_INSTANCE = false
+    self:removeChild(self._hero)
+    self._showGuideHand = nil
+    self._hero = nil
+end
+
+function MissionChallengePopupLayout:_initUI()
+    ---如果因为特殊情况跳转到其他场景，之后切换回来。则需要重新刷新关卡数据
+    if self._stageData ~= nil then
+        self._stageData = G_Me.allChapterData:getStageDataById(self._stageData:getId())
+    end
+    
+    self._content = cc.CSLoader:createNode(G_Url:getCSB("MissionChallengePopup", "mission"))
+    self._holder = self._content:getSubNodeByName("Panel_holder")
+    self._holder:setNodeEventEnabled(true)
+    self._holder:setTouchEnabled(true)
+    self._holderSize = self._holder:getContentSize()
+    self:addChild(self._content)
+    self:setTouchSwallowEnabled(false)
+    self._enermyWordTxt = self:getSubNodeByName("Label_speak_words")
+
+    UpdateButtonHelper.updateBigButton(
+        self:getSubNodeByName("Button_challenge_some_time"),{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = function ()
+            G_Responder.funcIsOpened(G_FunctionConst.FUNC_MISSION_STAGE_FAST_EXECUTE, function ()
+                self:_onSomeTime()
+            end)
+        end
+    })
+
+    self:getSubNodeByName("Button_challenge_one_time"):updateButton("Button_big", {
+        callback = function ()
+            self:_onOneTime()
+        end
+    })
+    self:getSubNodeByName("Button_challenge_one_time"):updateLabel("Text_button_label", {
+        text = G_lang.get("mission_challenge_word")
+    })
+
+     UpdateButtonHelper.updateBigButton(
+        self:getSubNodeByName("Button_challenge_reset"),{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_text_reset_word"),
+        callback = function ()
+            self:_onReset()
+        end
+    })
+
+    self:getSubNodeByName("Button_challenge_first_time"):updateButton("Button_big", {
+        callback = function ()
+            self:_onOneTime()
+        end
+    })
+    self:getSubNodeByName("Button_challenge_first_time"):updateLabel("Text_button_label", {
+        text = G_lang.get("mission_challenge_word")
+    })
+
+    self:updateButton("Button_formation", {
+        callback = function ()
+            G_Popup.newPopup(function()
+                return require("app.scenes.team.lineup.LineUpPop").new()
+            end)
+        end
+    })
+
+    self:updateButton("Button_setting",handler(self,self._onSettingCallBack))
+
+    self:getSubNodeByName("Button_formation"):updateLabel("Text_title", {
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        text = G_lang.get("common_icon_formation")
+    })
+
+    local settingBtn = self:getSubNodeByName("Button_setting")
+    settingBtn:updateLabel("Text_title", {
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        text = G_lang.get("common_challenge_setting")
+    })
+    settingBtn:setVisible(G_Responder.funcIsVisible(G_FunctionConst.FUNC_MISSION_SKIP))
+
+    self:_setupHeroData()
+
+    self:updateButton("btn_close", function ()
+        self:_onRemove()
+    end)
+
+    self:updateLabel("Label_first_down", G_lang.get("mission_first_down_label"))
+    self:updateButton("Button_first_down",{
+        visible = self._stageData:hasFirstDown(),
+        callback = function()
+            local firstClearPlayerName = self._stageData:getFirstDownPlayerName()
+            if firstClearPlayerName == nil then ---没有人首杀过
+                return
+            end
+
+            self._firstDownData = G_Me.allChapterData:getFirstDownDataByStageId(self._inforData.id)
+            local firstDownCallBack = function ()
+                self._firstDownData = G_Me.allChapterData:getFirstDownDataByStageId(self._inforData.id)
+                
+                if rawget(self._firstDownData, "report") == nil then 
+                    G_Popup.tip(G_lang.get("mission_come_on_baby"))
+                else
+                    G_Popup.newPopup(function()
+                         local firstDown = require("app.scenes.mission.MissionFirstDownPopupLayout").new(self._firstDownData.report)
+                         return firstDown
+                      end)
+                end
+                self._firstDownFunc = nil
+            end
+
+            if self._firstDownData == nil or rawget(self._firstDownData, "report") == nil then
+                ----本地没有首杀数据，向服务器请求
+                G_HandlersManager.chapterHandler:sendRequestFirstDownData(self._inforData.id)
+                self._firstDownFunc = firstDownCallBack
+            else
+                firstDownCallBack()
+            end
+        end
+    })
+
+    if self._showGuideHand then
+        local EffectNode = require "app.effect.EffectNode"
+        local guideHand = EffectNode.new("effect_finger")
+        local midButton = self:getSubNodeByName("Button_challenge_first_time")
+        midButton:getParent():addChild(guideHand)
+        guideHand:setPosition(midButton:getPosition())
+        guideHand:play()
+    end
+
+
+    local chapterId = G_Me.allChapterData:getChapterIdByStageId(self._inforData.id)
+    local missionType = G_Me.allChapterData:getChapterTypeByID(chapterId)
+    local ChapterConfigConst = require("app.const.ChapterConfigConst")
+    if missionType == ChapterConfigConst.NORMAL_CHAPTER then
+        self._content:updateImageView("Image_title_elite", {visible = false})
+        self._content:updateImageView("Image_bg_title_elite", {visible = false})
+    else
+        self._content:updateImageView("Image_title_elite", {visible = true})
+        self._content:updateImageView("Image_bg_title_elite", {visible = true})
+    end
+
+
+    self:_onUpdateFirstDown()
+end
+
+function MissionChallengePopupLayout:_onSettingCallBack()
+    require("app.scenes.mission.MissonUIHelper").openFastChallengeSettingPop()
+end
+
+---设置关卡挑战数据
+---@stageData 关卡信息
+---@stageIndex 关卡下标
+function MissionChallengePopupLayout:setupInfo(stageData, stageIndex)
+    self._stageIndex = stageIndex
+    self._stageData = stageData
+    self._inforData = self._stageData:getCfgInfo()
+end
+
+----设置英雄的表现
+function MissionChallengePopupLayout:_setupHeroData()
+    local CommonBubble = require "app.common.CommonBubble"
+    local bossName = self:getSubNodeByName("Label_boss_name")
+    bossName:setString(self._inforData.name)
+
+    self:updateLabel("Label_need_power", tostring(self._inforData.cost))
+    self:updateLabel("Label_cost_vit", G_lang.get("mission_stamina_value"))
+    self:updateLabel("Label_award_title", G_lang.get("mission_award_drops"))
+    self:updateLabel("Label_award_drops_title", G_lang.get("mission_award_drops_items"))
+
+    local cost = self._inforData.cost
+    self:updateLabel("Label_award_money", G_Me.allChapterData:getSilverOfStage()*cost/5)
+    self:updateLabel("Label_award_exp", G_Me.allChapterData:getExpOfStage()*cost/5)
+    
+    local ChapterConfigConst = require("app.const.ChapterConfigConst")
+    local strBubble = CommonBubble.getWordsByType(self._inforData.id)
+    -- local strBubble = CommonBubble.getWordsByType(900)
+    self:_showHero(self._inforData.res_id, self:getSubNodeByName("Panel_hero_avatar"), MissionChallengePopupLayout.HEROSCALE,
+                    self._inforData.type == ChapterConfigConst.BOSS,strBubble , self:getSubNodeByName("Node_bubble"),
+                    self._stageData:getStar() ~= 0)
+    self:_updateShowButtons()
+    self:_updateStar()
+    self:_showDrops()
+    self:_updateSomeTimeBtn()
+    self:_updateExcuteCount()
+end
+
+-----收到首杀信息后返回调用
+function MissionChallengePopupLayout:_onShowFirstDown()
+    if self._firstDownFunc ~= nil then
+        self._firstDownFunc()
+        self._firstDownFunc = nil
+    end
+end
+
+--重置回调
+function MissionChallengePopupLayout:_onRestCallBack()
+    G_Popup.tip(G_lang.get("mission_reset_success"))
+    self._stageData = G_Me.allChapterData:getStageDataById(self._stageData:getId())
+    self:_updateSomeTimeBtn()
+    self:_updateExcuteCount()
+end
+
+--体力值变化回调
+function MissionChallengePopupLayout:_onVitChange()
+     self:_updateSomeTimeBtn()
+end
+
+--更新可以显示的按钮
+function MissionChallengePopupLayout:_updateShowButtons()
+    local starCount = self._stageData:getStar()
+    self:getSubNodeByName("Node_buttons_firstTime"):setVisible(starCount ~= 3)
+    self:getSubNodeByName("Node_buttons_progress"):setVisible(starCount == 3)
+end
+
+--展示商品
+function MissionChallengePopupLayout:_showDrops()
+    local ChapterConfigConst = require("app.const.ChapterConfigConst")
+    local chapterId = G_Me.allChapterData:getChapterIdByStageId(self._inforData.id)
+    local missionType = G_Me.allChapterData:getChapterTypeByID(chapterId)
+    local isElite = missionType == ChapterConfigConst.ELITE_CHAPTER
+
+    local MissionUtils = require "app.scenes.mission.MissionUtils"
+    local CreateIconNodeHelper = require("app.common.CreateIconNodeHelper")
+    local dropList = self:getSubNodeByName("ListView_dropList")
+    dropList:setGravity(ccui.ListViewGravity.bottom)
+    local Helper = require("app.common.UpdateNodeHelper")
+    local Converter = require("app.common.TypeConverter")
+    local item
+    local data
+    local outframe 
+    local size
+    local putIndex = 0
+    local dropItems = G_Me.allChapterData:getDropsOfStage(self._stageData:getId())
+    for i = 1,#dropItems do
+        item = CreateIconNodeHelper.createCommonIconItemNode()
+        data = dropItems[i]
+        local _,rate = MissionUtils.isDropDouble(data.type,data.value,missionType)
+        data.size = data.size * rate
+        data.nameVisible = false
+        data.sizeVisible = true
+        data.levelVisible = false
+        data.disableTouch = false
+        data.needVisible = G_Me.equipData:isUpRankMaterialNeed(data.type,data.value)
+        Helper.updateCommonIconItemNode(item, Converter.convertKnight(data))
+        outframe = ccui.Layout:create()
+        outframe:setContentSize(112,112)
+        item:setPosition(56,56)
+        outframe:addChild(item)
+        MissionUtils.updateActivtiyItem(outframe, data.type, data.value,missionType)
+        dropList:insertCustomItem(outframe, putIndex)
+        putIndex = putIndex + 1
+    end
+end
+
+---更新星数
+function MissionChallengePopupLayout:_updateStar()
+    local starCount = self._stageData:getStar()
+    local star
+    for i = 1, 3 do
+        star = self:getSubNodeByName("Image_star_n_" .. i)
+        star:setCascadeColorEnabled(true)
+        if i > starCount then
+            star:getVirtualRenderer():setState(1)
+        end
+    end
+    
+    local someTimeBtn = self:getSubNodeByName("Button_challenge_some_time")
+    if starCount < 3 then
+        UpdateButtonHelper.updateBigButton(someTimeBtn, {
+            state = UpdateButtonHelper.STATE_GRAY
+        }) 
+    else
+        UpdateButtonHelper.updateBigButton(someTimeBtn, {
+            state = UpdateButtonHelper.STATE_NORMAL
+        }) 
+    end
+end
+
+---重置次数更新
+function MissionChallengePopupLayout:_updateExcuteCount()
+     local timeLast = self._inforData.challenge_num - self._stageData:getExcuteCount()
+     self:getSubNodeByName("Button_challenge_some_time"):setVisible(timeLast ~= 0)
+     self:getSubNodeByName("Button_challenge_reset"):setVisible(timeLast == 0)
+     self:updateLabel("Label_challenge_title", {
+        text = G_lang.get("mission_chanllenge_num")
+    })
+     self:updateLabel("Label_challenge_num", tostring(timeLast) .. "/" .. tostring(self._inforData.challenge_num))
+end
+
+--更新多次挑战按钮
+function MissionChallengePopupLayout:_updateSomeTimeBtn()
+    UpdateButtonHelper.updateBigButton(self:getSubNodeByName("Button_challenge_some_time"), {
+        desc = G_lang.get("mission_onekey_challenge")--G_lang.get("mission_challenge_some_time", {num = self:_getBattleTime()})
+    }) 
+end
+
+---多次挑战点击之后调用
+function MissionChallengePopupLayout:_onSomeTime()
+    local totalTime = self:_getBattleTime()
+
+    G_Responder.enoughVit(totalTime * self._inforData.cost, function () 
+        if not G_Responder.isPackFull(TypeConverter.TYPE_KNIGHT) and not G_Responder.isPackFull(TypeConverter.TYPE_EQUIPMENT) then
+            local dataId = self._inforData.id
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_POP_FASET_EXCUTE, nil, false, {
+                id = dataId,
+                times = totalTime,
+                index =  self._stageIndex
+            })
+            self:removeFromParent(true)
+        end
+    end)
+end
+
+----弹出提示
+function MissionChallengePopupLayout:_popTips(key)
+     local Popup = require("app.popup.Popup")
+     Popup.tip(G_lang.get(key))
+     return false
+end
+
+---单次点击之后调用
+function MissionChallengePopupLayout:_onOneTime()
+    local totalTime = self:_getBattleTime()
+
+    if totalTime == 0 then   --如果副本重置次数为0 提示
+        self:_onReset()
+        return
+    end
+
+    if not self._hasSendExecute then
+        local sendFunc = function()
+            ---检查背包的武将是否满了
+            if not G_Responder.isPackFull(TypeConverter.TYPE_KNIGHT) then
+                 ---挑战BOSS之前保存当前挑战数据
+                G_Me.allChapterData:setRecordStageStatus(self._inforData.id)
+
+                -- 顶部条暂停更新
+                G_widgets:getTopBar():pauseWidget()
+
+                --local isSkipChecked =  G_Me.userBehaviorData:getLocalCommonCheck("mission_skip_setting")
+                G_HandlersManager.chapterHandler:sendExcuteStage(self._inforData.id, 1)
+                self._hasSendExecute = true
+            end
+        end
+        ---体力是否足够
+        G_Responder.enoughVit(self._inforData.cost, function ()
+            local MissonUIHelper = require("app.scenes.mission.MissonUIHelper")
+            local isFunOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_MISSION_SKIP)
+            if isFunOpen and not G_Me.userBehaviorData:getCommonTipSetting("open_mission_skip_setting_pop") then
+                MissonUIHelper.openFastChallengeSettingPop(sendFunc)
+            else
+                sendFunc()
+            end
+        end)
+    else
+        buglyPrint("self._sendExcuteStage:true ", 3, "MissionChallengePopupLayout")
+    end
+end
+
+---重置副本
+function MissionChallengePopupLayout:_onReset()
+    local chapterId = G_Me.allChapterData:getChapterIdByStageId(self._inforData.id)
+    local missionType = G_Me.allChapterData:getChapterTypeByID(chapterId)
+    local ChapterConfigConst = require("app.const.ChapterConfigConst")
+    local mainFuncId = G_VipConst.FUNC_TYPE_MAIN_LINE
+    if missionType == ChapterConfigConst.NORMAL_CHAPTER then
+        mainFuncId = G_VipConst.FUNC_TYPE_MAIN_LINE
+    else
+        mainFuncId = G_VipConst.FUNC_TYPE_ELITE_LINE
+    end
+
+    local usedTimes = self._stageData:getResetCount()
+    local isTimeOut = G_Responder.vipTimeOutCheck(mainFuncId, {
+        usedTimes = usedTimes,
+        tips = G_lang.get("mission_reset_time_out") 
+    })
+
+    if not isTimeOut then ---当前还有重置次数
+        local currentValue = G_Me.vipData:getVipTimesByFuncId(mainFuncId)
+        local timeLast = currentValue - usedTimes
+        local costGold = G_Me.vipData:getVipBuyTimeCost(mainFuncId, usedTimes)
+
+        G_Popup.newPopup(function ()
+            local resetPanel = require("app.scenes.mission.MissionResetPopupLayout").new(self._inforData.id)
+            resetPanel:setData(costGold, timeLast, currentValue)
+            return resetPanel
+        end)
+    end
+end
+
+function MissionChallengePopupLayout:_onNewFirstDown(decodeBuffer)
+    if self._inforData.id == decodeBuffer.stage_id then
+        self._stageData = G_Me.allChapterData:getStageDataById(self._stageData:getId())
+        self:_onUpdateFirstDown()
+    end
+end
+
+function MissionChallengePopupLayout:_onUpdateFirstDown()
+    local firstClearPlayerName = self._stageData:getFirstDownPlayerName()
+    local firstClearPlayerLabel = self:getSubNodeByName("Label_player_name")
+    local firstDownButton = self:getSubNodeByName("Button_first_down")
+    
+    firstClearPlayerLabel:setString(firstClearPlayerName ~= nil and firstClearPlayerName or G_lang.get("common_text_no"))
+    firstDownButton:setContentSize(firstClearPlayerLabel:getContentSize())
+    self:getSubNodeByName("Image_down_line"):setVisible(firstClearPlayerName ~= nil)
+    ccui.Helper:doLayout(self:getSubNodeByName("Button_first_down"))
+end
+
+-----获得可以挑战的次数
+function MissionChallengePopupLayout:_getBattleTime()
+    local vit = G_Me.userData.vit
+    local maxTime = math.floor(vit / self._inforData.cost)
+    
+    if maxTime == 0 then
+        maxTime = MissionChallengePopupLayout.MAXATTACKTIME     
+    end
+
+    local lastTime = self._inforData.challenge_num - self._stageData:getExcuteCount()
+    maxTime =  maxTime >= lastTime and lastTime or maxTime
+    
+    return maxTime
+end
+
+function MissionChallengePopupLayout:_getShineButtons()
+    local shineButtons = {}
+    local timeLast = self._inforData.challenge_num - self._stageData:getExcuteCount()
+    local starCount = self._stageData:getStar()
+
+    if starCount >= 3 and timeLast > 0 then
+        shineButtons[#shineButtons + 1] = self._content:getSubNodeByName("Button_challenge_some_time")
+    else
+        shineButtons[#shineButtons + 1] = self._content:getSubNodeByName("Button_challenge_first_time")
+        shineButtons[#shineButtons + 1] = self._content:getSubNodeByName("Button_challenge_one_time")
+        shineButtons[#shineButtons + 1] = self._content:getSubNodeByName("Button_challenge_reset")
+    end
+
+
+    return shineButtons
+end
+
+function MissionChallengePopupLayout:_onRemove()
+    self:removeFromParent()
+end
+
+return MissionChallengePopupLayout

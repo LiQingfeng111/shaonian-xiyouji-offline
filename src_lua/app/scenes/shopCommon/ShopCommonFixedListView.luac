@@ -1,0 +1,255 @@
+--
+-- Author: lyChen
+-- Date: 2016-06-29 12:02:47
+--
+local ShopCommonFixedListView = class("ShopCommonFixedListView",function()
+	return display.newNode()
+end)
+
+function ShopCommonFixedListView:ctor( conSize,shopId,cellClassPath )
+	-- body
+	self:setNodeEventEnabled(true)
+	self._conSize = conSize
+	self._listView = nil
+	self._shopId = shopId or 0
+	self._shopInfo = nil
+	self._tabIndex = 1
+	self._buyCount = 1
+	self._dataList = nil
+	self._locationGoodsId = nil
+	self._cellClassPath = cellClassPath or nil
+	self:_initUI()
+end
+
+function ShopCommonFixedListView:_initUI( ... )
+	-- body
+	local guildData = G_Me.guildData:getGuildData()
+	local guildLevel = 0
+	if guildData ~= nil then
+		local guildExp = guildData.exp or 0
+		guildLevel = require("app.scenes.guild.GuildUtils").getGuildLevel(guildExp)
+	end
+
+	local shopFixedItem = nil
+	if self._cellClassPath ~= nil then
+		shopFixedItem = require(self._cellClassPath)
+	else
+		shopFixedItem = require("app.scenes.shopCommon.GoodsFixedItem")
+	end
+
+	self._listView = require("app.ui.WListView").new(self._conSize.width,self._conSize.height,self._conSize.width,155)
+	self._listView:setCreateCell(function(view,idx)
+		return shopFixedItem.new(handler(self,self._onBuyClick))
+	end)
+	
+	self._listView:setUpdateCell(function(view,cell,idx)
+		cell:updateCell(self._dataList[idx+1],idx,guildLevel,self._locationGoodsId)
+	end)
+
+	self._listView:setPositionX(18)
+
+	-- 设置一个名字，新手引导要用
+	self._listView:setName("ListView_shop_items")
+	
+	self:addChild(self._listView)
+end
+
+---点击购买
+function ShopCommonFixedListView:_onBuyClick( goodsId,extraCostList )
+	local ShopUtils = require("app.scenes.shopCommon.ShopUtils")
+    local fixedShopData = G_Me.shopCommonData:getFixedShopData()
+    local propData = fixedShopData:getGoodsData(self._shopId, goodsId)
+    local goodsValue = propData.fixedCfg.value
+    local goodsType = propData.fixedCfg.type
+    local numItemOwn = G_Responder.getNumByTypeAndValue(goodsType,goodsValue)
+
+	local isPackFull = G_Responder.isPackFull(goodsType,goodsValue)
+	if isPackFull == true then
+		return
+	end 
+
+    local totalCount, leaveCount = G_Me.shopCommonData:getFixedShopData():getGoodsCount(self._shopId,goodsId)
+    local maxBuyNum = leaveCount
+    local priceType = propData.fixedCfg.price_type
+    local priceValue = propData.fixedCfg.price_value
+
+    local singlePrice = propData.fixedCfg.price
+    local priceAddId = propData.fixedCfg.price_add_id
+
+    local numResOwn = 0
+	--3.3.0优化，预处理下，循环次数太大费时，将shop_price_info价格区间信息缓存起来按照数量大小排序
+	local priceIndexList = ShopUtils.getGoodsAddPriceIndexList( priceAddId )
+    if leaveCount > 0 then
+    	if priceType ~= 0 then
+    		numResOwn = G_Responder.getNumByTypeAndValue(priceType,priceValue)
+			local costTemp = 0
+			for i=1,leaveCount do
+				--logWarn("buy___"..i)
+				-- 老版本计算costTemp相当于执行了1+2+..+leaveCount步操作,方式太耗时，改为直接查找缓存priceIndexList对应的值
+				--costTemp = costTemp + ShopUtils.getGoodsAddPriceNew(priceAddId, propData.buyCount + i)
+		    	costTemp = costTemp + ShopUtils.getGoodsAddPriceNew(priceAddId, propData.buyCount + i, priceIndexList)
+		    	local cost = singlePrice * i + costTemp
+		    	if cost == numResOwn then
+		    		maxBuyNum = i
+		    		break
+		    	elseif cost > numResOwn then
+		    		maxBuyNum = i - 1
+		    		break
+		    	end
+
+		    	--优化下，不能leaveCount很大时，嵌套循环太费时 
+		    	--kaka 2017.9.1
+		    	if i >= 999 then
+		    		maxBuyNum = i
+		    		break
+		    	end
+		    end
+		end
+	else
+		maxBuyNum = 0
+	end
+
+	if maxBuyNum == 0 and priceType ~= 0 then
+		--这里这样写比较难理解、实际上是如果是剩余次数==0 那么购买按钮会置灰不可点击，所以走到这里可以理解是资源不足造成的
+        ShopUtils.checkCostEnough(priceType,priceValue,numResOwn + 1)
+        return
+    end
+
+    local costList = {}
+    if priceType ~= 0 then
+    	costList = {{type = priceType,value = priceValue}}
+    end
+
+    local maxExtraNum = 99999
+	if extraCostList ~= nil and #extraCostList > 0 then
+		for i=1,#extraCostList do
+			local eType = extraCostList[i].type
+			local eValue = extraCostList[i].value
+			local eSize = extraCostList[i].size
+			local numOwn = G_Responder.getNumByTypeAndValue(eType,eValue)
+			local canBuyNum = math.floor(numOwn/eSize)
+			maxExtraNum = math.min(canBuyNum,maxExtraNum)
+			if canBuyNum <= 0 then
+				ShopUtils.checkCostEnough(eType,eValue,eSize)
+				return
+			end
+			costList[#costList+1] = {type=eType,value=eValue,size=eSize}
+		end
+	end
+
+	maxBuyNum = math.min(maxExtraNum,maxBuyNum)
+    if leaveCount > 1 then
+	    G_Popup.buyConfirm({
+	        id = goodsId,
+	        maxBuyNum = maxBuyNum,
+	        nums = numItemOwn,
+	        buySize = propData.fixedCfg.size,
+	        amountChange = function (amount, change)    --当前数量，修正数量
+	            local finalAmount = amount + change
+	            finalAmount = finalAmount < 1 and 1 or finalAmount
+	            finalAmount = finalAmount > maxBuyNum and maxBuyNum or finalAmount
+	            local priceList = {}
+	            if priceType ~= 0 then
+	            	local totalCost = singlePrice * finalAmount + ShopUtils.getGoodsTotalAddPriceNew(priceAddId, propData.buyCount + 1, finalAmount, priceIndexList)
+	            	priceList[1] = totalCost
+	            end
+	            if extraCostList ~= nil then
+	            	for i=1,#extraCostList do
+	            		local extCostItem = extraCostList[i]
+	            		priceList[#priceList + 1] = finalAmount * extCostItem.size
+	            	end
+	            end
+	            return finalAmount,priceList
+	        end,
+	    }, function (num,id)
+	        self._buyCount = num
+	        G_HandlersManager.shopCommonHandler:sendBuyShopGoods(self._shopId, id, num)
+	    end,costList,true)
+    else
+        
+        local TypeConverter = require("app.common.TypeConverter")
+        local costGoldNum = 0
+        if priceType ~= 0 then
+        	if priceType == TypeConverter.TYPE_GOLD then
+        		costGoldNum = singlePrice * 1 + ShopUtils.getGoodsTotalAddPrice(priceAddId, propData.buyCount + 1, 1)
+        	end
+        end
+
+    	if extraCostList ~= nil then
+    		for i=1,#extraCostList do
+    			if extraCostList[i].type == TypeConverter.TYPE_GOLD then
+    				costGoldNum = costGoldNum + extraCostList[i].size
+    			end
+    		end
+    	end
+        
+
+        self._buyCount = 1
+        if costGoldNum ~= nil and costGoldNum ~= 0 then
+        	require("app.common.ConfirmAlert").createConfirmText(nil,G_lang.get("common_buy_cost_gold_confirm",{num = costGoldNum}),function()
+        		G_HandlersManager.shopCommonHandler:sendBuyShopGoods(self._shopId, goodsId, 1)
+        	end)
+        else
+        	G_HandlersManager.shopCommonHandler:sendBuyShopGoods(self._shopId, goodsId, 1)
+    	end
+    end
+
+end
+
+function ShopCommonFixedListView:_onBuyShopResult(buffValue)
+	if buffValue == nil or type(buffValue) ~= "table" then return end
+	if buffValue.shop_id ~= self._shopId then return end
+	local buyCount = self._buyCount
+	local goodsId = buffValue.goods_id
+	local goodsInfo = require("app.cfg.shop_fixed_info").get(goodsId)
+	assert(goodsInfo,"shop_fixed_info can't find id = "..tostring(goodsId))
+	local awards = {{type = goodsInfo.type,value = goodsInfo.value,size = goodsInfo.size*buyCount}}
+	G_Popup.awardTips(awards)
+	
+	self._dataList = G_Me.shopCommonData:getShopData(self._shopId, self._tabIndex) or {}
+	self._listView:updateCellNums(#self._dataList)
+
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+end
+
+function ShopCommonFixedListView:updateView(tabIndex,withAni,goodsId,callback)
+	self._locationGoodsId = nil
+
+	self._tabIndex = tabIndex
+	self._dataList = G_Me.shopCommonData:getShopData(self._shopId, self._tabIndex) or {}
+	local num = #self._dataList
+	local cellIdx = 0
+	if goodsId ~= nil then
+		self._locationGoodsId = goodsId
+		for i=1,num do
+			local itemData = self._dataList[i]
+			if itemData ~= nil and itemData["goodsId"] == goodsId then
+				cellIdx = i-1
+				break
+			end
+		end
+
+		self._listView:setCellNums(num, false)
+		self._listView:setLocation(cellIdx, false)
+	else
+		self._listView:setCellNums(num, withAni,nil,callback)
+	end
+	
+end
+
+function ShopCommonFixedListView:_onRechargeSuccess( ... )
+	-- body
+	self:updateView(self._tabIndex,false,nil,nil)
+end
+
+function ShopCommonFixedListView:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BUY_SHOP_RESULT,self._onBuyShopResult,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECHARGE_SUCCESS,self._onRechargeSuccess,self)
+end
+
+function ShopCommonFixedListView:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	G_Me.shopCommonData:getFixedShopData():setSelectGoodsTag(nil)
+end
+
+return ShopCommonFixedListView

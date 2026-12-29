@@ -1,0 +1,450 @@
+--[[
+	神符三星扫荡详情弹窗
+	li_j
+]]
+local RealmFastPkPop=class("RealmFastPkPop",function()
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local RealmConst = require("app.const.RealmConst")
+
+function RealmFastPkPop:ctor(onClose,isAutoBuff,isAutoBox,boxCount)
+	-- body
+	self:setNodeEventEnabled(true)
+	self._onClose = onClose
+	self._csbNode = nil
+	self._listView = nil
+	self._nodeCtrl = nil
+	self._btnClose = nil
+	self._textOnProgress = nil
+	self._delayReqSec = 0.2
+
+	self._isAotoBuff = isAutoBuff or false
+	self._isAutoBox = isAutoBox or false
+	--加上免费次数
+	self._boxCount = boxCount or 1
+
+	self._stageType = 0
+end
+
+--UI界面初始化
+function RealmFastPkPop:_initUI( ... )
+	-- body
+	self:setPosition(display.cx, display.cy)
+	self._csbNode = cc.CSLoader:createNode("csb/realm/RealmFastPkPop.csb")
+	self:addChild(self._csbNode)
+
+	local commonPop = self._csbNode:getSubNodeByName("ProjectNode_common_pop")
+	UpdateNodeHelper.updateCommonNormalPop(commonPop,G_lang.get("lang_tower_3star_sweep"),handler(self,self._closePop))
+
+	self._btnClose = commonPop:getSubNodeByName("Button_close")
+	
+	local nodeCtrl = self._csbNode:getSubNodeByName("ProjectNode_ctrl")
+	UpdateButtonHelper.updateNormalButton(nodeCtrl,{
+		desc = "",
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = handler(self,self._onButtonsClick),
+	})
+
+	self._nodeCtrl = nodeCtrl
+
+	self._textOnProgress = self._csbNode:getSubNodeByName("Text_on_progress")
+
+	self._listView = self._csbNode:getSubNodeByName("ListView_list")
+
+	-- local clearStageId = G_Me.realmData:getLastClearId()
+
+	-- if clearStageId > 0 then
+	-- 	local buildingInfo = ConfigHelper.get("realm_building_info",clearStageId)
+	-- 	self._perfectStage = buildingInfo.stage_num
+	-- end
+	local perfectStage,stageNum = G_Me.realmData:getCurClearIndex()
+
+	local strTitle = G_lang.get("lang_realm_fast_pk_tip",{stage1 = perfectStage, stage2 = stageNum})
+	self._csbNode:updateLabel("Text_title_desc", {text = strTitle})
+
+
+	--发送快速扫荡请求
+	--local bool = G_Responder.funcIsOpened(G_FunctionConst.FUNC_TOWER_FAST)
+	self._delayReqSec = bool and 0 or 0.2
+
+	self:_setButtonsVisible(false)
+	self:performWithDelay(handler(self,self._sendFastExecuteMsg), 0.25)
+end
+
+--点击底部按钮  关闭按钮
+function RealmFastPkPop:_onButtonsClick( ... )
+
+	if self._stageType == RealmConst.TYPE_BUFF then
+		self:_startSelectBuffs()
+	elseif self._stageType == RealmConst.TYPE_BOX then
+		self:_sendFastExecuteMsg()
+	else
+		self:_closePop()
+	end
+end
+
+function RealmFastPkPop:_startSelectBuffs()
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_REALM_SHOW_HIDE_UI,nil,false,false)
+
+	local buffs = G_Me.realmData:getChooseBuffs()
+	local curIndex = G_Me.realmData:getCurIndex()
+	local popNode = require("app.scenes.realm.RealmChoseBuffsLayer").new(buffs,function(hasChooseBuff,buffSelected)
+		self:setVisible(true)
+		self:_setButtonsVisible(false)
+		self:_pushBuffCell(buffSelected)
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_REALM_SHOW_HIDE_UI,nil,false,true)
+	end,curIndex,self._isAotoBuff)
+	G_Popup.newPopup(function()
+		return popNode
+	end,true)
+	self:setVisible(false)
+end
+--开宝箱
+function RealmFastPkPop:_startOpenBox( )
+
+	local function openBoxSuccess(awardsList,isPause)
+		self:setVisible(true)
+		self:_setButtonsVisible(false)
+
+		if isPause then
+			self:_setButtonsVisible(true)
+		    UpdateButtonHelper.updateNormalButton(self._nodeCtrl,{
+				desc = G_lang.get(G_lang.get("lang_realm_fast_pk_box")),
+			})
+			return
+		end
+		self:_pushBoxAwardsCell(awardsList)
+
+		--logWarn("________RealmFastPkPop:openBoxSuccess______________")
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_REALM_SHOW_HIDE_UI,nil,false,true)
+	end
+
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_REALM_SHOW_HIDE_UI,nil,false,false)
+	G_Popup.newPopup(function()
+		return require("app.scenes.realm.RealmBoxPop").new(function(awardsList,isPause)
+			openBoxSuccess(awardsList,isPause)
+		end,self._isAutoBox,true,self._isAutoBox and self._boxCount or 1)
+	end,false)
+
+	self:setVisible(false)
+	--self._listView:removeAllItems()
+	self._listView:refreshView()
+end
+
+--设置按钮显示 隐藏
+function RealmFastPkPop:_setButtonsVisible( bool )
+	-- body
+	self._nodeCtrl:setVisible(bool)
+	self._textOnProgress:setVisible(not bool)
+end
+
+--发送三星扫荡数据请求
+function RealmFastPkPop:_sendFastExecuteMsg( ... )
+	-- body
+	if require("app.scenes.realm.RealmUIHelper").isDataExpired() then
+		self:_stopFastPk()
+		return
+	end
+
+	local curIndex = G_Me.realmData:getCurIndex()
+	local curClearId = G_Me.realmData:getCurClearId()
+
+	--logWarn("________________RealmFastPkPop:_sendFastExecuteMsg________"..curIndex.."_"..curClearId)
+	local buildingInfo = ConfigHelper.get("realm_building_info",curIndex)
+
+	local stageType = buildingInfo.type
+
+	self._stageType = stageType
+
+	if curIndex > curClearId then
+		self:_updaeButtonState()
+		return
+	end
+
+	if stageType == RealmConst.TYPE_POINT then
+		--logWarn("____________RealmFastPkPop:_sendFastExecuteMsg______TYPE_POINT")
+		self:_sendFastChallengeMsg()
+	elseif stageType == RealmConst.TYPE_BUFF then
+		--logWarn("____________RealmFastPkPop:_sendFastExecuteMsg______TYPE_BUFF")
+		self:_handleChooseBuff()
+	elseif stageType == RealmConst.TYPE_SHOP then
+		--logWarn("____________RealmFastPkPop:_sendFastExecuteMsg______TYPE_SHOP")
+		self:_handleShopAwards()
+	elseif stageType == RealmConst.TYPE_BOX then
+		--logWarn("____________RealmFastPkPop:_sendFastExecuteMsg______TYPE_BOX")
+		self:_handleBoxAward()
+	end
+end
+
+--进入下一关
+function RealmFastPkPop:_gotoNextStage()
+	if require("app.scenes.realm.RealmUIHelper").isDataExpired() then
+		self:_stopFastPk()
+		return 
+	end
+	G_HandlersManager.realmHandler:sendRealmAction({0})
+end
+
+--发送扫荡挑战玩家信息
+function RealmFastPkPop:_sendFastChallengeMsg( ... )
+	if require("app.scenes.realm.RealmUIHelper").isDataExpired() then 
+		self:_stopFastPk()
+		return
+	end
+	G_HandlersManager.realmHandler:sendRealmAction({3},true)
+end
+
+--处理扫荡选择buff信息
+function RealmFastPkPop:_handleChooseBuff()
+	local widget = ccui.Widget:create()
+
+    local imageTitle = ccui.ImageView:create(G_Url:getText_system("txt_sys_mission_sweep_buff"))
+    imageTitle:setAnchorPoint(0.5,0)
+    imageTitle:setPosition(275,0)
+    widget:addChild(imageTitle)
+
+    widget:setContentSize(550,55)
+
+    self:_setButtonsVisible(not self._isAotoBuff)
+    UpdateButtonHelper.updateNormalButton(self._nodeCtrl,{
+		desc = G_lang.get(G_lang.get("lang_realm_fast_pk_attr")),
+	})
+
+    self._listView:pushBackCustomItem(widget)
+    self._listView:refreshView()
+    self._listView:scrollToBottom(0.1,false)
+
+    self:_startSelectBuffs()
+	-- if self._isAotoBuff then
+	-- 	if require("app.scenes.realm.RealmUIHelper").isDataExpired() then return end
+	-- 	G_HandlersManager.realmHandler:sendRealmAction({3},true)
+	-- end
+end
+
+--发送扫荡馈赠信息
+function RealmFastPkPop:_handleShopAwards()
+	if require("app.scenes.realm.RealmUIHelper").isDataExpired() then return end
+	G_HandlersManager.realmHandler:sendRealmAction({1},true)
+end
+
+--处理扫荡宝箱
+function RealmFastPkPop:_handleBoxAward()
+	local widget = ccui.Widget:create()
+
+    local imageTitle = ccui.ImageView:create(G_Url:getText_system("txt_sys_mission_sweep_chest"))
+    imageTitle:setAnchorPoint(0.5,0)
+    imageTitle:setPosition(275,0)
+    widget:addChild(imageTitle)
+    widget:setContentSize(550,55)
+
+    self:_setButtonsVisible(false)
+	UpdateButtonHelper.updateNormalButton(self._nodeCtrl,{
+		desc = G_lang.get("lang_tower_open_box"),
+	})
+
+	self._listView:pushBackCustomItem(widget)
+    self._listView:refreshView()
+    self._listView:scrollToBottom(0.1,false)
+
+	self:_startOpenBox()
+end
+
+--PUSH BUFF事件CELL
+function RealmFastPkPop:_pushBuffCell(buffSelected)
+	-- body
+	if type(buffSelected) == "table" and #buffSelected > 0 then
+		local widget = ccui.Widget:create()
+	    local cell = require("app.scenes.realm.RealmFastPkAttrCell").new(buffSelected)
+	    widget:addChild(cell)
+	    widget:setContentSize(550,140)
+
+	    self._listView:pushBackCustomItem(widget)
+	    self._listView:refreshView()
+	    self._listView:scrollToBottom(0.1,false)
+	end
+
+    self:_gotoNextStage()
+end
+
+--PUSH BUFF事件CELL
+function RealmFastPkPop:_pushNormalCell(score,awards,extraAwards,runeStones)
+	-- body
+	local widget = ccui.Widget:create()
+
+	local curIndex = G_Me.realmData:getCurIndex()
+	local buildingInfo = ConfigHelper.get("realm_building_info",curIndex)
+	local stage = buildingInfo.stage_num
+
+    local cell = require("app.scenes.realm.RealmFastPkNormalCell").new(stage,score,awards,extraAwards,runeStones)
+
+    widget:addChild(cell)
+    widget:setContentSize(550,140)
+
+    self._listView:pushBackCustomItem(widget)
+    self._listView:refreshView()
+    self._listView:scrollToBottom(0.1,false)
+
+    self:_gotoNextStage()
+end
+
+--PUSH宝箱事件cell
+function RealmFastPkPop:_pushBoxAwardsCell(awards)
+	-- body
+	local finalAwards = {}
+	if awards ~= nil then
+
+		for i=1,#awards do
+			local item = awards[i]
+			local key = "type_"..tostring(item.type).."value_"..tostring(item.value)
+			if finalAwards[key] == nil then
+				finalAwards[key]= item
+			else
+				finalAwards[key].size = finalAwards[key].size + item.size
+			end
+		end
+
+	end
+
+	--dump(awards)
+	local list = {}
+	for k,v in pairs(finalAwards) do
+		list[#list + 1] = v
+	end
+
+	if #list > 0 then
+		local title = G_lang.get("lang_realm_fast_pk_box_award")
+		if self._stageType == RealmConst.TYPE_SHOP then
+			title = G_lang.get("lang_realm_fast_pk_box_shop")
+		end
+
+		local widget = ccui.Widget:create()
+	    local cell = require("app.scenes.realm.RealmFastPkAwardCell").new(list,title)
+	    widget:addChild(cell)
+	    local conH = cell:getConH()
+	    widget:setContentSize(550,conH)
+	    self._listView:pushBackCustomItem(widget)
+	    self._listView:refreshView()
+	    self._listView:scrollToBottom(0.1,false)
+	end
+
+   	self:_gotoNextStage()
+end
+
+--收到快速挑战数据
+--[[
+message S2C_RealmAction {
+    required uint32 ret = 1;
+    repeated uint32 index = 3;
+    optional BattleReport battle = 4;
+    repeated Award award = 5;
+    optional uint32 score = 6; // 本次获得积分
+    optional uint32 star = 7; // 获得星数
+    optional uint32 count = 8; // 已使用次数
+    optional uint32 remain_star = 9; //剩余可用星数
+    repeated Award total_award = 10; //当天的总通关奖励
+    optional bool fast = 11;
+}
+]]
+
+function RealmFastPkPop:_updaeButtonState()
+	local curIndex = G_Me.realmData:getCurIndex()
+	local buildingInfo = ConfigHelper.get("realm_building_info",curIndex)
+	local curClearId = G_Me.realmData:getCurClearId()
+	if curIndex > curClearId then
+    	self:_stopFastPk()
+    end
+end
+
+function RealmFastPkPop:_onFastExecute( decodeBuffer )
+    local index = rawget(decodeBuffer, "index") 
+	if type(index) == "table" and index[1] then
+		if index[1] == 0 then
+			return
+		end
+	end
+
+   	local widget = ccui.Widget:create()
+
+    if self._stageType == RealmConst.TYPE_BUFF and self._isAotoBuff then
+    	--local index = rawget(decodeBuffer,"index")
+    	--self:_pushBuffCell(index)
+    elseif self._stageType == RealmConst.TYPE_SHOP then
+    	local awards = rawget(decodeBuffer,"award")
+    	self:_pushBoxAwardsCell(awards)
+    elseif self._stageType == RealmConst.TYPE_POINT then
+    	--怪物
+    	G_AudioManager:playSoundById(9044)
+    	--获得货币数量
+		local point = 0
+		local TypeConverter = require("app.common.TypeConverter")
+
+		local awards = rawget(decodeBuffer,"award")
+		local extraAwards = {}
+		if type(awards) == "table" then
+			for k,v in pairs(awards) do
+				if v.type == TypeConverter.TYPE_NEW_RES and v.value== require("app.const.ResTypeConst").REALM_COIN then
+					point = v.size
+				else
+					extraAwards[#extraAwards+1] = v
+				end
+			end
+		end
+
+		local runeStones = rawget(decodeBuffer,"runestone") or {}
+		local score = rawget(decodeBuffer,"score") or 0
+    	local baseAwards = {type = TypeConverter.TYPE_NEW_RES, value = require("app.const.ResTypeConst").REALM_COIN, size = point}
+    	self:_pushNormalCell(score,baseAwards,extraAwards,runeStones)
+    end
+
+    self:_updaeButtonState()
+end
+
+function RealmFastPkPop:onEnter( ... )
+	-- body
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_REALM_ACTION,self._onFastExecute,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_REALM_GET_INFO,self._onGetInfo,self)
+
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_REALM_FAST_PK_START,nil,false,false)
+
+	require("app.common.ChatFloatingHelper").setFloatingVisible(false)
+end
+
+function RealmFastPkPop:_onGetInfo()
+	self:_sendFastExecuteMsg()
+end
+
+function RealmFastPkPop:_stopFastPk()
+	UpdateButtonHelper.updateNormalButton(self._nodeCtrl,{
+		desc = G_lang.get("common_btn_finish"),
+	})
+	
+	self._stageType = 0
+	self:_setButtonsVisible(true)
+end
+
+function RealmFastPkPop:onExit( ... )
+	-- body
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_REALM_FAST_PK_FINISH,nil,false,false)
+	--print("_____________EVENT_REALM_FAST_PK_FINISH______________")
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	uf_eventManager:removeListenerWithTarget(self)
+
+	require("app.common.ChatFloatingHelper").setFloatingVisible(true)
+end
+
+function RealmFastPkPop:_closePop()
+	if type(self._onClose) == "function" then
+		self._onClose()
+	end
+	self:removeFromParent(true)
+end
+
+return RealmFastPkPop

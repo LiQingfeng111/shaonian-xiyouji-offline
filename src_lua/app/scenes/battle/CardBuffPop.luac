@@ -1,0 +1,355 @@
+--CardBuffPop.lua
+
+--[[
+    战斗buff收纳盒
+    li_j
+]]
+
+local CardBuffPop=class("CardBuffPop",function()
+	return display.newNode()
+end)
+
+function CardBuffPop:ctor(data,battleField,teamBuffs)
+	-- body
+	self:setNodeEventEnabled(true)
+    self._layerColor = nil
+    self._buffBox = nil
+    self._buffListView = nil
+    self._checkBox = nil
+
+    self._battleField = battleField
+    self._buffs = data.buffs or {}
+
+    self._teamBuffs = teamBuffs
+    self._identity = data.identity or 0
+    self._position = data.position or 0
+    self._name = data.name or ""
+    self._color = data.color or 0
+    self._callBack = data.callBack
+
+    self._isAutoRefresh = true
+
+    --debug 相关
+    --1 表示
+    self._debugAttrShow = 1
+    self._attrListView = nil
+    self._teamAttrView = nil
+    self._guardFunc = data.guardFunc
+    self._guardList = nil
+    self._trueTeamBuffs = nil
+    self._selectTeamView = false
+
+    --点击属性按钮次数
+    self._clickAttrTimes = 0
+end
+
+function CardBuffPop:onEnter( ... )
+    --监听回合更新事件
+    uf_eventManager:addEventListener(self._battleField.BATTLE_UPDATE_BUFF, self._onBuffUpdate, self)
+    uf_eventManager:addEventListener(self._battleField.BATTLE_SOMEONE_DEAD, self._onCardDestroy, self)
+    uf_eventManager:addEventListener(self._battleField.BATTLE_UPDATE_TEAM_BUFF, self._onTeamBuffUpdate, self)
+	self:_initUI()
+end
+
+function CardBuffPop:_initUI( ... )
+	-- 创建弹框
+    self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+    -- 然后屏蔽事件击穿
+    self._layerColor:setTouchEnabled(true)
+    self._layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    self._layerColor:registerScriptTouchHandler(function(event,x,y)
+        if event == "began" then
+            return true
+        elseif event == "ended" then
+            if type(self._callBack) == "function" then
+                self._callBack()
+            end
+            self:removeFromParent()
+        end
+    end)
+
+    self:addChild(self._layerColor)
+
+    self:_initBuffBox()
+    --debug专用
+    self:_initDebugButton()
+end
+
+function CardBuffPop:_initBuffBox()
+    self._buffBox = cc.CSLoader:createNode(G_Url:getCSB("BattleCardBuffPop","battle"))
+    --描边
+    self._buffBox:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+    local LocationFactory = require "app.scenes.battle.Location"
+    local position = LocationFactory.getKnightPositionByIdentityAndIndex(self._identity, self._position)
+
+    self._buffBox:setPosition(cc.p(position[1],position[2]))
+    self:addChild(self._buffBox)
+
+    self._checkBox = self._buffBox:getSubNodeByName("CheckBox_refresh")
+    self._checkBox:addEventListener(handler(self, self._onSelectBox))
+    self._checkBox:setSelected(self._isAutoRefresh)
+
+    self._buffBox:updateLabel("Text_name",{
+        text = self._name,
+        outlineColor=self._color == 12 and G_Colors.getColorOutline(self._color) or G_Colors.getColorOutline(1),
+        color = G_Colors.getColor(self._color)
+    })
+
+    self:_updateBuffList()
+    --弹出动画
+    --获取校正后的位置
+    local pos = self:_getBuffBoxPos(position)
+
+    self._buffBox:setScale(0.1)
+    local action = self:_getBuffBoxAction(pos,position)
+    self._buffBox:runAction(action)
+end
+
+--生成debug属性显示
+function CardBuffPop:_initDebugButton()
+    self._buffBox:updateButton("Button_debug_attr",{
+        text = "Buff",
+        callback = handler(self,self._createDebugAttrNode),
+        -- visible = checkbool(DEBUG_FPS)
+    })
+end
+
+--创建一个DEBUG用的属性显示
+function CardBuffPop:_createDebugAttrNode()
+    self._selectTeamView = false
+    --现网特殊处理
+    if DEBUG_FPS == false then
+        self._clickAttrTimes = self._clickAttrTimes + 1
+        self._debugAttrShow = self._clickAttrTimes % 2
+
+        local isShow = self._debugAttrShow
+
+        if isShow == 0 then
+            self._buffBox:updateButton("Button_debug_attr","Buff")
+            self:_updateBuffList()
+        elseif isShow == 1 then
+            self._buffBox:updateButton("Button_debug_attr",G_lang.get("lang_battle_TeamBuff"))
+            self:_updateTeamBuffList()
+            self._selectTeamView = true
+        end
+        if self._buffListView then
+            self._buffListView:setVisible(isShow == 0)
+        end
+
+        if self._teamAttrView then
+            self._teamAttrView:setVisible(isShow == 1)
+        end
+
+    else
+        self._clickAttrTimes = self._clickAttrTimes + 1
+        self._debugAttrShow = self._clickAttrTimes % 3
+
+        local isShow = self._debugAttrShow
+
+        if isShow == 0 then
+            self._buffBox:updateButton("Button_debug_attr","Buff")
+            self:_updateBuffList()
+        elseif isShow == 1 then
+            self._buffBox:updateButton("Button_debug_attr",G_lang.get"lang_battle_shield")
+            self:_updateAttrList()
+        elseif isShow == 2 then
+            self._buffBox:updateButton("Button_debug_attr",G_lang.get("lang_battle_TeamBuff"))
+            self._selectTeamView = true
+            self:_updateTeamBuffList()
+        end
+        if self._buffListView then
+            self._buffListView:setVisible(isShow == 0)
+        end
+        if self._attrListView then
+            self._attrListView:setVisible(isShow == 1)
+        end
+        if self._teamAttrView then
+            self._teamAttrView:setVisible(isShow == 2)
+        end
+    end
+end
+--更新属性显示列表
+function CardBuffPop:_updateAttrList()
+    local guard = self._guardFunc()
+    self._guardList = guard
+    if not self._attrListView then
+        local panelList = self._buffBox:getSubNodeByName("Panel_list")
+        local panelSize = panelList:getContentSize()
+
+        self._attrListView = require("app.ui.WListView").new(panelSize.width,panelSize.height + 20,panelSize.width,30)
+        self._attrListView:setCreateCell(function()
+            local cell = require("app.scenes.battle.CardAttrDebugCell").new()
+            return cell
+        end)
+        self._attrListView:setUpdateCell(function(_,cell,idx)
+            cell:updateCell(self._guardList[idx+1],idx)
+        end)
+        panelList:addChild(self._attrListView)
+    end
+
+    self._attrListView:setCellNums(#self._guardList,false)
+end
+--设置是否自动刷新
+function CardBuffPop:_onSelectBox(sender,eventType)
+    if eventType == ccui.CheckBoxEventType.selected then
+        self._checkBox:setSelected(true)
+        self._isAutoRefresh = true
+        --立即刷新一次
+        self:_updateBuffList()
+    elseif eventType == ccui.CheckBoxEventType.unselected then
+        self._checkBox:setSelected(false)
+        self._isAutoRefresh = false
+    end
+end
+
+--更新buff显示列表
+function CardBuffPop:_updateBuffList()
+    if not self._buffListView then
+		local panelList = self._buffBox:getSubNodeByName("Panel_list")
+		local panelSize = panelList:getContentSize()
+
+		self._buffListView = require("app.ui.WListView").new(panelSize.width,panelSize.height,panelSize.width,30)
+		self._buffListView:setCreateCell(function(view,idx)
+			local cell = require("app.scenes.battle.CardBuffCell").new(self._battleField)
+            return cell
+		end)
+		self._buffListView:setUpdateCell(function(view,cell,idx)
+			cell:updateCell(self._buffs[idx+1],idx)
+		end)
+		panelList:addChild(self._buffListView)
+    end
+
+    self._buffListView:setCellNums(#self._buffs,false)
+end
+
+--接收buff更新消息
+function CardBuffPop:_onBuffUpdate(data)
+    if not self._isAutoRefresh then return end
+
+    if not data or not data.identity or not data.position then return end
+
+    if data.identity == self._identity and data.position == self._position then
+        self:_updateBuffList()
+    end
+end
+
+--更新全队buff显示列表
+function CardBuffPop:_updateTeamBuffList()
+    if self._teamBuffs == nil then
+        return
+    end
+    
+    local teamBuffs = clone(self._teamBuffs)
+    self._trueTeamBuffs = teamBuffs
+
+    for k,v in pairs(self._trueTeamBuffs) do
+        if self._trueTeamBuffs[k].order ~= self._identity then
+            table.remove(self._trueTeamBuffs,k)
+        end
+    end
+
+    if self._selectTeamView == false then
+        return
+    end
+
+    if not self._teamAttrView  then
+		local panelList = self._buffBox:getSubNodeByName("Panel_list")
+		local panelSize = panelList:getContentSize()
+
+		self._teamAttrView = require("app.ui.WListView").new(panelSize.width,panelSize.height,panelSize.width,30)
+		self._teamAttrView:setCreateCell(function(view,idx)
+			local cell = require("app.scenes.battle.CardBuffCell").new(self._battleField)
+            return cell
+		end)
+		self._teamAttrView:setUpdateCell(function(view,cell,idx)
+            if self._trueTeamBuffs[idx+1].order == nil then return end
+            if self._trueTeamBuffs[idx+1].order == self._identity then
+			    cell:updateTeamCell(self._trueTeamBuffs[idx+1],idx)
+            else 
+                return
+            end
+		end)
+		panelList:addChild(self._teamAttrView)
+    end
+    self._teamAttrView:setCellNums(#self._trueTeamBuffs,false)
+end
+
+--接收全队buff更新消息
+function CardBuffPop:_onTeamBuffUpdate(data)
+
+    if not self._isAutoRefresh then return end
+
+    if not data then return end
+
+    self._teamBuffs = data
+    self:_updateTeamBuffList()
+end
+
+
+--卡牌清理关闭弹窗
+function CardBuffPop:_onCardDestroy(data)
+    if not data or not data.identity or not data.position then return end
+
+    if data.identity == self._identity and data.position == self._position then
+        if type(self._callBack) == "function" then
+            self._callBack()
+        end
+        self:removeFromParent()
+    end
+end
+
+--获取buff弹窗位置
+function CardBuffPop:_getBuffBoxPos(position)
+    local imgBgSize = self._buffBox:getSubNodeByName("Image_bg"):getContentSize()
+    --位置调整,对左边中间、右边竖排做下调整
+    local newPosition = clone(position)
+    --左边竖排
+    if self._position == 1 or self._position == 4 then
+        newPosition[1] = newPosition[1] - 80
+    --中间竖排
+    elseif self._position == 2 or self._position == 5 then
+        newPosition[1] = newPosition[1] - imgBgSize.width/2
+    --右边竖排
+    elseif self._position == 3 or self._position == 6 then
+        newPosition[1] = newPosition[1] - imgBgSize.width + 80
+    end
+    --纵坐标
+    newPosition[2] = self._identity == 1 and newPosition[2] + 80 or  newPosition[2] + 40
+
+    return cc.p(newPosition[1], newPosition[2])
+end
+
+--buff弹窗动画
+function CardBuffPop:_getBuffBoxAction(dstPos,position)
+    local startPos = cc.p(position[1],position[2])
+	local offset = cc.pSub(dstPos, startPos)
+	local duration = 0.2
+
+	return cc.Spawn:create(
+    	cc.EaseBackOut:create(
+	    	cc.Spawn:create(
+	    		cc.ScaleTo:create(duration, 1),
+	    		cc.MoveBy:create(duration, offset)
+	    	)
+    	),
+    	cc.FadeIn:create(0.1)
+    )
+end
+
+function CardBuffPop:onExit( ... )
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._buffBox then
+        self._buffBox:removeFromParent(true)
+        self._buffBox = nil
+    end  
+    if self._teamBuffs then
+        self._teamBuffs = nil
+    end
+    self._buffListView = nil
+    self._attrListView = nil
+    self._teamAttrView = nil
+end
+
+return CardBuffPop
+

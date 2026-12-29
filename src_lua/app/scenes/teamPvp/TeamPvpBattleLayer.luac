@@ -1,0 +1,1359 @@
+
+-- TeamPvpBattleLayer.lua
+
+--[==========================[
+
+	大战火焰山战斗主界面
+	
+]==========================]
+
+local Entry = require "app.scenes.battle.entry.Entry"
+local TeamPvpFightKnightNode = require "app.scenes.teamPvp.TeamPvpFightKnightNode"
+
+local EffectNode = require "app.effect.EffectNode"
+local EffectMovingNode = require "app.effect.EffectMovingNode"
+
+local TeamPvpConst = require("app.const.TeamPvpConst")
+local TeamPvpBattleLayer = class("TeamPvpBattleLayer", function ( ... )
+	return display.newLayer()
+end)
+
+local FIRE_FIGHTING = 0
+local FIRE_OUT = 1
+local FIRE_RETIRE = 2
+
+local _tostring = tostring
+local tostring = function(s)
+    if s == 1 then return "1"
+    elseif s == 2 then return "2"
+    elseif s == 3 then return "3"
+    elseif s == 4 then return "4"
+    elseif s == 5 then return "5"
+    elseif s == 6 then return "6"
+    elseif s == 7 then return "7"
+    else
+        return _tostring(s)
+    end
+end
+
+-- 音频
+local AudioConst = {
+	KNIGHT_ENTER = 9137,		-- 入场
+	KNIGHT_NORMAL_SKILL = 9139,	-- 普通技能
+	KNIGHT_SUPER_SKILL = 9140,	-- 大技能（会死人的）
+	KNIGHT_FINISH = 9143,		-- 战斗后升空
+	KNIGHT_BGM = 9145			-- 背景音乐
+}
+
+function TeamPvpBattleLayer:ctor(data, isPlayback)
+	-- 是否是回放
+	self._isPlayback = isPlayback
+	-- 战报播放过程中的时间长度
+	self._delta = 0
+	-- 是否播放结束
+	self._isFinish = false
+	-- 战报播放队列
+	self._entryQueue = nil
+
+	self._speed = G_Me.userBehaviorData:getFireLionSpeed()
+
+	self:setNodeEventEnabled(true)
+
+	--武将们
+	self._knightNodes = {
+        [1] = {}, 
+		[2] = {}
+    }
+
+    self._csbNode = nil
+    self._vicNumber = 0 --胜场
+    self._roundNumber = 0 --战斗场次
+
+	-- 背景
+	local layer = cc.CSLoader:createNode(G_Url:getCSB("TeamPvpBattleLayer", "teamPvp"))
+	layer:setContentSize(cc.size(display.width, display.height))
+	ccui.Helper:doLayout(layer)
+    
+	self:addChild(layer)
+    self._csbNode = layer
+	if display.height > 1140 then
+		local bg = layer:getSubNodeByName('Image_4')
+		local bgSize = bg:getContentSize()
+		bg:setScale(display.height / bgSize.height)
+	end
+    self:_addSceneEffect()
+	-- 战场节点，用来显示战斗资源
+	self._battleField = layer:getSubNodeByName("Panel_battlefield")
+	
+	-- 位置适配
+	self._battleField:setPositionY(-90)
+
+	self._speedBtn = layer:updateButton("Button_speed", {
+		callback = handler(self, self._onClickSpeedButton)
+	})
+	--self._battleField:center()
+    --重置位置,为了跟特效对起来
+    for i = 1 ,3 do
+    	layer:getSubNodeByName("Node_hero_knight_end_pos"..i):setPositionY(display.cy - 325)
+	end
+    for i = 1 ,3 do
+    	layer:getSubNodeByName("Node_enemy_knight_end_pos"..i):setPositionY(display.cy + 225)
+	end
+	-- 初始化战报数据
+	self:_initBattleData(data)
+	--倍速按钮
+	self:_updateSpeedBtn()
+	-- skip
+    local skip = cc.MenuItemImage:create(
+       G_Url:getText_battle("battle_tiaoguo_01"),
+       G_Url:getText_battle("battle_tiaoguo_01")
+    )
+    skip:setPosition(cc.p(580, 30))
+    skip:registerScriptTapHandler(handler(self, self._onSkipClick))
+
+    skip:setVisible(CONFIG_BATTLE_DEBUG ~= nil and checkbool(CONFIG_BATTLE_DEBUG) or checkbool(self._isPlayback))
+
+    local menuItems = {skip}
+    local menu = cc.Menu:create(unpack(menuItems))
+    self:addChild(menu)
+    menu:setPosition(cc.p(0, 0))
+    
+
+    self:performWithDelay(function()
+	    self:_play()
+    end, 1)
+
+
+	-- -- 播放战报
+	G_AudioManager:playBGM(AudioConst.KNIGHT_BGM)
+
+	--文字
+	self:updateLabel("Text_round", {
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+    self:updateLabel("Text_vic_round", {
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+end
+
+function TeamPvpBattleLayer:onCleanup()
+
+	if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	self:_clearKnight()
+
+end
+
+-- 初始化战报数据，建立本地数据
+-- @param data 服务器的战报数据
+
+function TeamPvpBattleLayer:_initBattleData(data)
+
+	-- 保存战斗数据。虽不明，但觉厉
+	data = clone(data)
+	self._battleData = data
+
+	-- 如果是敌方为主角的战报，则要对敌我双方的数据进行交换
+	if data.battle_report.my_team == 2 then
+
+		data.battle_report.my_team = 1
+		-- 交换数据
+		local battleReport = data.battle_report
+
+		-- 敌我双方基本数据
+		battleReport.attack_members, battleReport.defense_members = battleReport.defense_members, battleReport.attack_members
+		-- -- 是否赢
+		battleReport.is_win = not battleReport.is_win
+		-- 回合数据
+		local reports = rawget(battleReport, "reports")
+		for i=1, #reports do
+			local report = reports[i]
+			-- 先手
+			report.first_order = report.first_order == 1 and 2 or 1
+			-- 出手人员
+			report.attack_member, report.defense_member = report.defense_member, report.attack_member
+			-- 是否赢
+			report.is_win = not report.is_win
+			local rounds = rawget(report, "rounds") or {}
+			for j=1, #rounds do
+				local round = rounds[j]
+				round.attack_type, round.attack_value, round.defense_type, round.defense_value = round.defense_type, round.defense_value, round.attack_type, round.attack_value
+			end
+		end
+
+	end
+
+	-- 更新武将数据
+	local knights = {
+		[1] = {}, 
+		[2] = {}
+	}
+
+	local function initMember(members, knights)
+		for i=1, #members do
+			local member = members[i]
+			local pos = assert(rawget(member, "pos"), "Invalid member pos !")
+			local newData = {
+				user = assert(rawget(member, "user"), "Invalid member user !"),
+				flame_title = rawget(member, "flame_title"),
+				state = i == 1 and FIRE_FIGHTING or nil,	-- 战斗状态，nil表示还没上场，0表示正在战斗，1表示战败，2表示满3场
+				score = 0,
+				buff_id = rawget(member,"buff_id")
+			}
+			knights[tostring(pos)] = newData
+		end
+	end
+
+	initMember(rawget(data.battle_report, "attack_members") or {}, knights[1])
+	initMember(rawget(data.battle_report, "defense_members") or {}, knights[2])
+
+	self._knights = knights
+    
+	self:_initKnightNode(knights[1],true)
+	self:_initKnightNode(knights[2],false)
+end
+
+function TeamPvpBattleLayer:_initKnightNode(knights,isAttack)  --第三個參數為是否攻擊方(hero)
+	local member = nil
+	local index = 0
+	local nodeEndText = nil
+	local scale = 1
+	if isAttack then
+		member = "attack_member"
+		index = TeamPvpConst.INDEX_HERO
+		nodeEndText = "Node_hero_knight_end_pos"
+		scale = 1 
+	else 
+		member = "defense_member"
+		index = TeamPvpConst.INDEX_ENEMY
+		nodeEndText = "Node_enemy_knight_end_pos"
+		scale = 0.8 
+	end
+	-- 初始化位置
+	for i =1,TeamPvpConst.MAX_TEAMMATE_COUNT do
+		local nodeEnd = self._csbNode:getSubNodeByName(nodeEndText..tostring(i))
+		local knightInfo = knights[tostring(i)]
+		local hero = TeamPvpFightKnightNode.new(knightInfo)
+		hero:setPos(i)
+        hero:setScale(scale)
+        self._knightNodes[index][i] = hero   --直接赋值给数组
+
+        local memberInfo = nil
+        --如果isAttack 
+        memberInfo=rawget(self._battleData.battle_report.reports[i], member)
+        hero:setKnightData(knightInfo)
+	    hero:setHP(memberInfo.hp)
+	    hero:setMaxHP(memberInfo.max_hp)
+	    hero:updateView()
+      
+	    nodeEnd:addChild(hero)
+	    hero:retain()
+	end
+end
+function TeamPvpBattleLayer:_getKnightData(identity, pos)
+
+	return self._knights[identity][tostring(pos)]
+
+end
+
+--延迟动作
+function TeamPvpBattleLayer:_getDelayEntry()
+	local action = nil
+	return function ( )
+		if not action then
+			-- body
+			local ActionFactory = require "app.common.action.Action"
+	        action = ActionFactory.newDelayTime(30)
+	        action:startWithTarget(self)
+            action:retain()
+	    end    
+        -- 更新动作
+        action:step(1)
+        if action:isDone() then
+            action:release()
+            return true
+        end
+        return false
+	end
+end
+--已失败水印
+function TeamPvpBattleLayer:_getStageImageEntry(report, index,hero,enemy)
+	return function ()
+		-- body
+		local loser = report.is_win and enemy or hero
+		local stateImg = display.newSprite(G_Url:getText_signet("w_img8_signet04"))
+		stateImg:setScale(5)
+		stateImg:runAction(cc.EaseBounceOut:create(cc.ScaleTo:create(0.3, 2)))
+		stateImg:setPositionY(100)
+		loser:addChild(stateImg)
+		return true
+	end
+end
+
+-- 场景特效
+function TeamPvpBattleLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local effect = require("app.effect.EffectNode").new("effect_stl_bg")
+		local bg = self._csbNode:getSubNodeByName('Node_effect')
+
+		bg:addChild(effect)
+		effect:setPositionY(-79)
+		effect:play()
+	end
+end
+
+function TeamPvpBattleLayer:_updateSpeedBtn()
+	self._speedBtn = self._csbNode:updateButton("Button_speed", {
+		normalTexture = G_Url:getUI_battle("battle_acc0"..self._speed),
+	})
+end
+
+function TeamPvpBattleLayer:_onClickSpeedButton()
+	self._speed = self._speed + 1
+	if self._speed > 3 then
+		self._speed = 1
+	end
+	G_Me.userBehaviorData:setFireLionSpeed(self._speed)
+	self:_updateSpeedBtn()
+end
+
+-- 更新方法
+function TeamPvpBattleLayer:_update(dt)
+
+	local delta = 1/30
+
+	dt = dt or delta
+    self._delta = self._delta + dt
+
+    -- 计算实际上播放具体的一帧需要多少时间，根据倍率不同时间也不同
+    local actualInterval = delta
+    -- 计算累计多出来的时间够播多少帧，可能大于1帧
+    local frames = math.floor(self._delta / actualInterval)
+    local realFrames = math.min(frames, 3)
+    -- print(string.format("dt: %f, actualInterval: %f, self._delta: %f, frames: %d, realFrames: %d", dt, actualInterval, self._delta, frames, realFrames))
+
+    for s=1, realFrames do
+        -- 需要扣除每一帧的时间
+        self._delta = self._delta - actualInterval
+        -- 检查是否结束
+        if not self._isFinish then
+            if self._entryQueue:isDone() then
+            	self._isFinish = true
+            	self:_onBattleEnd()
+                return
+            end
+            -- 更新队列
+            self._entryQueue:updateEntry()
+        end
+    end
+
+end
+
+function TeamPvpBattleLayer:_getUpdateVictoryNumberEntry(isWin)
+	--body
+	return function ()
+	    if isWin then
+	    	self._vicNumber= self._vicNumber + 1
+	    	self._csbNode:updateLabel("Text_vic_round",{
+			text = G_lang.get("lang_teamPvp_battle_victory_number",{number = self._vicNumber})
+		})
+	    end
+		-- body
+		return true
+	end
+end
+
+function TeamPvpBattleLayer:_getUpdateRoundNumberEntry()
+	--body
+	return function ()
+	    self._roundNumber = self._roundNumber + 1
+		self._csbNode:updateLabel("Text_round",{
+			text = G_lang.get("lang_teamPvp_battle_round_number",{round = self._roundNumber})
+		})
+		return true
+	end
+end
+
+
+function TeamPvpBattleLayer:_getStartBattleEntry()
+
+    local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+			
+			movingNode = EffectMovingNode.new("tween_temple_warnumber",function(layerName)
+				if layerName == "txt" then
+					local node =  display.newNode()
+					local layer = cc.LayerColor:create(cc.c4b(0, 0, 0, 125), display.width*3, display.height*3)
+					layer:ignoreAnchorPointForPosition(false)
+    		        node:addChild(layer)
+
+					local bg1 = display.newSprite(G_Url:getText_system("txt_com_battle_boshu02"))
+					node:addChild(bg1)
+					return node
+				elseif layerName == "sp_1" then
+					local node = display.newNode()
+					return node
+				elseif layerName == "sp_2" then
+					local node = display.newNode()
+					local bg = display.newSprite(G_Url:getUI_battle("txt_battle_attack_bg"))
+					node:addChild(bg)
+					return node
+				elseif layerName == "1111" then
+					return display.newNode()
+				end
+			end,handler(self,self._onEffectEvent))
+
+			self:addChild(movingNode)
+			movingNode:center()
+			movingNode:play()
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+--这个东西就是特效播放
+function TeamPvpBattleLayer:_getPlayBuffEntry(node)
+	-- body
+	local effectNode = nil
+
+	return function ()
+		-- body
+		if not effectNode then 
+			effectNode = EffectNode.new("effect_lion_buff_hit",function ()
+				-- body
+				if event == "finish" then
+			        return true
+				end
+			end)
+			node:addChild(effectNode)
+			effectNode:play()
+			effectNode:setScale(1.75)
+		end
+		local isFinish = false
+
+		if effectNode:isDone() then
+			effectNode:removeFromParent()
+			isFinish = true
+		end
+        
+		return isFinish
+	end
+end
+
+-- 播放特效
+function TeamPvpBattleLayer:_play()
+
+	if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	local entry = Entry.new()
+	entry:retainEntry()
+
+	self._entryQueue = entry
+
+	self:unscheduleUpdate()
+	self:scheduleUpdateWithPriorityLua(handler(self, self._update), 0)
+
+    self:_addEntryToQueue(self:_getStartBattleEntry())
+    --我方buff触发
+    self:_addOnceEntryToQueue(self:_getUpdateBuffEntry(TeamPvpConst.CONDITION_START,nil,TeamPvpConst.INDEX_HERO))
+    --此处加入延迟
+    if self:canActiveBuff(TeamPvpConst.CONDITION_START,nil,TeamPvpConst.INDEX_HERO) then
+   		self:_addEntryToQueue(self:_getDelayEntry())
+    end
+    --我方特效
+    self:_playStartBuffEffect(TeamPvpConst.INDEX_HERO)
+    --敌方buff触发
+    self:_addOnceEntryToQueue(self:_getUpdateBuffEntry(TeamPvpConst.CONDITION_START,nil,TeamPvpConst.INDEX_ENEMY))
+    --此处加入延迟
+    if self:canActiveBuff(TeamPvpConst.CONDITION_START,nil,TeamPvpConst.INDEX_ENEMY) then
+    	self:_addEntryToQueue(self:_getDelayEntry())
+	end
+    --敌方特效
+    self:_playStartBuffEffect(TeamPvpConst.INDEX_ENEMY)
+    
+    
+    --关于这部分也可以参考这个实现的
+	local reports = rawget(self._battleData.battle_report, "reports") or {}
+	local reportIndex = 0
+    
+    local function loadReport()
+        
+        reportIndex = reportIndex + 1
+        if reportIndex >3 then return true end
+        local report = reports[reportIndex]
+        if not report then return true end
+
+        -- 载入战报
+        self:_loadReport(report, reportIndex)
+        self:_addOnceEntryToQueue(loadReport)
+
+        return true
+    end
+    
+    loadReport()
+
+end
+
+function TeamPvpBattleLayer:_loadReport(report, index)   --开始播放战报 
+
+	-- 先创建两个武将，保存起来
+
+	local attackMember = assert(rawget(report, "attack_member"), "Invalid attack member in report index: "..tostring(index))
+	local defenseMember = assert(rawget(report, "defense_member"), "Invalid defense member in report index: "..tostring(index))
+
+	local attackKnight = self:_getKnightData(1, attackMember.pos)
+	local defenseKnight = self:_getKnightData(2, defenseMember.pos) 
+    
+    local heroKnight = self._knightNodes[TeamPvpConst.INDEX_HERO][index]  --本来应该是attackMember.pos 但是index也可以
+    local enemyKnight = self._knightNodes[TeamPvpConst.INDEX_ENEMY][index]
+	
+	self._heroKnight = heroKnight
+	self._enemyKnight = enemyKnight
+    
+
+    self:_addOnceEntryToQueue(self:_getUpdateRoundNumberEntry())
+
+	-- 战斗
+	local rounds = rawget(report, "rounds") or {}
+	for i=1, #rounds do
+		local round = rounds[i]
+		-- 第x回合 飘字
+		self:_addEntryToQueue(self:_getRoundTipEntry(round, i))
+		-- UI隐藏
+		self:_addOnceEntryToQueue(self:_getUIVisibleEntry(false))
+		-- 战斗
+		self:_addEntryToQueue(self:_getBattleEntry(round, i, i == #rounds, heroKnight, enemyKnight,index))
+		-- UI恢复
+		self:_addOnceEntryToQueue(self:_getUIVisibleEntry(true))
+		--结算
+		self:_addEntrySetToQueue(
+			-- 冒血
+			self:_getHurtEntry(round, i, heroKnight, enemyKnight,index)
+			-- 死亡
+		--	i == #rounds and self:_getDeadEntry(report, index, heroKnight, enemyKnight) or nil
+		)
+	end
+
+	-- 最后结算
+	self:_addEntrySetToQueue(
+		-- icon更新
+		--self:_getUpdateKnightIconEntry(report, index),
+		self:_getStageImageEntry(report,index,heroKnight, enemyKnight),
+		-- 飘字
+		self:_getRoundReportTipEntry(report, index, heroKnight, enemyKnight)
+	)
+
+	--      --输赢
+    local isWin = rawget(report,"is_win")
+    if isWin then
+        --哦 如果赢了啊
+        self:_addOnceEntryToQueue(self:_getUpdateBuffEntry(TeamPvpConst.CONDITION_VICTORY,heroKnight,TeamPvpConst.INDEX_HERO))
+        self:_addOnceEntryToQueue(self:_getUpdateBuffEntry(TeamPvpConst.CONDITION_FAILD,enemyKnight,TeamPvpConst.INDEX_ENEMY))
+        if self:canActiveBuff(TeamPvpConst.CONDITION_VICTORY,heroKnight,TeamPvpConst.INDEX_HERO) or 
+           self:canActiveBuff(TeamPvpConst.CONDITION_FAILD,enemyKnight,TeamPvpConst.INDEX_ENEMY) then
+   			self:_addEntryToQueue(self:_getDelayEntry())
+		end
+    else
+        --哦 要是输了
+        self:_addOnceEntryToQueue(self:_getUpdateBuffEntry(TeamPvpConst.CONDITION_FAILD,heroKnight,TeamPvpConst.INDEX_HERO))
+        self:_addOnceEntryToQueue(self:_getUpdateBuffEntry(TeamPvpConst.CONDITION_VICTORY,enemyKnight,TeamPvpConst.INDEX_ENEMY))
+        if self:canActiveBuff(TeamPvpConst.CONDITION_FAILD,heroKnight,TeamPvpConst.INDEX_HERO) or 
+           self:canActiveBuff(TeamPvpConst.CONDITION_VICTORY,enemyKnight,TeamPvpConst.INDEX_ENEMY) then
+   			self:_addEntryToQueue(self:_getDelayEntry())
+		end
+	end
+  
+
+  	self:_addOnceEntryToQueue(self:_getUpdateVictoryNumberEntry(isWin))
+	-- -- 退场
+	self:_addEntryToQueue(self:_getBackEntry(report, index, heroKnight, heroKnight))
+end
+
+function TeamPvpBattleLayer:_addEntryToQueue(entry)
+
+	if type(entry) == "function" then
+		self._entryQueue:addEntryToQueue(nil, entry)
+	elseif type(entry) == "table" and entry.isEntry then
+		self._entryQueue:addEntryToQueue(entry, entry.updateEntry)
+	end
+
+end
+
+function TeamPvpBattleLayer:_addOnceEntryToQueue(entry)
+
+	if type(entry) == "function" then
+		self._entryQueue:addOnceEntryToQueue(nil, entry)
+	elseif type(entry) == "table" and entry.isEntry then
+		self._entryQueue:addOnceEntryToQueue(entry, entry.updateEntry)
+	end
+
+end
+
+function TeamPvpBattleLayer:_addEntrySetToQueue(...)
+
+	local entrySet = Entry.new()
+	self._entryQueue:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+	local entryArr = {...}
+	for i=1, #entryArr do
+		local entry = entryArr[i]
+		if type(entry) == "function" then
+			entrySet:addEntryToNewQueue(nil, entry)
+		elseif type(entry) == "table" and entry.isEntry then
+			entrySet:addEntryToNewQueue(entry, entry.updateEntry)
+		end
+	end
+
+end
+
+function TeamPvpBattleLayer:_addEntrySetToQueueWithTable(entrys)
+	-- body
+	local entrySet = Entry.new()
+	self._entryQueue:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+	for i =1, #entrys do
+		local entry = entrys[i]
+        if type(entry) == "function" then
+			entrySet:addEntryToNewQueue(nil, entry)
+		elseif type(entry) == "table" and entry.isEntry then
+			entrySet:addEntryToNewQueue(entry, entry.updateEntry)
+		end
+	end
+
+end
+
+function TeamPvpBattleLayer:_addEntryToNewQueue(entry)
+	if type(entry) == "function" then
+		self._entryQueue:addEntryToNewQueue(nil, entry)
+	elseif type(entry) == "table" and entry.isEntry then
+		self._entryQueue:addEntryToNewQueue(entry, entry.updateEntry)
+	end
+end
+-- 入场动画
+
+
+function TeamPvpBattleLayer:_getRoundTipEntry(report, index)
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new("moving_dazhan_zi_1", function(effect)
+				if effect == "z" then
+					return display.newSprite(G_Url:getText_system("txt_sys_firemountain_round0"..tostring(index)))
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+function TeamPvpBattleLayer:_getRoundReportTipEntry(report, index, hero, enemy)
+
+	local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new("moving_dazhan_zi_2", function(effect)
+				
+				if effect == "zimu" then
+                    
+
+					local winner = report.is_win and hero or enemy
+				--	local someBodyRetire = winner:getKnightData().score >= 3
+					
+					local positions = {30, -30}
+					if someBodyRetire then
+						positions = {60, 0, -60}
+					end
+
+					local rootNode = display.newNode()
+
+					-- xxx斩杀了
+					local node = display.newNode()
+					rootNode:addChild(node)
+					node:setPositionY(positions[2])
+					local texts = {
+						hero:getKnightData().user.name,
+						G_lang.get("lang_teamPvp_battle_report_tip1"),
+						enemy:getKnightData().user.name
+					}
+					if not report.is_win then
+						texts[1], texts[3] = texts[3], texts[1]
+					end
+					local textNodes = {}
+					for i=1, #texts do
+						local text = ccui.Text:create(texts[i],G_Path.getNormalFont(),26)
+						text:setColor(i == 2 and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_SPECIAL_NOTE)
+						text:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+						node:addChild(text)
+						textNodes[#textNodes + 1] = text
+					end
+					UpdateNodeHelper.updateNodeAlign(textNodes, UpdateNodeHelper.ALIGN_CENTER)
+					return rootNode
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- 战斗
+
+function TeamPvpBattleLayer:_getBattleEntry(round, index, isEnd, hero, enemy,roundIndex)
+    
+	-- 播放一个moving
+	local movingNode = nil
+
+	return function()
+      
+		if not movingNode and hero and enemy then
+			if index == 1  then
+				movingNode = EffectMovingNode.new("moving_bz_first_a", function(effect)
+					if effect == "ren1" then
+						return self:_resetKnight(hero)
+					-- 敌方
+					elseif effect == "ren2" then
+						return self:_resetKnight(enemy)
+					elseif effect == "di1" or effect == "di2" then
+						return display.newNode()
+					elseif effect == "effect_bz_first_1" then
+						local effectNode = EffectNode.new("effect_bz_first_1")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					elseif effect == "effect_bz_first_2_1" then
+						local effectNode = EffectNode.new("effect_bz_first_2_1")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					elseif effect == "effect_bz_first_1_2" then
+						local effectNode = EffectNode.new("effect_bz_first_1_2")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					end	
+				end, handler(self, self._onEffectEvent))
+		
+			elseif index == 2 then
+				movingNode = EffectMovingNode.new("moving_bz_first_b", function(effect)
+					if effect == "ren1" then
+						return self:_resetKnight(hero)
+					-- 敌方
+					elseif effect == "ren2" then
+						return self:_resetKnight(enemy)
+					elseif effect == "di1" or effect == "di2" then
+						return display.newNode()
+
+					elseif effect == "effect_bz_first_2_1" or effect == "effect_bz_first_2_1_1" then
+						local effectNode = EffectNode.new("effect_bz_first_2_1")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					elseif effect == "effect_bz_first_1" then
+						local effectNode = EffectNode.new("effect_bz_first_1")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					elseif effect == "effect_bz_first_1_2" then
+						local effectNode = EffectNode.new("effect_bz_first_1_2")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					elseif effect == "effect_bz_first_1_1" then
+						local effectNode = EffectNode.new("effect_bz_first_1_1")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					end
+				end, handler(self, self._onEffectEvent))
+				
+			elseif index == 3 then
+				movingNode = EffectMovingNode.new("moving_bz_first_c", function(effect)
+					if effect == "ren1" then
+						return self:_resetKnight(hero)
+					-- 敌方
+					elseif effect == "ren2" then
+						return self:_resetKnight(enemy)
+					elseif effect == "di1" or effect == "di2" then
+						return display.newNode()
+					elseif effect == "effect_jingji_s_za" or effect == "effect_jingji_s_za_2" then
+						local effectNode = EffectNode.new("effect_jingji_s_za")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					elseif effect == "effect_bz_first_2" then
+						local effectNode = EffectNode.new("effect_bz_first_2")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					elseif effect == "effect_bz_first_3" or effect == "effect_bz_first_3_2" then
+						local effectNode = EffectNode.new("effect_bz_first_3")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					elseif effect == "effect_bz_first_3_5" then
+						local effectNode = EffectNode.new("effect_bz_first_3_5")
+						effectNode:play()
+						effectNode:setDouble(self._speed)
+						return effectNode
+					end	
+				end, handler(self, self._onEffectEvent))		
+			end
+		
+			self._battleField:addChild(movingNode)
+            
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+			--根据round摆放位置
+			if roundIndex == 1 then
+				movingNode:setPosition(display.cx-190,display.cy)
+			elseif roundIndex == 2 then
+				movingNode:setPosition(display.cx,display.cy)
+			else
+				movingNode:setPosition(display.cx+190,display.cy)
+			end
+
+		end
+
+		local isFinish = false
+		if movingNode and movingNode:isDone() then
+			self:_relocateKnight(hero, enemy)
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- 伤害
+
+function TeamPvpBattleLayer:_getHurtEntry(round, index, hero, enemy,roundIndex)
+
+	local CustomNumber = require "app.ui.number.CustomNumber"
+
+	local subFnt = "num_battle_hit"
+	local addFnt = "num_battle_heal"
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			local attackType, attackValue = rawget(round, "attack_type"), rawget(round, "attack_value")
+			local defenseType, defenseValue = rawget(round, "defense_type"), rawget(round, "defense_value")
+
+			local attackDamageType, attackDamageValue = attackType or 2, attackValue or 0
+			local defenseDamageType, defenseDamageValue = defenseType or 2, defenseValue or 0
+
+			movingNode = EffectMovingNode.new("moving_hurt_bz", function(effect)
+				-- 我方
+				if effect == "txt1" then
+					return CustomNumber.create(
+						attackDamageType == 2 and subFnt or addFnt,
+						attackDamageType == 2 and attackDamageValue * -1 or attackDamageValue,
+						false
+					)
+				elseif effect == "txt2" then
+					return CustomNumber.create(
+						defenseDamageType == 2 and subFnt or addFnt,
+						defenseDamageType == 2 and defenseDamageValue * -1 or defenseDamageValue,
+						false
+					)
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			--movingNode:center()
+ 			if roundIndex == 1 then
+				movingNode:setPosition(display.cx-190,display.cy)
+			elseif roundIndex == 2 then
+				movingNode:setPosition(display.cx,display.cy)
+			else
+				movingNode:setPosition(display.cx+190,display.cy)
+			end
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+			-- 更新血量
+			hero:addHP(attackDamageType == 2 and attackDamageValue * -1 or attackDamageValue)
+			enemy:addHP(defenseDamageType == 2 and defenseDamageValue * -1 or defenseDamageValue)
+
+		end
+
+		local isFinish = false
+		
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- 升天
+
+function TeamPvpBattleLayer:_getBackEntry(report, index, hero, enemy)
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			-- 连赢3场才有退场
+			local winner = report.is_win and hero or enemy
+			if winner:getKnightData().score < 3 then return true end
+			
+			local position = winner:convertToWorldSpace(cc.p(0, 0))
+
+			movingNode = EffectMovingNode.new("moving_dazhan_3", function(effect)
+				-- 我方
+				if effect == "effect_dazhan_c" then
+					local effectNode = EffectNode.new("effect_dazhan_c")
+					effectNode:play()
+					return effectNode
+				elseif effect == "ren" then
+					return self:_resetKnight(winner)
+				end
+			end, handler(self, self._onEffectEvent))
+
+			-- 升天的在最上层
+			self:addChild(movingNode)
+			movingNode:setPosition(position)
+
+			movingNode:play()
+			movingNode:setDouble(self._speed)
+
+		end
+
+		local isFinish = false
+		
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+function TeamPvpBattleLayer:_resetKnight(knight)
+
+	if knight:getParent() then
+		knight:removeFromParent()
+	end
+
+	return knight
+
+end
+
+function TeamPvpBattleLayer:_clearKnight()
+
+	for i=1,#self._knightNodes[TeamPvpConst.INDEX_HERO] do
+		self._knightNodes[TeamPvpConst.INDEX_HERO][i]:release()
+		self._knightNodes[TeamPvpConst.INDEX_HERO][i] =nil
+	end
+
+	for i=1,#self._knightNodes[TeamPvpConst.INDEX_ENEMY] do
+		self._knightNodes[TeamPvpConst.INDEX_ENEMY][i]:release()
+		self._knightNodes[TeamPvpConst.INDEX_ENEMY][i] =nil
+	end
+
+end
+
+function TeamPvpBattleLayer:_relocateKnight(hero, enemy)
+	
+	-- 将人物摆放到battlefield上
+	if hero then
+		local heroPosition = self._battleField:convertToNodeSpace(hero:convertToWorldSpace(cc.p(0, 0)))
+		local hero = self:_resetKnight(hero)
+		self._battleField:addChild(hero, 0)
+		hero:setPosition(heroPosition)
+	end
+
+	if enemy then
+		local enemyPosition = self._battleField:convertToNodeSpace(enemy:convertToWorldSpace(cc.p(0, 0)))
+		local enemy = self:_resetKnight(enemy)
+		self._battleField:addChild(enemy, 0)
+		enemy:setPosition(enemyPosition)
+	end
+
+end
+
+function TeamPvpBattleLayer:_getUIVisibleEntry(visible)
+
+	return function()
+		if self._heroKnight then
+			self._heroKnight:setUIVisible(visible)
+		end
+		if self._enemyKnight then
+			self._enemyKnight:setUIVisible(visible)
+		end
+		return true
+	end
+
+end
+
+function TeamPvpBattleLayer:_updateVsNode(node, knightData)
+
+	-- 头像
+	local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+	local TypeConverter = require "app.common.TypeConverter"
+
+	UpdateNodeHelper.updateCommonIconNode(node, {
+		type = TypeConverter.TYPE_KNIGHT,
+		value = knightData.user.base_id,
+		dressId = knightData.user.dress_id,
+		avatar = knightData.user.avatar,
+		disableTouch = true,
+	})
+
+	-- 名字
+	node:updateLabel("Text_name", {
+		text = knightData.user.name,
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	local TextHelper = require "app.common.TextHelper"
+
+	-- 战力
+	node:updateLabel("Text_power", {
+		text = TextHelper.getAmountText(knightData.user.power),
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+end
+
+function TeamPvpBattleLayer:_onSkipClick()
+
+	-- 立即计算战斗最后结果
+	local data = self._battleData
+
+	-- 重新计算武将数据
+	local knights = {
+		[1] = {}, 
+		[2] = {}
+	}
+
+	local function initMember(members, knights)
+		for i=1, #members do
+			local member = members[i]
+			local pos = assert(rawget(member, "pos"), "Invalid member pos !")
+			local newData = {
+				user = assert(rawget(member, "user"), "Invalid member user !"),
+				flame_title = rawget(member, "flame_title"),
+				state = i == 1 and FIRE_FIGHTING or nil,	-- 战斗状态，nil表示还没上场，0表示正在战斗，1表示战败，2表示满3场
+				score = 0,
+			}
+			knights[tostring(pos)] = newData
+		end
+	end
+
+	initMember(rawget(data.battle_report, "attack_members") or {}, knights[1])
+	initMember(rawget(data.battle_report, "defense_members") or {}, knights[2])
+
+	local reports = rawget(self._battleData.battle_report, "reports")
+	
+	for i=1, #reports do
+		
+		local report = reports[i]
+		
+		local winnerMember = report.is_win and report.attack_member or report.defense_member
+		local loserMember = report.is_win and report.defense_member or report.attack_member
+		
+		local winnerKnight = knights[report.is_win and 1 or 2][tostring(winnerMember.pos)]
+		winnerKnight.score = winnerKnight.score + 1
+		if winnerKnight.score >= 3 then
+			winnerKnight.state = FIRE_RETIRE
+		end
+
+		local loserKnight = knights[report.is_win and 2 or 1][tostring(loserMember.pos)]
+		loserKnight.state = FIRE_OUT
+
+	end
+
+	self._knights = knights
+
+	self:_onBattleEnd()
+
+end
+
+function TeamPvpBattleLayer:_onBattleEnd()
+    
+	self:unscheduleUpdate()
+
+	if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	self:_clearKnight()
+
+	self._battleField:removeAllChildren()
+
+	local function onBattleResult(event)
+		if event == G_Popup.EVENT_POPUP_TOUCH_ENDED then
+			-- 战斗结算
+			local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+         
+			local params = {
+				baseScoreAward = self._battleData.add_score_award or 0,
+				extraScorePercent = self._battleData.add_coe or 0,
+				fireAward = self._battleData.add_lion_coin or 0,
+				--spiritAward = self._battleData.add_fire_soul_award or 0,
+				leftCount = G_Me.teamPvpData:getLeftCount(),
+				isWin = self._battleData.battle_report.is_win,
+				isTimeLimit = self._battleData.is_two or false,
+				dropAward = self._battleData.extra_awards or {},		--掉落的修行道具,
+				report = self._battleData.battle_report,
+				isNotShowDetail = true
+			}
+
+			local layer = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_TEAM_PVP, params, function()
+				G_ModuleDirector:popModule()
+			end)
+
+			display.getRunningScene():addToPopupLayer(layer)
+			--3.7.5战斗结束后自动关闭 屏蔽点击，同时计时，等动画完成后自动弹出，不考虑卡顿的情况
+			if self:_isAutoReady() then
+				local layer = cc.Layer:create()
+				layer:setTouchEnabled(true)
+	    		layer:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+	    		layer:registerScriptTouchHandler(function()
+	    			return true
+	    		end)
+	    		layer:performWithDelay(function()
+	    			G_ModuleDirector:popModule()
+	    		end, 1.6)
+	    		display.getRunningScene():addToPopupLayer(layer)
+	    	end
+		end
+	end
+
+	local function onBattleResultPlayback(event)
+		if event == G_Popup.EVENT_POPUP_TOUCH_ENDED then
+			G_ModuleDirector:popModule()
+		end
+	end
+
+	if self:_isAutoReady() then
+		--3.7.5战斗结束后自动关闭
+		G_Popup.newPopup(function()
+			local TeamPvpBattleDetailPopup = require("app.scenes.teamPvp.TeamPvpBattleDetailPopup")
+			local layer = TeamPvpBattleDetailPopup.new(self._knights, self._battleData.battle_report.reports, function(event, resultLayer)
+				if event == TeamPvpBattleDetailPopup.EVENT_ACTION_FINISH then
+					resultLayer:removeFromParent()
+					onBattleResult(G_Popup.EVENT_POPUP_TOUCH_ENDED)
+				end
+			end)
+			return layer
+		end)
+	else
+		G_Popup.newPopupWithTouchEnd(function()
+			local TeamPvpBattleDetailPopup = require("app.scenes.teamPvp.TeamPvpBattleDetailPopup")
+			local layer = TeamPvpBattleDetailPopup.new(self._knights, self._battleData.battle_report.reports)
+			return layer, not self._isPlayback and onBattleResult or onBattleResultPlayback
+		end)
+	end
+end
+
+function TeamPvpBattleLayer:_onClickKnightIcon(iconNode, param)
+
+	G_HandlersManager.subtitleHandler:sendGetCrossBattleTeam(param.sid, param.uid, param.userName)
+
+end
+
+function TeamPvpBattleLayer:_onEffectEvent(event, _, effect, ...)
+
+	if event == "sound" then
+
+		local effectName = effect:getEffectName()
+
+		if effectName == "tween_temple_warnumber" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_ENTER)
+		elseif effectName == "moving_bz_first_a" or effectName == "moving_bz_first_b" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_NORMAL_SKILL)
+		elseif effectName == "moving_bz_first_c" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_SUPER_SKILL)
+		elseif effectName == "moving_dazhan_3" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_FINISH)
+		end
+	end
+
+end
+
+--开场出发buff的特效播放
+function TeamPvpBattleLayer:_playStartBuffEffect(index)
+	-- body
+	local entryTotle = {}
+	for i=1,#self._knightNodes[index] do
+	   -- self._knightNodes[TeamPvpConst.INDEX_HERO][i]:activeBuff(condition)
+	    local buffInfo = self._knightNodes[index][i]:getBuffInfo()
+	    if buffInfo then 
+		    local target = buffInfo.buff_target
+	        local value = buffInfo.buff_value
+			if target == TeamPvpConst.BUFF_SELF then --如果給自己加buff
+		    	--	self._knightNodes[TeamPvpConst.INDEX_HERO][i]:addBuffNumber(value)
+		    		table.insert(entryTotle,self:_getPlayBuffEntry(self._knightNodes[index][i]))
+		    elseif target == TeamPvpConst.BUFF_ALL then 
+				for j = 1,#self._knightNodes[index]  do
+		    		table.insert(entryTotle,self:_getPlayBuffEntry(self._knightNodes[index][j]))
+				end
+			end
+		end
+    end
+    self:_addEntrySetToQueueWithTable(entryTotle)
+
+end
+--判断是否有buff
+function TeamPvpBattleLayer:canActiveBuff(condition,knightNode,index)
+	 -- 如果condition 是start 那就遍历所有不商量
+	    if condition == TeamPvpConst.CONDITION_START then		   
+ 			for i=1,#self._knightNodes[index] do
+			    if self._knightNodes[index][i]:activeBuff(condition,false) == true then
+					return true
+	    		end
+		    end
+        elseif knightNode ~= nil then
+    	    if knightNode:activeBuff(condition,false) == true then 
+	    	   return true
+            end
+    	end
+	    return false
+	-- body
+end
+--更新身上的buff start判断是否为开场 若start是true，则启动开场buff
+function TeamPvpBattleLayer:_getUpdateBuffEntry(condition,knightNode,index)  
+	-- body
+	--便利所有
+	return function()
+	    -- 如果condition 是start 那就遍历所有不商量
+	    if condition == TeamPvpConst.CONDITION_START then
+ 		    local entryTotle = {}
+ 			for i=1,#self._knightNodes[index] do
+			    if self._knightNodes[index][i]:activeBuff(condition,true) == true then
+				    local buffInfo = self._knightNodes[index][i]:getBuffInfo()
+				    if buffInfo then 
+					    local target = buffInfo.buff_target
+					    local type = buffInfo.buff_type
+		                local value = buffInfo.buff_value
+
+					    if target == TeamPvpConst.BUFF_SELF then --如果給自己加buff
+					    	
+				    		self._knightNodes[index][i]:addBuffNumber(type,value)
+				    		--table.insert(entryTotle,self:_getPlayBuffEntry(self._knightNodes[TeamPvpConst.INDEX_HERO][i]))
+				    	elseif target == TeamPvpConst.BUFF_ALL then 
+				    		for j=1,#self._knightNodes[index]  do
+				    		--	table.insert(entryTotle,self:_getPlayBuffEntry(self._knightNodes[TeamPvpConst.INDEX_HERO][j]))
+				    			self._knightNodes[index][j]:addBuffNumber(type,value)
+							end
+			    		end
+		    		end
+	    		end
+		    end
+        else 
+    	    if knightNode:activeBuff(condition,true) == true then 
+	    	    local buffInfo = knightNode:getBuffInfo()
+			    local target = buffInfo.buff_target
+			    local type = buffInfo.buff_type
+	            local value = buffInfo.buff_value
+	            local pos = knightNode:getPos()
+	            local entrys = {}
+					for i=1,#self._knightNodes[index] do
+	            		if i>pos then
+	            		    table.insert(entrys,self:_getPlayBuffEntry(self._knightNodes[index][i]))
+	            		    self._knightNodes[index][i]:addBuffNumber(type,value)
+	            		    break
+	        			end
+	        		end
+        		self:_addEntrySetToQueueWithTable(entrys)
+            end
+    	end
+	    return true
+	 end
+end
+
+function TeamPvpBattleLayer:_isAutoReady()
+
+	-- 如果是回放或者是队长就不是自动准备
+	if self._isPlayback or G_Me.teamPvpData:isCaptain() then 
+		return false 
+	end
+
+	return true
+end
+
+
+return TeamPvpBattleLayer

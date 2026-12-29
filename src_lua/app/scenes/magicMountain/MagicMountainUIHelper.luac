@@ -1,0 +1,186 @@
+--[[
+	4.4.0
+	封神之战UI辅助界面
+	liaolx
+]]
+
+local MagicMountainUIHelper = class("MagicMountainUIHelper")
+local BeGodConst = require("app.const.BeGodConst")
+
+--获取结算界面
+function MagicMountainUIHelper.getBattleSummaryLayer(decodeBuffer,battleLayer)
+	local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+	--排名变化
+	local modifyRank = 0
+	local oldServerRank = rawget(decodeBuffer,"old_server_rank") or 0
+	if oldServerRank > 0 then
+		local curServerRank = rawget(decodeBuffer,"server_rank") or 0
+		modifyRank = math.abs(curServerRank - oldServerRank)
+	end
+
+	local battleReport = rawget(decodeBuffer,"report") or {}
+	local battleReports = rawget(decodeBuffer,"mul_report") or {}
+	local isWin = false
+	local battleType = G_Me.magicMountainData:getBattleType()
+	--双将对抗
+	if battleType == BeGodConst.BATTLE_TYPE_2V2 then
+		local winCount = 0
+		for i = 1,#battleReports do
+			if rawget(battleReports[i],"is_win") then
+				winCount = winCount + 1
+			end
+		end
+		isWin = winCount >= math.ceil(#battleReports / 2)
+	else
+		isWin = rawget(battleReport,"is_win")
+	end
+
+	--积分的变化
+	local modiyScore = 0
+	local score = rawget(decodeBuffer,"score") or 0
+	local skillScore = rawget(decodeBuffer,"skill_score") or 0
+	if isWin then
+		modiyScore = score - skillScore --基础积分= 实际积分-技能积分
+	else
+		modiyScore = score + skillScore --基础积分= 实际积分+技能积分
+	end
+
+	--段位描述
+	local currLevel = G_Me.magicMountainData:getPlayerStage()
+	local nextLevelInfo = G_Me.magicMountainData:getPlayerLevelInfoByStage(currLevel + 1)
+	local nextLevelDesc = ""
+	if nextLevelInfo == nil then
+		nextLevelDesc =  G_lang.get("lang_be_god_battle_max")
+	else
+		nextLevelDesc = G_lang.get("lang_be_god_battle_level_score", {score = nextLevelInfo.score})
+		if nextLevelInfo.order > 0 then
+			nextLevelDesc = nextLevelDesc..G_lang.get("lang_be_god_battle_level_rank", {rank = nextLevelInfo.order})
+		end
+		nextLevelDesc = nextLevelDesc..G_lang.get("lang_be_god_battle_right_kuohao")
+	end
+
+	local mathUser = rawget(decodeBuffer,"match_user")
+	if battleLayer == nil and battleType == BeGodConst.BATTLE_TYPE_6V6 then
+		battleLayer = function()
+			G_ModuleDirector:pushModuleWithAni(nil, function()
+				return require("app.scenes.beGod.BeGodBattleReportScene").new(battleReport)
+			end)
+		end
+	end
+	-- 获取数据，用作显示
+	local params = {
+		isWin = isWin,
+		isadd = rawget(decodeBuffer,"isadd"),--1 add 2 remove
+		modifyScore = modiyScore, --修改的积分数，加或减
+		modifyRank = modifyRank or 0,
+		rank = rawget(decodeBuffer,"server_rank"), --当前排名
+		currScore = G_Me.magicMountainData:getScore(), --当前积分数
+		skillScore =  rawget(decodeBuffer,"skill_score"),
+		nextLevelDesc = nextLevelDesc,
+		tips = "",
+		battleField = battleLayer,
+		report = battleReport,
+		battleReports = battleReports,
+		isNotShowDetail = battleType == BeGodConst.BATTLE_TYPE_2V2,
+		tipLangName = isWin and "lang_be_god_pk_win_tip" or "lang_be_god_pk_lose_tip",
+		mainKnightInfo = GlobalFunc.parseSimpleUser(rawget(mathUser,"user"))
+	}
+
+	local hasAutoBattle = G_Me.magicMountainData:getAutoBattle()
+	local isMaxCount = false
+	if hasAutoBattle then
+		isMaxCount = G_Me.magicMountainData:addAutoBattleCount()
+	else
+		G_Me.magicMountainData:resetAutoBattleCount()
+	end
+	if isMaxCount then
+		G_Me.magicMountainData:setAutoBattle(false)
+		G_Me.magicMountainData:resetAutoBattleCount()
+	end
+
+	local summaryType = battleType == BeGodConst.BATTLE_TYPE_2V2 and BattleSummaryLayer.TYPE_BE_GOD_TWO_BATTLE or BattleSummaryLayer.TYPE_BE_GOD
+	return BattleSummaryLayer.new(summaryType,
+		params,
+		function(node,isTouchClose)
+			if isTouchClose then
+				hasAutoBattle = false
+				G_Me.magicMountainData:setAutoBattle(false)
+				uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_LINGSHAN_CLOSE_AUTO_BATTLE, nil, false, nil)
+			end
+			if rawget(decodeBuffer,"change_level") > 0 then --段位发生变化
+				MagicMountainUIHelper.playLevelChanged(decodeBuffer,hasAutoBattle,isMaxCount)
+				node:removeFromParent()
+			else
+				if isMaxCount then
+					G_Popup.tip(G_lang.get("lang_be_god_auto_battle_tip1"))
+					G_Me.magicMountainData:setAutoBattle(false)
+					uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_LINGSHAN_CLOSE_AUTO_BATTLE, nil, false, nil)
+					hasAutoBattle = false
+				end
+				if hasAutoBattle then
+					if not MagicMountainUIHelper.dispatchAutoBattleEvent() then
+						G_ModuleDirector:popModule(1)
+					else
+						node:removeFromParent()
+					end
+				else
+					node:removeFromParent()
+				end
+			end
+		end,
+		hasAutoBattle and 1 or nil,--1秒后关闭,
+		false
+	)
+end
+
+--播放段位变化
+function MagicMountainUIHelper.playLevelChanged(decodeBuffer,hasAutoBattle,isMaxCount)
+	local changeLevel = rawget(decodeBuffer,"change_level")
+	local currLevel = G_Me.magicMountainData:getPlayerStage()
+
+	local function callBackfunction()
+		if isMaxCount then
+			G_Popup.tip(G_lang.get("lang_be_god_auto_battle_tip1"))
+			G_Me.magicMountainData:setAutoBattle(false)
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_LINGSHAN_CLOSE_AUTO_BATTLE, nil, false, nil)
+			hasAutoBattle = false
+		end
+		if hasAutoBattle then
+			if not MagicMountainUIHelper.dispatchAutoBattleEvent() then
+				G_ModuleDirector:popModule(1)
+			end
+		end
+	end
+
+	if rawget(decodeBuffer,"up_level") == 1 then
+		G_Popup.newPopup(function ()
+			return require("app.scenes.magicMountain.MagicMountainBattleLevelNode").new(currLevel - changeLevel, currLevel, callBackfunction,hasAutoBattle)
+		end)
+	else
+		G_Popup.newPopup(function()
+			return require("app.scenes.magicMountain.MagicMountainBattleLevelNode").new(currLevel + changeLevel, currLevel, callBackfunction,hasAutoBattle)
+		end)
+	end
+end
+
+function MagicMountainUIHelper.openHelpPop()
+	local title = G_lang.get("lang_magic_mountain_help_title")
+	local subtitles = {}
+	local contents = {}
+	for i = 1,5 do
+		subtitles[i] = G_lang.get("lang_magic_mountain_help_subtitle_"..i)
+		contents[i] = G_lang.get("lang_magic_mountain_help_content_"..i)
+	end
+	G_Popup.newHelpPopupWithSubTitle(title, subtitles, contents)
+end
+
+function MagicMountainUIHelper.dispatchAutoBattleEvent()
+	if G_Me.magicMountainData:isInTheGame() == false then
+		G_Popup.tip(G_lang.get("lang_magic_mountain_over"))
+		return false
+	end
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_LINGSHAN_AUTO_BATTLE, nil, false, nil)
+	return true
+end
+
+return MagicMountainUIHelper

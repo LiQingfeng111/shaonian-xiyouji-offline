@@ -1,0 +1,1485 @@
+--[[
+	地府试练关卡主界面
+	author：li_j
+	date:2017/10/11
+]]
+
+local NetherWorldStageLayer = class("NetherWorldStageLayer",function()
+	return display.newLayer()
+end)
+
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local netherWorldStageInfo = require("app.cfg.netherworld_stage")
+local NetherWorldConst = require("app.const.NetherWorldConst")
+local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+local TypeConverter = require("app.common.TypeConverter")
+local EffectMovingNode = require "app.effect.EffectMovingNode"
+local EffectNode = require "app.effect.EffectNode"
+local ChatFloatingHelper = require "app.common.ChatFloatingHelper"
+
+local MAX_STEPS = 1000000
+
+function NetherWorldStageLayer:ctor( stageId )
+	-- body
+	self._stageId = stageId
+
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._mapLayer = nil
+
+	self._scrollView = nil
+	self._scrollViewCon = nil
+
+	self._mapBgScale = 1/0.5
+	--关卡背包列表
+	self._stagePack = {}
+	--属性buff列表
+	self._stageBuff = {}
+	--当前事件
+	self._eventMapId = nil
+
+	self._stageInfo = nil
+
+	self._stageEvent = nil
+	--[[
+		--id    事件本事的id
+		--preId 该事件的前置事件id
+		--taskID 该事件的后置事件id
+		--isFinished 该事件是否完成
+		--isEvent 是否计入完成事件
+	]]
+
+	--标记是否是战斗返回场景，是否清除临时地图缓存信息
+	self._isPlayBattle = false
+	--战斗是否胜利标记用于失败场景回来清除临时地图缓存信息
+	self._isBattleWin = true
+	--战斗的事件id
+	self._battleMapId = nil
+	--血量百分比
+	self._characterHp = 100
+	--事件进度信息
+	self._totalEventNum = 0
+	self._curFinished = 0
+
+	self._firstEntered = true
+	self._isPopBoss = false
+
+	self._deadNum = 6
+
+	self._sceneEffectNode = nil
+
+	self._stepTaskNum = 0
+
+	self._starAchieved = false
+
+	self:_initData()
+end
+
+function NetherWorldStageLayer:_initData()
+	self._stageInfo = netherWorldStageInfo.get(self._stageId)
+
+	local mapInfo = G_Me.netherWorldData:getMapInfoByType(self._stageInfo.map_type)
+	self._stageEvent = {}
+
+	for k,mapId in pairs(mapInfo) do
+		local info = ConfigHelper.get("netherworld_map",mapId)
+		local unitKey ="event_"..mapId
+
+		if info.is_event > 0 then
+			self._totalEventNum = self._totalEventNum + 1
+		end
+
+		if self._stageEvent[unitKey] == nil then
+			local isBoss = mapId == self._stageInfo.map_id
+			self._stageEvent[unitKey] = {
+				id = info.map_id,
+				preId = info.pre_map_id,
+				taskId = 0,
+				isFinished = false,
+				isEvent = info.is_event,
+				isBoss = isBoss,
+				moveNum = MAX_STEPS,
+			}
+		end
+		--如果当前事件有前置id，则将前置事件的taskId指向自己
+		if info.pre_map_id > 0 then
+			local preInfo = ConfigHelper.get("netherworld_map",info.pre_map_id)
+			local preKey = "event_"..info.pre_map_id
+			if self._stageEvent[preKey] == nil then
+				local isTask = preInfo.map_id == self._stageInfo.map_id
+				self._stageEvent[preKey] = {
+					id = preInfo.map_id,
+					preId = preInfo.pre_map_id,
+					taskId = 0,
+					isFinished = false,
+					isEvent = preInfo.is_event,
+					isBoss = isTask,
+					moveNum = MAX_STEPS,
+				}
+			end
+			self._stageEvent[preKey].taskId = mapId
+		end
+	end
+
+	--dump(self._stageEvent)
+end
+
+function NetherWorldStageLayer:onEnter( ... )
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NETHERWORLD_MOVE_INFO, self._onGetMoveInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NETHERWORLD_OPERATE, self._onGetOperate, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NETHERWORLD_STEP_INFO, self._updateStepProgress, self)
+	
+    ChatFloatingHelper.setFloatingVisible(false)
+    
+	self:_initUI()
+
+	if self._firstEntered then
+		G_Popup.newPopup(function()
+	        return require("app.scenes.netherWorld.NetherWorldStageTipPopup").new(self._stageInfo,function ( ... )
+	        	self:_scrollMapToView()
+	        end,self._stageEvent,self._deadNum), function (event)
+	        	local PopupBase = require("app.popup.common.PopupBase")
+	        	if event == PopupBase.EVENT_POPUP_CLOSE then
+	        		self:_scrollMapToView()
+				end
+	        end
+	    end,false,nil,true)
+	    self._firstEntered = false
+	end
+end
+
+function NetherWorldStageLayer:_initUI(mapResId)
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("NetherWorldStageLayer", "netherWorld"))
+	self._csbNode:setContentSize(display.width,display.height)
+	self:addChild(self._csbNode)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._csbNode:updateLabel("Text_stage_title",self._stageInfo.name)
+
+	self._csbNode:updateLabel("Text_step_num",G_Me.netherWorldData:getTotalSteps())
+	
+	local nodeAttr = self._csbNode:getSubNodeByName("Node_attr")
+	nodeAttr:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	--属性隐藏
+	for i=1,2 do
+		nodeAttr:getSubNodeByName("Text_attr_"..i):setVisible(false)
+		nodeAttr:getSubNodeByName("Text_attr_value_"..i):setVisible(false)
+	end
+
+	local textTargetDesc = self._csbNode:getSubNodeByName("Text_target_desc")
+	self._csbNode:updateLabel("Text_target_desc",self._stageInfo.task_description)
+	self._csbNode:getSubNodeByName("Text_target_progress"):setPositionX(textTargetDesc:getPositionX()+textTargetDesc:getContentSize().width)
+
+	local imgStarBg = self._csbNode:getSubNodeByName("Image_star_bg")
+	local imgTaskBg = self._csbNode:getSubNodeByName("Image_task_bg")
+
+	local imgDetailBg = self._csbNode:getSubNodeByName("Image_detail_bg")
+	
+	imgStarBg:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	imgTaskBg:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	imgDetailBg:getSubNodeByName("Node_star_info"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	imgDetailBg:getSubNodeByName("Node_target_info"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+
+	imgStarBg:updateLabel("Text_star_title",{
+		text = G_lang.get("lang_netherworld_stage_star_title")
+	})
+	imgTaskBg:updateLabel("Text_task_title",{
+		text = G_lang.get("lang_netherworld_stage_task_title")
+	})
+	imgTaskBg:addClickEventListenerEx(function ( ... )
+		self:_clickTaskInfo()
+	end)
+
+	imgStarBg:addClickEventListenerEx(function ( ... )
+		self:_clickStarInfo()
+	end)
+
+	--星级描述
+	for i=1,3 do
+		self._csbNode:updateLabel("Text_star_"..i,{
+			text = self._stageInfo["description"..i]
+		})
+	end
+	--星级图标
+	for i=1,3 do
+		self._csbNode:updateImageView("Image_star_"..i,{
+			texture = G_Url:getUI_common("img_com_star02b")
+		})
+	end
+
+	self:_updateStarDetailInfo()
+	--默认定位到三星条件
+	self:_clickStarInfo()
+	--添加可滚动地图
+	self._scrollView = self._csbNode:getSubNodeByName("ScrollView_map")
+	self._scrollView:setContentSize(display.width,display.height)
+
+	self._scrollViewCon = ccui.Layout:create()
+	self._scrollViewCon:setContentSize(display.width,display.height)
+	self._scrollViewCon:setAnchorPoint(cc.p(0,0))
+	self._scrollViewCon:setPosition(cc.p(0,0))
+	self._scrollViewCon:setTouchEnabled(false)
+	self._scrollView:addChild(self._scrollViewCon)
+
+	--3张地图背景轮换使用
+	local mapResId = math.mod(self._stageInfo.stage,3) ~= 0 and math.mod(self._stageInfo.stage,3) or 3 
+	self:_addMapAndBg("bg_netherworld0"..mapResId)
+
+	self._csbNode:updateButton("Button_back",function ( ... )
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.netherWorld.NetherWorldStageQuitPopup").new(function ( ... )
+				G_HandlersManager.netherWorldHandler:sendOperateInfo(NetherWorldConst.OPERATE_BACK,self._stageId)
+				G_ModuleDirector:popModule()
+			end)
+		end)
+	end)
+
+	self._csbNode:updateButton("Button_formation", function ()
+		G_Popup.newPopup(function()
+            return require("app.scenes.team.lineup.LineUpPop").new()
+        end)
+	end)
+
+	self._csbNode:getSubNodeByName("Button_formation"):updateLabel("Text_title", {
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        text = G_lang.get("common_icon_formation")
+    })
+
+	local nodePack = self._csbNode:getSubNodeByName("ProjectNode_pack")
+	UpdateNodeHelper.updateUIBigButton(nodePack,
+	{
+		texture = G_Url:getUI_icon("main_lv2_baoguo"),
+		callback = handler(self, self._onPackClick),
+		text = G_lang.get("lang_netherworld_stage_pack"),
+	})
+
+	self:_updateStageInfo()
+	self:_updateEventFinishInfo()
+end
+
+function NetherWorldStageLayer:_clickStarInfo()
+	local imgStarBg = self._csbNode:getSubNodeByName("Image_star_bg")
+	local imgTaskBg = self._csbNode:getSubNodeByName("Image_task_bg")
+	imgTaskBg:getSubNodeByName("Image_title_bg"):setVisible(false)
+	imgStarBg:getSubNodeByName("Image_star_text_bg"):setVisible(true)
+	imgStarBg:getSubNodeByName("Text_star_title"):setOpacity(255)
+	imgTaskBg:getSubNodeByName("Text_task_title"):setOpacity(255*0.6)
+
+	imgStarBg:updateLabel("Text_star_title",{
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE
+	})
+	imgTaskBg:updateLabel("Text_task_title",{
+		color = G_Colors.COLOR_SCENE_TIP
+	})
+
+	self._csbNode:getSubNodeByName("Node_star_info"):setVisible(true)
+	self._csbNode:getSubNodeByName("Node_target_info"):setVisible(false)
+
+	local imgBg = self._csbNode:getSubNodeByName("Image_detail_bg")
+	imgBg:setContentSize(imgBg:getContentSize().width,90)
+end
+
+function NetherWorldStageLayer:_clickTaskInfo( ... )
+	local imgStarBg = self._csbNode:getSubNodeByName("Image_star_bg")
+	local imgTaskBg = self._csbNode:getSubNodeByName("Image_task_bg")
+	imgTaskBg:getSubNodeByName("Image_title_bg"):setVisible(true)
+	imgStarBg:getSubNodeByName("Image_star_text_bg"):setVisible(false)
+	imgTaskBg:getSubNodeByName("Text_task_title"):setOpacity(255)
+	imgStarBg:getSubNodeByName("Text_star_title"):setOpacity(255*0.6)
+
+	imgStarBg:updateLabel("Text_star_title",{
+		color = G_Colors.COLOR_SCENE_TIP
+	})
+	imgTaskBg:updateLabel("Text_task_title",{
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE
+	})
+
+	self._csbNode:getSubNodeByName("Node_star_info"):setVisible(false)
+	self._csbNode:getSubNodeByName("Node_target_info"):setVisible(true)
+
+	local imgBg = self._csbNode:getSubNodeByName("Image_detail_bg")
+	imgBg:setContentSize(imgBg:getContentSize().width,50)
+
+	self._csbNode:getSubNodeByName("Node_target_info"):setPositionY(-35)
+	
+end
+
+function NetherWorldStageLayer:_updateStarDetailInfo( ... )
+	--第二星显示
+	if self._stageInfo.star2_type == NetherWorldConst.STAR_CONDITION_TYPE_2 then
+		if self._deadNum <= self._stageInfo.star2_judge then
+			self._csbNode:updateImageView("Image_star_2",{
+				texture = G_Url:getUI_common("img_com_star02")
+			})
+		end
+	end
+
+	--第三星显示
+	if self._stageInfo.star3_type == NetherWorldConst.STAR_CONDITION_TYPE_2 then
+		local eventFinishNum = 0
+		-- body
+		for k,event in pairs(self._stageEvent) do
+			if event.isEvent > 0 and event.isFinished then
+				eventFinishNum = eventFinishNum + 1
+			end
+		end
+		if eventFinishNum >= self._stageInfo.star3_judge1 then
+			self._csbNode:updateImageView("Image_star_3",{
+				texture = G_Url:getUI_common("img_com_star02")
+			})
+		end
+
+		self._csbNode:updateLabel("Text_star_3",{
+			text = self._stageInfo["description3"].."："
+		})
+
+		self._csbNode:updateLabel("Text_star_progress",G_lang.get("lang_netherworld_stage_task_progress",{cur = eventFinishNum,total = self._stageInfo.star3_judge1})) 
+		local textStar3 = self._csbNode:getSubNodeByName("Text_star_3")
+		self._csbNode:getSubNodeByName("Text_star_progress"):setPositionX(textStar3:getPositionX()+textStar3:getAutoRenderSize().width)
+
+	elseif self._stageInfo.star3_type == NetherWorldConst.STAR_CONDITION_TYPE_4 then
+		local mapIds = string.split(self._stageInfo.star3_judge2,",")
+		--dump(mapIds)
+		self._csbNode:updateLabel("Text_star_3",{
+			text = self._stageInfo["description3"].."："
+		})
+		local totalSteps = G_Me.netherWorldData:getTotalSteps()
+		if totalSteps <= self._stageInfo.star3_judge1 then
+			self._csbNode:updateLabel("Text_star_progress",G_lang.get("lang_netherworld_stage_task_progress",{cur = totalSteps,total = self._stageInfo.star3_judge1})) 
+
+			local isFinished = true
+			local stepTaskNum = #mapIds
+			local finishNum = #mapIds
+			for i,mapId in ipairs(mapIds) do
+				--print("___________________________fdfdsfsf____"..self._stageEvent["event_"..mapId].moveNum)
+				if self._stageEvent["event_"..mapId] and self._stageEvent["event_"..mapId].moveNum > self._stageInfo.star3_judge1 then
+					isFinished = false
+					finishNum = finishNum - 1
+				end
+			end
+
+			if isFinished or self._starAchieved then
+				self._csbNode:updateImageView("Image_star_3",{
+					texture = G_Url:getUI_common("img_com_star02")
+				})
+				self._csbNode:updateLabel("Text_star_progress",{
+					text = G_lang.get("lang_netherworld_stage_task_complete"),
+					color = G_Colors.COLOR_SCENE_NOTE
+				})
+				self._starAchieved = true
+			end
+		elseif self._starAchieved then
+			self._csbNode:updateImageView("Image_star_3",{
+				texture = G_Url:getUI_common("img_com_star02")
+			})
+			self._csbNode:updateLabel("Text_star_progress",{
+				text = G_lang.get("lang_netherworld_stage_task_complete"),
+				color = G_Colors.COLOR_SCENE_NOTE
+			})
+		else
+			self._csbNode:updateLabel("Text_star_progress",{
+				text = G_lang.get("lang_netherworld_stage_task_not_complete"),
+			})
+		end
+
+		local textStar3 = self._csbNode:getSubNodeByName("Text_star_3")
+		self._csbNode:getSubNodeByName("Text_star_progress"):setPositionX(textStar3:getPositionX()+textStar3:getAutoRenderSize().width)
+
+	end
+end
+
+function NetherWorldStageLayer:_updateStepProgress()
+	if self._stageInfo.star3_type == NetherWorldConst.STAR_CONDITION_TYPE_4 and not self._starAchieved then
+		local totalSteps = G_Me.netherWorldData:getTotalSteps()
+		if totalSteps <= self._stageInfo.star3_judge1 then
+			self._csbNode:updateLabel("Text_star_progress",G_lang.get("lang_netherworld_stage_task_progress",{cur = totalSteps,total = self._stageInfo.star3_judge1})) 
+			local mapIds = string.split(self._stageInfo.star3_judge2,",")
+			local isFinished = true
+			local stepTaskNum = #mapIds
+			local finishNum = #mapIds
+			for i,mapId in ipairs(mapIds) do
+				--print("___________________________fdfdsfsf____"..self._stageEvent["event_"..mapId].moveNum)
+				if self._stageEvent["event_"..mapId] and self._stageEvent["event_"..mapId].moveNum > self._stageInfo.star3_judge1 then
+					isFinished = false
+					finishNum = finishNum - 1
+				end
+			end
+
+			if isFinished then
+				self._csbNode:updateImageView("Image_star_3",{
+					texture = G_Url:getUI_common("img_com_star02")
+				})
+				self._csbNode:updateLabel("Text_star_progress",{
+					text = G_lang.get("lang_netherworld_stage_task_complete"),
+					color = G_Colors.COLOR_SCENE_NOTE
+				})
+				self._starAchieved = true
+			end
+		else
+			self._csbNode:updateLabel("Text_star_progress",{
+				text = G_lang.get("lang_netherworld_stage_task_not_complete"),
+			})
+		end
+	end
+
+	self._csbNode:updateLabel("Text_step_num",G_Me.netherWorldData:getTotalSteps())
+end
+
+--移动地图保持在视野中
+function NetherWorldStageLayer:_scrollMapToView( ... )
+	local scrollPercent = 50
+	if self._stageInfo.initial_x < 4 then
+		scrollPercent = 0
+	elseif self._stageInfo.initial_x > 5 then
+		scrollPercent = 100
+	end
+	self._scrollView:scrollToPercentBothDirection({x=scrollPercent,y=50},1.0,true)
+end
+
+--更新事件完成进度
+function NetherWorldStageLayer:_updateEventFinishInfo( ... )
+	self._csbNode:updateLabel("Text_progress_value",G_lang.get("lang_netherworld_stage_task_progress",{cur = self._curFinished,total = self._totalEventNum}))
+end
+
+--更新关卡的信息
+function NetherWorldStageLayer:_updateStageInfo()
+	self:_updateTaskProgress()
+	--更新属性
+	self:_updateAttrPanel()
+	self._mapLayer:updateCharacterBlood(self._characterHp)
+	--self._characterHp = hp
+end
+
+function NetherWorldStageLayer:_updateTaskProgress()
+	--更新通关任务进度
+	local taskKey = "event_"..self._stageInfo.map_id
+	local taskComplete = 0
+	if self._stageEvent[taskKey].isFinished then
+		taskComplete = 1
+	end
+	self._csbNode:updateLabel("Text_target_progress",G_lang.get("lang_netherworld_stage_task_progress",{cur = taskComplete,total = 1}))
+end
+
+function NetherWorldStageLayer:_updateAttrPanel( ... )
+	local buffNum = 0
+	for k,buffInfo in pairs(self._stageBuff) do
+		if buffInfo ~= nil then
+			buffNum = buffNum + 1
+			local buffName, buffValue= GlobalFunc.getAttrDesc(buffInfo.buffType,buffInfo.value)
+			self._csbNode:updateLabel("Text_attr_"..buffNum,{
+				text = buffName.."：",
+				visible = true
+			})
+			self._csbNode:updateLabel("Text_attr_value_"..buffNum,{
+				text = "+"..buffValue,
+				visible = true
+			})
+		end
+	end
+	if buffNum == 0 then
+		self._csbNode:getSubNodeByName("Node_attr"):setVisible(false)
+	else
+		self._csbNode:getSubNodeByName("Node_attr"):setVisible(true)
+	end
+
+end
+
+function NetherWorldStageLayer:_addMapAndBg(bgResId)
+	--添加地图背景
+	local imgBgUrl = G_Url:getUI_backgroundjpg(bgResId)
+	local imgBg = ccui.ImageView:create(imgBgUrl)
+
+	imgBg:setAnchorPoint(cc.p(0,0))
+	imgBg:setPosition(cc.p(0,0))
+
+	self._scrollViewCon:addChild(imgBg)
+
+	local bgSize = imgBg:getContentSize()
+
+	--添加格子地图
+	self._mapLayer = require("app.scenes.netherWorld.NetherWorldMapLayer").new(self._stageInfo,handler(self,self._handlerEventListener))
+	
+	self._mapLayer:setContentSize(self._mapLayer:getMapContentSize())
+	self._mapLayer:setAnchorPoint(cc.p(0.5, 0.5))
+
+	local mapBgWidth = bgSize.width*self._mapBgScale
+	local mapBgHeight = bgSize.height*self._mapBgScale
+
+	self._mapLayer:setPosition(cc.p(mapBgWidth/2, mapBgHeight/2))
+	imgBg:setScale(self._mapBgScale)
+	
+	self._scrollView:setInnerContainerSize(cc.size(mapBgWidth, mapBgHeight))
+
+	--大分辨640*1140限制拖动范围
+	-- local topHeight = self._csbNode:getSubNodeByName("Panel_top"):getContentSize().height 
+	-- local bottomHeight = self._csbNode:getSubNodeByName("Panel_bottom"):getContentSize().height
+
+	-- local scrollBoundingH = display.height - topHeight - bottomHeight
+	-- local mapBoundingH = self._mapLayer:getMapContentSize().height
+	-- local diffTop = display.height/2 - mapBoundingH/2 - topHeight
+	-- local diffBottom = display.height/2 - mapBoundingH/2 - bottomHeight
+
+	-- local container = self._scrollView:getInnerContainer()
+	-- --初始竖直中心
+	-- local initContainerPosY = (display.height - mapBgHeight)/2
+
+	-- --分辨率大的滑动范围限制
+	-- self._scrollView:addEventListener(function (_,event)	
+	-- 	if event == ccui.ScrollviewEventType.scrolling then
+	-- 		--print("______self._scrollView position = "..initContainerPosY.."_"..container:getPositionY().." display.height = "..display.height)
+	-- 		if scrollBoundingH - mapBoundingH >= 100 then
+	-- 			if container:getPositionY() < initContainerPosY - diffBottom then
+	-- 				container:setPositionY(initContainerPosY - diffBottom)
+	-- 				--print("______self._scrollView position = "..initContainerPosY.."_"..container:getPositionY().." display.height = "..display.height)
+	-- 			elseif container:getPositionY() > initContainerPosY + diffTop then
+	-- 				container:setPositionY(initContainerPosY + diffTop)
+	-- 			end
+	-- 		end
+	-- 	end
+	-- end)
+
+	self._scrollViewCon:addChild(self._mapLayer)
+
+	self._scrollView:jumpToPercentBothDirection({x=50,y=50})
+
+	if self._isBattleWin then
+		--检查boss状态，战斗场景返回恢复场景需要
+		self:_recoverBossState()
+	else
+		G_Popup.newPopup(function ( ... )
+        	return require("app.scenes.netherWorld.NetherWorldStageFailPopup").new(function ()
+        		G_ModuleDirector:popModule()
+        	end)
+        end)
+	end
+	--战斗回来检查战斗npc状态
+	self:_checkBattleNpcState()
+end
+
+--战斗回来恢复出口状态
+function NetherWorldStageLayer:_recoverBossState( ... )
+	for k,event in pairs(self._stageEvent) do
+		if event.isFinished and event.isBoss then
+			self._mapLayer:addExitTip(event.id)
+			self._mapLayer:openAllMapCells()
+			--延迟一会，等翻开格子特效播放完，再弹出窗口
+			if not self._isPopBoss then
+				self:performWithDelay(function ( )
+					G_Popup.newPopup(function ()
+						return require("app.scenes.netherWorld.NetherWorldBossAppearPop").new(function ()
+				
+						end)
+					end, false, nil, true)
+				end,0.5)		
+			end
+			self._isPopBoss = true
+		end
+	end
+end
+
+--检查战斗回来的事件
+function NetherWorldStageLayer:_checkBattleNpcState()
+	if self._isPlayBattle and self._isBattleWin then
+		local cell = self._mapLayer:getCell(self._battleMapId)
+		local cellInfo = clone(cell:getCellInfo())
+		local nodePack = self._csbNode:getSubNodeByName("ProjectNode_pack")
+
+		--self:_updateStarDetailInfo(self._battleMapId)
+		local isAllFinished = self:_checkAllEventFinish()
+		if isAllFinished then
+			self._mapLayer:setAllEventFinished()
+		end
+		
+		local removeMapEvent = function ( ... )
+			self._mapLayer:removeMapEvent(self._battleMapId)
+			
+			return display.newNode()
+		end
+		local movingNode = EffectMovingNode.new("moving_dazhan_die", function(effect)
+			if effect == "effect_dazhan_b" then
+				local effectNode = EffectNode.new("effect_dazhan_die")
+				effectNode:play()
+				return effectNode
+			elseif effect == "effect_dazhan_b_4" then
+				local effectNode = EffectNode.new("effect_dazhan_die_4")
+				effectNode:play()
+				return effectNode
+			elseif effect == "ren2" then
+				return removeMapEvent()
+			end
+		end,function (event)
+			--有奖励的怪物播放奖励箱子动画
+			if event == "finish" then
+				if (cellInfo.type ==  NetherWorldConst.EVENT_STATE_MONSTER and cellInfo.reward_value > 0 and cellInfo.reward_type > 0) 
+					or cellInfo.type ==  NetherWorldConst.EVENT_STATE_MULTI_CHOICE then
+					self._mapLayer:addAwardAction(self._csbNode,nodePack,cell)
+				end
+			end
+		end)
+
+		self._mapLayer:addChild(movingNode)
+		movingNode:setPosition(cc.p(cell:getPositionX(),cell:getPositionY()-20))
+		movingNode:play()
+		movingNode:setDouble(4)
+		movingNode:setScale(0.3)
+
+	end
+	self._isPlayBattle = false
+end
+
+--检查出口是否找到
+function NetherWorldStageLayer:_checkBossState(mapId)
+	local eventKey = "event_"..mapId
+	if self._stageEvent[eventKey].isBoss then
+
+		self._mapLayer:addExitTip(mapId)
+		self._mapLayer:openAllMapCells()
+		--延迟一会，等翻开格子特效播放完，再弹出窗口
+		if not self._isPopBoss then
+			self:performWithDelay(function ( )
+				G_Popup.newPopup(function ()
+					return require("app.scenes.netherWorld.NetherWorldBossAppearPop").new(function ()
+			
+					end)
+				end, false, nil, true)
+			end,0.5)
+		end
+
+		self._isPopBoss = true
+	end
+end
+--所有事件是否完成
+function NetherWorldStageLayer:_checkAllEventFinish( ... )
+	for k,event in pairs(self._stageEvent) do
+		if event.isEvent > 0 and not event.isFinished then
+			return false
+		end
+	end
+	return true
+end
+
+function NetherWorldStageLayer:_onPackClick( ... )
+	local packItemList = {}
+	packItemList = GlobalFunc.combineSameItems(self._stagePack)
+	-- for i,item in ipairs(self._stagePack) do
+	-- 	print(i,v)
+	-- end
+
+	G_Popup.newPopup(function()
+        return require("app.scenes.netherWorld.NetherWorldStagePackPopup").new(packItemList)
+    end)
+end
+
+function NetherWorldStageLayer:_removeItemFromPack(param)
+	for i,item in ipairs(self._stagePack) do
+		if item.type == param.type and item.value == param.value then
+			table.remove(self._stagePack,i)
+			break
+		end
+	end
+end
+-------------------------------------------------------------------------------
+--地图事件处理相关 与发送事件数据到服务器处理
+-------------------------------------------------------------------------------
+--处理单元格事件处理监听
+function NetherWorldStageLayer:_handlerEventListener(mapId, x, y)
+	self._eventMapId = mapId
+	local moveNum = G_Me.netherWorldData:getTotalSteps()
+	--发送事件数据 根据事件的类型选择是发送数据还是弹窗拦截
+	local mapInfo = ConfigHelper.get("netherworld_map",mapId)	
+
+	if mapInfo.type == NetherWorldConst.EVENT_STATE_EVENT_NPC then
+		self:_handleEventNpcListener(mapId, x, y,moveNum)
+	elseif mapInfo.type == NetherWorldConst.EVENT_STATE_MULTI_CHOICE then
+		self:_handleMultiChoiceListener(mapId,x,y,moveNum)
+	else
+		G_HandlersManager.netherWorldHandler:sendMoveInfo(x,y,moveNum)
+		--print("________________handlerEventListener______"..x.."_"..y.." mapid = "..mapId.." moveNum = "..moveNum)
+	end
+end
+
+--二选一事件处理
+function NetherWorldStageLayer:_handleMultiChoiceListener(mapId,x,y,moveNum)
+	local mapInfo = ConfigHelper.get("netherworld_map",mapId)
+	local preEventKey = "event_"..mapInfo.pre_map_id
+	
+	local preEventInfo = ConfigHelper.get("netherworld_map",mapInfo.pre_map_id)
+	local item = {
+		type = TypeConverter.TYPE_ITEM,
+		value = preEventInfo.value,
+		size = 1
+	}
+	local params = {
+		mapId = mapId,
+		item = item,
+		isFinished = false
+	}
+	--点击领取移除事件节点
+	local dialogParams = {dialogueType= mapInfo.dialogue_type,isComplete = 1}
+	self:_openDialogue(dialogParams,function ( ... )
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.netherWorld.NetherWorldItemPopup").new(params,function ()
+				--给道具通过
+				if self._stageEvent[preEventKey].isFinished then
+					local params = {dialogueType= mapInfo.dialogue_type,isComplete = 2}
+					self:_openDialogue(params,function ( ... )
+						G_HandlersManager.netherWorldHandler:sendMoveInfo(x,y,moveNum,0)
+					end)
+				else
+					G_Popup.tip(G_lang.get("lang_netherworld_no_task_item"))
+				end
+			end,function ( ... )
+				--强行闯入
+				G_HandlersManager.netherWorldHandler:sendMoveInfo(x,y,moveNum,1)
+			end)
+		end, false, nil, false)
+	end)
+	--print("________________handlerEventListener______EVENT_STATE_TRAP"..x.."_"..y.." mapid = "..mapId)
+end
+
+--事件NPC处理
+function NetherWorldStageLayer:_handleEventNpcListener(mapId,x,y,moveNum)
+	local mapInfo = ConfigHelper.get("netherworld_map",mapId)
+	--有前置任务的Npc事件（带锁宝箱、救人质事件）
+	if mapInfo.pre_map_id > 0 then
+		local preEventKey = "event_"..mapInfo.pre_map_id
+		if self._stageEvent[preEventKey].isFinished then
+			--已经人质发送事件
+			if mapInfo.dialogue_type > 0 and mapInfo.is_event == 0 then
+				G_HandlersManager.netherWorldHandler:sendMoveInfo(x,y,moveNum)
+			--宝箱或者发布救人任务的NPC
+			else
+				--发布救人任务的NPC
+				if mapInfo.dialogue_type > 0 then
+					local params = {dialogueType= mapInfo.dialogue_type,isComplete = 2}
+					--对话完毕后发送领取奖励信息
+					self:_openDialogue(params,function ( ... )
+						G_HandlersManager.netherWorldHandler:sendMoveInfo(x,y,moveNum)
+					end)
+				--带锁宝箱播放开锁特效直接发送领取奖励信息
+				else
+					G_HandlersManager.netherWorldHandler:sendMoveInfo(x,y,moveNum)
+				end
+			end
+
+			--print("________________handlerEventListener______EVENT_STATE_EVENT_NPC"..x.."_"..y.." mapid = "..mapId)
+		else
+			--前置事件未完成，拦截不发送事件，弹窗提示去完成
+			--救人质事件，未完成弹剧情对话，dialogue_type > 0的为发布npc或者人质，箱子开锁任务弹获取钥匙对话框
+			if mapInfo.dialogue_type > 0 then
+				--人质未救出不能通话
+				if mapInfo.is_event == 0 then
+					return
+				end
+				--发布救人任务的npc，未完成前置任务的对话
+				local params = {dialogueType= mapInfo.dialogue_type,isComplete = 1}
+				self:_openDialogue(params)
+			else
+				local params = {
+					mapId = mapId,
+					isFinished = false,
+				}
+				G_Popup.newPopup(function ( ... )
+					--点击领取移除事件节点
+					return require("app.scenes.netherWorld.NetherWorldItemPopup").new(params,function ()
+						--print("_________handlerEventListener______EVENT_STATE_EVENT_NPC")
+					end)
+				end, false, nil, false)
+			end
+		end
+	--没有前置任务的npc事件（包含二选一道具）
+	elseif mapInfo.pre_map_id == 0 then
+		local eventSelf = "event_"..mapId
+
+		if self._stageEvent[eventSelf].taskId > 0 then --二选一道具发送获取道具信息
+			G_HandlersManager.netherWorldHandler:sendMoveInfo(x,y,moveNum)
+			--print("________________handlerEventListener______EVENT_STATE_MONSTER"..x.."_"..y.." mapid = "..mapId)
+		end
+	end
+end
+
+--打开剧情对话
+function NetherWorldStageLayer:_openDialogue(params,callback)
+	local NetherWorldStageNewDialugueLayer = require "app.scenes.netherWorld.NetherWorldStageNewDialugueLayer"
+	local dialogue = NetherWorldStageNewDialugueLayer.new(params, function()
+		if callback then
+			callback()
+		end
+	end)
+    display.getRunningScene():addToPopupLayer(dialogue)
+end
+
+
+----------------------------------------------------------------------------------------------------
+--收到服务器数据处理
+----------------------------------------------------------------------------------------------------
+
+function NetherWorldStageLayer:_updateEventComplete(mapId)
+	--更新完成事件进度
+	local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+	if mapInfo.is_event > 0 then
+		self._curFinished = self._curFinished + 1
+		self:_updateEventFinishInfo(mapId)
+		self:_updateStarDetailInfo()
+
+		local isAllFinished = self:_checkAllEventFinish()
+		if isAllFinished then
+			self._mapLayer:setAllEventFinished()
+		end
+	end
+end
+
+function NetherWorldStageLayer:_onGetMoveInfo(data)
+	
+	local mapId = rawget(data,"id") or self._eventMapId
+
+	local mapInfo = ConfigHelper.get("netherworld_map",mapId)
+	
+	if mapInfo.type == NetherWorldConst.EVENT_STATE_ITEM then
+		self:_handlerItemEvent(data)
+		--self._mapLayer:getEventContainer(mapInfo):setTouchEnabled(false)
+	elseif mapInfo.type == NetherWorldConst.EVENT_STATE_BUFF then
+		self:_handlerBuffEvent(data)
+		--self._mapLayer:getEventContainer(mapInfo):setTouchEnabled(false)
+	elseif mapInfo.type == NetherWorldConst.EVENT_STATE_MONSTER then
+		self:_handlerMonsterEvent(data)
+		--self._mapLayer:disableTouch()
+	elseif mapInfo.type == NetherWorldConst.EVENT_STATE_EVENT_NPC then
+		self:_handlerNpcEvent(data)
+		--self._mapLayer:disableTouch()
+	elseif mapInfo.type == NetherWorldConst.EVENT_STATE_MULTI_CHOICE then
+		self:_handlerMultiEvent(data)
+		--self._mapLayer:disableTouch()
+	elseif mapInfo.type == NetherWorldConst.EVENT_STATE_TRAP then
+		self:_handlerTrapEvent(data)
+	end
+
+	--血条更新
+	local hp = rawget(data,"hp")
+	if hp then
+		self._characterHp = hp
+	end
+
+	local deads = rawget(data,"deads")
+	if deads then
+		self._deadNum = deads
+	end
+end
+
+
+function NetherWorldStageLayer:_onGetOperate(data)
+	if data.ret ==  1 then
+		local stageId = rawget(data,"id") or self._challengeStage
+		local op = rawget(data,"op") or 0
+		if op == 2 then
+			--弹出通关奖励界面
+			self:_showStageClearAwardsPop(data)
+		end
+	end
+end
+
+function NetherWorldStageLayer:_handlerItemEvent(data)
+	local mapId = rawget(data,"id") or self._eventMapId
+	local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+	local eventKey = "event_"..mapId
+
+	local awards = rawget(data,"awards")
+
+	local isPreTask = self._stageEvent[eventKey].taskId > 0
+	--钥匙
+	if isPreTask then
+		awards = {
+			{
+				type = TypeConverter.TYPE_ITEM,
+				value = mapInfo.value,
+				size = 1
+			}
+		}
+	end
+	--添加到关卡背包
+	if awards then
+		for k,award in pairs(awards) do
+			table.insert(self._stagePack,award)
+		end
+	end
+	--标记事件完成
+	self._stageEvent[eventKey].isFinished = true
+	--记录事件完成步数
+	self._stageEvent[eventKey].moveNum = G_Me.netherWorldData:getTotalSteps()
+
+	local params = {
+		mapId = mapId,
+		isPreTask = isPreTask,
+		awards = awards
+	}
+	G_Popup.newPopup(function ( ... )
+		--点击领取移除事件节点
+		return require("app.scenes.netherWorld.NetherWorldItemPopup").new(params,function (startPos)
+			--播放获取物品光点特效
+			self:_playPackGetItemEffect(startPos)
+			self._mapLayer:removeMapEvent(mapId)
+			self:_checkBossState(mapId)
+
+			self:_updateEventComplete(mapId)
+		end)
+	end, false, nil, false)
+
+	--dump(self._stageEvent)
+end
+
+function NetherWorldStageLayer:_handlerBuffEvent(data)
+	local mapId = rawget(data,"id") or self._eventMapId
+
+	local buffId = rawget(data,"val") or 0
+	--添加到关卡背包
+	--print("________________________handlerBuffEvent.."..buffId)
+	if buffId > 0 then
+
+		--标记事件完成
+		local eventKey = "event_"..mapId
+		self._stageEvent[eventKey].isFinished = true
+		--记录事件完成步数
+		self._stageEvent[eventKey].moveNum = G_Me.netherWorldData:getTotalSteps()
+
+		local params = {
+			mapId = mapId,
+			buffId = buffId
+		}
+		G_Popup.newPopup(function ( ... )
+			--点击领取移除事件节点
+			return require("app.scenes.netherWorld.NetherWorldItemPopup").new(params,function (startPos)
+				local nodeAttr = self._csbNode:getSubNodeByName("Node_attr")
+				local attrTitle = self._csbNode:getSubNodeByName("Text_attr_title")
+				local endPos = nodeAttr:convertToWorldSpace(cc.p(attrTitle:getPosition())) 
+				self:_playGetResEffect(startPos,endPos,function ()
+					self:_updateAttrPanel()
+				end)
+				self._mapLayer:removeMapEvent(mapId)
+				self:_checkBossState(mapId)
+
+				self:_updateEventComplete(mapId)
+			end)
+		end, false, nil, false)
+
+		local buffInfo = require("app.cfg.netherworld_buff").get(buffId)
+		if self._stageBuff["buff_"..buffId] == nil then
+			self._stageBuff["buff_"..buffId] = {buffType = buffInfo.type,value = 0}
+		end
+		self._stageBuff["buff_"..buffId].value = self._stageBuff["buff_"..buffId].value + buffInfo.value
+	end
+end
+
+--处理NPC事件回调--分人质有关Npc和有后置任务的道具以及开箱子
+function NetherWorldStageLayer:_handlerNpcEvent(data)
+	local mapId = rawget(data,"id") or self._eventMapId
+	local mapInfo = ConfigHelper.get("netherworld_map",mapId)
+	if mapInfo.pre_map_id > 0 then
+		--NPC事件先检查前置事件是否完成--救人任务有剧情对话，开箱没有
+		local eventKey = "event_"..mapInfo.pre_map_id
+		if self._stageEvent[eventKey].isFinished then
+
+			--标记本事件完成
+			local eventSelf = "event_"..mapId
+			self._stageEvent[eventSelf].isFinished = true
+			--记录事件完成步数
+			self._stageEvent[eventSelf].moveNum = G_Me.netherWorldData:getTotalSteps()
+
+			local awards = rawget(data,"awards")
+			--添加到关卡背包
+			if awards then
+				for k,award in pairs(awards) do
+					table.insert(self._stagePack,award)
+				end
+			end
+			local params = {}
+			if mapInfo.dialogue_type > 0 and mapInfo.is_event == 0 then
+				--播放剧情后人质消失
+				local params = {dialogueType= mapInfo.dialogue_type,isComplete = 0}
+				self:_openDialogue(params,function ( ... )
+					self._mapLayer:removeMapEvent(mapId)
+					self:_checkBossState(mapId)
+					--播放人质消失特效
+					local cell = self._mapLayer:getCell(mapId)
+					local effect = EffectMovingNode.new("moving_difushilian_lichang",function(effect)
+						if effect == "texiao" then
+							local effectNode = EffectNode.new("effect_tuichang_texiao")
+							effectNode:play()
+							return effectNode
+						elseif effect == "renwu" then
+							local node = display.newNode()
+							local KnightImg = require("app.common.KnightImg")
+							local knight = KnightImg.new(tonumber(mapInfo.res_id))
+							knight:setScale(0.35)
+							node:addChild(knight)
+							return node
+						end
+					end)
+					--effect:setScale(0.4)
+					effect:play()
+					effect:setPosition(cc.p(cell:getPositionX(),cell:getPositionY()))
+					effect:setAutoRelease(true)
+					self._mapLayer:addChild(effect)
+
+					--更新完成事件进度
+					--local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+					self:_updateEventComplete(mapId)
+				end)
+				return
+			elseif mapInfo.dialogue_type > 0 then
+				--救人质事件:奖励弹窗isItem 表示是展示道具还是展示奖励
+				params = {
+					mapId = mapId,
+					isFinished = true,
+					awards = awards,
+					isItem = false
+				}
+
+				G_Popup.newPopup(function ( ... )
+					--点击领取移除事件节点
+					return require("app.scenes.netherWorld.NetherWorldItemPopup").new(params,function (startPos)
+						self:_playPackGetItemEffect(startPos)
+						--移除地图事件检查boss状态
+						self._mapLayer:removeMapEvent(mapId)
+
+						--播放人质消失特效
+						local cell = self._mapLayer:getCell(mapId)
+						local effect = EffectMovingNode.new("moving_difushilian_lichang",function(effect)
+							if effect == "texiao" then
+								local effectNode = EffectNode.new("effect_tuichang_texiao")
+								effectNode:play()
+								return effectNode
+							elseif effect == "renwu" then
+								local node = display.newNode()
+								local KnightImg = require("app.common.KnightImg")
+								local knight = KnightImg.new(tonumber(mapInfo.res_id))
+								knight:setScale(0.35)
+								node:addChild(knight)
+								return node
+							end
+						end)
+						--effect:setScale(0.4)
+						effect:play()
+						effect:setPosition(cc.p(cell:getPositionX(),cell:getPositionY()))
+						effect:setAutoRelease(true)
+						self._mapLayer:addChild(effect)
+
+						self:_checkBossState(mapId)
+
+						--更新完成事件进度
+						--local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+						self:_updateEventComplete(mapId)
+					end)
+				end, false, nil, false)
+			else
+				--箱子开锁:直接奖励弹窗
+				params = {
+					mapId = mapId,
+					isFinished = true,
+					awards = awards
+				}	
+				--背包移除道具
+				local itemParam = {
+					type = TypeConverter.TYPE_ITEM,
+					value = mapInfo.value
+				}
+				self:_removeItemFromPack(itemParam)
+
+				local cell = self._mapLayer:getCell(mapId)
+				local effectNode = EffectNode.new("effect_difutexiao_xiangzi_open",function (event,idx,sender)
+					if event == "finish" then
+						sender:stop()
+						self._mapLayer:removeMapEvent(mapId)
+						G_Popup.newPopup(function ( ... )
+							--点击领取移除事件节点
+							return require("app.scenes.netherWorld.NetherWorldItemPopup").new(params,function (startPos)
+								self:_playPackGetItemEffect(startPos)
+								--移除地图事件检查boss状态
+								self:_checkBossState(mapId)
+
+								--更新完成事件进度
+								--local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+								self:_updateEventComplete(mapId)
+							end)
+						end, false, nil, false)
+					end
+				end)
+				effectNode:play()
+				effectNode:setPosition(cell:getPosition())
+				effectNode:setAutoRelease(true)
+				self._mapLayer:addChild(effectNode)
+			end
+		end
+	else
+		--二选一任务道具处理
+		local eventSelf = "event_"..mapId
+		self._stageEvent[eventSelf].isFinished = true
+		--记录事件完成步数
+		self._stageEvent[eventSelf].moveNum = G_Me.netherWorldData:getTotalSteps()
+		--任务道具参数
+		local awards ={
+			{
+				type = TypeConverter.TYPE_ITEM,
+				value = mapInfo.value,
+				size = 1
+			}
+		}
+		--添加到关卡背包
+		if awards then
+			for k,award in pairs(awards) do
+				table.insert(self._stagePack,award)
+			end
+		end
+		--直接弹奖励弹窗
+		local params = {
+			mapId = mapId,
+			isFinished = true,
+			awards = awards,
+			isItem = true
+		}
+		G_Popup.newPopup(function ( ... )
+			--点击领取移除事件节点
+			return require("app.scenes.netherWorld.NetherWorldItemPopup").new(params,function (startPos)
+				self:_playPackGetItemEffect(startPos)
+				--移除地图事件检查boss状态
+				self._mapLayer:removeMapEvent(mapId)
+				self:_checkBossState(mapId)
+
+				--更新完成事件进度
+				--local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+				self:_updateEventComplete(mapId)
+			end)
+		end, false, nil, false)
+	end
+
+end
+
+--怪物事件：普通怪物和人质绑架者怪物
+function NetherWorldStageLayer:_handlerMonsterEvent(data)
+	local mapId = rawget(data,"id") or self._eventMapId
+	local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+	local battleReport = rawget(data,"battle") or nil
+	local awards = rawget(data,"awards") or nil
+
+	self._characterHp = rawget(data,"hp") or self._characterHp
+	--播放战斗
+	local battleData = {awards = awards, battleReport = battleReport}
+
+	if battleReport then
+		self._isPlayBattle = true
+
+		local isWin = battleReport.is_win
+		if isWin then
+			--标记事件完成
+			local eventSelf = "event_"..mapId
+			self._stageEvent[eventSelf].isFinished = true
+			--记录事件完成步数
+			self._stageEvent[eventSelf].moveNum = G_Me.netherWorldData:getTotalSteps()
+			--奖励添加至背包
+			if awards then
+				for k,award in pairs(awards) do
+					table.insert(self._stagePack,award)
+				end
+			end
+			--先不移除，保存id战斗回来再移除
+			--self._mapLayer:removeMapEvent(mapId)
+			self._battleMapId = mapId
+			--更新完成事件进度
+			local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+			self:_updateEventComplete(mapId)
+			self._isBattleWin = true
+		else
+			self._isBattleWin = false
+		end
+		-- 怪物分人质绑架者和普通怪物，绑架者有对话
+		if mapInfo.dialogue_type > 0 then
+			local dialogParams = {dialogueType= mapInfo.dialogue_type,isComplete = 0}
+			self:_openDialogue(dialogParams,function ( ... )
+				G_ModuleDirector:pushModuleWithAni(nil, function()    
+		            return require("app.scenes.netherWorld.NetherWorldBattleScene").new(battleData)
+		        end)
+			end)
+	    else
+	    	G_ModuleDirector:pushModuleWithAni(nil, function()    
+	            return require("app.scenes.netherWorld.NetherWorldBattleScene").new(battleData)
+	        end)
+	    end
+		-- --失败战斗回来直接退出关卡
+  --       if not isWin then
+  --       	G_ModuleDirector:popModule()
+  --       end
+    end
+
+end
+
+function NetherWorldStageLayer:_handlerTrapEvent(data)
+	local hp = rawget(data,"hp") or nil
+	if hp then
+		self._mapLayer:updateCharacterBlood(hp)
+		self._mapLayer:playCharacterHurtEffect(self._characterHp - hp)
+		self._characterHp = hp
+
+		if self._characterHp <= 0 then
+			self:_showStageFailedPop()
+		end
+	end
+end
+
+function NetherWorldStageLayer:_handlerMultiEvent(data)
+	local mapId = rawget(data,"id") or self._eventMapId
+	local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+
+	local battleReport = rawget(data,"battle") or nil
+	local awards = rawget(data,"awards") or nil
+
+	self._characterHp = rawget(data,"hp") or self._characterHp
+	--播放战斗
+	local battleData = {awards = awards, battleReport = battleReport}
+	--二选一强闯过关
+	if battleReport then
+		--二选一强闯战斗处理
+		self._isPlayBattle = true
+
+		local isWin = battleReport.is_win
+		if isWin then
+			--标记事件完成
+			local eventSelf = "event_"..mapId
+			self._stageEvent[eventSelf].isFinished = true
+			--记录事件完成步数
+			self._stageEvent[eventSelf].moveNum = G_Me.netherWorldData:getTotalSteps()
+			--奖励添加至背包
+			if awards then
+				for k,award in pairs(awards) do
+					table.insert(self._stagePack,award)
+				end
+			end
+			--先不移除，保存id战斗回来再移除
+			self._battleMapId = mapId
+			--self._mapLayer:removeMapEvent(mapId)
+			self:_checkBossState(mapId)
+
+			self:_updateEventComplete(mapId)
+
+			self._isBattleWin = true
+		else
+			self._isBattleWin = false
+		end
+		--失败战斗回来直接退出关卡
+		G_ModuleDirector:pushModuleWithAni(nil, function()    
+            return require("app.scenes.netherWorld.NetherWorldBattleScene").new(battleData)
+        end)
+
+        -- if not isWin then  	
+        -- 	G_ModuleDirector:popModule()
+        -- end
+    else
+    	--二选一任务道具处理
+		local eventSelf = "event_"..mapId
+		self._stageEvent[eventSelf].isFinished = true
+		--记录事件完成步数
+		self._stageEvent[eventSelf].moveNum = G_Me.netherWorldData:getTotalSteps()
+
+		--道具从背包移除TODO
+
+		local awards = rawget(data,"awards")
+		--添加到关卡背包
+		if awards then
+			for k,award in pairs(awards) do
+				table.insert(self._stagePack,award)
+			end
+		end
+		--直接弹奖励弹窗
+		local params = {
+			mapId = mapId,
+			isFinished = true,
+			awards = awards,
+		}
+
+		local preEventInfo = require("app.cfg.netherworld_map").get(mapInfo.pre_map_id)
+		local itemParam = {
+			type = TypeConverter.TYPE_ITEM,
+			value = preEventInfo.value
+		}
+		self:_removeItemFromPack(itemParam)
+
+		G_Popup.newPopup(function ( ... )
+			--点击领取移除事件节点
+			return require("app.scenes.netherWorld.NetherWorldItemPopup").new(params,function (startPos)
+				self:_playPackGetItemEffect(startPos)
+				--移除地图事件检查boss状态
+				self._mapLayer:removeMapEvent(mapId)
+				self:_checkBossState(mapId)
+
+				self:_updateEventComplete(mapId)
+			end)
+		end, false, nil, false)
+
+    end
+end
+
+
+--失败结算
+function NetherWorldStageLayer:_showStageFailedPop()
+
+	local battleResultLayer = nil
+
+	--去掉基础奖励留下过关奖励TODO
+    local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+    local tips = {
+        G_lang.get("lang_netherworld_battle_summary_2")
+    }
+    battleResultLayer = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_NETHERWORLD_BATTLE, 
+        {
+            isWin = false,
+            baseAwards = {},
+            -- addAwards = add_awards  --暴击奖励
+            awards = {},  
+            -- awards = dropAwards,
+            tips = tips,
+            isNotShowDetail = true
+        }, 
+        function()
+        	battleResultLayer:removeFromParent(true)
+            G_Popup.newPopup(function ( ... )
+	        	return require("app.scenes.netherWorld.NetherWorldStageFailPopup").new(function ()
+	        		G_ModuleDirector:popModule()
+	        	end)
+	        end)
+        end
+    )
+    battleResultLayer:play()
+    display.getRunningScene():addToPopupLayer(battleResultLayer)
+end
+
+
+--通关结算
+function NetherWorldStageLayer:_showStageClearAwardsPop(data)
+	local awards = rawget(data,"awards") or {}
+	local starInfo = rawget(data,"stars") or 0
+	--local star = 5
+	local stageInfo = require("app.cfg.netherworld_stage").get(self._stageId)
+
+	local packAwards = clone(awards)
+	local stageClearAwards = {}
+
+	for i=1,3 do
+		if stageInfo["value"..i] > 0 then
+			for k,award in ipairs(packAwards) do
+				if award.type == stageInfo["type"..i] and award.value == stageInfo["value"..i] then
+					table.insert(stageClearAwards,award)
+					table.remove(packAwards,k)
+					break
+				end
+			end
+		end
+	end
+
+	local packAwards = GlobalFunc.combineSameItems(packAwards)
+
+	--修行道具
+    local resultAwards,dropItem = G_Me.teamData:getAwardsWithPracticeDropItem(packAwards)
+    if dropItem.value ~= nil then
+    	stageClearAwards[#stageClearAwards+1] = dropItem
+    end
+    local dropRate, dropAward = G_Me.backServerData:getResDropRateByFuncId(G_FunctionConst.FUNC_NETHERWORLD)
+    if dropRate > 1 then
+        stageClearAwards[#stageClearAwards + 1] ={
+            dropRate = dropRate, 
+            dropAward = dropAward, 
+            wealDesc = G_lang.get("lang_battle_summary_return_weal")
+        }
+    end
+    
+	local NetherWorldHelper = require("app.scenes.netherWorld.NetherWorldHelper")
+	local starNum, starList = NetherWorldHelper.convertStarToNumAndIndex(starInfo)
+
+	local resultPanel = nil
+
+	--去掉基础奖励留下过关奖励TODO
+    resultPanel = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_NETHERWORLD,
+        {
+            isWin = true,
+
+            star = starNum,
+
+            stars = 
+            {
+            	star1= {starType = stageInfo.star1_type, value = stageInfo.star1_judge, desc = stageInfo.description1, starFinished = starList[1]==1},
+
+            	star2= {starType = stageInfo.star2_type, value = stageInfo.star2_judge, desc = stageInfo.description2, starFinished = starList[2]==1},
+  	
+            	star3= {starType = stageInfo.star3_type, value = stageInfo.star3_judge1, desc = stageInfo.description3, starFinished = starList[3]==1} 	
+            },
+
+            baseAwards = stageClearAwards,
+
+            awards = resultAwards,
+            isNotShowDetail = true
+        }, 
+
+        function()
+            --点击回到主场景
+           G_ModuleDirector:popModule()
+        end)
+
+    display.getRunningScene():addToPopupLayer(resultPanel)
+end
+
+function NetherWorldStageLayer:_playGetResEffect(starPos,endPos,callback)
+	local SceneEffectHelper = require("app.common.SceneEffectHelper")
+
+	if self._sceneEffectNode ~= nil then
+        self._sceneEffectNode:removeFromParent()
+        self._sceneEffectNode = nil
+    end
+    --UpdateNodeHelper.updateCommonSysResNode(self._commonSysResNode,TypeConverter.TYPE_EQUIP_CURRENCY,0,oldValue,true)
+    self._sceneEffectNode = SceneEffectHelper.addNewResEffectByPos(starPos,endPos, nil,function ()
+        if callback then
+        	callback()
+        end
+    end)
+end
+
+function NetherWorldStageLayer:_playPackGetItemEffect(startPos)
+	--播放获取物品光点特效
+	local nodePack = self._csbNode:getSubNodeByName("ProjectNode_pack")
+	local endPos = cc.p(nodePack:getPosition())
+	self:_playGetResEffect(startPos,endPos,function ( ... )
+		nodePack:setScale(1.5)
+		local actionScale= cc.ScaleTo:create(0.3,1)
+		actionScale = cc.EaseBackOut:create(actionScale)
+		nodePack:runAction(actionScale)
+	end)
+end
+
+
+function NetherWorldStageLayer:onExit( ... )
+	uf_eventManager:removeListenerWithTarget(self)
+
+	if self._mapLayer then
+		self._mapLayer:removeFromParent(true)
+	end
+	-- body
+	if self._csbNode then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+	if self._sceneEffectNode ~= nil then
+        self._sceneEffectNode:removeFromParent()
+        self._sceneEffectNode = nil
+    end
+
+	--普通退出场景清除临时缓存地图信息
+	if not self._isPlayBattle then
+		--print("_____________________________NetherWorldStageLayer___clearData")
+		G_Me.netherWorldData:resetCellInfos()
+		G_Me.netherWorldData:resetCharacterPos()
+		G_Me.netherWorldData:resetTotalSteps()
+	end
+
+    ChatFloatingHelper.setFloatingVisible(true)
+end
+
+return NetherWorldStageLayer

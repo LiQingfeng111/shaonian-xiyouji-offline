@@ -1,0 +1,404 @@
+--
+-- Author: liaolx
+--
+-- 攻城战内城挑战对手
+local WonderlandWarAttackInnerKnightNode = class("WonderlandWarAttackInnerKnightNode", function ( ... )
+	return cc.TableViewCell:new()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TitleImageHelper = require("app.common.TitleImageHelper")
+local TextHelper = require("app.common.TextHelper")
+local KnightImg = require("app.common.KnightImg")
+local DressResHelper = require("app.common.DressResHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local EffectNode = require("app.effect.EffectNode")
+local EffectMovingNode = require("app.effect.EffectMovingNode")
+
+function WonderlandWarAttackInnerKnightNode:ctor( callback )
+	self._csbNode = nil -- 布局
+
+	self._coolNameImg = nil -- 称号
+
+	self._knightImg = nil -- spine
+
+	self._movingNode = nil
+
+	self._oldResData = {}
+
+	self._clickCallback = callback -- 点击回调
+
+	self._data = nil -- 数据信息
+
+	self._right = false -- 是否右边
+
+	self._moving = nil -- 踢人动画特效
+
+	self._defendCD = G_Me.wonderlandWarData:getInnerProtectedTimeCD()
+
+	self:_initUI()
+end
+
+function WonderlandWarAttackInnerKnightNode:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("WonderlandWarAttackInnerKnightNode","wonderlandWar"))
+	self:addChild(self._csbNode)
+
+	local addNode = self._csbNode:getSubNodeByName("Button_add")
+	addNode:setVisible(false)
+
+	-- 描边
+	self._csbNode:updateLabel("Text_power", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_server_name", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_protect_cd", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE}):setVisible(false)
+
+	-- self._csbNode:updateButton("Button_add",handler(self,self._onAddClick))
+end
+
+function WonderlandWarAttackInnerKnightNode:_setKnightVisible(visible)
+	if self._knightImg then
+		self._knightImg:setVisible(visible)
+	end
+end
+
+-- 更新数据
+function WonderlandWarAttackInnerKnightNode:setInfo( data, index )
+	self:_removeMovingNode()
+
+	-- 计算左右
+	local right = (index % 2 == 1)
+	self._right = right
+
+	-- 根据左右设置偏移
+	if right then
+		self._csbNode:setPositionX(348)
+	else
+		self._csbNode:setPositionX(118)
+	end
+	
+	-- 大小
+	-- self._csbNode:setScale(1-0.1*index)
+	
+	-- 背景翻转
+	self._csbNode:getSubNodeByName("Panel_bg"):setFlippedX(not right)
+	
+	local emptyNode = self._csbNode:getSubNodeByName("Node_empty")
+	if data == nil then
+		self:_hideAllUI(true)
+		emptyNode:setVisible(false)
+		return
+	end
+	-- 记录数据
+	self._data = data
+
+	-- 没有人物的地方，隐藏所有UI
+	if data.userData == nil then
+		self:_hideAllUI(true)
+		emptyNode:setVisible(true)
+		self:_updateRankInfo(emptyNode,true)
+		self:_updateItemState(data)
+		return
+	else
+		emptyNode:setVisible(false)
+	end
+
+	-- 先显示UI界面
+	self:_hideAllUI(false)
+
+	local userData = data.userData
+	-- 获取人物配表信息
+	local knightInfo = ConfigHelper.get("knight_info",userData.baseId)
+
+	-- 更新名字
+	local nameText = self._csbNode:getSubNodeByName("Text_name")
+	local serverName = GlobalFunc.getServerShowIDByServerId(userData.serverName, userData.sid)
+	local userName = userData.name..""..serverName
+	UpdateNodeHelper.updateQualityLabel(nameText,knightInfo.color,userName)
+
+	local isMyCountry = userData.countryId == G_Me.wonderlandWarData:getMyCountryId()
+	--local serverName = GlobalFunc.getServerShowIDByServerId(userData.serverName, userData.sid)
+	self._csbNode:updateLabel("Text_server_name",{
+		-- text = userData.countryName or "",
+		text = "",
+		color = isMyCountry and G_Colors.COLOR_SCENE_ADD_PROPERTY or G_Colors.COLOR_POPUP_NOTE
+	})
+
+	-- 是否自己显示
+	local isMySelf = userData.uid == G_Me.userData.id
+	local selfImageUrl
+	if isMySelf then
+		selfImageUrl = G_Url:getText_signet("w_img1_signet10")
+	elseif isMyCountry then
+		selfImageUrl = G_Url:getText_signet("w_img6_signet_04d")
+	end
+	self._csbNode:updateImageView("Image_self", {
+		texture = selfImageUrl,
+		visible = isMySelf or isMyCountry
+	})
+
+	self:_updateRankInfo(self._csbNode:getSubNodeByName("Panel_info"))
+	self:_updateItemState(data)
+	-- self:_updatePower(userData.power)
+	self:_updatePower(userData.chief)
+	self:_updateCoolName(rawget(userData,"coolNameId"), userData.coolNameEndTime)
+	self:_updateKnight(userData.baseId, userData.rank, userData.avatar, userData.dressId)
+end
+
+function WonderlandWarAttackInnerKnightNode:_updateItemState(data)
+	local join_num = data.join_num or 0
+	local index = data.pos
+	local lockNode = self._csbNode:getSubNodeByName("Image_lock")
+	if index > join_num then
+		lockNode:setVisible(true)
+	else
+	    lockNode:setVisible(false)
+	end
+end
+
+--播放踢走特效
+--forceAni强制播放动画
+function WonderlandWarAttackInnerKnightNode:playKickaway(lastData,callback)
+	self:_removeMovingNode()
+	if self._data == nil or lastData == nil then return end
+	local lastUserData = lastData.userData
+	local curUserData = self._data.userData
+	if curUserData == nil then return end
+	if lastUserData and curUserData.uid == lastUserData.uid then return end
+
+	self:_setKnightVisible(false)
+
+	local movingNode = require("app.effect.EffectMovingNode").new("moving_jingji_s_right",function(name)
+		if name == "texiao" then
+			local effect = require("app.effect.EffectNode").new("effect_jingji_s_za")
+			effect:play()
+			return effect
+		elseif name == "card_1" then
+			local node = display.newNode()
+			local knight = self:_createKnightImage(curUserData)
+			node:addChild(knight)
+			return node
+		elseif name == "card_2" then
+			local node = display.newNode()
+			if lastUserData then
+				local lastKnight = self:_createKnightImage(lastUserData)
+				node:addChild(lastKnight)
+			end
+			return node
+		end
+	end,function (event)
+		if event == "finish" then
+			self:_setKnightVisible(true)
+			if self._movingNode then
+				self._movingNode:setVisible(false)
+			end
+			if type(callback) == "function" then
+				callback()
+			end
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_COUNTRY_WAR_REMOVE_EFFECT, nil, false,nil)
+		end
+	end)
+	self._movingNode = movingNode
+	--movingNode:setAutoRelease(true)
+	movingNode:play()
+
+
+
+	local knightNode = self._csbNode:getSubNodeByName("Node_knight")
+	knightNode:addChild(movingNode)
+
+	self:performWithDelay(function()
+		G_AudioManager:playSoundById(9024)
+	end, 0.2)
+end
+
+function WonderlandWarAttackInnerKnightNode:_removeMovingNode()
+	if self._movingNode then
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_COUNTRY_WAR_REMOVE_EFFECT, nil, false,nil)
+		self._movingNode:removeFromParent()
+		self._movingNode = nil
+	end
+	self:_setKnightVisible(true)
+end
+
+function WonderlandWarAttackInnerKnightNode:_createKnightImage(userData)
+	local baseId = userData.baseId
+	local rankLv = userData.rank
+	local dressId = userData.dressId
+	local avatar = userData.avatar
+
+	local knightInfo = ConfigHelper.get("knight_info",baseId)
+	local knightRankInfo = ConfigHelper.get("knight_rank_info",baseId,rankLv)
+
+	local resId = knightRankInfo.res_id
+	local dressInfo = nil
+	if dressId > 0 then
+		dressInfo = DressResHelper.getDressRes(dressId,knightInfo.sex)
+		if dressInfo ~= nil then
+			resId = dressInfo.resId
+		end
+	end
+
+	local knighImage = KnightImg.new(resId,false,false,avatar~=0,avatar,checkbool(dressInfo))
+	knighImage:setScale(0.8)
+
+	return knighImage
+end
+
+function WonderlandWarAttackInnerKnightNode:updateRemianTimeText()
+	if self._data == nil then return end
+	local userData = self._data.userData
+	if userData == nil then
+		self._csbNode:getSubNodeByName("Text_protect_cd"):setVisible(false) 
+		return 
+	end
+
+	local defendTime = userData.defendTime or 0
+	local defendCD = self._defendCD
+	local nowTime = G_ServerTime:getTime()
+	local remainTime = defendCD - (nowTime - defendTime)
+	remainTime = remainTime > defendCD and defendCD or remainTime 
+	if remainTime > 0 then
+		local remainTimeText = G_lang.get("lang_wonderland_war_protected_remain_time",{remainCD = remainTime})
+		-- self._csbNode:updateLabel("Text_protect_cd",remainTimeText):setVisible(true)
+		self._csbNode:updateLabel("Text_protect_cd",remainTimeText):setVisible(false)
+	else
+		self._csbNode:getSubNodeByName("Text_protect_cd"):setVisible(false)
+	end
+end
+
+function WonderlandWarAttackInnerKnightNode:_updateRankInfo(node,isEmptyNode)
+	-- local scoreText = node:updateLabel("Text_score",{
+	-- 	text = G_lang.get("lang_country_war_score",{score = self._data.score}),
+	-- 	color = G_Colors.getColor(self._data.color),
+	-- 	outlineColor = G_Colors.getColorOutline(self._data.color)
+	-- })
+	node:getSubNodeByName("Text_score"):setVisible(false)
+
+	local rank = self._data.pos
+	local rankImgUrl
+	if rank < 6 then
+		rankImgUrl = G_Url:getUIUrl("godstrive","flag_godstrive_0"..rank)
+	else
+		rankImgUrl = G_Url:getUIUrl("godstrive","flag_godstrive_06")
+	end
+	local rankImg = node:updateImageView("Image_rank",rankImgUrl)
+	--第一个位置缩放60%，其他80%
+	local isFirst = rank == 1
+	rankImg:setScale(isFirst and 0.6 or 0.8)
+	-- 不要积分
+	rankImg:setVisible(false)
+	
+	if isEmptyNode then
+		rankImg:setPositionY(isFirst and 0 or -10)
+		-- scoreText:setPositionY(isFirst and -10 or -20)
+	end
+end
+
+-- 是否隐藏UI
+function WonderlandWarAttackInnerKnightNode:_hideAllUI( hide )
+	self._csbNode:updateNodeByName("Panel_info", {visible = not hide})
+	self._csbNode:updateNodeByName("Node_coolName", {visible = not hide})
+	self._csbNode:updateNodeByName("Node_knight", {visible = not hide})
+end
+
+-- 更新战力
+function WonderlandWarAttackInnerKnightNode:_updatePower( power )
+	self._csbNode:updateLabel("Text_power", G_lang.get("lang_wonderland_war_power", {power = TextHelper.getAmountText(power)}))
+end
+
+-- 更新称号
+function WonderlandWarAttackInnerKnightNode:_updateCoolName( coolName, coolNameEndTime )
+	-- 先移除
+	if self._coolNameImg ~= nil then
+		self._coolNameImg:removeFromParent()
+		self._coolNameImg = nil
+	end
+
+	-- 如果称号没过期
+	if coolNameEndTime == 0 or G_ServerTime:getTime() < coolNameEndTime then
+		-- 获取称号的图片内容
+		self._coolNameImg = TitleImageHelper.getCoolNameImageByID(coolName)
+
+		-- 有称号
+		if self._coolNameImg ~= nil then
+			-- 加入界面
+			local panel = self._csbNode:getSubNodeByName("Node_coolName")
+			panel:addChild(self._coolNameImg)
+
+			self._coolNameImg:setScale(0.8)
+		end
+	end
+end
+
+-- 更新人物
+function WonderlandWarAttackInnerKnightNode:_updateKnight( baseId, rankLv, avatar, dressId)
+	local oldResData = self._oldResData
+	local isNew = oldResData.baseId ~= baseId or 
+				  oldResData.rankLv ~= rankLv or 
+				  oldResData.avatar ~= avatar or 
+				  oldResData.dressId ~= dressId
+	if not isNew then return end
+	oldResData.baseId = baseId
+	oldResData.rankLv = rankLv
+	oldResData.avatar = avatar
+	oldResData.dressId = dressId
+
+	local knightInfo = ConfigHelper.get("knight_info",baseId)
+	local knightRankInfo = ConfigHelper.get("knight_rank_info",baseId,rankLv)
+
+	-- 先取原来的资源ID
+	local resId = knightRankInfo.res_id
+	local dressInfo = nil
+
+	-- 有时装
+	if dressId > 0 then
+		dressInfo = DressResHelper.getDressRes(dressId, knightInfo.sex)
+		-- 获取时装资源
+		if dressInfo ~= nil then
+			resId = dressInfo.resId
+		end
+	end
+
+	if self._knightImg == nil then
+		local panel = self._csbNode:getSubNodeByName("Node_knight")
+
+		self._knightImg = KnightImg.new(resId,nil,nil,avatar ~= 0,avatar,checkbool(dressInfo), nil, nil, nil, knightInfo.sex)
+		self._knightImg:setScale(0.8)
+		self._knightImg:setTouchEnabled(true)
+		self._knightImg:setSwallowTouches(false)
+		panel:addChild(self._knightImg)
+
+		self._knightImg:addTouchEventListenerEx(handler(self, self._onKnightTouch))
+	else
+		self._knightImg:updateRes(resId,nil,nil,avatar ~= 0,avatar,checkbool(dressInfo), nil, nil, nil, knightInfo.sex)
+	end
+
+	self._knightImg:setVisible(true)
+end
+
+-- 点击事件接收
+function WonderlandWarAttackInnerKnightNode:_onKnightTouch( sender, event )
+	if event == ccui.TouchEventType.began then
+		self._knightImg:setScale(1)
+
+	elseif event == ccui.TouchEventType.ended then
+		self._knightImg:setScale(0.8)
+		local moveY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+		if self._clickCallback ~= nil then
+			if moveY < 10 and type(self._clickCallback) == "function" then
+				self._clickCallback(self._data)
+			end
+		end
+
+	elseif event == ccui.TouchEventType.canceled then
+		self._knightImg:setScale(0.8)
+
+	end
+end
+
+function WonderlandWarAttackInnerKnightNode:_onAddClick()
+	if type(self._clickCallback) == "function" then
+		self._clickCallback(self._data)
+	end
+end
+
+return WonderlandWarAttackInnerKnightNode

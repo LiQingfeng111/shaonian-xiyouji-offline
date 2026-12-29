@@ -1,0 +1,516 @@
+
+--====================
+----招募展示界面基类
+
+local RecruitingShowBaseLayer = class("RecruitingShowBaseLayer", function()
+	return cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+end)
+
+local EffectNode = require "app.effect.EffectNode"
+local ParameterInfo = require "app.cfg.parameter_info"
+local TypeConverter = require "app.common.TypeConverter"
+local KnightInfo = require "app.cfg.knight_info"
+local KnightImg = require "app.common.KnightImg"
+local TeamUtils = require "app.scenes.team.TeamUtils"
+local CommonKnightShowLayer = require "app.common.CommonKnightShowLayer"
+local KnightFirstDialogue = require "app.cfg.knight_first_dialogue"
+
+
+function RecruitingShowBaseLayer:ctor(recruitType)
+	self:setNodeEventEnabled(true)
+	self._recruitType = recruitType or 0
+
+	self._onClose = nil
+	self._bgNode = nil
+	self._rootNode = nil --所有武将的展示节点
+	self._endEffectNode = nil ---结束后的UI放置节点
+	self._rootPosition = nil --所有
+	self._showKnightNode = nil
+	self._awardNodes = {} --所有显示出来的奖励显示
+	self._awards = nil
+	self._knight_soul = 0 -- 招募获得的将魂
+	self._descTxt = nil --招募顶部的描述
+	self._pause = false --当前是否暂停，因为展示武将的时候，要停一下
+	self._tipLabel = nil --其他描述性提示
+	self._currentSound = nil
+
+	self._skipAni = false
+end
+
+function RecruitingShowBaseLayer:onEnter()
+	self:_initUI()
+
+	require("app.common.ChatFloatingHelper").setFloatingVisible(false)
+end
+
+function RecruitingShowBaseLayer:onExit()
+	G_AudioManager:stopSound(self._currentSound)
+
+	require("app.common.ChatFloatingHelper").setFloatingVisible(true)
+end
+
+---设置获取的奖励。
+function RecruitingShowBaseLayer:setAwards(awards,knight_soul)
+	assert(awards or type(awards) == "table", "invalide awards " .. tostring(awards))
+	--此处传来的是服务端的proto，要转换为可以随便更新的数据
+	self._awards = awards
+	self._knight_soul = checknumber(knight_soul)
+end
+
+---设置关闭后的回调。
+function RecruitingShowBaseLayer:setOnClose(onClose)
+	assert(onClose or type(onClose) == "function", "invalide onClose " .. tostring(onClose))
+	self._onClose = onClose
+end
+
+--添加背景显示
+function RecruitingShowBaseLayer:_showBgInfo()
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	UpdateNodeHelper.updateCommonBackgroundImg(self, {
+		tagName="Image_bg_all",
+		imgUrl="bg_shop02",
+		alignType=display.CENTER
+	})
+end
+
+function RecruitingShowBaseLayer:_initUI()
+	if self._bgNode ~= nil then return end
+
+	self:_showBgInfo()
+
+	local layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, math.floor(255*0.6)))
+	self:addChild(layerColor)
+
+	-- 背景特效节点
+	self._bgNode = display.newNode()
+	self:addChild(self._bgNode)
+
+	-- 展示用根节点
+	self._rootNode = display.newNode()
+	self:addChild(self._rootNode)
+
+	self._endEffectNode = display.newNode()
+	self:addChild(self._endEffectNode)
+
+	self._showKnightNode = display.newNode()
+	self:addChild(self._showKnightNode)
+
+	local skillNames = {}
+	for i=1, 28 do
+		skillNames[#skillNames+1] = G_Url:getText_skillName(i)
+	end
+
+	local rootPosition = cc.p(display.cx, display.cy - display.height * 0.2)
+	-- 这里的位置适配的是动画中发射器的位置，所以要保存一下
+	self._rootPosition = rootPosition
+
+	self:_showAwards()
+end
+
+--展示招募奖励
+function RecruitingShowBaseLayer:_showAwards()
+	local iteratorIndex = 0
+
+	local function iterate()
+		iteratorIndex = iteratorIndex + 1
+		local award = self._awards[iteratorIndex]
+		if iteratorIndex <= #self._awards then ---奖励没有展示完
+			local needShow = self:_isNeedShow(award)
+			self._pause = needShow
+			self:_showAward(award, self:_getAwardPos(iteratorIndex), needShow, iterate,iteratorIndex)
+		else ---展示奖励结束之后
+			self:_onAwardsPlayOver()
+		end
+	end
+
+	iterate()
+
+	-- 将魂提出来
+	local key = #self._awards == 1 and "recruiting_auto_recycle_award_single" or "recruiting_auto_recycle_award_muti"
+	if self._tipLabel == nil then
+		self._tipLabel = display.newTTFLabel({
+		    text = G_lang.get(key,{num = self._knight_soul}),
+		    font = G_Path.getNormalFont(),
+		    size = 22,
+		    color = G_Colors.COLOR_SCENE_TIP,
+		    outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		})
+		self:addChild(self._tipLabel)
+		self._tipLabel:pos(display.cx,display.cy-275)
+	else
+		self._tipLabel:setString(G_lang.get(key,{num = self._knight_soul}))
+	end
+	self._tipLabel:setVisible(self._knight_soul > 0)
+
+end
+
+---展示一个奖励，
+function RecruitingShowBaseLayer:_showAward(award, placePos, isNeedShow, onPlaceOver,iteratorIndex)
+	local showAwardNode = function()
+		local awardNode = self:_getAwardNode(award,iteratorIndex)
+		awardNode:setPosition(placePos.x, placePos.y)
+		self._awardNodes[#self._awardNodes + 1] = awardNode
+		self._rootNode:addChild(awardNode)
+	end
+	if self._skipAni then
+		showAwardNode()
+		onPlaceOver()
+		return
+	end
+
+	local distance = cc.pSub(placePos, self._rootPosition)
+    local angle = math.deg(cc.pToAngleSelf(distance)) * -1 + 90
+
+    -- 光束高246，我们打点折扣，按照实际高度的90%进行拉伸比计算
+    local scale = (cc.pGetLength(distance)) * 0.9 / 246
+    -- 但是宽度不能太粗，所以宽度也打个折扣，但不能低于1
+    local scaleX, scaleY = math.max(1, scale * 0.8), scale
+
+    -- 武将展示
+	local effectNode = self:_createEffectNode("effect_choujiang_hit", function(event)
+		-- 开始播放武将展示
+		if event == "hurt" then
+			local effectHurt = self:_createEffectNode("effect_choujiang_hurt", function(event)
+				if event == "single_card_out" then
+					-- 创建奖励显示
+					if isNeedShow then
+						local param = TypeConverter.convert(award)
+						self:_playKnightShow(param, placePos, function ()
+							self:_checkKnightDialog(award.value, function ()
+								self._pause = false
+								onPlaceOver()
+							end)
+						end)
+					else
+						showAwardNode()
+					end
+				end
+
+			end, true)
+
+			self._rootNode:addChild(effectHurt)
+			effectHurt:setPosition(placePos)
+
+		elseif event == "finish" then
+			if not self._pause then
+				onPlaceOver()
+			end
+		end
+
+	end, true)
+
+	effectNode:setDouble(2)
+	effectNode:setRotation(angle)
+	effectNode:setScale(scaleX, scaleY)
+
+	self._rootNode:addChild(effectNode)
+	effectNode:setPosition(self._rootPosition)
+
+	--播放音效
+	self._currentSound = G_AudioManager:playSoundById(9065)
+end
+
+---获取奖励节点
+function RecruitingShowBaseLayer:_getAwardNode(award,iteratorIndex)
+
+end
+
+--获取奖励的位置
+function RecruitingShowBaseLayer:_getAwardPos(index)
+
+end
+
+---所有奖励都展示完后调用。
+---这里只是设置了文字的标题，子类要根据情况添加新东西。
+function RecruitingShowBaseLayer:_onAwardsPlayOver()
+	local tipsTxt, pos = self:_getDescTxtAndPos()
+	self._descTxt = display.newTTFLabel({
+	    text = tipsTxt,
+	    font = G_Path.getNormalFont(),
+	    size = 20,
+	    color = G_Colors.COLOR_SCENE_DESC_NORMAL
+	})
+
+	self._descTxt:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	self._endEffectNode:addChild(self._descTxt, 3)
+	self._descTxt:setPosition(pos.x, pos.y)
+	self._descTxt:setVisible(false)
+
+	self._descTxt:performWithDelay(function()
+		self._descTxt:setVisible(true)
+	end, 0.2)
+
+	G_Me.recruitingData:clearDialogCache()
+
+	------------------------------------------
+	if self._awards == nil then return end
+
+	local mainKnightData = G_Me.teamData:getKnightDataByPos(1)
+	local userName = G_Me.userData.name
+	local userColor = G_Colors.colorToNumber(G_Colors.getColor(mainKnightData.cfgData.color))
+	for i=1,#self._awards do
+		local awardType = self._awards[i].type
+		if awardType == TypeConverter.TYPE_KNIGHT then
+			local knightId = self._awards[i].value
+			local info = require("app.cfg.knight_info").get(knightId)
+			assert(info,"knight_info can't find id = "..tostring(knightId))
+			local strKnightName = info.name
+			if info.gm_note == 1 then
+				local knightColor = G_Colors.colorToNumber(G_Colors.getColor(info.color))
+				-- local list = {userName,userColor,info.potential,info.name,knightColor}
+				local list = {userName,userColor,strKnightName,knightColor}
+				local conId = 52
+				if self._recruitType == 1 then
+					conId = 52
+				elseif self._recruitType == 2 then
+					conId = 53
+				end
+				require("app.scenes.team.TeamUtils").sendMainCitySubtitle(conId,list)
+			end
+		end
+	end
+
+
+end
+
+function RecruitingShowBaseLayer:_getStarFrameIndex()
+	return 52
+end
+
+-- 创建一个特效节点
+function RecruitingShowBaseLayer:_createEffectNode(effectName, eventHandler, autoRelease)
+
+	local effectNode = EffectNode.new(effectName, eventHandler)
+	effectNode:setAutoRelease(autoRelease)
+	effectNode:play()
+
+	return effectNode
+
+end
+
+---是否需要展示
+function RecruitingShowBaseLayer:_isNeedShow(param)
+	if param.type == TypeConverter.TYPE_KNIGHT then
+		local knightInfo = KnightInfo.get(param.value)
+		assert(knightInfo, "can't find knight_info of id " .. tostring(param.value))
+		if knightInfo.color >= self:_getNeedShowColor() and knightInfo.type ~= 3 then --3为蟠桃类型
+			return true
+		end
+	end
+
+	return false
+end
+
+-- 创建一个神将/碎片节点
+function RecruitingShowBaseLayer:_createKnightImg(param, withName, withVoice, scale, fontSize)
+
+
+	local rootNode = display.newNode()
+	rootNode:setCascadeOpacityEnabled(true)
+
+	if param.type == require("app.common.TypeConverter").TYPE_KNIGHT or
+		param.type == require("app.common.TypeConverter").TYPE_SOUL_MATERIAL
+	then
+
+		scale = scale or 1
+		local node = KnightImg.new(param.character_id)
+		node:showFabao(true)
+		node:setPositionY(-80)
+		node:setScale(scale)
+		node:setName("knight_node")
+		rootNode:addChild(node)
+
+		local label = display.newTTFLabel({
+		    text = withName and param.cfg.name or "",
+		    font = G_Path.getNormalFont(),
+		    size = fontSize,
+		})
+
+		local color = G_Colors.getColor(param.cfg.color)
+		label:setColor(color)
+		label:enableOutline(G_Colors.getColorOutline(param.cfg.color), 2)
+		label:setName("name_label")
+		rootNode:addChild(label)
+		label:setPositionY(-80)
+
+		-- 高品质加个特效
+		if self:_isNeedShow(param) then
+			local effect = EffectNode.new("effect_baopen")
+			effect:scale(3)
+			effect:pos(0,-80)
+			rootNode:addChild(effect, -1, "recruiting_knight_award_rale_effect")
+			effect:play()
+			effect:setAutoRelease(true)
+		end
+
+		if withVoice then
+			node:performWithDelay(function()
+				node:playVoice()
+			end, 0.5)
+		end
+	elseif param.type == require("app.common.TypeConverter").TYPE_FRAGMENT then
+		local node = require("app.scenes.recruiting.RecruitingFragmentNode").new(param,scale,withName,fontSize)
+		node:pos(0,-80)
+		rootNode:addChild(node)
+	end
+
+	return rootNode
+
+end
+
+--创建顶部恭喜标题特效。
+function RecruitingShowBaseLayer:_createShineEffect()
+	self._bgNode:removeAllChildren()
+ 	local centerNode = cc.CSLoader:createNode(G_Url:getCSB("RecruitingAwardCenterNode", "recruiting"))
+ 	centerNode:pos(display.cx,display.cy)
+ 	self._bgNode:addChild(centerNode)
+    G_AudioManager:playSoundById(9047)
+
+end
+
+---获取购买成功的显示的小标题文字对象和文字需要放置的位置
+function RecruitingShowBaseLayer:_getDescTxtAndPos()
+
+end
+
+-- 创建武将信息面板
+function RecruitingShowBaseLayer:_createKnightInfo(param)
+	local knightData = nil
+	if param.type == TypeConverter.TYPE_FRAGMENT then
+ 		knightData = G_ConfigHelper.get("knight_info",param.cfg.fragment_value)
+ 	end
+
+	local node = cc.CSLoader:createNode(G_Url:getCSB("RecruitingKnightInfoNode", "recruiting"))
+	node:setCascadeOpacityEnabled(true)
+	node:setOpacity(0)
+	node:runAction(cc.FadeIn:create(0.2))
+
+	-- 名字
+	node:updateLabel("Text_name", {
+		text=param.cfg.name,
+		color=G_Colors.getColor(param.cfg.color),
+		outlineColor=G_Colors.getColorOutline(param.cfg.color),
+	})
+
+
+	-- 白/蓝将
+	node:updateImageView("Image_quality_desc", {
+		texture = G_Url:getText_system("txt_sys_quality_0"..param.cfg.color)
+	})
+
+
+	-- 种族资质 ,碎片取神将的
+ 	local group
+ 	if param.type == TypeConverter.TYPE_FRAGMENT then
+ 		group = knightData.group
+ 	else
+ 		group = param.cfg.group
+	end
+	node:updateImageView("Image_group", {texture = TeamUtils.getGroupImgUrl(group)})
+ 	local potential
+ 	if param.type == TypeConverter.TYPE_FRAGMENT then
+ 		potential = knightData.potential
+ 	else
+ 		potential = param.cfg.potential
+	end
+	node:updateLabel("Text_quality_amount_desc", {
+		text = G_lang.get("lang_battle_summary_quality_desc", {quality=potential}),
+		color=G_Colors.getColor(param.cfg.color),
+		outlineColor=G_Colors.getColorOutline(param.cfg.color),
+	})
+
+	return node
+end
+
+--检查是否要弹出武将引导对话。
+function RecruitingShowBaseLayer:_checkKnightDialog(knightId, onOver)
+	local dialogCache = G_Me.recruitingData:getDialogCache()
+	if dialogCache ~= nil and dialogCache == knightId then ---判断当前武将是否需要弹出
+		local knightDialogInfo = KnightFirstDialogue.get(knightId)
+		assert(knightDialogInfo, "can't find knightId in KnightFirstDialogue" .. tostring(knightId))
+		G_Responder.hasGuideStory(knightDialogInfo.dialogue, nil, onOver)
+		G_Me.recruitingData:clearDialogCache()
+	else
+		onOver()
+	end
+end
+
+function RecruitingShowBaseLayer:_getNeedShowColor()
+	-- 确认是否是武将需要展示
+	local id = 94
+	local info = ParameterInfo.get(id)
+	assert(info, "Could not find the parameter_info with id: "..tostring(id))
+
+	local limitColor = tonumber(info.content)
+	assert(limitColor, "Invalid info.content: "..tostring(info.content))
+
+	return limitColor
+end
+
+-- 播放武将信息展示
+function RecruitingShowBaseLayer:_playKnightShow(param, endPos, onShowOver)
+	-- 开始展示卡牌
+	local duration = 0.3
+	self._rootNode:setVisible(false)
+    G_Popup.newPopupWithTouchEnd(function ()
+		local showLayer
+		showLayer = CommonKnightShowLayer.new(CommonKnightShowLayer.STYLE_RECRUITING, param.value, 0, true, function(event)
+	    	if event == "show_finish" then
+	    		showLayer:setTouchEnabled(false)
+	    	elseif event == "on_close" then ---面板关闭后，显示武将从中心到招募位置的动画。而且之前的缩放还原
+	    		local awardIndex = #self._awardNodes + 1
+	    		local awardNode = self:_createKnightImg(param, true, false, 1, 20)
+	    		local knightNode = awardNode:getSubNodeByName("knight_node")
+	    		local nameLabel = awardNode:getSubNodeByName("name_label")
+	    		local onMoveOver = cc.CallFunc:create(function ()
+	    			self:_onShowKnigthOver(awardNode, param,awardIndex) --武将展示完后添加效果
+	    		end)
+	    		nameLabel:setVisible(false)
+	    		awardNode:setPosition(display.cx, display.cy)
+				self._rootNode:addChild(awardNode)
+				self._awardNodes[awardIndex] = awardNode
+				self:performWithDelay(function ()
+						onShowOver()
+						nameLabel:setVisible(true)
+					end, duration)
+
+				local moveAct = cc.EaseBackOut:create(cc.MoveTo:create(duration, endPos))
+				local moveSeq = cc.Sequence:create(moveAct, onMoveOver)
+				knightNode:runAction(cc.EaseBackOut:create(cc.ScaleTo:create(duration, self:_getKnightScaleAfterShow())))
+				awardNode:runAction(moveSeq)
+
+				-- self._bgNode:runAction(cc.ScaleTo:create(0.2, 1))
+				self._rootNode:setVisible(true)
+	    	end
+	    end)
+
+		showLayer:setTouchEnabled(true)
+		return showLayer
+    end, false, true)
+end
+
+function RecruitingShowBaseLayer:_addOutlines(node, ...)
+	local texts = {...}
+	for i = 1, #texts do
+		local text = texts[i]
+		node:updateLabel(text, {
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	end
+end
+
+--是否需要显示背景的名字特效。
+function RecruitingShowBaseLayer:_needShowNameEffect()
+	return false
+end
+
+function RecruitingShowBaseLayer:_getKnightScaleAfterShow()
+	return 1
+end
+
+--武将展示完后的效果添加。
+function RecruitingShowBaseLayer:_onShowKnigthOver(awardNode, param,awardIndex)
+
+end
+
+return RecruitingShowBaseLayer

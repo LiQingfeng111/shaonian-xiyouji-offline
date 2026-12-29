@@ -1,0 +1,766 @@
+--[[
+	少年西游主界面
+]]
+
+local YoungWestwardMainLayer = class("YoungWestwardMainLayer", function()
+	return cc.Layer:create()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local GlobalFunc = require("app.global.GlobalFunc")
+
+-- 显示常量配置
+YoungWestwardMainLayer.DISPLAY_CONFIG = {
+	-- 每个特权最大显示天数（可动态调整）
+	MAX_DISPLAY_DAYS = {
+		[1] = 7,    -- 少年特权：显示7天
+		[2] = 14,   -- 西游特权：显示14天  
+		[3] = 30,   -- 三界特权：999天但只显示30天
+	},
+
+	-- ListView布局参数
+	CELL_COLS = 3,           -- 每行显示3个物品
+	CELL_WIDTH = 480,        -- Cell宽度
+	CELL_HEIGHT = 116,       -- Cell高度
+}
+
+function YoungWestwardMainLayer:ctor()
+	self._csbNode = nil
+	self._tabButtons = {}
+	self._currentTabIndex = 1
+	self._contentLayers = {}
+	self._tabCardNodes = {}
+
+	self:setNodeEventEnabled(true)
+end
+
+-- 添加getSubNodeByName方法，模仿月基金
+function YoungWestwardMainLayer:getSubNodeByName(name)
+	if self._mainLayer then
+		return self._mainLayer:getSubNodeByName(name)
+	end
+	return nil
+end
+
+function YoungWestwardMainLayer:onEnter()
+	-- 监听事件
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_YOUNG_WESTWARD_GET_INFO, self._onGetInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_YOUNG_WESTWARD_ACTIVATE, self._onActivate, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_YOUNG_WESTWARD_RECEIVE, self._onReceive, self)
+	
+	-- 进入界面时主动请求服务器数据
+	if G_Me.youngWestwardData:hasNeedSendMsg() then
+		G_HandlersManager.youngWestwardHandler:sendGetYoungWestwardInfo()
+	end
+	
+	self:_initUI()
+end
+
+function YoungWestwardMainLayer:onExit()
+	-- 移除事件监听
+	uf_eventManager:removeListenerWithTarget(self)
+	
+	-- 清理ListView引用
+	if self._listViews then
+		for tabIndex, listView in pairs(self._listViews) do
+			if listView and tolua.isnull(listView) == false then
+				listView:removeFromParent()
+			end
+		end
+		self._listViews = {}
+	end
+	
+	-- 清理CSB节点
+	if self._csbNode then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+function YoungWestwardMainLayer:_initUI()
+	-- 使用月基金的CSB文件，保留tab结构
+	local mainLayer = cc.CSLoader:createNode(G_Url:getCSB("YoungWestMainLayer","activity"))
+	self._mainLayer = mainLayer  
+	self._csbNode = mainLayer
+	self._mainLayer:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(self._mainLayer)
+    self:addChild(self._mainLayer)
+
+    -- 更新背景图
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode,{
+		imgUrl = "bg_activity10",
+		alignType = display.CENTER
+	})
+
+    -- iPad适配处理（参考月基金的适配逻辑）
+    if GlobalFunc.isIpadPx() then
+		local topPanel = self:getSubNodeByName("Panel_top")
+		if topPanel then
+			topPanel:setPositionY(display.height - 370)
+		end
+		local bottomImg = self:getSubNodeByName("Image_bottom")
+		if bottomImg then
+			bottomImg:setPositionY(70)
+		end
+		local panelListView = self:getSubNodeByName("Panel_listView")
+		if panelListView then
+			local size = panelListView:getContentSize()
+			panelListView:setContentSize(size.width,410)
+		end
+	end
+
+	self._csbNode:getSubNodeByName("Text_end"):setVisible(false)
+	self._csbNode:getSubNodeByName("Text_endTime"):setVisible(false)
+	self._csbNode:getSubNodeByName("Text_award_preview"):setVisible(false)
+
+	-- 注册帮助按钮点击事件
+	local buttonHelp = self._csbNode:getSubNodeByName("Button_help")
+	if buttonHelp then
+		buttonHelp:addClickEventListenerEx(function()
+			self:_onHelpClick()
+		end)
+	end
+
+	self._csbNode:updateLabel("Text_award_preview", {
+			text = G_lang.get("young_westward_help_title"),
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			fontSize = 20,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+
+	local txtDesc = self._csbNode:getSubNodeByName("Text_desc")
+	txtDesc:setPositionY(-5)
+
+	local panel = self._csbNode:getSubNodeByName("Panel_top")
+	panel:setPositionY(display.cy)
+
+	-- 初始化页签
+	self:_initTabView()
+	
+	-- 初始化内容
+	self:_initContent()
+end
+
+function YoungWestwardMainLayer:_initContent()
+	-- 设置默认选中的Tab
+	self._currentTabIndex = self:_getDefaultTabIndex()
+	
+	-- 强制设置tab选中状态
+	if self._tabView and self._tabView.setSelected then
+		self._tabView.setSelected(self._currentTabIndex)
+	end
+	
+	-- 初始化界面状态
+	self:_updateView()
+end
+
+function YoungWestwardMainLayer:_updateMonthCardNode(cardNode, privilegeType, privilegeInfo)
+	-- 更新立即奖励道具
+	self:_updateImmediateReward(cardNode, privilegeInfo)
+
+	-- 更新每日可领奖励（Node_res3）
+	self:_updateDailyClaimReward(cardNode, privilegeInfo)
+
+	-- 更新剩余天数显示
+	self:_updateRemainingDays(cardNode, privilegeType, privilegeInfo)
+
+	-- 隐藏不需要的节点
+	self:_hideUnwantedNodes(cardNode)
+
+	-- 更新按钮状态
+	self:_updateCardButton(cardNode, privilegeType, privilegeInfo)
+
+	cardNode:setVisible(true)
+end
+
+
+-- 参考ShopVipLayer的_updateAwardResnode实现
+-- 参数说明：resType=资源类型(1=银两,2=元宝), resValue=资源ID(0=银两ID), resSize=数量
+function YoungWestwardMainLayer:_updateAwardResnode(node, resType, resValue, resSize)
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	UpdateNodeHelper.updateCommonResNode(node, {
+        type            = resType,
+        value           = resValue,
+        size            = resSize,
+        amountColor     = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        amountSize      = 18,
+        outlineColor    = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+    
+    -- 确保节点更新后仍然可见
+    node:setVisible(true)
+end
+
+function YoungWestwardMainLayer:_updateImmediateReward(cardNode, privilegeInfo)
+	-- 显示立即奖励道具，完全参考ShopVipLayer的实现
+	local iconNode = cardNode:getSubNodeByName("Node_res1")
+
+	if iconNode then
+		-- 检查是否有有效的立得奖励
+		if privilegeInfo.item_size and privilegeInfo.item_size > 0 then
+			-- 确保节点可见
+			iconNode:setVisible(true)
+			self:_updateAwardResnode(iconNode, privilegeInfo.item_value, privilegeInfo.item_type,  privilegeInfo.item_size)
+		else
+			-- 没有有效奖励，隐藏节点
+			iconNode:setVisible(false)
+		end
+	end
+	
+	-- 隐藏第二个立得奖励物品节点，因为配置中只有一个立得奖励
+	local iconNode2 = cardNode:getSubNodeByName("Node_res2")
+	if iconNode2 then
+		iconNode2:setVisible(false)
+	end
+	
+	-- 处理原本的Node_res1点击事件
+	-- 添加点击事件，参考ShopVipLayer的实现
+	local resIconNode = iconNode:getSubNodeByName("Image_res_icon")
+	if resIconNode then
+		resIconNode:addClickEventListenerEx(function()
+			G_Popup.newPopup(function()
+				return require("app.scenes.common.itemPop.ItemPopup").new({
+					itemType = privilegeInfo.item_value,
+					itemValue = privilegeInfo.item_type,
+					itemSize = privilegeInfo.item_size
+				})
+			end, false, nil, true)
+		end)
+	end
+end
+
+
+function YoungWestwardMainLayer:_updateDailyClaimReward(cardNode, privilegeInfo)
+	-- 显示每日可领奖励道具（Node_res3），使用与每日奖励相同的数据
+	local iconNode = cardNode:getSubNodeByName("Node_res3")
+
+	if iconNode then
+		-- 修正：配置中item_type2是类型，item_value2是道具ID，item_size2是数量
+		-- 正确的参数顺序：type, value, size
+		self:_updateAwardResnode(iconNode, privilegeInfo.item_value2, privilegeInfo.item_type2, privilegeInfo.item_size2)
+
+		-- 添加点击事件
+		local resIconNode = iconNode:getSubNodeByName("Image_res_icon")
+		if resIconNode then
+			resIconNode:addClickEventListenerEx(function()
+				G_Popup.newPopup(function()
+					return require("app.scenes.common.itemPop.ItemPopup").new({
+						itemType = privilegeInfo.item_value2,
+						itemValue = privilegeInfo.item_type2,
+						itemSize = privilegeInfo.item_size2
+					})
+				end, false, nil, true)
+			end)
+		end
+	end
+end
+
+function YoungWestwardMainLayer:_updateRemainingDays(cardNode, privilegeType, privilegeInfo)
+	-- 更新剩余天数显示，根据特权类型和激活状态显示不同内容
+	local isActivated = G_Me.youngWestwardData:isPrivilegeCardActivated(privilegeType)
+	local daysLeftText = ""
+	
+	if isActivated then
+		-- 已激活：根据特权类型显示不同内容
+		if privilegeType == 3 then
+			-- 三界特权显示"每日可领"
+			daysLeftText = "每\n日\n可\n领"
+		else
+			-- 其他特权显示剩余天数
+			local card = G_Me.youngWestwardData:getPrivilegeCard(privilegeType)
+			if card and card.now_day then
+				local currentDay = card.now_day
+				local totalDays = privilegeInfo.days
+				
+				-- 计算剩余天数
+				local remainingDays = math.max(0, totalDays - currentDay + 1)
+				if remainingDays > 0 then
+					daysLeftText = "剩\n余\n" .. remainingDays .. "\n天"
+				else
+					daysLeftText = "已\n结\n束"
+				end
+			else
+				daysLeftText = "已\n激\n活"
+			end
+		end
+	else
+		-- 未激活：显示特权天数，竖版排列
+		if privilegeType == 3 then
+			-- 三界特权显示"永久特权"
+			daysLeftText = "永\n久\n特\n权"
+		else
+			-- 其他特权显示天数
+			daysLeftText = privilegeInfo.days .. "\n天\n特\n权"
+		end
+	end
+	
+	-- 查找剩余天数显示节点
+	local daysLabel = cardNode:getSubNodeByName("Text_days_left")
+	if daysLabel then
+		if daysLabel.setString then
+			daysLabel:setString(daysLeftText)
+		end
+		daysLabel:setTextHorizontalAlignment(cc.TEXT_ALIGNMENT_CENTER)
+		daysLabel:setTextVerticalAlignment(cc.VERTICAL_TEXT_ALIGNMENT_CENTER)
+		daysLabel:setFontSize(20)
+		daysLabel:setColor(cc.c3b(255, 255, 255))  -- 设置文字颜色为白色
+	end
+end
+
+function YoungWestwardMainLayer:_updateActivationText()
+	-- 更新底部激活状态文本，类似月基金的_updateRichText
+	local mainLayer = self._csbNode
+	local currentPrivilegeType = self._currentTabIndex
+	local teenPrivilegeCfg = require("app.cfg.teen_privilege")
+	local privilegeInfo = teenPrivilegeCfg.indexOf(currentPrivilegeType)
+	
+	if not privilegeInfo then
+		return
+	end
+	
+	-- 检查是否已激活
+	local isActivated = G_Me.youngWestwardData:isPrivilegeCardActivated(currentPrivilegeType)
+
+	if isActivated then
+		-- 已激活，显示激活状态
+		local privilegeName = privilegeInfo.name or "特权"
+		local activationText = string.format("当前已激活%s，请及时领取哦", privilegeName)
+		
+		-- 更新主要描述文本
+		pcall(function()
+			mainLayer:updateLabel("Text_desc", {
+				text = activationText,
+				color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+				fontSize = 20,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+		end)
+		
+	else
+		-- 未激活，显示购买提示
+		local privilegeName = privilegeInfo.name or "特权"
+		local tipText = string.format("购买%s享受专属福利", privilegeName)
+		
+		pcall(function()
+			mainLayer:updateLabel("Text_desc", {
+				text = tipText,
+				color = G_Colors.COLOR_SCENE_TIP,
+				fontSize = 22,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+		end)
+	end
+end
+
+function YoungWestwardMainLayer:_hideUnwantedNodes(cardNode)
+	-- 隐藏不需要的节点
+	local buttonBuffInfo = cardNode:getSubNodeByName("Button_buff_info")
+	if buttonBuffInfo then
+		buttonBuffInfo:setVisible(false)
+	end
+
+	local textVipDesNum = cardNode:getSubNodeByName("Text_vip_des_num")
+	if textVipDesNum then
+		textVipDesNum:setVisible(false)
+	end
+
+	-- 保留首次充值相关节点，可能包含立得奖励显示
+	local nodeFirstTime = cardNode:getSubNodeByName("Node_first_time")
+	if nodeFirstTime then
+		nodeFirstTime:setVisible(true)
+	end
+
+	-- 保留VIP信息节点和Text_tips，不隐藏它们
+	local nodeInfo = cardNode:getSubNodeByName("Node_info")
+	if nodeInfo then
+		-- 保持Text_tips可见，不隐藏
+		local textTips = nodeInfo:getSubNodeByName("Text_tips")
+		if textTips then
+			textTips:setVisible(true)
+		end
+	end
+end
+
+function YoungWestwardMainLayer:_updateCardButton(cardNode, privilegeType, privilegeInfo)
+	-- 使用实际的Button_get_award节点，参考ShopVipLayer的实现
+	local awardButton = cardNode:getSubNodeByName("Button_get_award")
+	local buyButton = cardNode:getSubNodeByName("Button_buy")
+	local imageBeenGot = cardNode:getSubNodeByName("Image_been_got")
+
+	awardButton:setPosition(155, -50)
+	buyButton:setPosition(155, -50)
+	imageBeenGot:setPosition(155, -50)
+	
+	-- 检查特权卡状态
+	local isActivated = G_Me.youngWestwardData:isPrivilegeCardActivated(privilegeType)
+	local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+	
+	-- 按钮缩放，参考ShopVipLayer
+	awardButton:setScale(1)
+	buyButton:setScale(1)
+	imageBeenGot:setScaleX(1)
+	imageBeenGot:setScaleY(1)
+	
+	-- 根据特权卡状态显示不同的按钮
+	if not isActivated then
+		-- 显示购买按钮
+		UpdateButtonHelper.updateNormalButton(buyButton, {
+			desc = G_lang.get("lang_recharge_money", {num = privilegeInfo.price}),  -- "x元"
+			state = UpdateButtonHelper.STATE_NORMAL,
+			visible = true,
+			callback = function()
+				-- 直接在这里实现购买逻辑，不依赖其他函数
+				local teenPrivilegeCfg = require("app.cfg.teen_privilege")
+				local privilegeInfo = teenPrivilegeCfg.indexOf(privilegeType)
+				if not privilegeInfo then
+					G_Popup.tip("配置错误")
+					return
+				end
+				
+				-- 恢复使用CommonSimpleRechargeHelper的充值方式
+				local RechargeConst = require("app.const.RechargeConst")
+				local extraParam = {
+					price = privilegeInfo.price,
+					extraType = RechargeConst.RECHARGE_YOUNG_WESTWARD_PRIVILEGE, -- 19
+					param = privilegeType,
+					name = privilegeInfo.name
+					-- 不传递mycontext，使用默认的lang_recharge_simple_context
+				}
+				require("app.common.CommonSimpleRechargeHelper").create(extraParam)
+			end
+		})
+
+		imageBeenGot:setVisible(false)
+		awardButton:setVisible(false)
+	else
+		-- 已激活，检查奖励状态
+		local privilegeCard = G_Me.youngWestwardData:getPrivilegeCard(privilegeType)
+		local currentDay = privilegeCard and privilegeCard.now_day or 1
+		local canReceive = G_Me.youngWestwardData:canReceivePrivilegeCardAward(privilegeType, currentDay)
+		local isReceived = G_Me.youngWestwardData:isGetAward(currentDay, privilegeType)
+		
+		if isReceived then
+			-- 已领取，隐藏按钮
+			imageBeenGot:setVisible(true)
+			awardButton:setVisible(false)
+			buyButton:setVisible(false)
+		elseif canReceive then
+			-- 可以领取，显示领取按钮
+			UpdateButtonHelper.updateNormalButton(awardButton, {
+				desc = G_lang.get("common_btn_get_award"),  -- "领取"
+				state = UpdateButtonHelper.STATE_NORMAL,
+				visible = true,
+				callback = function()
+					self:_onClaimReward(privilegeType)
+				end
+			})
+			imageBeenGot:setVisible(false)
+			buyButton:setVisible(false)
+		else
+			-- 不能领取（未到时间），显示灰色按钮
+			UpdateButtonHelper.updateNormalButton(awardButton, {
+				desc = G_lang.get("common_btn_get_award"),  -- "领取"
+				state = UpdateButtonHelper.STATE_DISABLE,
+				visible = true,
+				callback = nil
+			})
+			buyButton:setVisible(false)
+			imageBeenGot:setVisible(false)
+		end
+	end
+	
+end
+
+-- 充值功能处理（先检查免单券，再决定使用道具还是充值）
+function YoungWestwardMainLayer:_onPurchasePrivilege(privilegeType)
+	
+	local teenPrivilegeCfg = require("app.cfg.teen_privilege")
+	local privilegeInfo = teenPrivilegeCfg.indexOf(privilegeType)
+	if not privilegeInfo then
+		G_Popup.tip("配置错误")
+		return
+	end
+	
+	-- 先检查是否有对应的免单券道具
+	if self:_checkHasPrivilegeTicket(privilegeType, privilegeInfo) then
+		return -- 如果有免单券且使用了，直接返回
+	end
+	
+	-- 没有免单券，调起正常充值流程
+	local RechargeConst = require("app.const.RechargeConst")
+	local rechargeType = RechargeConst.RECHARGE_YOUNG_WESTWARD_PRIVILEGE  -- 19
+	
+	-- 构造充值参数
+	local payExtra = json.encode({
+		extratype = rechargeType,  -- 少年西游特权卡类型
+		extraappid = 0,  -- 默认appid
+		param = privilegeType  -- 特权类型作为参数
+	})
+	
+	-- 调起充值界面
+	local price = tostring(privilegeInfo.price)  -- 价格转字符串
+	local productId = "young_westward_privilege_" .. privilegeType  -- 构造产品ID
+	local productName = privilegeInfo.name  -- 产品名称
+
+	print(string.format("[YW] 准备调起充值 - privilegeType=%d, price=%s, productId=%s, productName=%s",
+		privilegeType, price, productId, productName))
+
+	G_PlatformProxy:recharge(price, productId, productName, payExtra)
+
+	print("[YW] 充值接口已调用")
+
+	-- 注意：不要在这里直接发送激活消息！
+	-- 激活消息应该在充值成功回调(_onRechargeSuccess)或使用道具成功回调(_onUseItemSuccess)中发送
+	-- 否则会导致服务器收到未完成充值的激活请求，返回错误数据，造成客户端崩溃
+end
+
+-- 检查是否有少年西游特权免单券
+function YoungWestwardMainLayer:_checkHasPrivilegeTicket(privilegeType, privilegeInfo)
+	-- 构造免单券道具ID（类似ShopVipLayer的逻辑）
+	local ItemConst = require("app.const.ItemConst")
+	local TypeConverter = require("app.common.TypeConverter")
+	
+	-- 假设少年西游免单券的道具ID规则（需要根据实际配置调整）
+	local ticketItemId = nil
+	if privilegeType == 1 then
+		ticketItemId = 5361  -- 少年特权免单券（需要确认实际ID）
+	elseif privilegeType == 2 then
+		ticketItemId = 5362  -- 西游特权免单券（需要确认实际ID）
+	elseif privilegeType == 3 then
+		ticketItemId = 5363  -- 三界特权免单券（需要确认实际ID）
+	end
+	
+	if ticketItemId then
+		-- 检查是否有该道具
+		local itemNum = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM, ticketItemId)
+		if itemNum > 0 then
+			-- 弹窗询问是否使用免单券
+			require("app.common.ConfirmAlert").createRichConfirmWithCheckBox(nil,
+				G_lang.get("lang_recharge_ticket_context", {
+					num = privilegeInfo.price .. "元",
+					ticketNum = itemNum
+				}),
+				function()
+					-- 确认使用免单券
+					local currentNum = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM, ticketItemId)
+					if currentNum > 0 then
+						G_HandlersManager.PropsHandler:sendUseItem(ticketItemId, 1)
+					end
+				end, nil, "young_westward_privilege_ticket", true, false
+			)
+			return true
+		else
+		end
+	else
+	end
+	
+	return false
+end
+
+function YoungWestwardMainLayer:_onClaimReward(privilegeType)
+	-- 领取奖励
+	G_HandlersManager.youngWestwardHandler:sendReceiveReward(privilegeType, 1)
+end
+
+function YoungWestwardMainLayer:_updateCurrentCardNodes()
+	self:_showTabContent(self._currentTabIndex)
+
+	-- 更新底部激活状态文本
+	self:_updateActivationText()
+end
+
+function YoungWestwardMainLayer:_initTabView()
+	local tabs = {
+		{
+			text = G_lang.get("young_westward_tab_young"),
+			noOpen = false,
+			noOpenTips = ""
+		},
+		{
+			text = G_lang.get("young_westward_tab_westward"),
+			noOpen = false,
+			noOpenTips = ""
+		},
+		{
+			text = G_lang.get("young_westward_tab_three_realms"),
+			noOpen = false,
+			noOpenTips = ""
+		}
+	}
+	local params = {
+       	tabs = tabs,
+        tabsOffsetX = 80
+    }
+
+	local nodeTab = self:getSubNodeByName("ProjectNode_tab_common")
+	if nodeTab then
+		local TabButtonsHelper = require("app.common.TabButtonsHelper")
+    	self._tabView = TabButtonsHelper.updateTabButtons(nodeTab, params, handler(self, self._onTabChange))
+    end
+end
+
+function YoungWestwardMainLayer:_getDefaultTabIndex()
+	-- 智能选择默认tab的逻辑
+	-- 优先级：有可领取奖励的已激活特权 > 其他已激活特权 > 少年特权(1)
+	
+	local teenPrivilegeCfg = require("app.cfg.teen_privilege")
+	if not teenPrivilegeCfg then
+		return 1 -- 默认返回少年特权
+	end
+	
+	local hasRewardTabIndex = nil -- 有可领取奖励的tab
+	local activatedTabIndex = nil -- 已激活但无奖励的tab
+	
+	-- 遍历三个特权类型
+	for tabIndex = 1, 3 do
+		-- 使用统一的激活状态检查方法（优先检查新协议数据）
+		local isActivated = G_Me.youngWestwardData:isPrivilegeActivated(tabIndex)
+		
+		if isActivated then
+			-- 检查是否有可领取的奖励
+			local hasReward = self:_hasPrivilegeReward(tabIndex)
+			
+			if hasReward then
+				-- 找到有奖励可领取的，优先级最高
+				hasRewardTabIndex = tabIndex
+				break
+			elseif not activatedTabIndex then
+				-- 记录第一个已激活的tab
+				activatedTabIndex = tabIndex
+			end
+		end
+	end
+	
+	-- 简化逻辑，直接返回第一个tab以确保界面正常显示
+	return 1
+end
+
+function YoungWestwardMainLayer:_hasPrivilegeReward(tabIndex)
+	local cardType = tabIndex
+
+	-- 检查是否激活
+	if not G_Me.youngWestwardData:isPrivilegeCardActivated(cardType) then
+		return false
+	end
+
+	-- 简化检查：只要激活了，就检查第1天是否可领取
+	-- 这对于新激活的特权特别重要
+	if G_Me.youngWestwardData:canReceivePrivilegeCardAward(cardType, 1) then
+		return true
+	end
+
+	-- 再检查当前天数的奖励是否可领取
+	local currentDay = G_Me.youngWestwardData:getPrivilegeCardCurrentDay(cardType)
+	if currentDay > 1 and G_Me.youngWestwardData:canReceivePrivilegeCardAward(cardType, currentDay) then
+		return true
+	end
+
+	return false
+end
+
+function YoungWestwardMainLayer:_onTabChange(index)
+	-- 初始化时允许相同索引的调用
+	if index == self._currentTabIndex and self._isInitialized then
+		return
+	end
+	
+	self._currentTabIndex = index
+	self:_updateView()
+	
+	-- 标记已初始化
+	self._isInitialized = true
+end
+
+function YoungWestwardMainLayer:_updateView()
+	-- 隐藏激活面板，因为新设计每个tab都显示月卡样式
+	local panelActivate = self:getSubNodeByName("Panel_activate")
+	if panelActivate then
+		panelActivate:setVisible(false)
+	end
+	
+	-- 在内容区域显示当前tab对应的ShopMonthCardCell
+	self:_updateCurrentCardNodes()
+end
+
+function YoungWestwardMainLayer:_showTabContent(tabIndex)
+	-- 在指定的内容面板中显示对应tab的月卡
+	local teenPrivilegeCfg = require("app.cfg.teen_privilege")
+	local privilegeInfo = teenPrivilegeCfg.indexOf(tabIndex)
+
+	for k, v in pairs(self._tabCardNodes) do
+		v:setVisible(false)
+	end
+
+	-- 更新ShopMonthCardCell节点的显示内容
+	local cardNode = self:_getTabCardNode(tabIndex)
+	self:_updateMonthCardNode(cardNode, tabIndex, privilegeInfo)
+end
+
+function YoungWestwardMainLayer:_getTabCardNode(privilegeType)
+	if self._tabCardNodes[privilegeType] then
+		return self._tabCardNodes[privilegeType]
+	end
+
+	-- 为当前tab创建卡节点
+	local cardNode = cc.CSLoader:createNode(G_Url:getCSB("YoungWestCardCell", "activity"))
+
+	cardNode:updateImageView("Image_card",{
+		texture = G_Url:getUI_vip("vip_icon_03")
+	})
+
+	local panelListView = self:getSubNodeByName("Panel_listView")
+
+	-- 居中显示在内容面板中
+	local panelSize = panelListView:getContentSize()
+	local cardSize = cardNode:getContentSize()
+
+	-- 设置位置为屏幕中间减去节点宽度，再向左移动124像素（62+62）
+	local centerX = panelSize.width / 2
+	local centerY = panelSize.height / 2 + 20
+
+	cardNode:setAnchorPoint(0.5, 0.5)  -- 设置锚点为中心
+	cardNode:setPosition(centerX, centerY)
+
+	-- 可选：放大卡片使其更显眼
+	cardNode:setScale(1.2)
+
+	self._tabCardNodes[privilegeType] = cardNode		-- 保存引用以便后续更新
+
+	panelListView:addChild(cardNode)
+
+	return cardNode
+end
+
+function YoungWestwardMainLayer:_isCurrentPrivilegeActivated()
+	local cardType = self._currentTabIndex
+	return G_Me.youngWestwardData:isPrivilegeCardActivated(cardType)
+end
+
+function YoungWestwardMainLayer:_onHelpClick()
+	local subtitles = {
+		G_lang.get("young_westward_help_title")
+	}
+	local contents = {
+		G_lang.get("young_westward_help_content")
+	}
+	G_Popup.newHelpPopupWithSubTitle(nil, subtitles, contents)
+end
+
+-- 新的事件处理方法，适配月卡样式界面
+function YoungWestwardMainLayer:_onGetInfo(data)
+	-- 更新节点状态
+	self:_updateCurrentCardNodes()
+end
+
+function YoungWestwardMainLayer:_onActivate(data)
+	-- 激活事件处理
+	self:_updateCurrentCardNodes()
+end
+
+function YoungWestwardMainLayer:_onReceive(data)
+	-- 领取奖励事件处理
+	self:_updateCurrentCardNodes()
+end
+
+return YoungWestwardMainLayer

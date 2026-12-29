@@ -1,0 +1,435 @@
+--[[
+    等级礼包弹窗
+    au:沐舟
+    date:2021/1/8
+    ver:5.4.0
+]]
+local LevelPrizePop = class("LevelPrizePop", function ( ... )
+	return display.newNode("LevelPrizePop")
+end)
+local UpdateNodeHelper  = require("app.common.UpdateNodeHelper")
+local ActivityConst = require("app.const.ActivityConst")
+
+function LevelPrizePop:ctor(prizeIndex)
+	self:setNodeEventEnabled(true)
+	self._prizeIndex = prizeIndex or 1
+	self._csbNode = nil
+	self._prizeListView = nil                --兑换列表
+	self._prizeListDatas = {}                --兑换数据列表
+	self._getPrizeTimer = nil                --活动结束计时器
+    self._freePrizeDatas = nil                --免费礼包的数据，单独保存，5.4.0优化
+    self._boxEffect = nil
+end
+
+function LevelPrizePop:onEnter( ... )
+    -- package.loaded["app.scenes.activity.redPacketRain.RedPacketPop"] = nil
+    -- package.loaded["app.scenes.activity.redPacketRain.RedPacketRainNode"] = nil
+    -- package.loaded["app.scenes.activity.redPacketRain.RedPacketRainRobNode"] = nil
+	self:_initPrizeItemDatas()
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LEVELPRIZE_BUY_PRIZE, self._onBuyPrize, self)
+end
+
+function LevelPrizePop:onExit( ... )
+    self:_removeTimer()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+        self._boxEffect = nil
+		self._prizeListView = nil
+		self._csbNode = nil
+	end
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function LevelPrizePop:_initUI( ... )
+	self:center()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("LevelPrizePop","activity"))
+	self:addChild(self._csbNode)
+
+	self._csbNode:getSubNodeByName("Button_close"):addClickEventListenerEx(function()
+        self:removeFromParent()
+    end)
+
+    --初始化spine
+    local prizeData = G_Me.levelPrizeData:getLevelTargetDatasByIndex(self._prizeIndex)
+    local scale = nil
+    local posY = 120
+    local TypeConverter = require("app.common.TypeConverter")
+    if prizeData.spine_type == TypeConverter.TYPE_KNIGHT or
+        prizeData.spine_type == TypeConverter.TYPE_DRESS or
+        prizeData.spine_type == TypeConverter.TYPE_STAR_KNIGHT then
+        scale = 1.5
+        posY = 120
+    elseif prizeData.spine_type == TypeConverter.TYPE_PET then
+        scale = 0.7
+        posY = 120
+    elseif prizeData.spine_type == TypeConverter.TYPE_MAGIC then
+        scale = 0.8
+        posY = 190
+    elseif prizeData.spine_type == TypeConverter.TYPE_RUNE then
+        scale = 0.8
+        posY = 170
+    end
+    local param = {spineId = prizeData.spine_value, spineType = prizeData.spine_type,scale = scale }--scale = 1
+    UpdateNodeHelper.updateCommonSpineImg(self._csbNode:getSubNodeByName("Node_spine"), param)
+    self._csbNode:getSubNodeByName("Node_spine"):setPosition(60, posY)
+    self:updateImageView("Image_name",G_Url:getText_system(prizeData.title))
+    self:updateImageView("Image_level",G_Url:getText_system(prizeData.title_level))
+
+    self:_initFreeBoxUi()
+	self:_updateTimeInfo()
+	self:_addTimer()
+	self:_initPrizeListView()
+end
+
+--初始化等级目标兑换数据
+function LevelPrizePop:_initPrizeItemDatas()
+
+    local levelId = G_Me.levelPrizeData:getLevelTargetDatasByIndex(self._prizeIndex).level_id
+    local levelPrizeItem = require("app.cfg.level_prize_item")
+    self._prizeListDatas = {}
+    self._freePrizeDatas = nil
+    local prizeTypeList1 = {}   --元宝购买类型
+    local prizeTypeList2 = {}   --充值获得类型
+    local prizeTypeList3 = {}   --免费类型
+    for i = 1, levelPrizeItem.getLength() do
+        local info = levelPrizeItem.indexOf(i)
+        if info.level_id == levelId then
+            local buyType = info.buy_type
+            local prizeData = {
+                id = info.id,
+                buyType = buyType,
+                buyCount = G_Me.levelPrizeData:getBuyCount(info.id),
+                cfgData = info
+            }
+            --是否启用
+            if info.is_use > 0 then
+                if buyType == ActivityConst.LEVEL_PRIZE_GOLD_TYPE then
+                    prizeTypeList1[#prizeTypeList1+1] = prizeData
+                elseif buyType == ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE then
+                    prizeTypeList2[#prizeTypeList2+1] = prizeData
+                elseif buyType == ActivityConst.LEVEL_PRIZE_FREE_TYPE then
+                    prizeTypeList3[#prizeTypeList3+1] = prizeData
+                end
+            end
+        end
+    end
+
+    local sortFunc = function(a, b)
+        local isRemainA = a.buyCount < a.cfgData.times
+        local isRemainB = b.buyCount < b.cfgData.times
+        if isRemainA ~= isRemainB then
+            return isRemainA
+        end
+        return a.cfgData.order < b.cfgData.order
+    end
+
+    table.sort(prizeTypeList1, sortFunc)
+    table.sort(prizeTypeList2, sortFunc)
+    table.sort(prizeTypeList3, sortFunc)
+
+    --self:_setPrizeListDatas(prizeTypeList3,ActivityConst.LEVEL_PRIZE_FREE_TYPE)
+    self:_setPrizeListDatas(prizeTypeList2,ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE)
+    self:_setPrizeListDatas(prizeTypeList1,ActivityConst.LEVEL_PRIZE_GOLD_TYPE)
+    self._freePrizeDatas = prizeTypeList3
+end
+
+function LevelPrizePop:_initFreeBoxUi()
+    local freeData = self._freePrizeDatas[1]
+    local buyCount =  G_Me.levelPrizeData:getBuyCount(freeData.cfgData.id) --已购买次数
+    local canBuyCount = freeData.cfgData.times
+    local leftBuyNum = math.max(canBuyCount - buyCount, 0)  --剩余购买次数
+    local awards = {}
+    for i = 1,3 do
+        if freeData.cfgData["type"..i] > 0 then
+            awards[#awards + 1] = {
+                type  = freeData.cfgData["type"..i],
+                value = freeData.cfgData["value"..i],
+                size  = freeData.cfgData["size"..i],
+            }
+        end
+    end
+    local nodeAward = self._csbNode:getSubNodeByName("ProjectNode_award")
+    UpdateNodeHelper.updateUIBigButton(nodeAward,{
+        texture = G_Url:getUI_icon("icon_lv1_jiangli"),
+        callback = function()
+           G_Popup.newPreviewRewardSmallPopup(
+                awards,
+                nil,
+                G_lang.get("levelprize_txt_free_box"),nodeAward,
+                function ( )
+                    self:_sendBuyPrize(freeData.cfgData.id, 1)
+                end,true,leftBuyNum<=0
+            )
+        end,
+        text = G_lang.get("levelprize_txt_free_box"),
+        redPoint = leftBuyNum>0
+    })
+    self:_updateBoxEffect(leftBuyNum>0)
+end
+
+function LevelPrizePop:_updateBoxEffect(show)
+    if self._boxEffect == nil and show then
+        local boxEffect = require("app.effect.EffectNode").new("effect_yuanbao")
+        boxEffect:play()
+        boxEffect:setPosition(0, 0)
+        self._csbNode:getSubNodeByName("Node_award_effect"):addChild(boxEffect)
+        self._boxEffect = boxEffect
+    end
+
+    if not show and self._boxEffect then
+        self._boxEffect = nil
+        self._csbNode:getSubNodeByName("Node_award_effect"):removeAllChildren()
+    end
+end
+
+function LevelPrizePop:_setPrizeListDatas(listData,buyType)
+    if #listData <= 0 then return end
+    local infoStr = nil
+    if buyType == ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE then
+        infoStr = "levelprize_txt_recharge"
+    elseif buyType == ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE then
+        infoStr = "levelprize_txt_gold"
+    elseif buyType == ActivityConst.LEVEL_PRIZE_FREE_TYPE then
+        infoStr = "levelprize_txt_free"
+    end
+    local endTimeString = G_lang.get(infoStr)
+    table.insert(self._prizeListDatas,{textStr = endTimeString, buyType = buyType})
+    for i=1,#listData do
+        self._prizeListDatas[#self._prizeListDatas+1] = listData[i]
+    end
+end
+
+function LevelPrizePop:_initPrizeListView()
+
+    if self._prizeListView then
+        self._prizeListView:removeFromParent(true)
+        self._prizeListView = nil
+    end
+
+    if self._prizeListView == nil  then
+
+        local listviewBg = self:getSubNodeByName("Panel_listView")
+        local listViewSize = listviewBg:getContentSize()
+        local wWidth = 526
+        local wHeight = 131
+        self._prizeListView = require("app.ui.WListView").new(listViewSize.width,listViewSize.height, wWidth, wHeight, true)
+        self._prizeListView:setCreateCell(function(view,idx)
+            local cell = require("app.scenes.activity.levelPrize.LevelPrizeExchangeNewCell").new(
+                handler(self, self._onBuyButton))
+            return cell
+        end)
+        self._prizeListView:setUpdateCell(function(view,cell,idx)
+            if cell and idx < #self._prizeListDatas then
+                cell:updateData(self._prizeListDatas[idx + 1])
+            end
+        end)
+
+        --可变高度
+        self._prizeListView._cellSizeForTable = function(listview,view,idx)
+            local h = wHeight
+            local data = self._prizeListDatas[idx + 1]
+            if data and type(data.textStr) == "string" then
+                h = 30
+            end
+            return h, wWidth
+        end
+        --重新注册该函数重写高度生效
+        self._prizeListView:registerCellSizeForTable()
+        self._prizeListView:setCellNums(#self._prizeListDatas, false)
+        listviewBg:addChild(self._prizeListView)
+    end
+end
+
+--点击购买按钮
+function LevelPrizePop:_onBuyButton(itemData)
+    if type(itemData) ~= "table" then return end
+
+    local buyCount = G_Me.levelPrizeData:getBuyCount(itemData.cfgData.id)
+    local leftBuyNum = itemData.cfgData.times - buyCount
+    leftBuyNum = math.max(leftBuyNum, 0)  --剩余购买次数
+    if leftBuyNum <= 0 then return end
+
+    --充值购买和元宝购买
+    local buyType = itemData.buyType
+    if buyType == ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE then
+        --包是否支持直充
+        if not G_PlatformProxy:isSupportRechagePartion() then
+            G_Popup.tip(G_lang.get("levelprize_txt_old_client"))
+            return
+        end
+        if self:_checkLevelPrizeExpired() then
+        	G_Popup.tip(G_lang.get("levelprize_txt_has_expired"))
+        	return
+    	end
+        local buyId = itemData.cfgData.id
+        local extraParam = {
+            price = itemData.cfgData.rmb_cost,
+            extraType = require("app.const.RechargeConst").RECHARGE_EXTRA_TYPE,
+            param = buyId,
+            name = itemData.cfgData.name
+        }
+        require("app.common.CommonSimpleRechargeHelper").create(extraParam)
+    elseif buyType == ActivityConst.LEVEL_PRIZE_GOLD_TYPE then
+        --单价
+        local singlePrice = tonumber(itemData.cfgData.cost_size)
+        assert(singlePrice>0, " level_prize_item item cost_size can not be 0  id="..itemData.cfgData.id)
+        singlePrice = math.max(singlePrice,1)
+        local costItem = {
+            type=itemData.cfgData.cost_type,
+            value=itemData.cfgData.cost_value,
+            size=singlePrice,
+        }
+        local ShopUtils = require("app.scenes.shopCommon.ShopUtils")
+        --先判断不足购买1个，直接提示充值VIP
+        if not ShopUtils.isCostEnough(costItem.type,costItem.value,singlePrice) then
+            ShopUtils.checkCostEnough(costItem.type,costItem.value,singlePrice)
+            return
+        end
+        local awardAmount = G_Responder.getNumByTypeAndValue(itemData.cfgData.type1,itemData.cfgData.value1)
+        local costAmount = G_Responder.getNumByTypeAndValue(costItem.type,costItem.value)
+        local maxBuyNum = math.floor(costAmount/costItem.size)   --最多能购买的次数
+        maxBuyNum = math.min(maxBuyNum, leftBuyNum)
+        maxBuyNum = (maxBuyNum==0) and leftBuyNum or maxBuyNum  --元宝不足以购买1个则默认
+        G_Popup.buyConfirm({
+            type = itemData.cfgData.type1,
+            value = itemData.cfgData.value1,
+            price = costItem.size,
+            maxBuyNum = maxBuyNum,
+            nums = awardAmount,
+            buySize = itemData.cfgData.size1,
+        }, function (num)
+            if num == 0 then return end
+            ShopUtils.checkCostEnough(
+                costItem.type,
+                costItem.value,
+                singlePrice*num,
+                function()
+                    self:_sendBuyPrize(itemData.cfgData.id, num)
+                end
+            )
+        end, costItem)
+    elseif buyType == ActivityConst.LEVEL_PRIZE_FREE_TYPE then
+         self:_sendBuyPrize(itemData.cfgData.id, 1)
+    end
+end
+
+--发送领奖请求
+function LevelPrizePop:_sendBuyPrize(prizeId, buyNum )
+    --可能在选择购买后，发送购买请求时过期
+    if self:_checkLevelPrizeExpired() then
+        G_Popup.tip(G_lang.get("levelprize_txt_has_expired"))
+        return
+    end
+    G_HandlersManager.activityHandler:sendBuyLevelPrize(prizeId, buyNum)
+end
+
+--收到购买请求
+function LevelPrizePop:_onBuyPrize(data)
+    if type(data) ~= "table" then return end
+
+    if self._prizeListView then
+        self._prizeListView:updateCellNums(#self._prizeListDatas)
+    end
+
+    --组装awards
+    local buyId = rawget(data, "id") or 0
+    local buyCount = rawget(data, "count") or 0
+
+    if buyId > 0 and buyCount > 0 then
+        local goodInfo = G_ConfigHelper.get("level_prize_item", buyId)
+        local awards = self:_getAwardList(buyId)
+        for i=1,#awards do
+            awards[i].size = awards[i].size*buyCount
+        end
+        if goodInfo.buy_type == ActivityConst.LEVEL_PRIZE_RECHARGE_TYPE then
+            G_Popup.awardSummary(awards)
+        else
+            G_Popup.awardTips(awards)
+        end
+        if goodInfo.buy_type == ActivityConst.LEVEL_PRIZE_FREE_TYPE then
+            self:_initFreeBoxUi()
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_LEVELPRIZE_UPDATE_REDPOINT, nil, false)
+        end
+    end
+end
+
+--获取道具列表
+function LevelPrizePop:_getAwardList(buyId)
+    local goodInfo = G_ConfigHelper.get("level_prize_item", buyId)
+    local awards = {}
+    for i=1,ActivityConst.LEVEL_PRIZE_ITEM_NUM do
+        local iType = goodInfo["type"..i]
+        if iType > 0 then
+            awards[#awards+1] = {type=iType, value=goodInfo["value"..i], size=goodInfo["size"..i]}
+        end
+    end
+    return awards
+end
+
+--更新
+function LevelPrizePop:_updatePrizeListView()
+    if self._prizeListView then
+        self._prizeListView:setCellNums(#self._prizeListDatas, false)
+    end
+end
+
+--添加计时器
+function LevelPrizePop:_addTimer()
+    self:_removeTimer()
+    local endTime = self:_getLevelPrizeEndTime()
+    self:_updateTimeInfo()
+    if endTime > G_ServerTime:getTime() then
+        self._getPrizeTimer = GlobalFunc.addTimer(1,function(dt)
+            self:_updateTimeInfo()
+        end)
+    end
+end
+
+--刷新时间
+function LevelPrizePop:_updateTimeInfo()
+    local endTime = self:_getLevelPrizeEndTime()
+    --过期处理
+    if endTime - G_ServerTime:getTime() <= 0 then
+        self:_removeTimer() -- 结束倒计时
+    end
+    self._csbNode:updateLabel("Text_time", self:_getLeftTimeStr())
+end
+
+function LevelPrizePop:_getLeftTimeStr()
+    local endTimeString = nil
+    local endTime = self:_getLevelPrizeEndTime()
+    if endTime - G_ServerTime:getTime() > 0 then
+        endTimeString = G_lang.get("levelprize_txt_left_time", {leftTime=G_ServerTime:getLeftHMSFormat(endTime)})
+    else
+        endTimeString = G_lang.get("activity_text_is_over")
+    end
+    return endTimeString
+end
+
+--获取当前等级礼包的结束时间
+function LevelPrizePop:_getLevelPrizeEndTime()
+	local prizeData = G_Me.levelPrizeData:getLevelTargetDatasByIndex(self._prizeIndex)
+    local levelId = prizeData.level_id
+    --dump(levelId,"等级id")
+    --dump(G_Me.levelPrizeData:getLevelPrizeEndTime(levelId),"过期时间")
+    return G_Me.levelPrizeData:getLevelPrizeEndTime(levelId)
+end
+
+--检查当前等级礼包是否过期
+function LevelPrizePop:_checkLevelPrizeExpired()
+    local prizeData = G_Me.levelPrizeData:getLevelTargetDatasByIndex(self._prizeIndex)
+    local levelId = prizeData.level_id
+    return G_Me.levelPrizeData:checkLevelPrizeExpired(levelId)
+end
+
+--移除计时器
+function LevelPrizePop:_removeTimer()
+    if self._getPrizeTimer then
+        GlobalFunc.removeTimer(self._getPrizeTimer)
+        self._getPrizeTimer = nil
+    end
+end
+
+return LevelPrizePop

@@ -1,0 +1,528 @@
+--[====================[
+
+    告示栏详情弹框
+    作者：kaka
+    
+]====================]
+
+local HomelandBoardDetail = class("HomelandBoardDetail",function()
+    return cc.Node:create()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+
+local HomelandUIHelper = require ("app.scenes.homeland.HomelandUIHelper")
+local HomeBuild = require("app.cfg.home_build")
+local HomeBuilding = require("app.cfg.home_building")
+local HomeTask = require("app.cfg.home_task")
+local HomelandConst = require("app.const.HomelandConst")
+local ResTypeConst = require("app.const.ResTypeConst")
+
+function HomelandBoardDetail:ctor(buildingId, friendId)
+
+    self:setNodeEventEnabled(true)
+
+    self._friendId = friendId or 0
+    self._buildingId = buildingId or 0  --建筑物唯一id
+    self._buildingInfo = nil   --建筑物数据
+    self._buildingCfg = nil 
+    -- self._styleInfo = nil      --风格数据
+    self._taskInfo = nil       --任务数据
+    self._taskCfg = nil
+
+    self._scrollView = nil
+    self._finishBtn = nil       --完成任务按钮
+    self._gotoBtn = nil         --前往任务按钮
+    self._addCountBtn = nil     --购买任务次数按钮
+    self._addFinishCountBtn = nil     --购买完成次数按钮
+    self._btnEffect = nil       -- 流光效果
+
+end
+
+ 
+function HomelandBoardDetail:_initData()
+    if self._friendId == 0 then
+        self._buildingInfo = G_Me.homelandData:getMyBuildingById(self._buildingId)
+        self._taskInfo = G_Me.homelandData:getMyTaskInfo()
+    else
+        self._buildingInfo = G_Me.homelandData:getFriendBuildingInfoById(self._friendId, self._buildingId)
+        self._taskInfo = G_Me.homelandData:getFriendTaskInfoById(self._friendId)
+    end
+
+    if self._buildingInfo then
+        self._buildingCfg = HomeBuild.get(self._buildingInfo.baseId)
+        assert(self._buildingCfg, " cannot find home_build id = "..self._buildingInfo.baseId)
+        -- self._styleInfo = G_Me.homelandData:getStyleCfg(self._buildingInfo, self._buildingCfg)
+    end
+
+    if self._taskInfo then
+        self._taskCfg = HomeTask.get(self._taskInfo.id)
+        assert(self._taskCfg, " cannot find home_task id = "..self._taskInfo.id)
+    end
+
+end
+
+
+function HomelandBoardDetail:onEnter()
+
+    self:_initData()
+
+    self:_initUI()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_FINISH_TASK, self._onFinishTask, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_BUY_FRIEND_TASK_FINISH_COUNT, self._onBuyFinishTaskCountOk, self)
+
+    --任务可能要重置时
+    if self._friendId == 0 then
+        uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_GET_HOME_TASK_INFO, self._onRefreshTask, self)
+        uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_BUY_MY_TASK_FINISH_COUNT, self._onBuyTaskFinishCountOk, self)    
+    else
+        uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_GET_FRIENDS_DETAIL, self._onRefreshTask, self)
+    end
+
+    if G_Me.homelandData:isExpired() then
+        self:_sendRefreshTask()
+    else
+        self:_updateView()
+    end  
+
+end
+
+
+function HomelandBoardDetail:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+
+    if self._btnEffect ~= nil then
+        self._btnEffect:removeFromParent()
+        self._btnEffect = nil
+    end
+
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+end
+
+
+function HomelandBoardDetail:_initUI()
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("HomelandBoardDetail","homeland"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+    self:setPosition(display.cx, display.cy)
+
+    UpdateNodeHelper.updateCommonFullPop(self,self._buildingCfg.name,
+        function()
+            self:removeFromParent(true)
+        end
+    )
+
+    local topInfoNode = self._csbNode:getSubNodeByName("ProjectNode_top")
+    HomelandUIHelper.updateBuildingTopInfo(topInfoNode, self._buildingInfo, self._buildingCfg, 1.2)
+    -- topInfoNode:updateImageView("Image_build", {scale=1.5})
+
+    self._csbNode:updateLabel("Text_title1",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE, 
+        outlineSize = 2
+        })
+
+    self._finishBtn = self:getSubNodeByName("ProjectNode_confirm")
+    UpdateButtonHelper.updateBigButton(self._finishBtn,
+        {desc = self._friendId == 0 and G_lang.get("homeland_btn_text_finish") or
+            G_lang.get("homeland_btn_text_finish_friend"),
+        callback = function( ... )
+            self:_doFinishTask()
+        end,
+        visible = self._taskInfo ~= nil,
+        state = UpdateButtonHelper.STATE_ATTENTION })
+
+    self:updateButton("Button_back", {
+        visible = self._friendId == 0,   --好友不可见
+        callback = function ( ... )
+            G_ModuleDirector:pushModule(G_FunctionConst.FUNC_HOMELAND_STYLE, function()
+                return require("app.scenes.homeland.HomelandStyleScene").new()
+            end)
+
+            -- self:removeFromParent(true)
+        end})
+
+    self._addCountBtn = self:updateButton("Button_add_count", {
+        callback = handler(self, self._doAddCount)})
+    self._addCountBtn:setVisible(false)
+    --没有配置购买功能id
+    -- if self._friendId == 0 and self._taskCfg and self._taskCfg.function_cost_id > 0 then
+    --     self._addCountBtn:setVisible(false)
+    -- end
+
+    self._gotoBtn = self:updateButton("Button_goto", {
+        callback = handler(self, self._onGoto)})
+
+    self._scrollView = self:getSubNodeByName("ScrollView_items")
+    self._scrollView:setSwallowTouches(false)
+
+    --今日可完成家园任务次数
+    self:updateLabel("Text_finish_task_count_title",{
+        text = G_lang.get("homeland_txt_can_finish_count")})
+
+    self._addFinishCountBtn = self._csbNode:updateButton("Button_add_task_count", {
+        callback = handler(self, self._doAddFinishTaskCount)
+    })
+
+    -- local addFinishCountPanel = self._csbNode:updateButton("Panel_add_task_finish",{
+    --     visible = self._friendId ~= 0 })
+
+    -- local masterAwardPanel = self._csbNode:updateButton("Panel_master_award",{
+    --     visible = self._friendId == 0 })
+
+end
+
+--完成任务
+function HomelandBoardDetail:_doFinishTask( ... )
+    if not self._taskInfo then return end
+
+    local uid = (self._friendId == 0 and G_Me.userData.id or self._friendId)
+
+    local leftFinishCount = G_Me.homelandData:getLeftFriendTaskFinishCount()
+    local finishCount = self:_getTaskFinishCount()
+
+    --若任务完成次数已达上限，弹出提示该任务已到可完成次数上限
+    --修改2016.12 自己完成自己任务不计入次数
+    if self._friendId ~= 0 and finishCount >= self._taskInfo.completeCount then 
+        G_Popup.tip(G_lang.get("homeland_txt_task_finish_max"))
+
+    --若玩家本日可完成次数已达上限，弹出次数购买框
+    --若购买已达上限，弹出提示：今日家园任务完成次数已达上限
+    elseif leftFinishCount == 0  then
+        HomelandUIHelper.showBuyFriendFinishTaskCount()
+    else
+        if G_Me.homelandData:isExpired() then
+            if self._friendId == 0 then
+                G_Popup.tip(G_lang.get("homeland_txt_task_refreshed"))
+            else
+                G_Popup.tip(G_lang.get("homeland_txt_friend_task_refreshed"))
+            end
+            self:_sendRefreshTask()
+        else
+            G_HandlersManager.homelandHandler:sendFinishTask(uid,self._taskCfg.task_type)
+        end
+    end
+
+end
+
+function HomelandBoardDetail:_onFinishTask( data )
+    if type(data) ~= "table" then return end
+
+    local awards = rawget(data, "awards") or nil
+    if awards then
+        G_Popup.awardTips(awards)
+    end
+
+    --更新数据
+    self:_initData()
+
+    self:_updateTaskFinishCount()
+    self:_updateFinishTaskCount()
+    self:_updateTaskProgress()
+
+end
+
+
+--请求刷新任务
+function HomelandBoardDetail:_sendRefreshTask()
+
+    G_Me.homelandData:resetData()  --重置购买次数
+
+    --自己家园任务
+    if self._friendId == 0 then 
+        G_HandlersManager.homelandHandler:sendGetMyTaskInfo() 
+    else
+        --好友任务过期 不重新拉这条协议了，表现会不对，单独拉好友任务信息，后端说不好做
+        -- G_HandlersManager.homelandHandler:sendGetFriendsDetail(self._friendId)
+    end
+end
+
+function HomelandBoardDetail:_onRefreshTask( data )
+    if type(data) ~= "table" then return end
+
+    self:_initData()
+    self:_updateView()
+
+end
+
+--购买任务可完成次数
+function HomelandBoardDetail:_onBuyTaskFinishCountOk()
+
+    self:_initData()
+
+    self:_updateTaskFinishCount()
+    G_Popup.tip(G_lang.get("homeland_txt_buy_task_count_ok"))
+
+end 
+
+
+--增加购买次数
+function HomelandBoardDetail:_doAddCount()
+    if self._friendId ~= 0 then return end
+
+    HomelandUIHelper.showBuyMyFinishTaskCount(self._taskInfo, self._taskCfg)
+
+end
+
+--购买我可以完成好友的任务次数
+function HomelandBoardDetail:_onBuyFinishTaskCountOk()
+
+    self:_updateFinishTaskCount(true)
+    G_Popup.tip(G_lang.get("homeland_txt_buy_finish_count_ok"))
+
+end 
+
+--点击购买我可以完成好友任务的次数
+function HomelandBoardDetail:_doAddFinishTaskCount( ... )
+    
+    require("app.scenes.homeland.HomelandUIHelper").showBuyFriendFinishTaskCount()
+end
+
+
+--前往
+function HomelandBoardDetail:_onGoto()
+    if not self._taskCfg then return end
+
+    local functionId = self._taskCfg.function_id
+
+    if functionId > 0 then
+
+        --避免重复嵌套跳转到家园
+        if functionId == G_FunctionConst.FUNC_HOMELAND or 
+            functionId == G_FunctionConst.FUNC_HOMELAND_TASK then
+            G_Popup.tip(G_lang.get("homeland_txt_already_in"))
+            return
+        end
+        G_ModuleEntranceHelper.enterEntranceByFuncId(functionId)
+    end
+end
+
+--获得任务已完成次数
+function HomelandBoardDetail:_getTaskFinishCount( ... )
+
+    if not self._taskInfo then return 0 end
+
+    return self._taskInfo.completeCount - self._taskInfo.remainCompleteCount
+
+end
+
+
+function HomelandBoardDetail:_updateView( ... )
+
+    self:_updateTaskInfo()
+end
+
+--更新任务可完成次数
+function HomelandBoardDetail:_updateTaskFinishCount()
+    if not self._taskInfo then return end
+
+    -- print("mmmmmmmmmmmmmm  uid="..G_Me.userData.id)
+    -- dump(self._taskInfo)
+
+    local maxFinishCount = self._taskInfo.completeCount  --最多可完成次数
+    local finishCount = self:_getTaskFinishCount()   --已完成次数
+    finishCount = math.min(finishCount,maxFinishCount)
+    --local canFinishCount = (maxFinishCount-finishCount)
+    --canFinishCount = math.max(canFinishCount, 0)
+    -- print("ddddddddddddddddddd------"..finishCount.."/"..maxFinishCount)
+    self:updateLabel("Text_finish_count",finishCount.."/"..maxFinishCount)
+
+end
+
+--更新可完成家园任务次数
+function HomelandBoardDetail:_updateFinishTaskCount(withAni)
+    if not self._taskInfo then return end
+
+    local leftFinishCount = G_Me.homelandData:getLeftFriendTaskFinishCount()
+
+    local countLabel = self:getSubNodeByName("Text_finish_task_count")
+    if withAni then
+        countLabel:updateTxtValue(leftFinishCount)
+    else
+        countLabel:setString(leftFinishCount)
+    end
+
+end
+
+
+--任务进度
+function HomelandBoardDetail:_updateTaskProgress()
+    
+    if not self._taskInfo or not self._taskCfg then return end
+
+    --获取任务进度
+    local progress = 0
+    local dailyTaskData = G_Me.dailyTaskData:getDataByRequireType(self._taskCfg.task_type)
+    if dailyTaskData ~= nil then
+        progress = dailyTaskData.value or 0
+    end
+
+    local taskDescLabel = self:getSubNodeByName("Text_task_desc")
+    taskDescLabel:setString("")
+    taskDescLabel:removeAllChildren()
+    local descStr = string.format(self._taskCfg.description, self._taskCfg.task_value)
+    local contentStr = G_lang.get("homeland_txt_task_content", {
+        desc = descStr,
+        color = G_Colors.colorToNumber(G_Colors.getColor(self._taskCfg.color, true)),
+        progress = progress,
+        taskValue = self._taskCfg.task_value})
+
+    local contentRichText = ccui.RichText:createWithContent(contentStr)
+    contentRichText:formatText()
+    taskDescLabel:addChild(contentRichText)
+    local size = contentRichText:getVirtualRendererSize()
+    contentRichText:setPosition(cc.p(size.width/2, size.height/2-11))
+    -- contentRichText:setContentSize(400,50)
+
+    if self._btnEffect ~= nil then
+        self._btnEffect:removeFromParent()
+        self._btnEffect = nil
+    end
+
+    --完成任务按钮
+    local canGetAward = progress >= self._taskCfg.task_value --G_Me.homelandData:canGetTaskAward(self._taskInfo)
+    local hasGetAward = G_Me.homelandData:hasGetTaskAward(self._taskInfo)
+    UpdateButtonHelper.updateBigButton(self._finishBtn,{
+        -- state = UpdateButtonHelper.STATE_ATTENTION,
+        visible = not hasGetAward and canGetAward
+    })
+
+    --已完成
+    self:updateImageView("Image_complete", {visible=hasGetAward})
+
+    --没有领取过并且当前不可领奖
+    if not hasGetAward and not canGetAward then
+        self._gotoBtn:setVisible(true)
+    else
+        self._gotoBtn:setVisible(false)
+    end
+
+    local leftFinishCount = G_Me.homelandData:getLeftFriendTaskFinishCount()
+    local leftBuyFinishCount = G_Me.homelandData:getLeftCanBuyFriendTaskFinishCount()
+
+    local maxFinishCount = self._taskInfo.completeCount  --最多可完成次数
+    local finishCount = self:_getTaskFinishCount()   --已完成次数
+    local canFinishCount = (maxFinishCount-finishCount)
+    canFinishCount = math.max(canFinishCount, 0)
+
+    --修改2016.12 自己始终能完成
+    if not hasGetAward and canGetAward and (leftFinishCount > 0 or leftBuyFinishCount > 0)
+        and (self._friendId==0 or canFinishCount > 0) then
+        self._btnEffect = RoundEffectHelper.addBigBtnRoundEffect(self._finishBtn)
+    end
+
+end
+
+--更新任务信息
+function HomelandBoardDetail:_updateTaskInfo()
+
+    if not self._taskCfg then return end
+
+    --任务品质
+    local taskColor = self._taskCfg.color
+    local qualityTxt = G_lang.get("homeland_txt_task_normal")
+    if taskColor == 5 then
+        qualityTxt = G_lang.get("homeland_txt_task_good")
+    elseif taskColor == 4 then
+        qualityTxt = G_lang.get("homeland_txt_task_middle")
+    end
+    
+    UpdateNodeHelper.updateQualityLabel(self:getSubNodeByName("Text_task_cur_color"),
+        taskColor, qualityTxt,nil,true)
+
+    local maxQualityTaskLabel = self:getSubNodeByName("Text_task_max_color")
+    maxQualityTaskLabel:setString("")
+    maxQualityTaskLabel:removeAllChildren()
+    local richStr = G_lang.get("homeland_txt_task_max_quality", {
+        maxQuality = G_lang.get("homeland_txt_task_good"),
+        color = G_Colors.colorToNumber(G_Colors.getColor(5, true))
+    })
+
+    local qualityRichText = ccui.RichText:createWithContent(richStr)
+    qualityRichText:formatText()
+    maxQualityTaskLabel:addChild(qualityRichText)
+    local size = qualityRichText:getVirtualRendererSize()
+    qualityRichText:setPosition(cc.p(size.width/2, size.height/2-11))
+
+    self:_updateTaskFinishCount()
+    self:_updateFinishTaskCount()
+    self:_updateTaskProgress()
+    self:_updateAwardInfo()
+end
+
+
+function HomelandBoardDetail:_updateAwardInfo()
+
+    if not self._taskCfg then return end
+
+    --主人奖励
+    for i=1, 2 do
+        local reward_type = self._taskCfg["master_reward_type"..i]
+        local reward_value = self._taskCfg["master_reward_value"..i]
+        local reward_size = self._taskCfg["master_reward_size"..i]
+        self:updateImageView("Image_icon_"..i,{visible=false})
+        if reward_size > 0 then
+            local params = TypeConverter.convert({type=reward_type,value=reward_value})
+            self:updateImageView("Image_icon_"..i,{texture=params.icon_mini, visible=true})
+        end
+        self:updateLabel("Text_award_"..i, {text = reward_size,
+            visible = reward_size > 0})
+    end
+
+    --额外增加仙院令产出
+    local styleAttrValue =  G_Me.homelandData:getTotalStyleAddResValue(HomelandConst.STYLE_ADD_AWARD_ATTR_TYPE)
+
+    --任务奖励
+    local goodList = {}
+    for i=1, 2 do
+        local reward_type = self._taskCfg["reward_type"..i]
+        local reward_value = self._taskCfg["reward_value"..i]
+        local reward_size = self._taskCfg["reward_size"..i]
+        local addAward_size = 0 
+        if reward_size > 0 then
+            if reward_type == TypeConverter.TYPE_NEW_RES and reward_value == ResTypeConst.HOMELAND_TOTEN_ID then
+                addAward_size = styleAttrValue
+            end
+            goodList[i] = {
+                type=reward_type, 
+                value=reward_value, 
+                size=reward_size+addAward_size,
+            }
+        end
+    end
+
+    if self._scrollView then
+        self._scrollView:removeAllChildren(true)
+    end
+
+    self._scrollView:setSwallowTouches(false)
+
+    local goodList = goodList or {}
+
+    local scrollViewSize = self._scrollView:getContentSize()
+    require("app.common.WidgetTools").createIconsInPanel(self._scrollView, 
+        {awards=goodList, leftMargin = 0, scale=0.8, yOffset = 15})
+
+    if #goodList > 3 then
+        self._scrollView:setBounceEnabled(true)
+        self._scrollView:setSwallowTouches(true)
+    else
+        self._scrollView:setBounceEnabled(false)
+    end
+
+    --总宽度
+    local width = 100*(#goodList+1) + (#goodList)*10
+    local innerWidth = width > scrollViewSize.width and width or scrollViewSize.width
+    self._scrollView:setInnerContainerSize(cc.size(innerWidth,100))
+
+end
+
+return HomelandBoardDetail

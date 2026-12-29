@@ -1,0 +1,287 @@
+
+-- 法宝待机action
+
+local SpineCache = sp.SpineCache:getInstance()
+
+local ActionSkeletonEntry = class("ActionSkeletonEntry", require "app.scenes.battle.entry.ActionEntry")
+
+function ActionSkeletonEntry:ctor(...)
+
+    ActionSkeletonEntry.super.ctor(self, ...)
+
+    -- 当前播放的事件名称
+    self._curEventName = nil
+
+end
+
+function ActionSkeletonEntry:update(frameIndex)
+
+    -- 跳转至某一帧
+    if self._jumpTo then
+
+        self._jumpTo = false
+
+        self:initEntryAtFrame(self._eventStartFrame)
+        -- 马上播开始帧这一帧
+        ActionSkeletonEntry.super.update(self, self._eventStartFrame)
+        -- 然后跳到下一帧
+        return false, "jumpTo", self._eventStartFrame+1
+
+    elseif self._eventFinishFrame and frameIndex == self._eventFinishFrame+1 then
+
+        if self._ended then
+            return true, "finish"
+        elseif not self._repeated and self._curEventName ~= self._defaultEvent then
+            self:jumpTo(self._defaultEvent, true)
+        end
+        -- 马上播开始帧这一帧
+        ActionSkeletonEntry.super.update(self, self._eventStartFrame)
+
+        return false, "jumpTo", self._eventStartFrame+1
+
+    end
+
+    -- 更新
+    local fx = string.gsub("f0", "%d", frameIndex)
+    local actionJson = self._data
+
+    local event = actionJson.events[fx]
+    local needFlush = nil
+
+    if self._eventStartFrame then
+        if frameIndex + self._eventStartFrame == self._eventFinishFrame then
+            -- 伪造一个finish，用来刷新显示
+            needFlush = "finish"
+        end
+    end
+
+    for k, v in pairs(actionJson) do
+        if type(v) == "table" and k ~= "events" and k ~= "sp_reference_layer" then
+            self._actionStepArr[k] = self._actionStepArr[k] or self:_actionStep(k, v)
+            self._actionStepArr[k](frameIndex, needFlush or event)
+        end
+    end
+
+    if event == "finish" then
+        for k, action in pairs(self._actionArr) do
+            if action.isEntry then
+                action:stop()
+            end
+        end
+    end
+
+    return event == "finish", event
+
+end
+
+-- 根据所选帧数判断当前已保存的节点是否存在并且是否是entry，如果有就初始化(initEntry)
+function ActionSkeletonEntry:initEntryAtFrame(frameIndex)
+
+    local battleField = self._battleField
+    local configCache = battleField:getConfigCache()
+
+    local jsonContent = configCache:getConfig(self._actionName)
+    local fx = string.gsub("f0", "%d", frameIndex)
+
+    for k, v in pairs(jsonContent) do
+        if v[fx] and self._actionArr[k] and self._actionArr[k].isEntry then
+            self._actionArr[k]:initEntry()
+        end
+    end
+
+end
+
+function ActionSkeletonEntry:jumpTo(eventName, repeated, ended)
+
+    local battleField = self._battleField
+    local configCache = battleField:getConfigCache()
+
+    local jsonContent = configCache:getConfig(self._actionName)
+
+    local events = jsonContent.events
+    local eventFinishName = eventName.."_stop"
+
+    local eventStartFrame = nil
+    local eventFinishFrame = nil
+    for k, v in pairs(events) do
+        if v == eventName then
+            eventStartFrame = tonumber(string.sub(k, 2))
+        elseif v == eventFinishName then
+            eventFinishFrame = tonumber(string.sub(k, 2))
+        end
+    end
+    assert(eventStartFrame and eventFinishFrame, "There is not event frame with name: "..eventName)
+
+    self._curEventName = eventName
+
+    self._eventStartFrame = eventStartFrame
+    self._eventFinishFrame = eventFinishFrame
+    self._repeated = repeated
+    self._ended = ended
+
+    self._jumpTo = true
+
+    return function(frameIndex)
+        return frameIndex + eventStartFrame > eventFinishFrame
+    end
+
+end
+
+function ActionSkeletonEntry:createDisplayNodeWithActionNode(key, actionNode, frameIndex, node)
+
+    local object = self._objects
+
+    local displayNode = node
+
+    if not displayNode then
+        -- 主卡牌
+        if key == "card_layer" then
+
+            displayNode = object:getCardSprite()
+
+        -- 卡牌残影
+        elseif key == "card_layer2" or key == "card_layer3" then
+
+            local node = display.newNode()
+            local cardSprite = object:getCardSprite()
+            node:setCascadeOpacityEnabled(true)
+            node:setCascadeColorEnabled(true)
+--            object:getCardBody():addChild(node, 2)
+            local order = -2
+            if key == "card_layer3" then order = -3 end
+            node:setLocalZOrder(order)
+            local card = cardSprite:getCardFaceSprite()
+            local sprite = nil
+            if not object:isSpine() then
+                sprite = card:createWithSpriteFrame()
+            else
+                local cardConfig = object:getCardConfig()
+                -- sprite = sp.SkeletonAnimation:create("spine_battle/"..cardConfig.res_id..".json", "spine_battle/"..cardConfig.res_id..".atlas", 0.55)
+
+                local spinePath = "spine/" .. cardConfig.res_id
+                local ret = SpineCache:addSpine(spinePath, 0.47)
+                assert(ret, "Could not find the spine file with path: " .. spinePath)
+
+                sprite = SpineCache:createSkeleton(spinePath)
+                sprite:setScale(1.19)
+
+                sprite:setToSetupPose()
+                sprite:setAnimation(0, "idle", true)
+            end
+
+            node:addChild(sprite)
+            sprite:setPosition(card:getPosition())
+            sprite:setScaleX(card:getScaleX())
+            node.setColorOffset = function(_, colorOffset)
+                sprite:setColorOffset(colorOffset)
+            end
+            node.getColorOffset = function()
+                return sprite:getColorOffset()
+            end
+
+            -- 此标记是表示在释放的时候需要删除
+            node.manualrelease = true
+
+            displayNode = node
+
+        -- 主底座
+        elseif key == "base_layer" then
+
+            displayNode = object:getCardBase(true)
+
+        elseif key == "base_layer_upgrade" then
+
+            displayNode = object:getCardBase()
+
+        -- 底座残影
+        elseif key == "base_layer2" or key == "base_layer3" then
+
+            local node = display.newNode()
+            local cardSprite = object:getCardBase(true)
+            node:setCascadeOpacityEnabled(true)
+            node:setCascadeColorEnabled(true)
+--            object:getCardBody():addChild(node, 2)
+            local order = -2
+            if key == "base_layer3" then order = -3 end
+            node:setLocalZOrder(order)
+            local card = cardSprite:getBaseFaceSprite()
+            -- card = tolua.cast(card, "CCSprite")
+           local sprite = cc.SpriteLighten:createWithSpriteFrame(card:getSpriteFrame())
+            -- local sprite = display.newSprite(card:getSpriteFrame())
+            node:addChild(sprite)
+            sprite:setPosition(card:getPosition())
+            sprite:setScaleX(card:getScaleX())
+            node.setColorOffset = function(_, colorOffset)
+                sprite:setColorOffset(colorOffset)
+            end
+            node.getColorOffset = function()
+                return sprite:getColorOffset()
+            end
+
+            -- 此标记是表示在释放的时候需要删除
+            node.manualrelease = true
+
+            displayNode = node
+
+        -- 特效
+        elseif string.match(key, "sp_down_layer") or string.match(key, "sp_up_layer") then
+
+            local fx = string.gsub("f0", "%d", frameIndex)
+            local start = actionNode[fx].start or actionNode[fx][1]
+
+            local spJson = {spId=actionNode.spId or start.spId, x=start.x, y=start.y, scaleX=start.scaleX, scaleY=start.scaleY, opacity=start.opacity, rotation=start.rotation}
+
+            local SpEntry = require "app.scenes.battle.entry.SpEntry"
+            local spEntry = SpEntry.new(spJson, object, self._battleField, actionNode.hasColor, true)
+            displayNode = spEntry
+
+            -- 特效这里分位置，如果有指定攻击者位置的，则需要计算差值来做适配
+            if key == "sp_down_layer" then
+                -- 1表示打横排，具体是哪一排服务器定
+                if self._atkSpPos == 1 then
+                    -- 参考位置
+                    displayNode._refPosition = cc.p(start.x, start.y)
+
+                    local location = self._atkSpLocation <= 3 and 2 or 5
+                    -- 获取敌方位置
+                    local Location = require "app.scenes.battle.Location"
+                    local locationPosition = Location.getKnightPositionByIdentityAndIndex(object:getIdentity() == 1 and 2 or 1, location)
+                    local position = cc.pAdd(locationPosition, cc.pMul(cc.pSub(cc.p(0, start.y), self._spRefPos), object:getScale()))
+                    -- 源位置
+                    displayNode._originalPosition = object:getCardBody():convertToNodeSpace(self._battleField:getBattleField():convertToWorldSpace(position))
+                end
+            end
+
+        end
+    end
+
+    assert(displayNode, "The displayNode could not be nil with key: "..key.." and name: "..self._actionName)
+
+    if displayNode.isEntry then
+        if string.match(key, "sp_up_layer") then
+            object:addToBodyFore(displayNode:getObject())
+        else
+            object:addToBodyBack(displayNode:getObject())
+        end
+        self:addEntryToNewQueue(displayNode, displayNode.updateEntry)
+    else
+        if key == "card_layer2" or key == "card_layer3" or key == "base_layer2" or key == "base_layer3" then
+            object:getCardBody():addChild(displayNode)
+        end
+    end
+
+    return displayNode
+
+end
+
+function ActionSkeletonEntry:setDefaultEvent(event)
+    self._defaultEvent = event
+end
+
+function ActionSkeletonEntry:jumpToEvent(event, repeated, ended)
+    return self:jumpTo(event, repeated, ended)
+end
+
+function ActionSkeletonEntry:getCurEventName() return self._curEventName end
+
+return ActionSkeletonEntry

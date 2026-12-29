@@ -1,0 +1,627 @@
+--[[
+    随机商店自动购买结果弹窗
+    au:567
+    date:2020/07/23
+    ver:4.9.6
+]]
+
+local ShopRandomFastResultPop = class("ShopRandomFastResultPop", function()
+    return display.newNode("ShopRandomFastResultPop")
+end)
+
+local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+local TypeConverter = require "app.common.TypeConverter"
+local UpdateNodeHelper = require ("app.common.UpdateNodeHelper")
+local ArenaRushRewardCell = require("app.scenes.arena.ArenaRushRewardCell")
+local ItemConst = require("app.const.ItemConst")
+local ShopUtils = require("app.scenes.shopCommon.ShopUtils")
+local ShopThirtyThreeFastPop = require("app.scenes.shopCommon.ShopThirtyThreeFastPop")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+
+ShopRandomFastResultPop.JUDGE_FINISH_BUY = 1
+ShopRandomFastResultPop.JUDGE_FINISH_REFRESH = 2
+
+function ShopRandomFastResultPop:ctor( shopId, params )
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._listView = nil
+    self._params = params
+    self._shopId = shopId
+    self._refreshNum = 0
+
+    self._refreshNode = nil
+    self._resNode = nil
+    self._goldNode = nil
+    self._textAuto = nil
+    self._confirmBtn = nil
+
+    self._refreshItemCount = 0
+    self._resCount = 0
+    self._goldCount = 0
+
+    self._searchIndex = 1
+
+    self._shopInfo = {}
+    self._awards = {}
+    self._awardsKeyValue = {}
+    self._choiceList = {}
+
+    self._isUseType1 = false
+
+    self._stop = false
+    self._notEnough = false
+
+    --5.1.0 仙玉商店自动购买优化
+    self._refreshRule = nil     --随机商店刷新规则（目前只支持仙玉商店，或可通用）
+    self._upRankCost = nil      --仙玉商店自动购买神将培养中每件装备每个品阶需要的材料
+    self._preCost = nil         --仙玉商店预消耗的材料（用来判断某一装备材料是否足够，处理两种装备需求相同材料时数量判断的问题）
+    self._lastRank = 0          --用于纪录已满足材料的最大品阶
+end
+
+function ShopRandomFastResultPop:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOP_INFO_NTF, self._onReciveData,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BUY_SHOP_RESULT,self._onBuyResult,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOP_COMMON_CONTINUE_BUY,self._buyGoods,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BUY_SHOP_RESULT_FAIL, self._onSendFail,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BUY_SHOP_REFRESH_FAIL, self._onSendFail,self)
+    self:_initData()
+    self:_initUI()
+end
+
+-----------------------初始化界面-----------------------
+
+function ShopRandomFastResultPop:_initData()
+    self._shopInfo =  G_ConfigHelper.get("shop_info", self._shopId)
+    self._choiceList = G_Me.shopCommonData:getRandomShopData():getRandomFastChoice(self._shopId)
+    self:_initDataSpecifiedShopDeal()
+end
+
+function  ShopRandomFastResultPop:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ShopRandomFastResultPop","shopCommon"))
+	self:addChild(self._csbNode)
+    self:center()
+
+	UpdateNodeHelper.updateCommonNormalPop(self, G_lang.get("lang_shop_random_fast_buy"))
+
+    self:_initTextAuto()
+    self:_initBtn()
+    self:_initResNode()
+    self:_buyGoods()
+end
+
+-->>Function
+--  Destription: 初始化按钮
+function ShopRandomFastResultPop:_initBtn()
+    self._confirmBtn = self:getSubNodeByName("Node_confirm")
+    UpdateButtonHelper.updateNormalButton(self._confirmBtn, {
+        state = UpdateButtonHelper.STATE_ATTENTION,
+        desc = G_lang.get("common_btn_stop"),
+        callback = function()
+            self:_onBtnClick()
+        end
+    })
+end
+
+-->>Function
+--  Destription: 初始化资源消耗
+function ShopRandomFastResultPop:_initResNode()
+    self._refreshNode = self._csbNode:getSubNodeByName("ProjectNode_refresh")
+    self._resNode = self._csbNode:getSubNodeByName("ProjectNode_res")
+    self._goldNode = self._csbNode:getSubNodeByName("ProjectNode_gold")
+    self._csbNode:updateLabel("Text_rush_title", G_lang.get("lang_shop_random_refresh_num_text"))
+
+    self:_updateCost()
+end
+
+function ShopRandomFastResultPop:_initTextAuto()
+    self._textAuto = self._csbNode:getSubNodeByName("Text_auto")
+    self._textAuto:setVisible(true)
+    local delay = cc.DelayTime:create(0.5)
+    local seq1 = cc.Sequence:create(delay, cc.CallFunc:create(function ()
+        self._textAuto:setString(self._textAuto:getString() .. ".")
+    end))
+    local rep1 = cc.Repeat:create(seq1, 3)
+
+    local sequence = cc.Sequence:create(delay, cc.CallFunc:create(function ()
+        self._textAuto:setString(G_lang.get("lang_shop_random_fast_auto_buy"))
+    end), rep1)
+    local rep = cc.RepeatForever:create(sequence)
+    self._csbNode:runAction(rep)
+end
+
+-->>Function
+--  Destription: 更新界面
+function ShopRandomFastResultPop:_updateView()
+    self:_updateCost()
+    self:_updateAwardList()
+end
+
+-->>Function
+--  Destription: 更新消耗
+function ShopRandomFastResultPop:_updateCost()
+    self._csbNode:updateLabel("Text_rush_num", self._refreshNum)
+    self:_updateResNode(self._refreshNode, {
+        type = TypeConverter.TYPE_ITEM,
+        value = ItemConst.SHUA_XIN_LING_ID,
+        size = self._refreshItemCount,
+    })
+
+    self:_updateResNode(self._resNode, {
+        type = self._shopInfo.refresh_cost_type2,
+        value = self._shopInfo.refresh_cost_value2,
+        size = self._resCount,
+    })
+
+    self:_updateResNode(self._goldNode, {
+        type = TypeConverter.TYPE_GOLD,
+        value = 0,
+        size = self._goldCount,
+    })
+end
+
+-->>Function
+--  Destription: 更新CommonFullResNode
+function ShopRandomFastResultPop:_updateResNode( node, param )
+    assert(param.type ~= 0, "type error")
+
+    local params = {
+        type = param.type,
+        value = param.value,
+        size = param.size,
+        amountColor = G_Colors.COLOR_POPUP_DESC_NOTE,
+        outlineColor = false,
+    }
+    UpdateNodeHelper.updateCommonFullResNode(node, params)
+end
+
+-->>Function
+--  Destription: 更新获得道具列表
+function ShopRandomFastResultPop:_updateAwardList()
+    local needChangeH = #self._awards > 4 and 40 or 0
+    local num = math.ceil(#self._awards / ArenaRushRewardCell.COLS)
+    if self._listView ~= nil then
+        self._listView:removeFromParent()
+        self._listView = nil
+    end
+
+    local listPanel = self._csbNode:getSubNodeByName("Panel_listView")
+    local viewSize = listPanel:getContentSize()
+    local listView = require("app.ui.WListView").new(viewSize.width, viewSize.height-needChangeH, 480, 90, true)
+    listView:setFirstCellPaddigTop(2)
+    listView:setAnchorPoint(0,0)
+    listPanel:addChild(listView)
+    self._listView = listView
+    self._listView:setCreateCell(function()
+        return ArenaRushRewardCell.new()
+    end)
+    self._listView:setUpdateCell(function(_,cell,idx)
+        cell:updateCell(self._awards,idx)
+    end)
+
+    self._listView:setCellNums(num,false)
+end
+
+function ShopRandomFastResultPop:_updateBtn()
+    UpdateButtonHelper.updateNormalButton(self._confirmBtn,{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_sure"),
+    })
+    self:_updateIconEffect(self._confirmBtn)
+end
+
+function ShopRandomFastResultPop:_updateIconEffect( node )
+    local RoundEffectHelper = require("app.common.RoundEffectHelper")
+    RoundEffectHelper.addNormalBtnRoundEffect(node)
+end
+
+-->>Function
+--  Destription: 判断是否结束并处理ui
+function ShopRandomFastResultPop:_judgeFinish(state)
+    if self:_isFinish(state) or self._stop then
+        self:_updateBtn()
+        self._textAuto:setVisible(false)
+        G_Popup.tip(G_lang.get("lang_shop_random_fast_finish"))
+        return true    
+    end
+    return false
+end
+
+-----------------------事件回调-----------------------
+-->>Function
+--  Destription: 按钮点击回调
+function ShopRandomFastResultPop:_onBtnClick()
+    if self:_isFinish() or self._stop or self._notEnough then
+        self:removeFromParent()
+    else
+        self._stop = true
+        self._csbNode:stopAllActions()
+        self:_updateBtn()
+    end
+end
+
+-----------------------协议发送-----------------------
+-->>Function
+--  Destription: 发送购买协议
+function ShopRandomFastResultPop:_buyGoods()
+    if self:_judgeFinish(ShopRandomFastResultPop.JUDGE_FINISH_BUY) then return end
+
+    local goodsList = G_Me.shopCommonData:getRandomShopData():getGoodsDataList(self._shopId)
+
+    --当前道具已买完，刷新道具
+    if self._searchIndex > #goodsList then
+        self:_refreshGoods()
+        return
+    end
+
+    local isCostEnough = true
+    --从上次买的地方往后遍历能买的道具
+    for i = self._searchIndex, #goodsList do
+        local goodInfo = goodsList[i]
+        if goodInfo.buyCount <= 0 and goodInfo.randomCfg then
+            local goodType = goodInfo.randomCfg.type
+            local goodValue = goodInfo.randomCfg.value
+            local targetInfo = self._choiceList[goodType .. "_" .. goodValue]
+            local targetNum = targetInfo and (targetInfo.infinity and -1 or targetInfo.size) or 0
+            local getNum = self._awardsKeyValue[goodType .. "_" .. goodValue] or 0
+            local isCostGold = goodInfo.randomCfg.price_type == TypeConverter.TYPE_GOLD
+            local cannotBuy = isCostGold and not self._params.goldBuy
+            cannotBuy = cannotBuy or not isCostGold and not self._params.resBuy
+
+            --无限时targetNum为-1
+            if not cannotBuy and (targetNum < 0 or getNum < targetNum) then
+                if self:_isCostEnough(goodInfo) then
+                    G_HandlersManager.shopCommonHandler:sendBuyShopGoods(self._shopId, goodInfo.goodsId, 1)
+                    self._searchIndex = math.min(i + 1, #goodsList)
+                else
+                    isCostEnough = false
+                    break
+                end
+                return
+            end
+        end
+    end
+
+    --没有能买的道具时刷新
+    if isCostEnough then
+        self:_refreshGoods()
+    end
+end
+
+-->>Function
+--  Destription: 发送刷新协议
+function ShopRandomFastResultPop:_refreshGoods()
+    if self:_judgeFinish(ShopRandomFastResultPop.JUDGE_FINISH_REFRESH) then return end
+
+    --这儿要判断下刷新令刷新还是资源刷新
+    local reFreshCost, isEnough = self:_getRefreshCost()
+    if not isEnough then
+        local resName = TypeConverter.getName(self._shopInfo.resource_type, self._shopInfo.resource_value)
+        G_Popup.tip(G_lang.get("lang_shop_random_fast_no_refresh_cost", {resName = resName}))
+        return
+    end
+    if self._isUseType1 then
+        self._refreshItemCount = self._refreshItemCount + reFreshCost
+    else
+        self._resCount = self._resCount + reFreshCost
+    end
+    --刷新后从头遍历道具
+    self._searchIndex = 1
+    self:_updateRefreshRule()
+    G_HandlersManager.shopCommonHandler:sendRefreshShop(self._shopId, self._isUseType1, self._refreshRule)
+end
+
+
+-----------------------协议回调-----------------------
+-->>Function
+--  Destription: 刷新协议回调
+function ShopRandomFastResultPop:_onReciveData()
+    self._refreshNum = self._refreshNum + 1
+    self:_updateView()
+    self:_continueBuy()
+end
+
+-->>Function
+--  Destription: 购买协议回调
+function ShopRandomFastResultPop:_onBuyResult( data )
+    local goodInfo = G_ConfigHelper.get("shop_random_info", data.goods_id)
+    if goodInfo then
+        self._awards[#self._awards + 1] = {
+            type = goodInfo.type,
+            value = goodInfo.value,
+            size = goodInfo.size,
+        }
+        if not self._awardsKeyValue[goodInfo.type .. "_" .. goodInfo.value] then
+            self._awardsKeyValue[goodInfo.type .. "_" .. goodInfo.value] = 0
+        end
+        local goodSize = self._awardsKeyValue[goodInfo.type .. "_" .. goodInfo.value]
+        local isCostGold = goodInfo.price_type == TypeConverter.TYPE_GOLD
+        if isCostGold then
+            self._goldCount = self._goldCount + goodInfo.price
+        elseif goodInfo.price_type ~= TypeConverter.TYPE_MONEY then
+            self._resCount = self._resCount + goodInfo.price
+        end
+
+        if goodSize <= 0 then
+            local awards = {{type = goodInfo.type,value = goodInfo.value,size = goodInfo.size}}
+            G_Popup.awardTips(awards)
+        end
+
+        self._awardsKeyValue[goodInfo.type .. "_" .. goodInfo.value] = goodSize + goodInfo.size
+        self._awards = GlobalFunc.combineSameItems(self._awards)
+        self:_updateView()
+    end
+    self:_continueBuy()
+end
+
+-->>Function
+--  Destription: 继续购买
+function ShopRandomFastResultPop:_continueBuy( )
+    local delay = cc.DelayTime:create(0.25)
+    local sequence = cc.Sequence:create(delay, cc.CallFunc:create(function ()
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SHOP_COMMON_CONTINUE_BUY, nil, false, nil)
+    end))
+    self._csbNode:runAction(sequence)
+end
+
+-->>Function
+--  Destription: 协议返回错误码
+function ShopRandomFastResultPop:_onSendFail()
+    self:_updateBtn()
+    self._textAuto:setVisible(false)
+end
+
+-----------------------帮助方法-----------------------
+function ShopRandomFastResultPop:_getRefreshCost()
+
+    local shopRandomData = G_Me.shopCommonData:getRandomShopData()
+    if shopRandomData == nil then return end
+
+    local refreshMask = self._shopInfo.refresh_mask
+    if refreshMask == 0 then return end
+    local refreshCount = shopRandomData ~= nil and shopRandomData:getRefreshCount(self._shopId) or 0
+    local cost1,cost2 = ShopUtils.getRefreshPrice(self._shopId,refreshCount + 1)
+
+    local isCostEnough = true
+    local ownNum = 0
+    local params = {}
+    local realCostNum = 0
+
+    if refreshMask == 1 then
+        realCostNum = cost1
+        params = TypeConverter.convert({
+            type = self._shopInfo.refresh_cost_type1,
+            value = self._shopInfo.refresh_cost_value1,
+        })
+        ownNum = G_Responder.getNumByTypeAndValue(params.type,params.value)
+        isCostEnough = ownNum >= cost1
+        self._isUseType1 = true
+    elseif refreshMask == 2 then
+        realCostNum = cost2
+        self._isUseType1 = false
+        params = TypeConverter.convert({
+            type = self._shopInfo.refresh_cost_type2,
+            value = self._shopInfo.refresh_cost_value2,
+        })
+        ownNum = G_Responder.getNumByTypeAndValue(params.type,params.value)
+        isCostEnough = ownNum >= cost2
+    elseif refreshMask == 3 then
+        local ownNum1 = G_Responder.getNumByTypeAndValue(self._shopInfo.refresh_cost_type1,self._shopInfo.refresh_cost_value1)
+        local ownNum2 = G_Responder.getNumByTypeAndValue(self._shopInfo.refresh_cost_type2,self._shopInfo.refresh_cost_value2)
+        if ownNum1 >= cost1 then
+            realCostNum = cost1
+            isCostEnough = true
+            self._isUseType1 = true
+            params = TypeConverter.convert({
+                type = self._shopInfo.refresh_cost_type1,
+                value = self._shopInfo.refresh_cost_value1,
+            })
+            ownNum = ownNum1
+        else
+            realCostNum = cost2
+            isCostEnough = ownNum2 >= cost2
+            self._isUseType1 = false
+            params = TypeConverter.convert({
+                type = self._shopInfo.refresh_cost_type2,
+                value = self._shopInfo.refresh_cost_value2,
+            })
+            ownNum = ownNum2
+        end
+    end
+
+    return realCostNum, isCostEnough
+end
+
+function ShopRandomFastResultPop:_isFinish(state)
+    --未选择购买货币
+    if not self._params.goldBuy and not self._params.resBuy then
+        G_Popup.tip(G_lang.get("lang_shop_random_no_cost_tip"))
+        return true
+    end
+
+    local isFinish = true
+    for k, targetInfo in pairs(self._choiceList) do
+        local choiceType = targetInfo.type
+        local choiceValue = targetInfo.value
+        local needBuy = targetInfo.size > 0 or targetInfo.infinity
+        if needBuy and (not self._awardsKeyValue[choiceType .. "_" .. choiceValue] or
+            self._awardsKeyValue[choiceType .. "_" .. choiceValue] < targetInfo.size or 
+            targetInfo.infinity) then
+            isFinish = false
+        end
+    end
+
+    if state and 
+        state == ShopRandomFastResultPop.JUDGE_FINISH_REFRESH
+        and not isFinish then
+
+        isFinish = self._refreshNum >= self._params.buyRefreshNum
+    end
+
+    return isFinish
+end
+
+function ShopRandomFastResultPop:_isCostEnough(goodInfo)
+    if not goodInfo then return false end
+    local costParams = {{type = goodInfo.randomCfg.price_type, value = goodInfo.randomCfg.price_value, size = goodInfo.randomCfg.price}}
+
+    return G_Responder.enoughGoods(costParams, nil, function ()
+        G_Popup.tip(G_lang.get("lang_shop_random_fast_not_enough_coin"))
+        self:_updateBtn()
+        self._textAuto:setVisible(false)
+        self._notEnough = true
+        self._csbNode:stopAllActions()
+    end)
+
+end
+
+-----------------------特定商店特殊处理-----------------------
+function ShopRandomFastResultPop:_initDataSpecifiedShopDeal()
+    --仙玉商店要加上神将培养的材料
+    if self._shopId == require("app.const.ShopConst").THIRTYTHREE_RANDOM_SHOP then
+        self:_initDataThirtyThree()
+    end
+end
+
+function ShopRandomFastResultPop:_initDataThirtyThree()
+    --初始化材料消耗
+    local thirtyThreeChoice = G_Me.userBehaviorData:getCommonData(ShopThirtyThreeFastPop.THIRTY_THREE_FAST_CHOICE) or {}
+    for k, v in pairs(thirtyThreeChoice) do
+        local originSize = self._choiceList[k] and self._choiceList[k].size or 0
+        local infinity = self._choiceList[k] and self._choiceList[k].infinity or false
+        self._choiceList[k] = {
+            type = v.type,
+            value = v.value,
+            size = originSize + (v.size or 0)   ,
+            infinity = infinity or false
+        }
+    end
+    self._refreshRule = {}
+    self._upRankCost = {}
+    self._preCost = {}
+    self._lastRank = 0
+
+    --计算每个装备的每个品阶的材料
+    local equipUpRank = G_Me.userBehaviorData:getCommonData(ShopThirtyThreeFastPop.THIRTY_THREE_FAST_ID_INTMAP) or {}
+    for equipId, targetRank in pairs(equipUpRank) do
+        local equipData = G_Me.equipData:getEquipInfoByID(equipId)
+        --为了判断现在需要刷新什么品阶的材料
+        local baseId = equipData.serverData.base_id
+        self._upRankCost[equipId] = {}
+        local nowRank = equipData.serverData.rank
+        for i = nowRank, targetRank - 1 do
+            self._upRankCost[equipId][i] = {}
+            --这里先记下每个装备的每个品阶的材料
+            local equipInfo = G_ConfigHelper.get("equipment_info", baseId, i)
+            for j = 1, EquipCommon.UPRANK_MATERIAL_MAX_NUM do
+                local costType = equipInfo["material_type_" .. j] or 0
+                if costType ~= 0 then
+                    local costValue = equipInfo["material_value_" .. j] or 0
+                    local costSize = equipInfo["material_size_" .. j] or 0
+                    if not self._upRankCost[equipId][i][#self._upRankCost[equipId][i] + 1] then
+                        self._upRankCost[equipId][i][#self._upRankCost[equipId][i] + 1] = {
+                            type = costType,
+                            value = costValue,
+                            size = costSize
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    self:_updateRefreshRule({isInit = true})
+
+end
+
+function ShopRandomFastResultPop:_updateRefreshRule(params)
+    params = params or {}
+    if self._shopId == require("app.const.ShopConst").THIRTYTHREE_RANDOM_SHOP then
+        self:_updateThirtyThreeRefreshRule(params.isInit)
+    end
+end
+
+function ShopRandomFastResultPop:_updateThirtyThreeRefreshRule(isInit)
+    if not isInit then
+        self:_updateThirtyThreeRefreshRuleByCost()
+    end
+    if #self._refreshRule == 0 then
+        self:_updateThirtyThreeRefreshRuleNewRank(isInit)
+    end
+end
+
+--不知道会不会有性能问题
+function ShopRandomFastResultPop:_updateThirtyThreeRefreshRuleByCost()
+    for i = #self._refreshRule, 1, -1 do
+        local upRankCost = self._upRankCost[self._refreshRule[i].Key]
+        local preCost = {}
+        local isEnough = true
+        for j = self._lastRank, self._refreshRule[i].Value do
+            local singleRankCost = upRankCost[j] or {}
+            for k = 1, #singleRankCost do
+                local costInfo = singleRankCost[k]
+                local itemNum = G_Responder.getNumByTypeAndValue(costInfo.type, costInfo.value)
+                local costKey = costInfo.type .. "_" .. costInfo.value
+                local preCostSize = self._preCost[costKey] or 0
+                if itemNum - preCostSize >= costInfo.size then
+                    preCost[costKey] = costInfo.size
+                else
+                    isEnough = false
+                end
+            end
+        end
+        if isEnough then
+            table.remove(self._refreshRule, i)
+            for costKey, costSize in pairs(preCost) do
+                if not self._preCost[costKey] then
+                    self._preCost[costKey] = 0
+                end
+                self._preCost[costKey] = self._preCost[costKey] + costSize
+            end
+        end
+    end
+end
+
+function ShopRandomFastResultPop:_updateThirtyThreeRefreshRuleNewRank(isInit)
+    local equipUpRank = G_Me.userBehaviorData:getCommonData(ShopThirtyThreeFastPop.THIRTY_THREE_FAST_ID_INTMAP) or {}
+    local minRank = EquipCommon.EQUIP_UPRANK_LEVEL_MAX - 1
+    local lastRank = self._lastRank
+    for equipId, targetRank in pairs(equipUpRank) do
+        local equipData = G_Me.equipData:getEquipInfoByID(equipId)
+        local nowRank = equipData.serverData.rank
+        --每次只发送最低品阶的一批，已经满材料的品阶不再发送
+        -- nowRank = isInit and nowRank or math.max(nowRank, math.min(self._lastRank + 2, targetRank))
+        if nowRank < math.min(minRank + 2, EquipCommon.EQUIP_UPRANK_LEVEL_MAX) and targetRank > (isInit and 0 or self._lastRank + 2) then
+            if nowRank < minRank then
+                --处理一下之前升品的装备
+                if nowRank <= self._lastRank + 2 then
+                    if minRank > self._lastRank + 2 then
+                        self._refreshRule = {}
+                    end
+                    minRank = self._lastRank + 2
+                    lastRank = self._lastRank + 2
+                else
+                    minRank = nowRank
+                    self._refreshRule = {}
+                    lastRank = nowRank
+                end
+            end
+
+            self._refreshRule[#self._refreshRule + 1] = {
+                Key = equipId,
+                Value = math.min(minRank + 1, targetRank - 1)
+            }
+        end
+    end
+    self._lastRank = lastRank
+end
+
+function ShopRandomFastResultPop:onExit()
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent()
+    end
+    self._csbNode = nil
+    self._listView = nil
+    uf_eventManager:removeListenerWithTarget(self)
+end
+
+return ShopRandomFastResultPop

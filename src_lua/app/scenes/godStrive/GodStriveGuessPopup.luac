@@ -1,0 +1,367 @@
+--
+-- Author: wangqiang
+-- Date: 2017-06-05 10:08:07
+--
+-- 竞猜弹窗
+
+local GodStriveUIHelper = require("app.scenes.godStrive.GodStriveUIHelper")
+local GodStriveConst = require("app.scenes.godStrive.GodStriveConst")
+local GodStriveGuessPopup = class("GodStriveGuessPopup", function ( ... )
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local WListView = require("app.ui.WListView")
+local TabLayerController = require("app.common.TabLayerController")
+local GodStriveGuessCell = require("app.scenes.godStrive.GodStriveGuessCell")
+local GodStriveGuessScoreCell = require("app.scenes.godStrive.GodStriveGuessScoreCell")
+local GodStriveGuessRewardCell = require("app.scenes.godStrive.GodStriveGuessRewardCell")
+
+
+function GodStriveGuessPopup:ctor(defaultIndex )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+	self._listView = nil
+	self._tabBtns = nil
+	self._lastViewIndex = 1 	-- 上次的列表ID
+	self._serverList = {} --列表数据缓存，战场1,2,3,4
+	self._guessInfo = {}
+	self._userKeyList = {1,16,8,9,5,12,4,13,2,15,7,10,6,11,3,14}
+	self._defaultIndex = defaultIndex or 1
+	--冠军竞猜
+	self._curBattleId = 1
+	self._curSelectId = 0 --冠军竞猜默认不勾选
+	self._timer = nil
+end
+
+function GodStriveGuessPopup:onEnter( ... )
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_MYGUESS, self._getGuessData, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_GUESS_CHAMPION, self._championConfirmBack, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_UPDATE_STAGE_INFO,self._getStageInfo,self)--stage更新,
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_UPDATE_MATCH_INFO,self._getStageInfo,self)--比赛更新,也刷一样的
+
+end
+
+function GodStriveGuessPopup:onExit( ... )
+	self:_unInitUI()
+	self:_removeTimer()
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function GodStriveGuessPopup:_initUI( ... )
+	self:center()
+
+	self._tabManager = TabLayerController.new()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GodStriveGuessPopup","godStrive"))
+	self:addChild(self._csbNode)
+
+	self._panelList =self._csbNode:getSubNodeByName("Panel_list")
+
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	UpdateNodeHelper.updateCommonFullPop(self, G_lang.get("lang_godStrive_guessTitle"))
+
+	self._timeNode = self._csbNode:getSubNodeByName("Node_leftnum")
+	self._remainText = self._csbNode:getSubNodeByName("Text_leftnum_value")
+	self._remainText:setVisible(false)
+	self._csbNode:getSubNodeByName("Text_leftnum_title"):setVisible(false)
+
+	self._csbNode:updateLabel("Text_leftnum_title", G_lang.get("lang_godStrive_guessStopTime"))
+
+	local params = {
+        tabs = {
+        	{text = G_lang.get("lang_godStrive_championGuessTitle")},
+        	{text = G_lang.get("lang_godStrive_scoreGuessTitle")},
+        	{text = G_lang.get("lang_godStrive_awardGuessTitle")}
+        },
+        defaultIndex = self._defaultIndex,
+        isBig = false,
+        bgWidth = 596,
+    }
+
+    local tabButtons = self._csbNode:getSubNodeByName("ProjectNode_tab_buttons")
+    self._tabBtns = require("app.common.TabButtonsHelper").updateTabButtons(tabButtons,params,handler(self,self._showPanel))
+
+end
+
+function GodStriveGuessPopup:_initDataList()
+	self._curSelectId = 0
+	self._curStage = G_Me.godStriveData:getStage()
+	self._curBattleId = G_Me.godStriveData:getBattleId()
+	self._guessInfo = G_Me.godStriveData:getMyGuessInfo()
+	self._curState = G_Me.godStriveData:getState()
+	local stageInfo = G_Me.godStriveData:getStageInfo()
+	self._finalUsers =G_Me.godStriveData:getFinalUsers()
+
+	self._serverList = {}
+	local userData =  clone(self._finalUsers)
+	local rankData = {}
+	for k,v in pairs(userData) do
+		if self._guessInfo.championId == v.user.uid then
+			v.hanGuessChampion = 1
+		else
+			v.hanGuessChampion = 0
+		end
+		rankData[v.rank] = v
+	end
+	self._serverList[1] = {}
+	for k,v in ipairs(self._userKeyList) do
+		if rankData[v] then
+			rankData[v].rankForSort = k
+			table.insert(self._serverList[1],rankData[v])
+		end
+	end
+	--已竞猜的置顶
+	table.sort(self._serverList[1],function (a,b)
+		if a.hanGuessChampion ~= b.hanGuessChampion then
+			return a.hanGuessChampion > b.hanGuessChampion
+		end
+		return a.rankForSort < b.rankForSort
+	end)
+
+	local stageId = self._curStage
+	if self._curState > GodStriveConst.STATE_BATTLE then
+		stageId = self._curStage + 1
+	end
+	stageId = stageId < GodStriveConst.STAGE_SHOW and stageId or STAGE_TOP1
+	local matchData = G_Me.godStriveData:getMatchesOfStage(stageId)
+	self._serverList[2] = {}
+	for k,v in pairs(matchData) do
+		if v.attId >0 and v.defId >0 then -- 轮空的整个单元不显示
+			table.insert(self._serverList[2],v)
+		end
+	end
+
+
+	self._serverList[3] = G_Me.godStriveData:getGuessRewardInfo()
+end
+-- 更新列表
+function GodStriveGuessPopup:_showPanel( tabIndex )
+
+	self._lastViewIndex = tabIndex
+	self._curBattleId = self._curBattleId >=1 and self._curBattleId or 1
+
+	if tabIndex == 1 then
+		if self._serverList[1] == nil then
+			G_HandlersManager.godStriveHandler:sendGodStriveMyGuess()
+			return
+		else
+			self:_updateChampionList()
+		end
+
+	elseif tabIndex == 2 then
+		if self._serverList[2] == nil then
+			G_HandlersManager.godStriveHandler:sendGodStriveMyGuess()
+			return
+		else
+			self:_updateScoreList()
+		end
+
+	elseif tabIndex == 3 then
+		if self._serverList[2] == nil then
+			G_HandlersManager.godStriveHandler:sendGodStriveMyGuess()
+			return
+		else
+			self:_updateRewardList()
+		end
+
+	end
+	self:_updateBtn(tabIndex)
+	self._tabManager:switchTo(tabIndex,self._panelList)
+end
+function GodStriveGuessPopup:_updateBtn(tabIndex)
+	self:_removeTimer()
+	self._remainText:setVisible(false)
+	if tabIndex == 1 then
+		self._csbNode:updateLabel("Text_Tips3", {visible = false})
+		self._timeNode:setVisible(true)
+	    self._timer = GlobalFunc.addTimer(1, function()
+	        self:_onTimer()
+	    end)
+   elseif  tabIndex == 2 then
+		self._timeNode:setVisible(true)
+		self._csbNode:updateLabel("Text_Tips3", {visible = false})
+		  self._timer = GlobalFunc.addTimer(1, function()
+	        self:_onTimer()
+	    end)
+	else
+		self._timeNode:setVisible(false)
+		self._csbNode:updateLabel("Text_Tips3", {visible = true})
+	end
+end
+function GodStriveGuessPopup:_updateTimeText(remainTime)
+	if remainTime > 0 then
+		local timeStr = G_ServerTime:fromatHHMMSS(remainTime)
+		if self._remainText then
+			self._remainText:setString(timeStr)
+		end
+	else
+		self._remainText:setString(G_lang.get("lang_godstrive_Final_guess_overTime"))
+	end
+end
+function GodStriveGuessPopup:_onTimer()
+	local remainTime =G_Me.godStriveData:getChampionGuessLeftTime()
+	if self._lastViewIndex == 2 then
+		remainTime =G_Me.godStriveData:getScoreGuessLeftTime()
+	end
+	if remainTime <= 0 then
+		self:_removeTimer()
+	end
+	self:_updateTimeText(remainTime)
+	self._remainText:setVisible(true)
+	self._csbNode:getSubNodeByName("Text_leftnum_title"):setVisible(true)
+end
+function GodStriveGuessPopup:_removeTimer()
+	 if self._timer then
+        GlobalFunc.removeTimer(self._timer)
+        self._timer = nil
+    end
+end
+
+-- 更新竞猜奖励
+function GodStriveGuessPopup:_updateRewardList()
+	local isUpdate = true
+	-- 未生成，创建一个
+	local listView = self._tabManager:getLayerByIndex(3)
+
+	if listView == nil then
+		listView = WListView.new(self._panelList:getContentSize().width,self._panelList:getContentSize().height,548,148)
+
+		self._tabManager:insertLayer(3,listView)
+
+		listView:setCreateCell(function ( view, idx )
+			return GodStriveGuessRewardCell.new()
+		end)
+		isUpdate = false
+	end
+	listView:setUpdateCell(function ( view,cell,idx )
+		cell:setInfo(self._serverList[3][idx + 1])
+	end)
+
+	if isUpdate then
+		listView:updateCellNums(#self._serverList[3])
+	else
+		listView:setCellNums(#self._serverList[3])
+	end
+end
+-- 更新比分竞猜
+function GodStriveGuessPopup:_updateScoreList()
+	local isUpdate = true
+	-- 未生成，创建一个
+	local listView = self._tabManager:getLayerByIndex(2)
+
+	if listView == nil then
+		listView = WListView.new(self._panelList:getContentSize().width,self._panelList:getContentSize().height,548,185)
+
+		self._tabManager:insertLayer(2,listView)
+
+		listView:setCreateCell(function ( view, idx )
+			return GodStriveGuessScoreCell.new(handler(self, self._onScoreConfirm))
+		end)
+		isUpdate = false
+	end
+	self._guessInfo = G_Me.godStriveData:getMyGuessInfo()
+	listView:setUpdateCell(function ( view,cell,idx )
+		cell:setInfo(self._serverList[2][idx + 1],self._guessInfo[self._serverList[2][idx + 1].order])
+	end)
+
+	table.sort(self._serverList[2], function ( a, b )
+		-- order优先
+		return a.order < b.order
+	end)
+
+	if isUpdate then
+		listView:updateCellNums(#self._serverList[2])
+	else
+		listView:setCellNums(#self._serverList[2])
+	end
+end
+-- 更新冠军竞猜
+function GodStriveGuessPopup:_updateChampionList()
+
+	local isUpdate = true
+	-- 未生成，创建一个
+	local listView = self._tabManager:getLayerByIndex(1)
+
+	if listView == nil then
+		listView = WListView.new(self._panelList:getContentSize().width,self._panelList:getContentSize().height,548,140)
+
+		self._tabManager:insertLayer(1,listView)
+
+		listView:setCreateCell(function ( view, idx )
+			return GodStriveGuessCell.new(handler(self,self._onSelectChange))
+		end)
+		isUpdate = false
+	end
+
+	listView:setUpdateCell(function ( view,cell,idx )
+		cell:setInfo(self._serverList[1][idx + 1],self._curSelectId,self._guessInfo.championId)
+	end)
+
+	if isUpdate then
+		listView:updateCellNums(#self._serverList[1])
+	else
+		listView:setCellNums(#self._serverList[1])
+	end
+end
+
+function GodStriveGuessPopup:_unInitUI( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	if self._tabManager then
+		self._tabManager:removeAll()
+		self._tabManager = nil
+	end
+
+	self._curSelectId = 0
+
+	self._listView = nil
+end
+
+
+-- Button Callback
+------------------------------------------------------------------------
+--冠军竞猜选择回调
+function GodStriveGuessPopup:_onSelectChange( uid )
+	self._curSelectId = uid
+	local userInfo = self._finalUsers[uid]
+	if userInfo == nil then return end
+	local str = G_lang.get("lang_godstrive_guess_Champion_tipStr", {name=userInfo.user.name, battleId=GodStriveUIHelper.getBattleFieldDesc(self._curBattleId)})
+	require("app.common.ConfirmAlert").createConfirmText(G_lang.get("lang_godStrive_GuessBtTitle"), str,
+    	function ()
+        	if not self._guessInfo.championId and self._curSelectId >0 then
+				G_HandlersManager.godStriveHandler:sendGodStriveGuessChampion(self._curSelectId , self._curBattleId)
+			end
+       	end)
+end
+--冠军确认返回
+function GodStriveGuessPopup:_championConfirmBack( data )
+	if data.ret == G_NetMsgError.RET_OK then
+		G_lang.get("lang_godstrive_guess_championSuc")
+	end
+	self._guessInfo = G_Me.godStriveData:getMyGuessInfo()
+	self:_updateChampionList()
+end
+--
+--比分竞猜选择回调
+function GodStriveGuessPopup:_onScoreConfirm( order,result )
+	G_HandlersManager.godStriveHandler:sendGodStriveMyGuess()
+
+end
+
+-- stageInfo更新
+function GodStriveGuessPopup:_getStageInfo(  )
+	G_HandlersManager.godStriveHandler:sendGodStriveMyGuess()
+end
+--
+function GodStriveGuessPopup:_getGuessData( )
+	self:_initDataList()
+	self._tabBtns.setSelected(self._lastViewIndex)
+end
+
+return GodStriveGuessPopup

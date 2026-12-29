@@ -1,0 +1,1308 @@
+
+-- TempleBattleLayer.lua
+
+--[==========================[
+
+	大闹天宫山战斗主界面
+
+]==========================]
+
+local Entry = require "app.scenes.battle.entry.Entry"
+local TempleFightKnightNode = require "app.scenes.temple.TempleFightKnightNode"
+local TempleFightMonstertNode = require "app.scenes.temple.TempleFightMonstertNode"
+
+local EffectNode = require "app.effect.EffectNode"
+local EffectMovingNode = require "app.effect.EffectMovingNode"
+local WListView = require("app.ui.WListView")
+local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+local TypeConverter = require("app.common.TypeConverter")
+local TempleConst = require("app.const.TempleConst")
+
+local TempleBattleLayer = class("TempleBattleLayer", function ( ... )
+	return display.newLayer()
+end)
+
+
+-- 音频
+local AudioConst = {
+	KNIGHT_ENTER = 9137,		-- 入场
+	KNIGHT_VS = 9138,			-- VS
+	KNIGHT_NORMAL_SKILL = 9139,	-- 普通技能
+	KNIGHT_SUPER_SKILL = 9140,	-- 大技能（会死人的）
+	KNIGHT_DEAD_MAN = 9141,		-- 男性死亡音效
+	KNIGHT_DEAD_WOMEN = 9142,	-- 女性死亡音效
+	KNIGHT_FINISH = 9143,		-- 战斗后升空
+	KNIGHT_OUT = 9144,			-- 已击败或满x场
+	KNIGHT_BGM = 9145			-- 背景音乐
+}
+
+function TempleBattleLayer:ctor(data,mode)
+
+	self._mode = mode or 1
+	--icon怪物列表view
+	self._monsterListView = nil
+	--怪物波数
+	self._monsterWaveNum =1
+	self._curWave = 1
+	self._monsterList = {}
+
+
+	-- 战报播放过程中的时间长度
+	self._delta = 0
+	-- 是否播放结束
+	self._isFinish = false
+	-- 战报播放队列
+	self._entryQueue = nil
+
+
+	self:setNodeEventEnabled(true)
+
+	-- 背景
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TempleBattleLayer", "temple"))
+	self._csbNode:setContentSize(cc.size(display.width, display.height))
+	ccui.Helper:doLayout(self._csbNode)
+	self:addChild(self._csbNode)
+
+	--波数
+	self._nodeLf = cc.CSLoader:createNode("csb/temple/TempleBattleTopNode.csb")
+    self._nodeLf:setPosition(display.left+5,display.top-10)
+    self:addChild(self._nodeLf,1)
+    self._nodeLf:updateLabel("Text_title_1", {
+        color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+    self._nodeLf:updateLabel("Text_content_1", {
+        color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+    self._nodeLf:setVisible(true)
+	if data then
+		self._curLayer = G_Me.templeData:getCurMapIdx( )
+		self._mapData = G_Me.templeData:getCurMapCfg( self._mode, self._curLayer )
+		self._csbNode:updateImageView("Image_1",{
+		    ignoreContentAdaptWithSize = false,
+		    texture = G_Url:getText_system(self._mapData.text),
+		})
+	end
+	-- 战场节点，用来显示战斗资源
+	self._battleField = self._csbNode:getSubNodeByName("Panel_battlefield")
+	-- 位置适配
+	self._battleField:setPositionY(-80)
+
+	-- 初始化战报数据
+	self:_initBattleData(data)
+
+	-- skip
+    local skip = cc.MenuItemImage:create(
+       G_Url:getText_battle("battle_tiaoguo_01"),
+       G_Url:getText_battle("battle_tiaoguo_01")
+    )
+    skip:setPosition(cc.p(580, 30))
+    skip:registerScriptTapHandler(handler(self, self._onSkipClick))
+
+    skip:setVisible(CONFIG_BATTLE_DEBUG ~= nil and checkbool(CONFIG_BATTLE_DEBUG))
+
+    local menuItems = {skip}
+    local menu = cc.Menu:create(unpack(menuItems))
+    self:addChild(menu)
+    menu:setPosition(cc.p(0, 0))
+
+
+	-- 播放战报
+	self:_play()
+
+	G_AudioManager:playBGM(AudioConst.KNIGHT_BGM)
+
+	self:_addSceneEffect()
+
+
+end
+
+function TempleBattleLayer:onEnter( ... )
+	G_Me.templeData:setInBattle(true)
+end
+-- 场景特效
+function TempleBattleLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local nodeBgEffect = self._csbNode:getSubNodeByName("Node_bg_effect")
+		local bgEffect = require("app.effect.EffectNode").new("effect_bg_temple01")
+		bgEffect:play()
+		bgEffect:setPosition(display.cx, display.cy)
+		nodeBgEffect:addChild(bgEffect)
+	end
+end
+function TempleBattleLayer:_updateTopLabel()
+    local str = math.min(self._monsterWaveNum,self._curWave) .. "/" .. self._monsterWaveNum
+    self._nodeLf:updateLabel("Text_title_1", G_lang.get("lang_temple_battle_topName"))
+    self._nodeLf:updateLabel("Text_content_1", str)
+end
+function TempleBattleLayer:onCleanup()
+
+	if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	self:_clearKnight()
+
+end
+
+-- 初始化战报数据，建立本地数据
+-- @param data 服务器的战报数据
+
+function TempleBattleLayer:_initBattleData(data)
+
+	-- 保存战斗数据
+	data = clone(data)
+	self._battleData = data
+
+	-- 更新武将数据
+	local knightDatas = {
+		[1] = {},
+		[2] = {}
+	}
+	--区分敌我，1为我方，2为怪物
+
+	local function initMember(members, knightDatas)
+		for i=1, #members do
+			local member = members[i]
+			local pos = assert(rawget(member, "pos"), "Invalid member pos !")
+			local newData = {
+				user = assert(rawget(member, "user"), "Invalid member user !"),
+				templeTitle = rawget(member, "flame_title"),
+				state = tonumber(pos) == 1 and TempleConst.FIRE_FIGHTING or nil,	-- 战斗状态，nil表示还没上场，0表示正在战斗，1表示战败，2表示满3场
+				score = 0,
+			}
+			knightDatas[pos] = newData
+		end
+	end
+	local function initMonster(members, knightDatas)
+		for i=1, #members do
+			local member = members[i]
+			local pos = assert(rawget(member, "pos"), "Invalid member pos !")
+			local newData = {
+				state = tonumber(pos) == 1 and TempleConst.FIRE_FIGHTING or nil,	-- 战斗状态，nil表示还没上场，0表示正在战斗，1表示战败，2表示满3场
+				score = 0,
+				monster_id =rawget(member, "monster_id"),
+				monster_power =rawget(member, "monster_power"),
+			}
+			knightDatas[pos] = newData
+		end
+		self._monsterWaveNum = #members
+		for pos= #members  , 1,-1 do
+			local knight = knightDatas[pos]
+			local monsterCfg = require("app.common.ConfigHelper").get("monster_info", knight.monster_id)
+			local monsterInfo = {}
+			monsterInfo.name = monsterCfg.name
+			monsterInfo.power = knight.monster_power
+			monsterInfo.res_id = monsterCfg.res_id
+			monsterInfo.color = monsterCfg.color
+			knight.monsterInfo = monsterInfo
+			table.insert(self._monsterList,knight)
+		end
+	end
+
+	initMember(rawget(data.battle_report, "attack_members") or {}, knightDatas[1])
+	initMonster(rawget(data.battle_report, "defense_members") or {}, knightDatas[2])
+
+
+	self._knights = knightDatas
+
+
+	-- 更新武将icon显示
+	local parent = self:getSubNodeByName("Panel_hero")
+	self:_updateKnightNode(parent, knightDatas[1])
+
+	local parent = self:getSubNodeByName("Panel_enemy")
+	self:_updateMonSterNode(parent, knightDatas[2])
+
+	self._total = self._monsterWaveNum -1
+	self._outNum = 0
+	self._monsterListView:setLocation(self._total,true,false)
+	self._monsterListView:setScrollEnabled(false)
+	self._total = self._total -1
+
+end
+
+function TempleBattleLayer:_getKnightData(identity, pos)
+
+	return self._knights[identity][pos]
+
+end
+
+-- 更新某个武将的状态
+-- @param identity 身份标识，1是我方2是敌方；pos 位置，从1-5；state 状态 0在战斗，1战斗失败，2满三场；score 积分，增量
+
+function TempleBattleLayer:_updateKnight(identity, pos, state, score)
+
+	local knight = self:_getKnightData(identity, pos)
+	if knight then
+		knight.state = state
+		knight.score = knight.score + (score or 0)
+	end
+
+end
+
+-- 更新某个武将icon的显示
+-- @param parent icon的父节点；knights 某一方的武将数据；position 指定更新某个位置，可选
+function TempleBattleLayer:_updateKnightNode(parent, knights, position)
+	local total = 3
+	local step = not position and 1 or total
+
+	for pos=position or 1, total, step do
+
+		local node = parent:getSubNodeByName("ProjectNode_pos" .. pos)
+		local knight = knights[pos]
+
+		if knight then
+			local knightIcon = node:getChildByName("knight")
+			if knightIcon == nil then
+				knightIcon = require("app.scenes.temple.TempleBattleKnightNode").new(pos)
+				node:addChild(knightIcon)
+				knightIcon:setName("knight")
+			end
+			knightIcon:updateKnightData(knight)
+		end
+
+	end
+
+end
+function TempleBattleLayer:_updateMonSterNode(parent)
+
+	local isUpdate = true
+	if self._monsterListView == nil then
+		local panel = parent:getSubNodeByName("Image_knight_bg")
+		local panelSize = panel:getContentSize()
+
+		self._monsterListView = WListView.new(panelSize.width - 24, panelSize.height, 205, 250, false)
+		self._monsterListView:setPositionX(10)
+
+		self._monsterListView:setTouchEnabled(false)
+
+		self._monsterListView:setCreateCell(function ( view, index )
+			local node = require("app.scenes.temple.TempleBattleMonsterNode").new()
+			return node
+		end)
+
+		panel:addChild(self._monsterListView)
+
+		isUpdate = false
+	end
+
+	local dataList = self._monsterList
+
+	self._monsterListView:setUpdateCell(function ( view, cell, index )
+		cell:updateMonsterInfo(dataList[index + 1])
+	end)
+	if isUpdate then
+		self._monsterListView:updateCellNums(#dataList)
+	else
+		self._monsterListView:setCellNums(#dataList)
+	end
+
+
+
+end
+
+
+-- 更新方法
+
+function TempleBattleLayer:_update(dt)
+
+	local delta = 1/30
+
+	dt = dt or delta
+    self._delta = self._delta + dt
+
+    -- 计算实际上播放具体的一帧需要多少时间，根据倍率不同时间也不同
+    local actualInterval = delta
+    -- 计算累计多出来的时间够播多少帧，可能大于1帧
+    local frames = math.floor(self._delta / actualInterval)
+    local realFrames = math.min(frames, 3)
+    -- print(string.format("dt: %f, actualInterval: %f, self._delta: %f, frames: %d, realFrames: %d", dt, actualInterval, self._delta, frames, realFrames))
+
+    for s=1, realFrames do
+        -- 需要扣除每一帧的时间
+        self._delta = self._delta - actualInterval
+        -- 检查是否结束
+        if not self._isFinish then
+            if self._entryQueue:isDone() then
+            	self._isFinish = true
+            	self:_onBattleEnd()
+                return
+            end
+            -- 更新队列
+            self._entryQueue:updateEntry()
+        end
+    end
+
+end
+
+-- 播放特效
+
+function TempleBattleLayer:_play()
+
+	if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	local entry = Entry.new()
+	entry:retainEntry()
+
+	self._entryQueue = entry
+
+	self:unscheduleUpdate()
+	self:scheduleUpdateWithPriorityLua(handler(self, self._update), 0)
+
+	local reports = rawget(self._battleData.battle_report, "reports") or {}
+	local reportIndex = 0
+
+    local function loadReport()
+
+        reportIndex = reportIndex + 1
+
+        local report = reports[reportIndex]
+        if not report then return true end
+
+        -- 载入战报
+
+        self:_loadReport(report, reportIndex)
+        self:_addOnceEntryToQueue(loadReport)
+
+        return true
+    end
+
+    loadReport()
+
+end
+
+function TempleBattleLayer:_loadReport(report, index)
+
+	-- 先创建两个武将，保存起来
+
+	local attackMember = assert(rawget(report, "attack_member"), "Invalid attack member in report index: "..tostring(index))
+	local defenseMember = assert(rawget(report, "defense_member"), "Invalid defense member in report index: "..tostring(index))
+
+	local attackKnight = self:_getKnightData(1, attackMember.pos)
+	local defenseKnight = self:_getKnightData(2, defenseMember.pos)
+
+	local hero = self._heroKnight
+	if not hero then
+		hero = TempleFightKnightNode.new(attackKnight)
+		hero:retain()
+		self._heroKnight = hero
+	end
+
+	hero:setKnightData(attackKnight)
+	hero:setHP(attackMember.hp)
+	hero:setMaxHP(attackMember.max_hp)
+	hero:updateView()
+
+	local enemy = self._enemyKnight
+	if not enemy then
+		enemy = TempleFightMonstertNode.new(defenseKnight, true)
+		enemy:retain()
+		self._enemyKnight = enemy
+	end
+
+	enemy:setKnightData(defenseKnight)
+	enemy:setHP(defenseMember.hp)
+	enemy:setMaxHP(defenseMember.max_hp)
+	enemy:updateView()
+
+
+	--更新波数
+	self:_updateTopLabel()
+	-- 然后开始战斗
+
+	-- 隐藏UI先
+	self:_addOnceEntryToQueue(self:_getUIVisibleEntry(false))
+	-- 入场
+	self:_addEntryToQueue(self:_getKnightEnterEntry(report, index, hero, enemy))
+	-- 入场完恢复UI显示
+	self:_addOnceEntryToQueue(self:_getUIVisibleEntry(true))
+	-- vs动画
+	self:_addEntryToQueue(self:_getVSEntry(report, index, attackKnight, defenseKnight))
+
+	-- 战斗
+	local rounds = rawget(report, "rounds") or {}
+	local mergeRound = self:_getMergeRound(rounds)
+	if mergeRound then
+		-- 第x回合 飘字
+		-- self:_addEntryToQueue(self:_getRoundTipEntry(mergeRound, i))
+		-- UI隐藏
+		self:_addOnceEntryToQueue(self:_getUIVisibleEntry(false))
+		-- 战斗
+		self:_addEntryToQueue(self:_getBattleEntry(mergeRound, i, true, hero, enemy))
+		-- UI恢复
+		self:_addOnceEntryToQueue(self:_getUIVisibleEntry(true))
+		-- 结算
+		self:_addEntrySetToQueue(
+			-- 冒血
+			self:_getHurtEntry(mergeRound, i, hero, enemy),
+			-- 死亡
+			self:_getDeadEntry(report, index, hero, enemy)
+		)
+	end
+
+	-- 最后结算
+	self:_addEntrySetToQueue(
+		-- icon更新
+		self:_getUpdateKnightIconEntry(report, index),
+		-- 飘字
+		self:_getRoundReportTipEntry(report, index, hero, enemy)
+	)
+
+end
+function TempleBattleLayer:_getMergeRound(oriRounds)
+	local rounds = oriRounds or {}
+	local mergeRound = {}
+	mergeRound.defense_value = 0
+	mergeRound.attack_value = 0
+	for i=1, #rounds do
+		local round = rounds[i]
+
+		local defValue = round.defense_type == 2 and round.defense_value * -1 or round.defense_value
+		local attValue = round.attack_type == 2 and round.attack_value * -1 or round.attack_value
+		mergeRound.defense_value = mergeRound.defense_value + defValue
+		mergeRound.attack_value = mergeRound.attack_value + attValue
+	end
+	mergeRound.defense_type = mergeRound.defense_value > 0 and 1 or 2
+	mergeRound.attack_type = mergeRound.attack_value > 0 and 1 or 2
+	mergeRound.defense_value = math.abs(mergeRound.defense_value)
+	mergeRound.attack_value = math.abs(mergeRound.attack_value)
+	return mergeRound
+end
+function TempleBattleLayer:_addEntryToQueue(entry)
+
+	if type(entry) == "function" then
+		self._entryQueue:addEntryToQueue(nil, entry)
+	elseif type(entry) == "table" and entry.isEntry then
+		self._entryQueue:addEntryToQueue(entry, entry.updateEntry)
+	end
+
+end
+
+function TempleBattleLayer:_addOnceEntryToQueue(entry)
+
+	if type(entry) == "function" then
+		self._entryQueue:addOnceEntryToQueue(nil, entry)
+	elseif type(entry) == "table" and entry.isEntry then
+		self._entryQueue:addOnceEntryToQueue(entry, entry.updateEntry)
+	end
+
+end
+
+function TempleBattleLayer:_addEntrySetToQueue(...)
+
+	local entrySet = Entry.new()
+	self._entryQueue:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+	local entryArr = {...}
+	for i=1, #entryArr do
+		local entry = entryArr[i]
+		if type(entry) == "function" then
+			entrySet:addEntryToNewQueue(nil, entry)
+		elseif type(entry) == "table" and entry.isEntry then
+			entrySet:addEntryToNewQueue(entry, entry.updateEntry)
+		end
+	end
+
+end
+
+-- 入场动画
+
+function TempleBattleLayer:_getKnightEnterEntry(report, index, hero, enemy)
+
+	-- 播放一个moving
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new("moving_dazhan_ren", function(effect)
+				-- 敌方
+				if effect == "effect_dazhan_ren_1" then
+					if enemy:getKnightData().score == 0 then
+						local effectNode = EffectNode.new("effect_dazhan_ren_1")
+						effectNode:play()
+						return effectNode
+					else
+						return display.newNode()
+					end
+				-- 我方
+				elseif effect == "effect_dazhan_ren_2" then
+					if hero:getKnightData().score == 0 then
+						local effectNode = EffectNode.new("effect_dazhan_ren_1")
+						effectNode:play()
+						return effectNode
+					else
+						return display.newNode()
+					end
+				-- 敌方
+				elseif effect == "ren2" then
+					if enemy:getKnightData().score == 0 then
+						return self:_resetKnight(enemy)
+					else
+						return display.newNode()
+					end
+				-- 我方
+				elseif effect == "ren" then
+					if hero:getKnightData().score == 0 then
+						return self:_resetKnight(hero)
+					else
+						return display.newNode()
+					end
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(2)
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			self:_relocateKnight(hero, enemy)
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- VS动画
+
+function TempleBattleLayer:_getVSEntry(report, index, heromonsterInfo, enemymonsterInfo)
+
+	-- 播放一个moving
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new("moving_dazhan_vs", function(effect)
+				-- 我方
+				if effect == "m" then
+					local node = cc.CSLoader:createNode("csb/temple/TempleVsLeftNode.csb")
+					self:_updateVsNode(node, heromonsterInfo,1)
+					return node
+				-- 敌方
+				elseif effect == "n" then
+					local node = cc.CSLoader:createNode("csb/temple/TempleVsRightNode.csb")
+					self:_updateVsNode(node, enemymonsterInfo,2)
+					return node
+				elseif effect == "h" then
+					local layer = cc.LayerColor:create(cc.c4b(0, 0, 0, 255), display.width * 2, display.height * 2)
+					layer:ignoreAnchorPointForPosition(false)
+					return layer
+				elseif effect == "effect_jjcvs_5" then
+					local effectNode = EffectNode.new("effect_jjcvs_5")
+					effectNode:play()
+					return effectNode
+				elseif effect == "xianshou1" then
+					if report.first_order == 1 then
+						local effectNode = EffectNode.new("effect_jjcvs_2")
+						effectNode:play()
+						return effectNode
+					else
+						return display.newNode()
+					end
+				elseif effect == "xianshou2" then
+					if report.first_order == 2 then
+						local effectNode = EffectNode.new("effect_jjcvs_2")
+						effectNode:play()
+						return effectNode
+					else
+						return display.newNode()
+					end
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(2)
+		end
+
+		local isFinish = false
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+function TempleBattleLayer:_getRoundTipEntry(report, index)
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new("moving_dazhan_zi_1", function(effect)
+				if effect == "z" then
+					return display.newSprite(G_Url:getText_system("txt_sys_firemountain_round0"..tostring(index)))
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(2)
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+function TempleBattleLayer:_getRoundReportTipEntry(report, index, hero, enemy)
+
+	local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new("moving_dazhan_zi_2", function(effect)
+
+				if effect == "zimu" then
+
+					local winner = report.is_win and hero or enemy
+
+					local positions = {30, -30}
+
+					local rootNode = display.newNode()
+
+					local texts = {
+						G_lang.get("lang_temple_battle_report_killer_title1"),
+						G_lang.get("lang_temple_battle_report_killer_title2"),
+						G_lang.get("lang_temple_battle_report_killer_title3"),
+					}
+
+					-- 一剑封侯
+					local text = ccui.Text:create(texts[winner:getKnightData().score] or "",G_Path.getNormalFont(),34)
+					text:setColor(G_Colors.getColor(6))
+					text:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+					rootNode:addChild(text)
+					text:setPositionY(positions[1])
+
+					-- xxx斩杀了
+					local node = display.newNode()
+					rootNode:addChild(node)
+					node:setPositionY(positions[2])
+					local texts = {
+						hero:getKnightData().user.name,
+						G_lang.get("lang_temple_battle_report_tip1"),
+						enemy:getKnightData().monsterInfo.name
+					}
+					if not report.is_win then
+						texts[1], texts[3] = texts[3], texts[1]
+					end
+					local textNodes = {}
+					for i=1, #texts do
+						local text = ccui.Text:create(texts[i],G_Path.getNormalFont(),26)
+						text:setColor(i == 2 and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_SPECIAL_NOTE)
+						text:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+						node:addChild(text)
+						textNodes[#textNodes + 1] = text
+					end
+					UpdateNodeHelper.updateNodeAlign(textNodes, UpdateNodeHelper.ALIGN_CENTER)
+
+					return rootNode
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(2)
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- 战斗
+
+function TempleBattleLayer:_getBattleEntry(round, index, isEnd, hero, enemy)
+
+	-- 播放一个moving
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			movingNode = EffectMovingNode.new(isEnd and "moving_dazhan_2" or "moving_dazhan_1", function(effect)
+				-- 我方
+				if effect == "ren" then
+					return self:_resetKnight(hero)
+				-- 敌方
+				elseif effect == "ren2" then
+					return self:_resetKnight(enemy)
+				elseif effect == "effect_dazhan_a" then
+					local effectNode = EffectNode.new(isEnd and "effect_dazhan_b_5" or "effect_dazhan_a")
+					effectNode:play()
+					return effectNode
+				elseif effect == "effect_dazhan_a" or effect == "effect_dazhan_a2" then
+					local effectNode = EffectNode.new("effect_dazhan_b_5")
+					effectNode:play()
+					return effectNode
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(2)
+		end
+
+		local isFinish = false
+		if movingNode:isDone() then
+			self:_relocateKnight(hero, enemy)
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- 伤害
+
+function TempleBattleLayer:_getHurtEntry(round, index, hero, enemy)
+
+	local CustomNumber = require "app.ui.number.CustomNumber"
+
+	local subFnt = "num_battle_hit"
+	local addFnt = "num_battle_heal"
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			local attackType, attackValue = rawget(round, "attack_type"), rawget(round, "attack_value")
+			local defenseType, defenseValue = rawget(round, "defense_type"), rawget(round, "defense_value")
+
+			local attackDamageType, attackDamageValue = attackType or 2, attackValue or 0
+			local defenseDamageType, defenseDamageValue = defenseType or 2, defenseValue or 0
+
+			movingNode = EffectMovingNode.new("moving_hurt", function(effect)
+				-- 我方
+				if effect == "txt1" then
+					return CustomNumber.create(
+						attackDamageType == 2 and subFnt or addFnt,
+						attackDamageType == 2 and attackDamageValue * -1 or attackDamageValue,
+						false
+					)
+				elseif effect == "txt2" then
+					return CustomNumber.create(
+						defenseDamageType == 2 and subFnt or addFnt,
+						defenseDamageType == 2 and defenseDamageValue * -1 or defenseDamageValue,
+						false
+					)
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:center()
+
+			movingNode:play()
+			movingNode:setDouble(2)
+			-- 更新血量
+			hero:addHP(attackDamageType == 2 and attackDamageValue * -1 or attackDamageValue)
+			enemy:addHP(defenseDamageType == 2 and defenseDamageValue * -1 or defenseDamageValue)
+
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+-- 死亡
+
+function TempleBattleLayer:_getDeadEntry(report, index, hero, enemy)
+
+	local movingNode = nil
+
+	return function()
+
+		if not movingNode then
+
+			local loser = report.is_win and enemy or hero
+			loser:setIsDead(true)
+			local position = self._battleField:convertToNodeSpace(loser:convertToWorldSpace(cc.p(0, 0)))
+
+			movingNode = EffectMovingNode.new("moving_dazhan_die", function(effect)
+				if effect == "effect_dazhan_b" then
+					local effectNode = EffectNode.new("effect_dazhan_die")
+					effectNode:play()
+					return effectNode
+				elseif effect == "effect_dazhan_b_4" then
+					local effectNode = EffectNode.new("effect_dazhan_die_4")
+					effectNode:play()
+					return effectNode
+				elseif effect == "ren2" then
+					return self:_resetKnight(loser)
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:setPosition(position)
+
+			movingNode:play()
+			movingNode:setDouble(2)
+		end
+
+		local isFinish = false
+
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+
+	end
+
+end
+
+function TempleBattleLayer:_resetKnight(knight)
+
+	if knight:getParent() then
+		knight:removeFromParent()
+	end
+
+	return knight
+
+end
+
+function TempleBattleLayer:_clearKnight()
+
+	if self._heroKnight then
+		self._heroKnight:release()
+		self._heroKnight = nil
+	end
+
+	if self._enemyKnight then
+		self._enemyKnight:release()
+		self._enemyKnight = nil
+	end
+
+end
+
+function TempleBattleLayer:_relocateKnight(hero, enemy)
+
+	-- 将人物摆放到battlefield上
+	if hero then
+		local heroPosition = self._battleField:convertToNodeSpace(hero:convertToWorldSpace(cc.p(0, 0)))
+		local hero = self:_resetKnight(hero)
+		self._battleField:addChild(hero, 0)
+		hero:setPosition(heroPosition)
+	end
+
+	if enemy then
+		local enemyPosition = self._battleField:convertToNodeSpace(enemy:convertToWorldSpace(cc.p(0, 0)))
+		local enemy = self:_resetKnight(enemy)
+		self._battleField:addChild(enemy, 0)
+		enemy:setPosition(enemyPosition)
+	end
+
+end
+
+function TempleBattleLayer:_getUpdateKnightIconEntry(report, index)
+
+	return function()
+
+		-- 更新武将数据
+		local attackMember = assert(rawget(report, "attack_member"), "Invalid attack member in report index: "..tostring(index))
+		local defenseMember = assert(rawget(report, "defense_member"), "Invalid defense member in report index: "..tostring(index))
+
+		local parent1 = self:getSubNodeByName("Panel_hero")
+		local parent2 = self:getSubNodeByName("Panel_enemy")
+
+		--更新波数
+		if report.is_win then
+			self._curWave = self._curWave + 1
+			self:_updateTopLabel()
+		end
+
+		-- 先更新输的一方
+		local loserIdentity = report.is_win and 2 or 1
+		local loserPos = report.is_win and defenseMember.pos or attackMember.pos
+		-- 更新当前
+		self:_updateKnight(loserIdentity, loserPos, TempleConst.FIRE_OUT)
+		if report.is_win then
+			self:_updateMonSterNode( parent2 , self._knights[loserIdentity], loserPos)
+		else
+			self:_updateKnightNode( parent1, self._knights[loserIdentity], loserPos)
+		end
+
+
+		G_AudioManager:playSoundById(AudioConst.KNIGHT_OUT)
+
+		-- 下一位
+		self:_updateKnight(loserIdentity, loserPos + 1, TempleConst.FIRE_FIGHTING)
+		if report.is_win then
+			self:_updateMonSterNode(report.is_win and parent2 or parent1, self._knights[loserIdentity], loserPos + 1)
+		else
+			self:_updateKnightNode(report.is_win and parent2 or parent1, self._knights[loserIdentity], loserPos + 1)
+		end
+
+		--移位
+		if report.is_win then
+			self._outNum = self._outNum + 1
+			self._monsterListView:setLocation(self._total <3 and 0 or self._total,true,false)
+			self._total = self._total -1
+		end
+
+
+		-- 然后是赢的一方
+		local winnerIdentity = report.is_win and 1 or 2
+		local winnerPos = report.is_win and attackMember.pos or defenseMember.pos
+		-- 积分+1
+
+		local knightData = self:_getKnightData(winnerIdentity,winnerPos)
+
+		-- 如果加上当前这场胜利就满场次了（怪物不涉及，其实怪物也不会走到这里）
+		if self._mode == TempleConst.MODE_ELITE and knightData.score + 1 >= TempleConst.ELITE_TEAM_BATTLE_LIMIE and knightData.monster_id == nil then
+			-- 更新当前
+			self:_updateKnight(winnerIdentity, winnerPos, TempleConst.FIRE_RETIRE, 1)
+			self:_updateKnightNode(report.is_win and parent1 or parent2, self._knights[winnerIdentity], winnerPos)
+
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_OUT)
+
+			-- 下一位
+			self:_updateKnight(winnerIdentity, winnerPos + 1, TempleConst.FIRE_FIGHTING)
+			self:_updateKnightNode(report.is_win and parent1 or parent2, self._knights[winnerIdentity], winnerPos + 1)
+		else
+			self:_updateKnight(winnerIdentity, winnerPos, TempleConst.FIRE_FIGHTING, 1)
+		end
+
+		return true
+	end
+
+end
+
+function TempleBattleLayer:_getUIVisibleEntry(visible)
+
+	return function()
+		if self._heroKnight then
+			self._heroKnight:setUIVisible(visible)
+		end
+		if self._enemyKnight then
+			self._enemyKnight:setUIVisible(visible)
+		end
+		return true
+	end
+
+end
+
+function TempleBattleLayer:_updateVsNode(node, knightData,type)
+
+	-- 头像
+	local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+	local TypeConverter = require "app.common.TypeConverter"
+	if type == 1 then
+		UpdateNodeHelper.updateCommonIconNode(node, {
+			type =  TypeConverter.TYPE_KNIGHT ,
+			value =  knightData.user.base_id,
+			dressId = knightData.user.dress_id,
+			avatar = knightData.user.avatar,
+			disableTouch = true,
+		})
+	elseif type == 2 then
+		local performanceInfo = require("app.cfg.character_performance").get(knightData.monsterInfo.res_id)
+		node:updateImageView("Image_icon_icon", {texture = G_Url:getIcon_knight(performanceInfo.icon_id)})
+	end
+
+	-- 名字
+	node:updateLabel("Text_name", {
+		text = type == 1 and knightData.user.name or knightData.monsterInfo.name,
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	local TextHelper = require "app.common.TextHelper"
+
+	-- 战力
+	node:updateLabel("Text_power", {
+		text = TextHelper.getAmountText(type == 1 and knightData.user.power or knightData.monsterInfo.power),
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+
+
+
+end
+
+function TempleBattleLayer:_onSkipClick()
+
+	-- 立即计算战斗最后结果
+	local data = self._battleData
+
+	-- 重新计算武将数据
+	local knights = {
+		[1] = {},
+		[2] = {}
+	}
+
+	local function initMember(members, knights)
+		for i=1, #members do
+			local member = members[i]
+			local pos = assert(rawget(member, "pos"), "Invalid member pos !")
+			local newData = {
+				user = assert(rawget(member, "user"), "Invalid member user !"),
+				templeTitle = rawget(member, "flame_title"),
+				state = tonumber(pos) == 1 and TempleConst.FIRE_FIGHTING or nil,	-- 战斗状态，nil表示还没上场，0表示正在战斗，1表示战败，2表示满3场
+				score = 0,
+			}
+			knights[pos] = newData
+		end
+	end
+	local function initMonster(members, knights)
+		for i=1, #members do
+			local member = members[i]
+			local pos = assert(rawget(member, "pos"), "Invalid member pos !")
+			local newData = {
+				state = tonumber(pos) == 1 and TempleConst.FIRE_FIGHTING or nil,	-- 战斗状态，nil表示还没上场，0表示正在战斗，1表示战败，2表示满3场
+				score = 0,
+				monster_id =rawget(member, "monster_id"),
+				monster_power =rawget(member, "monster_power") or 0,
+			}
+			knights[pos] = newData
+		end
+		self._monsterWaveNum = #members
+		for pos= #members  , 1,-1 do
+			local knight = knights[pos]
+			local monsterCfg = require("app.common.ConfigHelper").get("monster_info", knight.monster_id)
+			local monsterInfo = {}
+			monsterInfo.name = monsterCfg.name
+			monsterInfo.power = knight.monster_power
+			monsterInfo.res_id = monsterCfg.res_id
+			monsterInfo.color = monsterCfg.color
+			knight.monsterInfo = monsterInfo
+			table.insert(self._monsterList,knight)
+		end
+	end
+
+	initMember(rawget(data.battle_report, "attack_members") or {}, knights[1])
+	initMonster(rawget(data.battle_report, "defense_members") or {}, knights[2])
+
+	local reports = rawget(self._battleData.battle_report, "reports")
+
+	local curWave = 1
+
+	for i=1, #reports do
+
+		local report = reports[i]
+
+		local winnerMember = report.is_win and report.attack_member or report.defense_member
+		local loserMember = report.is_win and report.defense_member or report.attack_member
+
+		local winnerKnight = knights[report.is_win and 1 or 2][winnerMember.pos]
+		winnerKnight.score = winnerKnight.score + 1
+
+		if self._mode == TempleConst.MODE_ELITE and winnerKnight.score >= TempleConst.ELITE_TEAM_BATTLE_LIMIE and winnerKnight.monster_id == nil then
+			winnerKnight.state = TempleConst.FIRE_RETIRE
+		end
+
+		local loserKnight = knights[report.is_win and 2 or 1][loserMember.pos]
+		loserKnight.state = TempleConst.FIRE_OUT
+
+		if report.is_win then
+			curWave = curWave + 1
+		end
+	end
+
+	self._curWave = curWave
+
+	self._knights = knights
+
+	-- 更新武将icon显示
+	local parent = self:getSubNodeByName("Panel_hero")
+	self:_updateKnightNode(parent, knights[1])
+
+	local parent = self:getSubNodeByName("Panel_enemy")
+	self:_updateMonSterNode(parent, knights[2])
+
+	self:_onBattleEnd()
+
+end
+
+function TempleBattleLayer:_onBattleEnd()
+
+	self:unscheduleUpdate()
+
+	if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	self:_clearKnight()
+
+	self._battleField:removeAllChildren()
+
+	local function onBattleResult(event)
+		if event == G_Popup.EVENT_POPUP_TOUCH_ENDED then
+			-- 战斗结算
+			local tempAwards = self._battleData.awards
+
+		    local awards = {}
+		    local baseAwards = {}
+		    for i=1,#tempAwards do
+		        local item = tempAwards[i]
+		        if item.type ~= TypeConverter.TYPE_ITEM then
+		            baseAwards[#baseAwards+1] = item
+		        else
+		            awards[#awards+1] = item
+		        end
+		    end
+
+		    baseAwards = GlobalFunc.combineSameItems(baseAwards)
+		    awards = GlobalFunc.combineSameItems(awards)
+
+		    --修行道具
+            local resultAwards,dropItem = G_Me.teamData:getAwardsWithPracticeDropItem(awards)
+            if dropItem.value ~= nil then
+            	table.insert(baseAwards,1,dropItem)
+            end
+		    local waveStr = self:_getClearWaveStr( )
+		    local battleSummary = BattleSummaryLayer.new(
+		        BattleSummaryLayer.TYPE_TEMPLE,
+		        {
+		        --始终是战斗结束
+		            isWin = true,
+		            report = self._battleData.battle_report,
+		            baseAwards = baseAwards,
+		            awards = resultAwards,
+		            winType =  1,
+		            double = checkbool(self._battleData.double),
+		            addScore = self._battleData.add_score,
+		            isSingle = false,
+		            addRate = self._battleData.add_rate,
+		            waveStr = waveStr,
+		            isNotShowDetail = true
+		        },
+		        function()
+		        	--战斗结束，给后端做个特殊处理
+		        	G_HandlersManager.templeHandler:sendTempleGetInfo()
+		            G_ModuleDirector:popModule()
+		        end
+		    )
+
+		    battleSummary:performWithDelay(function()
+		    	G_HandlersManager.templeHandler:sendTempleGetInfo()
+    			G_ModuleDirector:popModule()
+    		end, 10)
+		    display.getRunningScene():addToPopupLayer(battleSummary)
+
+		end
+	end
+
+	G_Popup.newPopup(function()
+		local TempleBattleDetailPopup = require("app.scenes.temple.TempleBattleDetailPopup")
+		local waveStr = self:_getClearWaveStr( )
+		local layer = TempleBattleDetailPopup.new(self._knights,waveStr,function(event, resultLayer)
+			if event == TempleBattleDetailPopup.EVENT_ACTION_FINISH then
+				resultLayer:removeFromParent()
+				onBattleResult(G_Popup.EVENT_POPUP_TOUCH_ENDED)
+			end
+		end)
+		return layer
+	end)
+
+
+
+end
+
+function TempleBattleLayer:onExit( ... )
+	G_Me.templeData:setInBattle(false)
+end
+
+function TempleBattleLayer:_onEffectEvent(event, _, effect, ...)
+
+	if event == "sound" then
+
+		local effectName = effect:getEffectName()
+
+		if effectName == "moving_dazhan_ren" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_ENTER)
+		elseif effectName == "moving_dazhan_vs" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_VS)
+		elseif effectName == "moving_dazhan_1" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_NORMAL_SKILL)
+		elseif effectName == "moving_dazhan_2" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_SUPER_SKILL)
+		elseif effectName == "moving_dazhan_die" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_DEAD_MAN)
+		elseif effectName == "moving_dazhan_3" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_FINISH)
+		end
+
+	end
+end
+
+
+-->>Function
+--	Destription:	获取真实的通关进度
+function TempleBattleLayer:_getClearWaveStr(  )
+	local curWave = self._curWave > self._monsterWaveNum and self._monsterWaveNum or self._curWave - 1
+	local waveStr = curWave .. "/" .. self._monsterWaveNum
+	return waveStr
+end
+
+return TempleBattleLayer

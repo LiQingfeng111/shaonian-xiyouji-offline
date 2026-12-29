@@ -1,0 +1,202 @@
+--[====================[
+
+    帮派活动弹框
+    作者：kaka
+    
+]====================]
+
+local GuildEventPopup = class("GuildEventPopup", function ( ... )
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local WListView = require("app.ui.WListView")
+
+function GuildEventPopup:ctor( ... )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+
+	self._listView = nil
+end
+
+function GuildEventPopup:onEnter( ... )
+
+	self:_initUI()
+
+	local guildData = G_Me.guildData:getGuildData()
+	local guildId = G_Me.userData.guild_id
+	--先请求帮派信息
+	if guildData == nil and guildId > 0 then
+		G_HandlersManager.guildHandler:sendQueryGuildMall(guildId)
+		uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_QUERY_GUILD_MALL, self._updateEventList, self)
+	--不在帮派直接退出
+	elseif guildId <= 0 then
+		G_Popup.tip(G_lang.get("lang_guild_no_guld_tips"))
+		G_ModuleDirector:popModule()
+		return
+	else
+		self:_updateEventList()
+	end
+
+end
+
+function GuildEventPopup:onExit( ... )
+	self:_unInitUI()
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	-- package.loaded["app.scenes.guild.GuildEventPopup"] = nil
+	-- package.loaded["app.scenes.guild.GuildEventCell"] = nil
+end
+
+function GuildEventPopup:_initUI( ... )
+	self:center()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GuildEventPopup","guild"))
+	self:addChild(self._csbNode)
+
+	UpdateNodeHelper.updateCommonFullPop(self, G_lang.get("lang_guild_event_title"))
+
+	local btnClose = self._csbNode:getSubNodeByName("ProjectNode_close")
+	UpdateButtonHelper.updateNormalButton(btnClose, {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_close"),
+		callback = function ( ... )
+			self:removeFromParent()
+		end
+	})
+
+end
+
+function GuildEventPopup:_unInitUI( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	self._listView = nil
+end
+
+function GuildEventPopup:_updateEventList( ... )
+	if self._listView == nil then
+		local panel = self._csbNode:getSubNodeByName("Panel_list")
+		local panelSize = panel:getContentSize()
+		self._listView = WListView.new(panelSize.width, panelSize.height, 540, 140)
+
+		panel:addChild(self._listView)
+
+		self._listView:setCreateCell(function ( view, index )
+			return require("app.scenes.guild.GuildEventCell").new(handler(self, self._onGotoClick))
+		end)
+	end
+
+	local dataList = self:_getEventList()
+	self._listView:setUpdateCell(function ( view, cell, index )
+		cell:setInfo(dataList[index + 1])
+	end)
+
+	self._listView:setCellNums(#dataList)
+end
+
+function GuildEventPopup:_getEventList( ... )
+	local guild_activity_info = require("app.cfg.guild_activity_info")
+	local loopCount = guild_activity_info.getLength()
+
+	local nowTime = G_ServerTime:getTime()
+	
+	local GuildUtils = require("app.scenes.guild.GuildUtils")
+	local guildData = G_Me.guildData:getGuildData()
+	local guildLevel = guildData and GuildUtils.getGuildLevel(guildData.exp) or 0
+
+	local retList = {}
+	for i=1,loopCount do
+		local guildActivityInfo = guild_activity_info.indexOf(i)
+		local isOpenToday = self:_isOpenToday(guildActivityInfo.day)
+		local isOpen = true
+		--抢夺晶矿需要判断活动是否启
+		if guildActivityInfo.activity == G_FunctionConst.FUNC_CRYSTAL then
+			isOpen = G_Me.crystalData:isOpen()
+		end
+		isOpenToday = isOpenToday and isOpen
+
+		local isOpenNow = false  --是否正进行
+		local isOver = false  --是否结束
+		if isOpenToday then
+			local startTime = G_ServerTime:getTimestampBySeconds(guildActivityInfo.start_time)
+			local endTime = G_ServerTime:getTimestampBySeconds(guildActivityInfo.end_time)
+			if nowTime >= startTime and nowTime < endTime then
+				isOpenNow = true
+			end
+
+			isOver = nowTime >= endTime
+		
+		end
+
+		local guildLevelReach = guildLevel >= guildActivityInfo.guild_level
+		local levelReach = G_Responder.funcIsOpened(guildActivityInfo.activity)
+
+		--[[local isAdd = true
+		if guildActivityInfo.activity == G_FunctionConst.FUNC_CRYSTAL and G_Me.crystalData:isForbid() then
+			isAdd = false
+		end]]
+		--if isAdd then
+		table.insert(retList, {
+			cfg = guildActivityInfo,
+			isOpenToday = isOpenToday,
+			isOpenNow = isOpenNow,
+			guildLevelReach = guildLevelReach,
+			levelReach = levelReach,
+			isOver = isOver
+		})
+		--end
+	end
+
+	--dump(retList)
+	
+	--解锁且进行中优先，其次今天开启，最后按开始时间排序
+	table.sort(retList, function ( le, re )
+		local openLe = le.isOpenNow and le.guildLevelReach and le.levelReach
+		local openRe = re.isOpenNow and re.guildLevelReach and re.levelReach
+		if openLe ~= openRe then
+			return openLe
+		elseif le.isOpenNow ~= re.isOpenNow then
+			return le.isOpenNow
+		elseif le.isOpenToday ~= re.isOpenToday then
+			return le.isOpenToday
+		elseif le.isOver ~= re.isOver then
+			return not le.isOver
+		else
+			return le.cfg.start_time < re.cfg.start_time
+		end
+	end)
+
+	return retList
+end
+
+function GuildEventPopup:_isOpenToday( dayStr )
+	local date = G_ServerTime:getDateObject()
+	--local weekday = date.wday == 1 and 7 or date.wday - 1
+
+	return string.byte(dayStr,date.wday) == 49
+end
+
+-- Button Callback
+------------------------------------------------------------------------
+
+function GuildEventPopup:_onGotoClick( data )
+	local functionId = data.cfg.activity
+	local entrance, isLayer = G_ModuleEntranceHelper.getEntranceByFuncId(functionId)
+	if entrance then
+		G_ModuleDirector:pushModule(functionId, function()
+			self:removeFromParent()
+			return entrance()
+		end, isLayer)
+	end
+end
+
+-- Server Callback
+------------------------------------------------------------------------
+
+return GuildEventPopup

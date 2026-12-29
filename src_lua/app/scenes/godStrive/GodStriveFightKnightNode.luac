@@ -1,0 +1,540 @@
+--[====================[
+    诸神争霸战场攻占节点
+    kaka
+]====================]
+
+local GodStriveFightKnightNode = class("GodStriveFightKnightNode", function ( ... )
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local DressResHelper = require("app.common.DressResHelper")
+local KnightImg = require("app.common.KnightImg")
+local GodStriveConst = require("app.scenes.godStrive.GodStriveConst")
+local ConfigHelper = require("app.common.ConfigHelper")
+local UpdateUIHelper = require("app.common.UpdateUIHelper")
+
+local NORMAL_SCALE = 0.65        --角色正常缩放比例
+local EMPTY_SCALE = 0.7         --虚位以待缩放比例
+
+function GodStriveFightKnightNode:ctor(index, clickCallback)
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._knightImg = nil
+	self._index = index or 1
+	self._clickCallback = clickCallback or nil
+	self._knightData = nil  --GodStrivePreBattleUser结构
+	self._infoPanel = nil
+	self._knightNode = nil
+	self._scoreTipLabel = nil
+	self._scoreTipPosY = 0
+	self._bufTipLabel = nil
+	self._attackTimer = nil
+	self._occupyTimer = nil
+	self._protectCD = 0       		--保护CD时间
+	self._occupyCD = 0              --最大占领时长
+	self._lastKnightData = nil    	--上一次显示的玩家数据
+	self._fightInfo = nil     		--配置旗子据点信息
+end
+
+function GodStriveFightKnightNode:onEnter( ... )
+	-- body
+	local protectInfo = ConfigHelper.get("parameter_info", 1264)
+	self._protectCD = tonumber(protectInfo.content)
+	local occupyInfo = ConfigHelper.get("parameter_info", 1262)
+	self._occupyCD = tonumber(occupyInfo.content)
+
+	self._fightInfo = ConfigHelper.get("godstrive_fight", self._index)
+
+	self:_initUI()
+
+end
+
+function GodStriveFightKnightNode:onExit( ... )
+	-- body
+	self:_removeAttackTimer()
+    self:_removeOccupyTimer()
+	self._bufTipLabel = nil
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+function GodStriveFightKnightNode:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GodStriveFightKnightNode","godStrive"))
+	self:addChild(self._csbNode)
+
+	self._knightNode = self._csbNode:getSubNodeByName("Node_knight")
+	self._infoPanel = self._csbNode:getSubNodeByName("Panel_info")
+	self._infoPanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	self._infoPanel:setVisible(false)
+	self._csbNode:updateLabel("Text_buff_value1", {text = "", outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_buff_value2", {text = "", outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	self._scoreTipLabel = self._csbNode:updateLabel("Text_add_score_tip",{visible = false,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._scoreTipPosY = self._scoreTipLabel:getPositionY()
+
+	local colorIndex = 8-self._index --金色开始
+	local scoreLabel = self._csbNode:updateLabel("Text_occupy_score", {text = self._fightInfo.score,
+		color = G_Colors.getColor(colorIndex),
+		outlineColor = G_Colors.getColorOutline(colorIndex)})
+	local flagImage = self._csbNode:updateImageView("Image_flag",G_Url:getUIUrl("godstrive","flag_godstrive_0"..self._index))
+	--旗子位置微调
+	-- if self._index == 1 then
+	-- 	flagImage:setPosition(-100, 10)
+	-- 	scoreLabel:setPositionY(62)
+	-- end
+
+	local panel = self._csbNode:getSubNodeByName("Panel_touch")
+	panel:setSwallowTouches(false)
+	panel:addTouchEventListenerEx(handler(self, self._onPanelTouch))
+
+	self._emptyImage = panel:getSubNodeByName("Image_empty")
+	self._emptyImage:setVisible(false)
+	self:_addEmptyEffect()
+
+	--buff
+    local buff1Btn = self._csbNode:updateButton("Button_buff1", {
+    	visible = false,
+    	callback = function ()
+        	self:_onBuffBtnClick(true)
+    	end
+    })
+
+    local buff2Btn = self._csbNode:updateButton("Button_buff2", {
+    	visible = false,
+    	callback = function ()
+        	self:_onBuffBtnClick()
+    	end
+    })
+
+end
+
+-- 增加静态效果
+function GodStriveFightKnightNode:_addEmptyEffect()
+
+	--简单的缩放效果
+	-- local action = cc.Sequence:create{
+	-- 	cc.ScaleTo:create(1, EMPTY_SCALE*1.03),
+ --        cc.DelayTime:create(0.25),
+ --        cc.ScaleTo:create(1, EMPTY_SCALE)}
+ --    self._emptyImage:runAction(cc.RepeatForever:create(action))
+
+ 	local size = self._emptyImage:getContentSize()
+	local effect = require("app.effect.EffectNode").new("effect_jiahao")
+	self._emptyImage:addChild(effect)
+	effect:setPosition(size.width/2,size.height/2)
+	effect:setScale(1.4)
+	effect:play()
+end
+
+-- 点击神将形象响应
+function GodStriveFightKnightNode:_onPanelTouch(sender, eventType)
+
+	if eventType == ccui.TouchEventType.began then
+		self:_setKnightScale(NORMAL_SCALE*1.1)
+    	self._emptyImage:setScale(EMPTY_SCALE*1.1)
+		return true
+	elseif eventType == ccui.TouchEventType.ended then
+		self:_setKnightScale(NORMAL_SCALE)
+    	self._emptyImage:setScale(EMPTY_SCALE)
+		local moveOffsetX = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+		local moveOffsetY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+		if moveOffsetX < 15 and moveOffsetY < 15 then
+			self:_onKnightClick()
+		end
+	elseif eventType == ccui.TouchEventType.canceled then
+		self:_setKnightScale(NORMAL_SCALE)
+    	self._emptyImage:setScale(EMPTY_SCALE)
+	end
+end
+
+function GodStriveFightKnightNode:_onBuffBtnClick(isScoreBuff)
+
+	if not self._knightData then return end
+
+	local buffBtn = nil
+	local tips = nil
+
+	local buffCount = rawget(self._knightData,"debuff") or 0
+
+	if isScoreBuff then
+		buffBtn = self._infoPanel:getSubNodeByName("Button_buff1")
+		local total = self._fightInfo.per_score + self._fightInfo.add_score*buffCount
+		tips = G_lang.get("lang_godstrive_occupy_add_score",{
+			second=GodStriveConst.PRE_BATTLE_ADD_SCORE_INTERVAL, score=total})
+	else
+		buffBtn = self._infoPanel:getSubNodeByName("Button_buff2")
+		local total = buffCount*self._fightInfo.add_attibute/10
+		tips = G_lang.get("lang_godstrive_occupy_add_attribute",{per=total})
+	end
+
+	--弹tips，参考帮派战
+	if buffBtn ~= nil then
+		if self._bufTipLabel == nil then
+			self._bufTipLabel = cc.CSLoader:createNode(G_Url:getCSB("GodStriveBufTipNode","godStrive"))
+			self._infoPanel:addChild(self._bufTipLabel)
+		end
+		self._bufTipLabel:updateLabel("Text_content", tips)
+		self._bufTipLabel:setPosition(buffBtn:getPosition())
+		self._bufTipLabel:setScale(0)
+		self._bufTipLabel:stopAllActions()
+		self._bufTipLabel:runAction(cc.Sequence:create(cc.EaseBackOut:create(cc.ScaleTo:create(0.3,1)),cc.DelayTime:create(2),cc.Hide:create()))
+		self._bufTipLabel:setVisible(true)
+	else
+		self._bufTipLabel:setVisible(false)
+	end
+
+end
+
+function GodStriveFightKnightNode:_onKnightClick( ... )
+
+	if type(self._clickCallback) ~= "function" then return end
+
+	local endTime = self:_getNextAttackTime()
+
+	self._clickCallback(self._index, self._knightData, endTime)
+end
+
+function GodStriveFightKnightNode:_setKnightScale( scale )
+	if self._knightImg ~= nil then
+		self._knightImg:setScale(scale)
+	end
+end
+
+function GodStriveFightKnightNode:_setKnightVisible( visible )
+	if self._knightImg ~= nil then
+		self._knightImg:setVisible(checkbool(visible))
+	end
+end
+
+function GodStriveFightKnightNode:getKnightData( )
+	return self._knightData
+end
+
+function GodStriveFightKnightNode:updateNode( knightData, forceAni )
+
+	self._lastKnightData = self._knightData
+
+	self._knightData = knightData or nil
+
+	if self._knightData == nil then
+		self._infoPanel:setVisible(false)
+		self:_setKnightVisible(false)
+    	self:_removeAttackTimer()
+    	self._emptyImage:setVisible(true)
+		return
+	end
+
+	-- self:_setKnightVisible(true)
+	-- self._infoPanel:setVisible(true)
+    self._emptyImage:setVisible(false)
+	self:_updateScore()
+	self:_updateBuff()
+	self:_updateKnight(forceAni)
+
+	self:_addAttackTimer()
+	self:_addOccupyTimer()
+
+end
+
+--获取下一次可攻击时间
+function GodStriveFightKnightNode:_getNextAttackTime()
+	if not self._knightData then return 0 end
+	local attackTime = rawget(self._knightData,"be_attack_time") or 0
+
+	return self._protectCD + attackTime
+end
+
+--获取自动下台时间
+function GodStriveFightKnightNode:_getAutoDownTime()
+	if not self._knightData then return 0 end
+	local attackTime = rawget(self._knightData,"be_attack_time") or 0
+
+	return self._occupyCD + attackTime
+end
+
+function GodStriveFightKnightNode:_addAttackTimer()
+	self:_removeAttackTimer()
+	local endTime = self:_getNextAttackTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+	if leftSeconds > 0 then
+		self._attackTimer = GlobalFunc.addTimer(1, handler(self, self._updateAttackCDTime))
+	end
+
+	self:_updateAttackCDTime()
+
+end
+
+function GodStriveFightKnightNode:_removeAttackTimer()
+	if self._attackTimer then
+        GlobalFunc.removeTimer(self._attackTimer)
+        self._attackTimer = nil
+    end
+end
+
+function GodStriveFightKnightNode:_updateAttackCDTime( )
+	local timeLabel = self._csbNode:getSubNodeByName("Text_cd_time")
+
+	local endTime = self:_getNextAttackTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+    if leftSeconds <= 0 then
+    	self:_removeAttackTimer()
+    	-- local isSelf = self._knightData and (self._knightData.user.uid == G_Me.userData.id) or false
+		self._csbNode:updateLabel("Text_cd_time","")
+		self:_updateOccupyCDTime()
+    else
+    	local timeString = G_lang.get("lang_godstrive_attack_cd",{second=leftSeconds})
+		self._csbNode:updateLabel("Text_cd_time",timeString)
+    end
+
+end
+
+function GodStriveFightKnightNode:_addOccupyTimer()
+	self:_removeOccupyTimer()
+	local endTime = self:_getAutoDownTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+	if leftSeconds > 0 then
+		self._occupyTimer = GlobalFunc.addTimer(1, handler(self, self._updateOccupyCDTime))
+	end
+
+	self:_updateOccupyCDTime()
+
+end
+
+function GodStriveFightKnightNode:_removeOccupyTimer()
+	if self._occupyTimer then
+        GlobalFunc.removeTimer(self._occupyTimer)
+        self._occupyTimer = nil
+    end
+end
+
+function GodStriveFightKnightNode:_updateOccupyCDTime( )
+
+	--保护CD没到
+	if self._attackTimer ~= nil then return end
+
+	local timeLabel = self._csbNode:getSubNodeByName("Text_cd_time")
+
+	local endTime = self:_getAutoDownTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+    if leftSeconds <= 0 then
+    	self:_removeOccupyTimer()
+    	local isSelf = self._knightData and (self._knightData.user.uid == G_Me.userData.id) or false
+		self._csbNode:updateLabel("Text_cd_time",isSelf and G_lang.get("lang_godstrive_occupy_enable") or
+			G_lang.get("lang_godstrive_attack_enable"))
+    else
+    	local timeString = G_lang.get("lang_godstrive_occupy_cd",{second=leftSeconds})
+		self._csbNode:updateLabel("Text_cd_time",timeString)
+    end
+
+end
+
+--更新累计积分
+function GodStriveFightKnightNode:_updateScore( )
+	if not self._knightData then return end
+
+	local scoreLabel = self._csbNode:getSubNodeByName("Text_total_score")
+
+	local score = rawget(self._knightData,"total_score") or 0
+	local lastScore = 0
+	if self._lastKnightData then
+		lastScore = rawget(self._lastKnightData,"total_score") or 0
+	end
+	if self:_isSameUser() and score > lastScore and lastScore > 0 then
+		scoreLabel:updateTxtValue(score)
+		self:_playAddScore(score-lastScore)
+	else
+		scoreLabel:setString(score)
+	end
+
+end
+
+function GodStriveFightKnightNode:_isSameUser()
+
+	if not self._knightData or not self._lastKnightData then
+		return false
+	end
+
+	local user = rawget(self._knightData,"user") or nil
+	local lastUser = rawget(self._lastKnightData,"user") or nil
+
+	if user and lastUser and user.uid == lastUser.uid then
+		return true
+	else
+		return false
+	end
+end
+
+--播放加分动作
+function GodStriveFightKnightNode:_playAddScore(score)
+	if not self._knightData then return end
+
+	-- self._scoreTipLabel:setVisible(true)
+	-- self._scoreTipLabel:setString(G_lang.get("lang_godstrive_add_score_tip",{score=score}))
+	-- self._scoreTipLabel:stopAllActions()
+	-- local spawnAction = cc.Spawn:create(cc.MoveBy:create(0.8,cc.p(0,50)),cc.FadeOut:create(0.8))
+	-- local callFunc = cc.CallFunc:create(function ( ... )
+ --    	self._scoreTipLabel:setVisible(false)
+	-- 	self._scoreTipLabel:setPositionY(self._scoreTipPosY)  --恢复初始位置
+	-- 	self._scoreTipLabel:setOpacity(255)
+ --    end)
+ --    local action = cc.Sequence:create(spawnAction,callFunc)
+ --    self._scoreTipLabel:runAction(action)
+
+ 	--防止被挡住
+	local scoreTipLabel = self._scoreTipLabel:clone()
+	scoreTipLabel:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	scoreTipLabel:setVisible(true)
+	scoreTipLabel:setString(G_lang.get("lang_godstrive_add_score_tip",{score=score}))
+	local pos = self._scoreTipLabel:convertToWorldSpace(cc.p(0,0))
+	scoreTipLabel:setPosition(cc.p(pos.x+40,pos.y))
+    local spawnAction = cc.Spawn:create(cc.MoveBy:create(0.8,cc.p(0,70)),cc.FadeOut:create(0.8))
+    local action = cc.Sequence:create(spawnAction,cc.RemoveSelf:create())
+    scoreTipLabel:runAction(action)
+	display.getRunningScene():addChild(scoreTipLabel)
+
+end
+
+--播放踢走特效
+--forceAni强制播放动画
+function GodStriveFightKnightNode:_playKickaway(forceAni)
+
+	forceAni = forceAni or false
+
+	--dump(forceAni)
+
+	if not self._knightData or (not forceAni and not self._lastKnightData ) then return end
+
+	self:_setKnightVisible(false)
+	self._infoPanel:setVisible(false)
+
+	local movingNode = require("app.effect.EffectMovingNode").new("moving_jingji_s_right",function(name)
+		if name == "texiao" then
+			local effect = require("app.effect.EffectNode").new("effect_jingji_s_za")
+			effect:play()
+			return effect
+		elseif name == "card_1" then
+			local node = display.newNode()
+			local knight = self:_createKnightImage(self._knightData)
+			if knight then
+				node:addChild(knight)
+			end
+			return node
+		elseif name == "card_2" then
+			local node = display.newNode()
+			if self._lastKnightData then
+				local lastKnight = self:_createKnightImage(self._lastKnightData)
+				if lastKnight then
+					node:addChild(lastKnight)
+				end
+			end
+			return node
+		end
+	end,function (event)
+		if event == "finish" then
+			self:_setKnightVisible(true)
+			self._infoPanel:setVisible(true)
+		end
+	end)
+	movingNode:setAutoRelease(true)
+	movingNode:play()
+
+	self._knightNode:addChild(movingNode)
+
+	self:performWithDelay(function ( ... )
+		G_AudioManager:playSoundById(9024)
+	end, 0.2)
+end
+
+-- --播放出现动作
+-- function GodStriveFightKnightNode:_playAppear( ... )
+-- 	if self._knightImg then
+-- 		self._knightImg:stopAllActions()
+-- 		self._knightImg:setScale(0)
+-- 		local action = cc.ScaleTo:create(0.3,1)
+-- 		action = cc.EaseBackOut:create(action)
+-- 		self._knightImg:runAction(action)
+-- 	end
+-- end
+
+function GodStriveFightKnightNode:_updateBuff( )
+	if not self._knightData then return end
+
+	local buffCount = rawget(self._knightData,"debuff") or 0
+	self._csbNode:updateButton("Button_buff1",{visible=buffCount>0})
+	self._csbNode:updateButton("Button_buff2",{visible=buffCount>0})
+	self._csbNode:updateLabel("Text_buff_value1", {text="x"..buffCount})
+	self._csbNode:updateLabel("Text_buff_value2", {text="x"..buffCount})
+end
+
+--更新角色
+function GodStriveFightKnightNode:_updateKnight(forceAni)
+	if not self._knightData then return end
+
+	local simpleUser = rawget(self._knightData,"user") or nil
+	if not simpleUser then return end
+
+	--同一个玩家不更新
+	if self:_isSameUser() then return end
+
+	if self._knightImg ~= nil then
+		self._knightImg:removeFromParent()
+	end
+
+	self._knightImg = self:_createKnightImage(self._knightData)
+	self._knightNode:addChild(self._knightImg)
+	self:_setKnightVisible(true)
+
+	local nameUI = self._csbNode:getSubNodeByName("Text_name")
+	UpdateUIHelper.updateLabelByKnightBaseId(nameUI, simpleUser.name, simpleUser.base_id)
+	self._infoPanel:setVisible(true)
+
+	self:_playKickaway(forceAni)
+
+end
+
+
+function GodStriveFightKnightNode:_createKnightImage(knightData)
+	if not knightData then return end
+
+	local simpleUser = rawget(knightData,"user") or nil
+	if not simpleUser then return end
+
+	local knightId = simpleUser.base_id
+	local knightRank = simpleUser.rank_lv
+	local dressId = simpleUser.dress_id
+	local wingId = simpleUser.wing_id
+	local avatar = simpleUser.avatar
+
+	local knight_rank_info = require("app.cfg.knight_rank_info")
+	local knight_info = require("app.cfg.knight_info")
+	local knightInfo = knight_info.get(knightId)
+	assert(knightInfo, "knight_info is nil with ID:" .. tostring(knightId))
+	local knightRankInfo = knight_rank_info.get(knightId, knightRank)
+	assert(knightRankInfo, "knight_rank_info is nil with ID:" .. tostring(knightId) .. ",rank_lv:" .. tostring(knightRank))
+
+	local resId = knightRankInfo.res_id
+	local dressInfo = nil
+	if dressId > 0 then
+		dressInfo = DressResHelper.getDressRes(dressId,knightInfo.sex)
+		if dressInfo ~= nil then
+			resId = dressInfo.resId
+		end
+	end
+
+	--wingId取自simpleuser.wing_id
+	local wingRealId, styleValue = GlobalFunc.parseUnit32Data(wingId)
+	local wingStyle = styleValue == 1
+
+	local knighImage = KnightImg.new(resId,false,false,avatar~=0,avatar,checkbool(dressInfo),wingRealId,wingStyle)
+	knighImage:setScale(NORMAL_SCALE)
+
+	return knighImage
+
+end
+
+
+return GodStriveFightKnightNode

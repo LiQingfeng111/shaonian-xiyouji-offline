@@ -1,0 +1,769 @@
+--[[
+	Author:			lgr
+	Data:			2024.02.22
+	Description:	镜界挑战主界面
+	Version:		7.5.0
+]]
+local FairFightChallengeMainLayer = class("FairFightChallengeMainLayer", function ()
+	return display.newLayer()
+end)
+
+local UpdateNodeHelper 			= require("app.common.UpdateNodeHelper")
+local TypeConverter 			= require("app.common.TypeConverter")
+local TextHelper 				= require("app.common.TextHelper")
+local ResTypeConst 				= require("app.const.ResTypeConst")
+local FairFightChallengeConst   = require("app.const.FairFightChallengeConst")
+local FairFightChallengeHelper  = require("app.scenes.fairFightChallenge.FairFightChallengeHelper")
+local EffectNode 				= require("app.effect.EffectNode")
+local BattleSummaryLayer		= require("app.scenes.battle.summary.BattleSummaryLayer")
+
+function FairFightChallengeMainLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._knightNode = {}
+	self._curEnemyPos = 0  --当前攻打位置
+
+	self._enemyDatas = {}   --对手阵容信息
+	self._layerColor = nil  --防止操作界面
+	self._reportData = {}   --战报信息
+	self._lastEnemyPos = -1 --上一个对手位置
+
+	self._heroKnight = nil
+	self._enemyKnight = nil
+
+	-- 是否点击刷新按钮
+	self._refreshClicked = false
+	-- 时间记录
+	self._enterTime = 0
+
+	-- 记录战斗是否胜利
+	self._isWin = fasle
+
+	self._nodeY = {}
+
+	self._scrollView = nil
+end
+
+function FairFightChallengeMainLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FAIRFIGHT_CHALLENGE_GET_INFO,self._onGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FAIRFIGHT_RECEIVE_BOX,self._onGetBox,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FAIRFIGHT_ATTACK_ENEMY,self._onAttackEnemy,self)
+	-- uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FAIRFIGHT_REFRESH_ENEMY,self._onRefreshEnemy,self)
+	self:_initUI()
+
+	self._enterTime = G_ServerTime:getTime()
+	-- 协议发送
+	if G_Me.fairFightChallengeData:isExpired() or not G_Me.fairFightChallengeData:hasCachedData() then
+		G_HandlersManager.fairFightChallengeHanlder:sendFairFightChallengeInfo()
+	else
+		G_Me.fairFightChallengeData:setServerRedpoint(false)
+		self:_onGetInfo()
+	end
+end
+
+function FairFightChallengeMainLayer:onExit()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	self._heroKnight = nil
+	self._enemyKnight = nil
+
+	--刷新按钮
+	self._refreshButton = nil
+	--剩余刷新次数
+	self._leftRefreshTimes = nil
+	--剩余挑战次数
+	self._leftChallengeTimes = nil
+
+	--刷新敌人
+	self._refreshClicked = false
+
+	self._isWin = false
+
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function FairFightChallengeMainLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("FairFightChallengeLayer","fairFightChallenge"))
+	self:addChild(self._csbNode)
+	self._csbNode:updateImageView("Image_bg",{texture = G_Url:getUI_backgroundjpg("bg_fairfight03")})
+	-- 自适应
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_activity_titleholiday_124",false)--5.8.0优化，使用代码创建-烈焰密窟
+	self._csbNode:getSubNodeByName("Image_title_bg"):setVisible(false)
+	self._csbNode:getSubNodeByName("Image_title"):setVisible(false)
+
+	-- local scale = display.height/display.width
+	-- if scale >= 1.775 then
+	local bg = self._csbNode:getSubNodeByName("Image_bg")
+	-- 	local bgSize = bg:getContentSize()
+	bg:setScale(1,1)
+	-- end
+	-- 返回按钮
+	local backNode = self._csbNode:getSubNodeByName("ProjectNode_back")
+	backNode:updateButton("Button_back", handler(self, self._onBackClick))
+	-- 帮助按钮
+	local helpNode = self._csbNode:getSubNodeByName("ProjectNode_help")
+	helpNode:updateButton("Button_help", handler(self, self._onHelpClick))
+
+	--聊天界面
+	require("app.common.ChatFloatingHelper").setFloatingVisible(true)
+
+	--刷新按钮
+	self._leftRefreshTimes = ccui.Button:create(G_Url:getUI_icon("icon_lv1_huanjiang"))
+	self._csbNode:addChild(self._leftRefreshTimes)
+	self._leftRefreshTimes:setName("btn_refresh")
+	self._leftRefreshTimes:setAnchorPoint(0,0.5)
+	self._leftRefreshTimes:setPosition(display.cx-50, 230)
+	self._leftRefreshTimes:setVisible(true)
+	self._csbNode:updateButton("btn_refresh", handler(self, self._onRefreshClick))
+
+	--剩余刷新次数
+	self._leftRefreshTimes = cc.Label:createWithTTF(G_lang.get("lang_fairfight_challenge_left_fresh_count"),G_Path.getNormalFont(),20,cc.size(0,0),cc.TEXT_ALIGNMENT_CENTER)
+	self._csbNode:addChild(self._leftRefreshTimes)
+	self._leftRefreshTimes:setPosition(display.cx-85, 170)
+	self._leftRefreshTimes:setAnchorPoint(0,0.5)
+	self._leftRefreshTimes:setName("Text_fresh_count")
+	self._csbNode:updateLabel("Text_fresh_count", {
+		color = G_Colors.COLOR_SCENE_DESC_NOTE,
+		outlineColor = true
+	})
+
+	--剩余挑战次数
+	local leftChallengeImage = ccui.ImageView:create(G_Url:getUI_common("img_com_board_tips02"))
+	self._csbNode:addChild(leftChallengeImage)
+	leftChallengeImage:setPosition(display.cx-145, 130)
+	leftChallengeImage:setAnchorPoint(0,0.5)
+	leftChallengeImage:setName("Image_count")
+	leftChallengeImage:ignoreContentAdaptWithSize(false)
+	leftChallengeImage:setScale9Enabled(true)
+	leftChallengeImage:setContentSize(cc.size(300, 32))
+	self._leftChallengeTimes = cc.Label:createWithTTF(G_lang.get("lang_fairfight_challenge_left_challenge_count"),G_Path.getNormalFont(),20,cc.size(0,0),cc.TEXT_ALIGNMENT_CENTER)
+	self._csbNode:addChild(self._leftChallengeTimes)
+	self._leftChallengeTimes:setPosition(display.cx-85, 130)
+	self._leftChallengeTimes:setAnchorPoint(0,0.5)
+	self._leftChallengeTimes:setName("Text_challenge_count")
+	self._csbNode:updateLabel("Text_challenge_count", {
+		color = G_Colors.COLOR_SCENE_DESC_NOTE,
+		outlineColor = true
+	})
+
+	self:_updateCountTextInfo()
+
+	self:_addSceneEffect()
+
+	self:_updateUIInfo(false)
+end
+
+function FairFightChallengeMainLayer:_checkAllPass( ... )
+	--当天全部挑战完
+	if G_Me.fairFightChallengeData:getMaxEnemyPos() >= FairFightChallengeConst.ENEMYNUM then
+		G_Popup.tip(G_lang.get("lang_fairfight_challenge_pass"))
+		return true
+	end
+	return false
+end
+
+
+function FairFightChallengeMainLayer:_layerColorInit(state)
+    -- body
+    if self._layerColor == nil then
+        self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+        -- 然后屏蔽事件击穿
+        self._layerColor:setTouchEnabled(true)
+        self._layerColor:setVisible(state)
+        self._layerColor:registerScriptTouchHandler(function(event)
+            if event == "began" then
+                return true
+            end
+        end)
+        --屏蔽底部导航层切换
+        display.getRunningScene():addToPopupLayer(self._layerColor)
+    end
+    self._layerColor:setTouchEnabled(state)
+end
+
+--播放挑战前的交互动作
+function FairFightChallengeMainLayer:_showBattleAnni()
+	--隐藏聊天界面
+	require("app.common.ChatFloatingHelper").setFloatingVisible(false)
+	self:_layerColorInit(true)
+	self:_updateUIInfo(false)
+	local CommonSmallKnightNode = require("app.scenes.common.CommonSmallKnightNode")
+	if not self._heroKnight then
+		local hero = CommonSmallKnightNode.new(GlobalFunc.parseSimpleUser(nil,true))
+		hero:retain()
+		self._heroKnight = hero
+	end
+
+	if not self._enemyKnight then
+		local enemyData = GlobalFunc.parseSimpleUser(rawget(self._enemyDatas[self._curEnemyPos],"enemy_data") or {})
+		local enemy = CommonSmallKnightNode.new(enemyData, true)
+		enemy:retain()
+		self._enemyKnight = enemy
+	end
+	self._heroKnight:updateView()
+	self._enemyKnight:updateView()
+	self:_playEntryStart(self._heroKnight, self._enemyKnight)
+end
+
+function FairFightChallengeMainLayer:_resetKnight(knight)
+	if knight:getParent() then
+		knight:removeFromParent()
+	end
+	return knight
+end
+
+function FairFightChallengeMainLayer:_updateCountTextInfo( ... )
+	local leftFreshCount = G_Me.fairFightChallengeData:getLeftRefreshCount()
+	self._csbNode:updateLabel("Text_fresh_count", {text = G_lang.get("lang_fairfight_left_fresh_count",{count = leftFreshCount}) })
+	local leftChallengeCount = G_Me.fairFightChallengeData:getLeftChallengeCount()
+	self._csbNode:updateLabel("Text_challenge_count", { text = G_lang.get("lang_fairfight_left_challenge_count",{count = leftChallengeCount})})
+end
+
+--刷新敌人
+function FairFightChallengeMainLayer:_onRefreshClick( ... )
+	-- if not FairFightHelper.isCanOp() then
+	-- 	return false
+	-- end
+	self:_checkAllPass()
+
+	local leftFreshCount = G_Me.fairFightChallengeData:getLeftRefreshCount()
+	if leftFreshCount > 0 then
+		G_HandlersManager.fairFightChallengeHanlder:sendFairFightRefreshEnemy(self._curEnemyPos)
+		self._refreshClicked = true
+	else
+		G_Popup.tip(G_lang.get("lang_fairfight_refresh_count_not_enough"))
+	end
+
+end
+
+function FairFightChallengeMainLayer:_onPlayEntryStart(event)
+	if event == "finish" then
+		self:_playBattleEntry(self._heroKnight, self._enemyKnight)
+	end
+end
+
+function FairFightChallengeMainLayer:_onPlayBattleEntry(event)
+	if event == "finish" then
+		self:_layerColorInit(false)
+		local battleReport = rawget(self._reportData, "battle_report") or nil
+	    --有战报进入战斗
+		if battleReport then
+			local isSkipBattle = G_Me.userBehaviorData:getLocalCommonCheck("fair_fight_challenge_skip_setting")
+			if isSkipBattle then
+				local descriptions = {{content = G_lang.get("lang_fairfight_challenge_battle_success")}}
+				local battleResultLayer  = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_FairFight_Challenge,{
+					isWin       = rawget(battleReport,"is_win"),
+					awards      = rawget(self._reportData, "awards") or {},
+					desc        = descriptions,
+					tips        = {G_lang.get("lang_flame_cave_battle_fail")},
+					--battleField = self._battleLayer,
+					report      = battleReport
+				},
+				function(node)
+					node:removeFromParent()
+					if self._enemyKnight ~= nil then
+						self._enemyKnight:removeFromParent()
+						self._enemyKnight = nil
+					end
+					self:_onGetInfo()
+				end)
+				G_Popup.newPopup(function()
+					return battleResultLayer
+				end,nil,0)
+			else
+				G_ModuleDirector:pushModuleWithAni(nil, function()
+					return require("app.scenes.fairFightChallenge.FairFightChallengeBattleScene").new(self._reportData)
+				end)
+			end
+	    end
+	end
+end
+
+function FairFightChallengeMainLayer:_playEntryStart(hero, enemy)
+	local EffectMovingNode = require "app.effect.EffectMovingNode"
+	local movingNode = EffectMovingNode.new("moving_dazhan_ren", function(effect)
+		-- 敌方
+		if effect == "effect_dazhan_ren_1" then
+			local effectNode = EffectNode.new("effect_dazhan_ren_1")
+			effectNode:play()
+			return effectNode
+		-- 我方
+		elseif effect == "effect_dazhan_ren_2" then
+			local effectNode = EffectNode.new("effect_dazhan_ren_1")
+			effectNode:play()
+			return effectNode
+		-- 敌方
+		elseif effect == "ren2" then
+			return self:_resetKnight(enemy)
+		-- 我方
+		elseif effect == "ren" then
+			return self:_resetKnight(hero)
+		end
+	end, handler(self, self._onPlayEntryStart))
+	self._csbNode:addChild(movingNode)
+	movingNode:center()
+	movingNode:setAutoRelease(true)
+	movingNode:play()
+	movingNode:setPositionY(display.cy-100)
+	movingNode:setDouble(1)
+end
+
+function FairFightChallengeMainLayer:_playBattleEntry(hero, enemy)
+	-- 播放一个moving
+	local movingNode = nil
+	local EffectMovingNode = require "app.effect.EffectMovingNode"
+	local rand = math.random()
+	if not movingNode then
+		movingNode = EffectMovingNode.new(rand > 0.5 and "moving_dazhan_2" or "moving_dazhan_1", function(effect)
+			if effect == "ren" then
+				return self:_resetKnight(hero)
+			elseif effect == "ren2" then
+				return self:_resetKnight(enemy)
+			elseif effect == "effect_dazhan_a" then
+				local effectNode = EffectNode.new(rand > 0.5 and "effect_dazhan_b_5" or "effect_dazhan_a")
+				effectNode:play()
+				return effectNode
+			elseif effect == "effect_dazhan_a" or effect == "effect_dazhan_a2" then
+				local effectNode = EffectNode.new("effect_dazhan_b_5")
+				effectNode:play()
+				return effectNode
+			end
+		end, handler(self, self._onPlayBattleEntry))
+		self._csbNode:addChild(movingNode)
+		movingNode:center()
+		movingNode:play()
+		movingNode:setAutoRelease(true)
+		movingNode:setPositionY(display.cy-100)
+		movingNode:setDouble(2)
+	end
+end
+
+-- 界面信息
+function FairFightChallengeMainLayer:_onGetInfo()
+	self._enemyDatas = G_Me.fairFightChallengeData:getEnemyDatas()
+	self._curEnemyPos = G_Me.fairFightChallengeData:getMaxEnemyPos() + 1 --当前挑战的位置
+	self._curEnemyPos = math.min(self._curEnemyPos,FairFightChallengeConst.ENEMYNUM)
+
+	self._csbNode:getSubNodeByName("Panel_enemy"):setVisible(true)
+
+	self:_updateUIInfo(true)
+	self:_updateTopKnightList()
+	self:_updateTopBar(false)
+	self:_updateBoxAwards()
+	self:_updateCountTextInfo()
+	self:_updateCheckEnemyDie()
+end
+
+--战斗交互时隐藏ui信息
+function FairFightChallengeMainLayer:_updateUIInfo(vis)
+	self._csbNode:getSubNodeByName("Panel_progress"):setVisible(vis)
+	for i = 1,FairFightChallengeConst.ENEMYNUM do
+		self._csbNode:getSubNodeByName("Node_knight_"..i):setVisible(vis)
+	end
+end
+
+--更新顶部神将列表
+function FairFightChallengeMainLayer:_updateTopKnightList( ... )
+	--没有上场战胜的记录则直接用最新数据更新信息
+	local maxEnemy = self._lastEnemyPos >= 0 and self._lastEnemyPos or G_Me.fairFightChallengeData:getMaxEnemyPos()
+	local curEnemy = math.min(FairFightChallengeConst.ENEMYNUM,maxEnemy+1)
+	local pass = maxEnemy >= FairFightChallengeConst.ENEMYNUM
+	for pos = 1,FairFightChallengeConst.ENEMYNUM do
+		local node = self._csbNode:getSubNodeByName("ProjectNode_pos"..pos)
+		local knightData = self._enemyDatas[pos]
+		if knightData then
+			local knight = GlobalFunc.parseSimpleUser(rawget(knightData,"enemy_data") or {})
+			-- 先更新通用的
+			local iconNode = node:getSubNodeByName("Node_knigh_icon")
+			UpdateNodeHelper.updateCommonIconNode(iconNode,
+				{
+				type = TypeConverter.TYPE_KNIGHT,
+				value = knight.baseId,
+				isDark = pos < maxEnemy + 1,--已击败变灰
+				iconDarkEffect = true,
+				nameDarkEffect = true,
+				dressId = knight.dressId,
+				avatar = knight.avatar,
+				uid = knight.uid,
+				sid = knight.sid,
+			},function ( ... )
+				self:_onClickKnightIcon(knight)
+			end)
+			-- 是否出战中
+			local battleTxtVis = curEnemy == pos and not pass
+			node:updateLabel("Text_battle", {
+				text = G_lang.get("lang_firemountain_battle_fighting"),
+				visible = battleTxtVis,
+				color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+			-- 出战选中框
+			local imgSel = node:getSubNodeByName("Image_selected")
+			imgSel:setScale(1.1)
+			imgSel:setVisible(curEnemy == pos)
+			-- 是否已击败
+			node:updateImageView("Image_state",{
+				texture = G_Url:getText_signet("w_img8_signet04"),
+				ignoreContentAdaptWithSize = true,
+				visible = curEnemy > pos or pass,
+			})
+			-- vip
+			node:updateImageView("Image_vip", {
+				visible = knight.vip > 0
+			})
+			-- 位置序号
+			node:updateLabel("Text_pos", {
+				text = pos,
+				color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+			})
+		end
+	end
+end
+
+--更新顶部神将列表状态
+function FairFightChallengeMainLayer:_updateTopKnightState( ... )
+	--上场战胜后做更新状态变化
+	if self._lastEnemyPos < 0 or self._refreshClicked == false then return end
+
+	self._lastEnemyPos = -1 --清理掉信息
+	self._refreshClicked = false  --清理掉信息
+	local maxEnemy = G_Me.fairFightChallengeData:getMaxEnemyPos()
+	local curEnemy = math.min(FairFightChallengeConst.ENEMYNUM,maxEnemy+1)
+	local pass = maxEnemy >= FairFightChallengeConst.ENEMYNUM
+	for pos = 1,FairFightChallengeConst.ENEMYNUM do
+		local node = self._csbNode:getSubNodeByName("ProjectNode_pos"..pos)
+		local knight = GlobalFunc.parseSimpleUser(rawget(self._enemyDatas[pos],"enemy_data") or {})
+		if pos == maxEnemy then
+	        local iconNode = node:getSubNodeByName("Node_knigh_icon")
+			UpdateNodeHelper.updateCommonIconNode(iconNode,
+				{
+					type = TypeConverter.TYPE_KNIGHT,
+					value = knight.baseId,
+					isDark = true,
+					iconDarkEffect = true,
+					nameDarkEffect = true,
+					dressId = knight.dressId,
+					avatar = knight.avatar,
+					uid = knight.uid,
+					sid = knight.sid,
+				},
+				function ( ... )
+					self:_onClickKnightIcon(knight)
+				end
+			)
+		end
+		node:updateLabel("Text_battle", {visible = curEnemy == pos and not pass})
+		node:updateImageView("Image_selected", {visible = curEnemy == pos})
+		-- 做动画
+		local stateImg = node:getSubNodeByName("Image_state")
+		local lastIsVisibile = stateImg:isVisible()
+		node:updateImageView("Image_state", {visible = curEnemy > pos or pass})
+		if not lastIsVisibile and stateImg:isVisible() then
+			stateImg:setScale(3)
+			stateImg:runAction(cc.EaseBounceOut:create(cc.ScaleTo:create(0.3, 1)))
+		end
+	end
+end
+
+--更新宝箱奖励信息
+function FairFightChallengeMainLayer:_updateBoxAwards( ... )
+	--目前最多5个宝箱显示
+	local boxDatas = FairFightChallengeHelper.getBoxAwards()
+	local boxId = 1
+    for i = 1, 5 do
+    	local boxData = boxDatas[boxId]
+    	local boxImage = self._csbNode:getSubNodeByName("Image_box" .. i)
+    	if boxData and i == boxData.pos then
+    		--更新宝箱显示形式
+	        local state = boxData.getAward
+	        local title = G_lang.get("lang_flame_cave_box_title")
+	        local iconName = FairFightChallengeConst.REWARD_BOX_ICON_NAME[i][state]
+	        self._csbNode:updateImageView("Image_box" .. i, {
+		        ignoreContentAdaptWithSize = false,
+		        texture = G_Url:getUI_icon(iconName),
+		    })
+			boxImage:addClickEventListenerEx(function ( ... )
+				if not require("app.scenes.mission.MissonUIHelper").checkAwardBoxState(state == FairFightChallengeConst.BOX_AWARD_CAN_GET, function()
+					if type(self._onRewardCallClick) == "function" then
+						self:_onRewardCallClick(boxData.id)
+					end
+				end) then
+					G_Popup.newPopupFromTarget(function()
+						local boxReward = require("app.common.CommonBoxRewardNode").new(boxData,0,title)
+						boxReward:setCallBackFunc(handler(self,self._onRewardCallClick))
+						boxReward:setMsgInfoAndHideScore(G_lang.get("lang_flame_cave_box_award",{num=i}))
+						return boxReward
+					end, boxImage, true)
+				end
+	        end)
+	        --可领奖状态
+	        if state == FairFightChallengeConst.BOX_AWARD_CAN_GET then
+	        	UpdateNodeHelper.updateBoxLightOrSkyEffect(boxImage,{light = true})
+	        else
+	        	UpdateNodeHelper.updateBoxLightOrSkyEffect(boxImage,{remove = true})
+	        end
+	        boxId = boxId + 1
+    	else
+    		boxImage:setVisible(false)
+    	end
+    end
+   	--进度值
+   	local percent = G_Me.fairFightChallengeData:getMaxEnemyPos()*100/FairFightChallengeConst.ENEMYNUM
+    self._csbNode:getSubNodeByName("LoadingBar_progress_box"):setPercent(percent)
+end
+
+-- 顶部条
+function FairFightChallengeMainLayer:_updateTopBar( withAni )
+	local topNode = self._csbNode:getSubNodeByName("ProjectNode_top")
+	withAni = withAni ~= false
+	UpdateNodeHelper.updateTopBar(topNode,UpdateNodeHelper.TOP_BAR_POWER,withAni)
+
+	local node2 = topNode:getSubNodeByName("Node_top_res2")
+	local param = TypeConverter.convert({type = TypeConverter.TYPE_NEW_RES, value = ResTypeConst.FAIR_FIGHT_COIN})
+	node2:updateImageView("Image_res_icon", param.icon_mini)
+    node2:updateLabel("Label_res_amount", TextHelper.getAmountText(G_Me.fairFightData:getFairFightCoin()))
+end
+
+--检测是否战斗场景切换过来的
+function FairFightChallengeMainLayer:_updateCheckEnemyDie( ... )
+	local report = rawget(self._reportData, "battle_report") or nil
+	if report then
+		local win = rawget(report,"is_win") or false
+		self._reportData = {}  --清理掉信息
+		if win then
+			--战胜时记录上次击败对手位置
+			self._lastEnemyPos = G_Me.fairFightChallengeData:getMaxEnemyPos() - 1
+			local effectNode = EffectNode.new("effect_dazhan_die",function (event)
+		        if event == "finish" then
+		        	self:_updateCenterSpine()
+		        	self:_updateTopKnightState()
+		        end
+			end)
+			effectNode:play()
+			effectNode:setAutoRelease(true)
+			effectNode:setPosition(display.cx,display.cy)
+			self._csbNode:addChild(effectNode)
+			return
+		end
+	end
+	self:_updateCenterSpine()
+end
+
+function FairFightChallengeMainLayer:_updateCenterSpinePos( ... )
+	local defeatedPos = G_Me.fairFightChallengeData:getMaxEnemyPos()
+	for i = 1,FairFightChallengeConst.ENEMYNUM do
+		if defeatedPos >= 5 then
+			return
+		end
+		local nodeKnight = self._csbNode:getSubNodeByName("Node_knight_"..i)
+		local nodeY = nodeKnight:getPositionY()
+		nodeKnight:setPositionY(FairFightChallengeConst.ENEMYNUM_POS[i] - defeatedPos * 600)
+	end
+	self._isWin = false
+end
+
+--中间spine展示
+function FairFightChallengeMainLayer:_updateCenterSpine( ... )
+	--显示中间对手spine
+
+	local defeatedPos = G_Me.fairFightChallengeData:getMaxEnemyPos()
+
+	local scrollView = self:getSubNodeByName("ScrollView")
+	scrollView:setSwallowTouches(true)
+	local contentSize = self:getContentSize()
+	local scrollSize = scrollView:getContentSize()
+
+	self:_updateCenterSpinePos()
+
+    scrollView:setContentSize(contentSize.width,contentSize.height)
+	if defeatedPos < 5 then
+		scrollView:setInnerContainerSize(cc.size(scrollSize.width,scrollSize.height + (FairFightChallengeConst.ENEMYNUM - defeatedPos - 0.5) * 500))
+	else
+		scrollView:setInnerContainerSize(cc.size(scrollSize.width,scrollSize.height + (FairFightChallengeConst.ENEMYNUM) * 500))
+	end
+	scrollView:scrollToBottom(0.1,false)
+
+
+	local function updateSpine(i)
+		local nodeKnight = self._csbNode:getSubNodeByName("Node_knight_"..i)
+		local knightData = rawget(self._enemyDatas[i],"enemy_data") or {}
+		local simpleUser = GlobalFunc.parseSimpleUser(knightData)
+		local curKnightData = {}
+		curKnightData.simpleUser = simpleUser
+		curKnightData.simpleUser.posIndex = i
+		if i <= defeatedPos then 
+			if curKnightData.defeated == true then
+				G_Popup.tip(G_lang.get("lang_fairfight_challenge_defeated"))
+				return
+			end
+			curKnightData.defeated = true
+		else
+			curKnightData.defeated = false
+		end
+		curKnightData.index = i
+
+
+		if #self._knightNode <= FairFightChallengeConst.ENEMYNUM then
+			nodeKnight:removeAllChildren()
+			local FairFightChallengeNode = require("app.scenes.fairFightChallenge.FairFightChallengeNode")
+			self._knightNode[i] = FairFightChallengeNode.new(handler(self, self._onClickBattle))
+			nodeKnight:addChild(self._knightNode[i])
+			--长屏设置中心位置，ipad等默认皮肤设定位置
+			-- if not GlobalFunc.isIpadPx() then
+			-- 	nodeKnight:setPositionY(display.height/2)
+			-- end
+
+		end
+		local px =  nodeKnight:getPositionX()
+		local py =  nodeKnight:getPositionY()
+
+		self._knightNode[i]:setKnightData(curKnightData)
+		if not defeated then
+			--入场动画
+			self._knightNode[i]:setVisible(false)
+			self._knightNode[i]:runAction(cc.Sequence:create(
+				cc.DelayTime:create(0.2),
+				cc.CallFunc:create(function()
+					self._knightNode[i]:setInfoVisible(false)
+					self._knightNode[i]:setVisible(true)
+				end),
+				cc.DelayTime:create(0.4),
+				cc.CallFunc:create(function()
+					self._knightNode[i]:setInfoVisible(true)
+				end)
+			))
+			local effectNode = EffectNode.new("effect_dazhan_ren_1")
+			effectNode:play()
+			effectNode:setAutoRelease(true)
+			effectNode:setScaleX(-1)
+			effectNode:setPositionY(-120)
+			nodeKnight:addChild(effectNode)
+		end
+	end
+
+
+	if self._refreshClicked == true then
+		self._refreshClicked = false
+		updateSpine(self._curEnemyPos)
+	else
+		for i = 1,FairFightChallengeConst.ENEMYNUM do
+			updateSpine(i)
+		end
+	end	
+
+end
+
+--对手点击直接查询阵容
+function FairFightChallengeMainLayer:_onClickKnightIcon(simpleUser)
+	-- G_HandlersManager.subtitleHandler:sendGetCrossBattleTeam(param.sid, param.uid, param.userName)
+	G_Popup.showUserInfo(simpleUser, nil, true)
+end
+
+--挑战对手
+function FairFightChallengeMainLayer:_onClickBattle( data )
+	if data.posIndex ~= self._curEnemyPos then
+		local defeatedPos = G_Me.fairFightChallengeData:getMaxEnemyPos()
+		if defeatedPos < 5 then
+			G_Popup.tip(G_lang.get("lang_fairfight_challenge_not_allow"))
+			return
+		else
+			G_Popup.tip(G_lang.get("lang_fairfight_challenge_defeated"))
+			return
+		end
+	end
+	local nowTime = G_ServerTime:getTime()
+	local nowTimeDay = string.split(nowTime,"-")
+	local lastTimeDay = string.split(self._enterTime,"-")
+	if nowTimeDay[2] ~= lastTimeDay[2] then
+		G_Popup.tip(G_lang.get("common_data_expired"))
+		self._enterTime = nowTime
+		G_HandlersManager.fairFightChallengeHanlder:sendFairFightChallengeInfo()
+		return
+	end
+
+	if self:_checkAllPass() then
+		return
+	end
+	local params = {
+		pos = self._curEnemyPos,
+	}
+	G_Popup.newPopup(function()
+        return require("app.scenes.fairFightChallenge.FairFightChallengeBattlePop").new(data,params)
+    end)
+end
+
+--宝箱领取
+function FairFightChallengeMainLayer:_onRewardCallClick(boxId)
+	--过期判断
+	if G_Me.fairFightChallengeData:isExpired() then
+		G_Popup.tip(G_lang.get("common_data_expired"))
+		G_HandlersManager.fairFightChallengeHanlder:sendFairFightReceiveBox()
+		return
+    end
+	if boxId and boxId >0 then
+		G_HandlersManager.fairFightChallengeHanlder:sendFairFightReceiveBox(boxId)
+	end
+end
+
+-- 返回
+function FairFightChallengeMainLayer:_onBackClick( ... )
+	G_ModuleDirector:popModule()
+end
+
+-- 帮助
+function FairFightChallengeMainLayer:_onHelpClick( ... )
+	local subtitles = {}
+	local contents = {}
+
+	for i=1,2 do
+		table.insert(subtitles,G_lang.get("lang_fairfight_challenge_help_sub" .. i))
+		table.insert(contents, G_lang.get("lang_fairfight_challenge_help_content" .. i))
+	end
+
+	G_Popup.newHelpPopupWithSubTitle(nil, subtitles, contents)
+end
+
+--宝箱领取
+function FairFightChallengeMainLayer:_onGetBox( data )
+	local awards = rawget(data,"award") or {}
+    G_Popup.awardTips(awards)
+    self:_updateBoxAwards()
+    self:_updateTopBar()
+end
+
+--攻打
+function FairFightChallengeMainLayer:_onAttackEnemy( data )
+	if type(data) ~= "table" then
+		return
+	end
+
+	self._lastEnemyPos = -1
+	self._reportData = data
+
+	local battleReport = rawget(self._reportData, "battle_report") or nil
+	self._isWin        = rawget(battleReport,"is_win")
+
+	self:_showBattleAnni()
+
+end
+
+-- 场景特效
+function FairFightChallengeMainLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local effect = EffectNode.new("effect_bg_hs")
+		local bg = self._csbNode:getSubNodeByName('Image_bg')
+		bg:addChild(effect)
+		effect:setPosition(bg:getContentSize().width / 2, bg:getContentSize().height / 2)
+		effect:play()
+	end
+end
+
+
+return FairFightChallengeMainLayer

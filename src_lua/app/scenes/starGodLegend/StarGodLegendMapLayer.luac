@@ -1,0 +1,1339 @@
+--[[
+	Author:			Mol
+	Data:			2018.12.21
+	Description:	星君副本地图
+	Version:		3.5.0
+]]
+local StarGodLegendMapLayer = class("StarGodLegendMapLayer",function()
+	return display.newNode("StarGodLegendMapLayer")
+end)
+
+local scheduler 			= require("src.framework.scheduler")
+local TypeConverter 		= require("app.common.TypeConverter")
+local StarGodLegendHelper 	= require("app.scenes.starGodLegend.StarGodLegendHelper")
+local StarGodLegendConst 	= require("app.const.StarGodLegendConst")
+
+--层级定义
+
+StarGodLegendMapLayer.ORDER_PLAYER 	= 2100
+StarGodLegendMapLayer.ORDER_TARGET 	= 2000
+StarGodLegendMapLayer.ORDER_ROLE 	= 1900
+StarGodLegendMapLayer.ORDER_BUFF 	= 1800
+StarGodLegendMapLayer.ORDER_AWARD 	= 1700
+StarGodLegendMapLayer.ORDER_TRAP 	= 1200
+StarGodLegendMapLayer.ORDER_WAYS 	= 1100
+StarGodLegendMapLayer.ORDER_CELL 	= 1000
+
+
+StarGodLegendMapLayer.handlerDispatch = 10
+
+function StarGodLegendMapLayer:ctor(stageInfo,mapDetailInfo)
+	self._stageId 				= stageInfo.id  	 --关卡ID
+	self._mapRows 				= stageInfo.row 	 --行
+	self._mapColumns 			= stageInfo.column	 --列
+	self._playerRes 			= stageInfo.playerRes--玩家形象
+	self._getBoxList 			= stageInfo.getBoxList--不能生成的宝箱列表
+	self._moveViewFunc 			= stageInfo.moveViewFunc --移动视野
+	self._showTarget 			= stageInfo.showTarget --目标标识
+	self._playerPos 			= cc.p(stageInfo.posX,stageInfo.posY) --当前人物位置
+	self._mapDetailInfo 		= mapDetailInfo 	 --地图详细信息
+
+	self._cellSide 				= StarGodLegendConst.CELL_SIDE
+	self._mapCells 				= nil
+	self._isPause 				= true	 	--全局暂停
+	self._isWaitCheck 			= false	 	--暂停碰撞检测
+	self._player 				= nil		--玩家主角
+	self._grassField 			= 0 		--玩家所在的草丛块
+	self._collisionQueue 		= {}		--碰撞检测队列，这里保存的是敌方单位和陷阱
+	self._spyEnemyQueue 		= {}		--索敌队列，指的是搜寻玩家的单位
+	self._protalQueue 			= {}		--巡逻队列，用于暂停后恢复
+	self._eventNode 			= {}		--场景中的事件物件
+	self._pathWays 				= {}		--路径指引标识
+	self._taskStage 			= 0			--当前任务阶段
+	self._handlerCount 			= 0  		--计数
+	self:_initUI()
+
+end
+
+function StarGodLegendMapLayer:_initUI(  )
+	self:_initMapCells()
+	self:_addPlayer()
+	self:_updateMap(0)
+end
+
+--初始化地图单元格，包括位置、状态和事件信息
+function StarGodLegendMapLayer:_initMapCells(  )
+
+	self._mapCells = {}
+	for col = 1, self._mapColumns do
+		--创建一行
+		self._mapCells[col] = {}
+		for row = 1, self._mapRows do
+
+			local mapCell = require("app.scenes.starGodLegend.StarGodLegendMapCell").new(cc.p(col,row),handler(self,self._onTouchedCallBack))
+			self._mapCells[col][row] = mapCell
+			self:addChild(mapCell,StarGodLegendMapLayer.ORDER_CELL)
+
+			local posX = (col - 1) * self._cellSide + self._cellSide * 0.5
+			local posY = (self._mapRows - row) * self._cellSide + self._cellSide * 0.5
+
+			mapCell:setPosition(cc.p(posX, posY))
+		end
+	end
+end
+
+
+-->>Function
+--	Destription:	进入下一个任务阶段
+function StarGodLegendMapLayer:nextTask(taskStage)
+	if taskStage < self._taskStage then
+		return
+	end
+	self._taskStage = self._taskStage + 1
+
+	--先清除上一个阶段的任务标识
+    if self._target then
+    	self._target:removeSelf()
+    	self._target = nil
+    end
+	self:_updateMap(self._taskStage)
+	if self._taskStage == 1 then	
+		--开启scheduler检测主角移动
+    	self:_addCheckHandler()
+    	self._isPause = false
+    end
+end
+
+-->>Function
+--	Destription:	根据任务阶段更新地图
+function StarGodLegendMapLayer:_updateMap(taskStage)
+	local characterPos = self:_convertPositionToIndex(cc.p(self._player:getPosition()))
+	local grassFieldId = self._mapCells[characterPos.x][characterPos.y]:getGrassField()
+	
+	local stageMap = self._mapDetailInfo[taskStage + 1]
+	if stageMap == nil then
+ 		--策划规定，找不到下一个阶段就认为结束了
+ 		self:pause()
+ 		assert(nil,"Error:The map can't find the taskStage "..tostring(taskStage))
+		return	
+	end
+	--每次更新阶段给玩家反应时间
+	self._isWaitCheck = true
+	for _,cfgInfo in pairs(stageMap) do
+	    local posX = cfgInfo.x
+	    local posY = cfgInfo.y
+	    local name = posX.."_"..posY
+		local mapCell = self._mapCells[posX][posY]
+		assert(mapCell,"nil mapCell at x = "..tostring(posX)..",y ="..tostring(posY))
+		--更新地图
+		mapCell:updateCell(cfgInfo,grassFieldId)
+		self:_removeNodeByName(name)
+		--更新这个点上的事件
+		if cfgInfo.type == StarGodLegendConst.TYPE_ENEMY or cfgInfo.type == StarGodLegendConst.TYPE_NPC then 
+			self:_addOtherRole(posX,posY,cfgInfo)
+		elseif cfgInfo.type == StarGodLegendConst.TYPE_TRAP then
+			self:_addTrap(posX,posY,cfgInfo)
+		elseif cfgInfo.type == StarGodLegendConst.TYPE_ITEM then
+			self:_addItem(posX,posY,cfgInfo)
+		elseif cfgInfo.type == StarGodLegendConst.TYPE_BUFF then
+			self:_addBuff(posX,posY,cfgInfo)
+		end
+		--添加阶段标识
+		if cfgInfo.stage_end > 0 then
+			self:_addTargetFlag(self._eventNode[name],cfgInfo.stage_end)
+		end
+		--更新草丛逻辑
+		local cellGrassField = mapCell:getGrassField()
+		self:_setIsShow(cellGrassField,grassFieldId,posX,posY)
+	end
+	--每次更新阶段给玩家反应时间
+	self:performWithDelay(function (  )
+		self._isWaitCheck = false
+	end,StarGodLegendConst.PROCTED_TIME)
+end
+
+-->>Function
+--	Destription:	重置玩家的位置
+function StarGodLegendMapLayer:resetPlayer()
+	if self._player then
+		self._player:removeSelf()
+		self._player = nil
+		self:_addPlayer()
+	end
+end
+
+-->>Function
+--	Destription:	获取当前目标点的父节点
+--  由于目标节点有动画，所以这里要取不动的父节点来计算位置
+function StarGodLegendMapLayer:getCurTarget()
+	if self._target then
+		local parent = self._target:getParent()
+		local isShow = true
+		local pos = self:_convertPositionToIndex(cc.p(parent:getPosition()))
+		local grassFieldId = self._mapCells[pos.x][pos.y]:getGrassField()
+		if grassFieldId > 0 and self._grassField ~= grassFieldId then 
+			isShow = false
+		end
+		return parent,isShow
+	else
+		return nil,false
+	end
+end
+
+-->>Function
+--	Destription:	地图块点击事件
+function StarGodLegendMapLayer:_onTouchedCallBack(pos,node)
+	if pos == nil then
+		pos = self:_convertPositionToIndex(cc.p(node:getPosition()))
+	end
+	if self._isPause then
+		return
+	end
+	if self._mapCells[pos.x][pos.y]:getIsCanArrive() then
+		self:_moveCharacterToDst(self._player,pos,StarGodLegendConst.SPEED_PLAYER)
+	end
+	--强制触摸会激活这个角色的碰撞事件
+	local name = pos.x.."_"..pos.y
+	if self._collisionQueue[name] then
+		if self._collisionQueue[name].isTouchEvent then
+			self._collisionQueue[name].state = true
+		end
+	end
+end
+
+--播放奖励特效
+function StarGodLegendMapLayer:addAwardAction(cfgInfo,packNode)
+	local name = cfgInfo.x.."_"..cfgInfo.y
+	--这个点要优先从队列移除
+	local node = self._eventNode[name]
+	
+	self._eventNode[name] = nil
+	if self._collisionQueue[name] then
+		self._collisionQueue[name] = nil
+	end	
+	if self._protalQueue[name] then
+		self._protalQueue[name] = nil
+	end
+	if self._spyEnemyQueue[name] then
+		self._spyEnemyQueue[name] = nil
+	end
+	--然后才处理这个点的动画
+	if node then
+		--先隐藏旧的显示
+		node:hide()
+
+		local startPos = cc.p(node:getPositionX(),node:getPositionY() - 10)
+		--重新计算需要显示的样式
+		local res = nil
+		if cfgInfo.type == StarGodLegendConst.TYPE_ENEMY
+			or cfgInfo.type == StarGodLegendConst.TYPE_NPC then
+			res = G_Url:getUI_icon("mission_box_c")
+		elseif cfgInfo.type == StarGodLegendConst.TYPE_ITEM then
+			if cfgInfo.subtype == StarGodLegendConst.ITEM_REWARD then
+				local reward = {
+					type 	= cfgInfo.reward_type, 
+					value 	= cfgInfo.reward_value, 
+					size 	= cfgInfo.reward_size, 
+				}
+				res = TypeConverter.convert(reward).icon
+			else
+				res = G_Url:getUIUrl("stargodlegend",cfgInfo.res_id)
+			end
+		end
+		assert(res,"Error:Unknown anime node id ="..tostring(cfgInfo.id))
+		local boxImg = display.newSprite(res)
+		boxImg:setPosition(startPos)
+		self:addChild(boxImg,StarGodLegendMapLayer.ORDER_AWARD)
+		local endPos = self:convertToNodeSpace(cc.p(packNode:getPositionX(),packNode:getPositionY() - 10))
+		local moveScaleAction = cc.Spawn:create(
+			cc.ScaleTo:create(StarGodLegendConst.PROCTED_TIME,0),
+			cc.MoveTo:create(StarGodLegendConst.PROCTED_TIME,endPos)
+		)
+
+		boxImg:runAction(cc.Sequence:create(
+			moveScaleAction,
+			cc.RemoveSelf:create(),
+			cc.CallFunc:create(function ()
+				if node:getChildByName("node_target") then
+					--这里要特殊处理下标记在被删除节点上的标记
+					self._target = nil
+				end
+				node:removeSelf()
+				node = nil
+				self:continue()
+				packNode:runAction(cc.Sequence:create(
+					cc.ScaleTo:create(0.3,1.2),
+					cc.ScaleTo:create(0.3,1)
+				))
+			end)
+		))
+	end
+	self._mapCells[cfgInfo.x][cfgInfo.y]:setPass(true,true)
+end
+
+-->>Function
+--	Destription:	索敌检查
+function StarGodLegendMapLayer:_checkEnemySpy(targetPos)
+	local isLost = self._grassField > 0 --强制丢失标记，如果传入这个参数强制丢失目标
+	--检查搜寻队列
+	for _,unit in pairs(self._spyEnemyQueue) do
+		local unitPos = cc.p(unit.node:getPosition())
+		local dis = StarGodLegendHelper.distanceOfTwoPoint(targetPos,unitPos)
+		--索敌
+		if unit.seekType == StarGodLegendConst.TYPE_SPY or unit.seekType == StarGodLegendConst.TYPE_PARTOL then
+			if isLost == true and unit.state == StarGodLegendConst.SPY_SEEK then
+				--比如进入草丛会强制丢失目标
+				unit.eventOut()
+				unit.state = StarGodLegendConst.SPY_OUT
+			elseif isLost == false then
+				if dis <= StarGodLegendConst.COLLISION_SPY * self._cellSide then
+					unit.eventSeek()
+					unit.state = StarGodLegendConst.SPY_SEEK
+				end
+				
+				if unit.state == StarGodLegendConst.SPY_SEEK then
+					if dis >= StarGodLegendConst.COLLISION_SPY_OUT * self._cellSide then
+						unit.eventOut()
+						unit.state = StarGodLegendConst.SPY_OUT
+					end
+				end
+			end
+		end
+	end
+end
+
+-->>Function
+--	Destription:	移动监控
+function StarGodLegendMapLayer:_checkCollision(  )
+	if not self._player then
+		--目前还不清楚原因，计时器在某种情况下没有完全删除
+		self:removeHandler()
+		return
+	end
+
+	if self._isPause or self._isWaitCheck then
+		if self._isWaitCheck and type(self._showTarget) == "function" then
+			self._showTarget()
+		end
+		return
+	end
+	if type(self._showTarget) == "function" then
+		self._showTarget()
+	end
+	local currentPos = cc.p(self._player:getPosition())
+	--用场景坐标系去判断主角是否与一个单位接触，如果接触触发事件
+	for name,unit in pairs(self._collisionQueue) do
+		assert(unit.node,"Error:Unknown node whose name is "..tostring(name))
+		local untiPos = cc.p(0,0)
+		xpcall(
+			function (  )
+				untiPos = cc.p(unit.node:getPosition())
+			end,
+			function (  )
+				--开发阶段预留打印
+				if DEBUG_FPS then
+					dump(unit,name)
+				end
+				assert(nil,"CollisionQueue is Error,name = "..name)
+			end
+		)
+		local dis = StarGodLegendHelper.distanceOfTwoPoint(currentPos,untiPos)
+		if unit.bubble and dis <= StarGodLegendConst.COLLISION_BUBBLE * self._cellSide then
+			unit.node:showBubble()
+		end
+		if unit.state and dis <= unit.range * self._cellSide then
+			unit.event()
+			if unit.stopPlayer then
+				self._player:stopWalk()
+				self:_clearPathWays()
+			end
+			unit.state = false
+			break
+		end
+	end
+	--通知路径更新
+	self._handlerCount = self._handlerCount + 1
+	if self._handlerCount == StarGodLegendMapLayer.handlerDispatch then
+		local playerPos = self:_convertPositionToIndex(currentPos)
+		local cell = self._mapCells[playerPos.x][playerPos.y]
+		--主角每移动一格去通知索敌队列更新索敌路径
+		local grassFieldId 	= cell:getGrassField()
+		local targetPos = currentPos
+		if self._grassField ~= grassFieldId then
+			--玩家进出草丛通知
+			self:_updateGrass(grassFieldId)
+		end
+		self:_checkEnemySpy(targetPos)
+		self._handlerCount = 0 
+	end
+end
+
+function StarGodLegendMapLayer:playCharacterHurtEffect(hp)
+	self._player:palyHurtEffect(hp)
+end
+
+-->>Function
+--	Destription:	玩家进出草丛
+function StarGodLegendMapLayer:_updateGrass(grassFieldId)
+
+	self:_eachMap(function ( mapCell,x,y )
+		--先设置地图上的物件
+		mapCell:setPlayerView(grassFieldId)
+		local cellGrassField = mapCell:getGrassField()
+		self:_setIsShow(cellGrassField,grassFieldId,x,y)
+	end)
+	--设置主角
+	if grassFieldId == 0 then
+		self._player:showView(StarGodLegendConst.VIEW_SHOW)
+	else
+		self._player:showView(StarGodLegendConst.VIEW_GRASS)
+	end
+	self._grassField = grassFieldId
+end
+
+--设置角色的显示情况
+function StarGodLegendMapLayer:_setIsShow(cellGrassField,grassFieldId,x,y)
+	if cellGrassField == 0 then
+		return
+	end
+	local node = self._eventNode[x.."_"..y]
+	if node then
+		if grassFieldId == cellGrassField then
+			if node["showView"] ~= nil then
+				node:showView(StarGodLegendConst.VIEW_GRASS)
+			end
+			node:setOpacity(255 * 0.7)
+		else
+			if node["showView"] ~= nil then
+				node:showView(StarGodLegendConst.VIEW_HIDE)
+			end
+			node:setOpacity(255 * 0)
+		end
+	end
+end
+
+function StarGodLegendMapLayer:_addCheckHandler()
+    if self._trapHandler == nil then
+        self._trapHandler = scheduler.scheduleGlobal(handler(self,self._checkCollision),0.02)
+    end
+end
+
+-->>Function
+--	Destription:	添加目标标识
+function StarGodLegendMapLayer:_addTargetFlag(node,flagType)
+	if node == nil or flagType == StarGodLegendConst.TARGET_HIDE then
+		return
+	end
+	local target = cc.CSLoader:createNode(G_Url:getCSB("StarGodLegendTargetNode", "starGodLegend"))
+	node:addChild(target)
+	--提高当前任务的层级
+	node:setLocalZOrder(StarGodLegendMapLayer.ORDER_TARGET)
+	target:setPosition(0,60)
+	target:runAction(cc.RepeatForever:create(cc.Sequence:create(
+		cc.MoveTo:create(0.7,cc.p(0,80)),
+		cc.MoveTo:create(0.7,cc.p(0,60))
+	)))
+
+	if flagType == StarGodLegendConst.TARGET_NORMAL then
+		target:updateLabel("Text_target",{
+			text = G_lang.get("lang_stargodlegend_target"),
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		})
+	elseif flagType == StarGodLegendConst.TARGET_BOSS then
+		target:updateLabel("Text_target",{
+			text = G_lang.get("lang_stargodlegend_boss"),
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		})
+	end
+	target:setName("node_target")
+	self._target = target
+end
+
+-->>Function
+--	Destription:	添加玩家主角
+function StarGodLegendMapLayer:_addPlayer()
+	local posX = self._playerPos.x
+	local posY = self._playerPos.y
+	if not self:_isValidCell(posX,posY,true) then 
+		return 
+	end
+
+	if self._player == nil then
+		self._player = require("app.scenes.starGodLegend.StarGodLegendRoleNode").new()
+		local cfgInfo = {
+			res_id = self._playerRes.res,
+			name = G_Me.userData.name,
+			dress = self._playerRes.dress
+		}
+		self._player:setInfo(cfgInfo,true)
+		self:addChild(self._player,StarGodLegendMapLayer.ORDER_PLAYER)
+		self._player:setPosition(self:_getPos(posX,posY))
+	end
+end
+
+-->>Function
+--	Destription:	添加其他角色
+function StarGodLegendMapLayer:_addOtherRole(posX,posY,cfgInfo)
+
+	if not self:_isValidCell(posX,posY,true) then 
+		return 
+	end
+
+	local role = require("app.scenes.starGodLegend.StarGodLegendRoleNode").new(handler(self,self._onTouchedCallBack))
+	role:setInfo(cfgInfo,false)
+	
+	self:addChild(role,StarGodLegendMapLayer.ORDER_ROLE)
+	role:setPosition(self:_getPos(posX,posY))
+	local name = posX.."_"..posY
+	--为怪物增加巡逻机制
+	local partolFunc = self:_addPartol(role,cfgInfo,name)
+	--将怪物增加到碰撞检测队列里面
+	self:_addToCollisionQueue(role,cfgInfo,name)
+	--将怪物增加到索敌队列里面
+	self:_addToSpyEnemyQueue(role,cfgInfo,partolFunc,name)
+	self._eventNode[name] = role
+
+	--如果一个怪出生在视野（草丛）以外的地方，加一个特效
+	local bornGrass = self._mapCells[posX][posY]:getGrassField( )
+	if bornGrass == 0 or bornGrass == self._grassField then
+		local effect = require("app.effect.EffectNode").new("effect_guai_show")
+		role:addChild(effect)
+		effect:setScale(0.6)
+		effect:setPositionY(30)
+		effect:play()
+		effect:setAutoRelease(true)
+	end
+end
+
+-->>Function
+--	Destription:	添加一个陷阱
+function StarGodLegendMapLayer:_addTrap(posX,posY,cfgInfo)
+	local trap = nil
+	local name = posX.."_"..posY
+	if cfgInfo.subtype == StarGodLegendConst.TRAP_NORMAL then
+	    trap = require("app.effect.EffectNode").new("effect_difu_dici",function (event,_,sender)
+	    	if event == "finish" then
+	    		sender:stop()
+	    		self._collisionQueue[name].state = false
+	    		self:_setTrapState(sender,name)
+	    	end
+		end)
+	    local delayTime = tonumber(cfgInfo.subtype_value) or 0
+		self:performWithDelay(function ( )
+			trap:play()
+		end,math.div(StarGodLegendConst.TRAP_TIME,1000) * delayTime)
+		trap:setScale(0.9)
+	elseif cfgInfo.subtype == StarGodLegendConst.TRAP_HIDE then
+		trap = display.newNode("hideTrap")
+	end
+	assert(trap,"Error: The trap is unknown type, id = "..tostring(cfgInfo.id))
+	self:addChild(trap,StarGodLegendMapLayer.ORDER_TRAP)
+	trap:setPosition(self:_getPos(posX,posY))
+	self:_addToCollisionQueue(trap,cfgInfo,name)
+
+	self._eventNode[name] = trap
+end
+
+-->>Function
+--	Destription:	添加一个奖励道具
+function StarGodLegendMapLayer:_addItem(posX,posY,cfgInfo)
+	local name 		= posX.."_"..posY
+	local itemNode 	= display.newNode(name.."item")
+	if cfgInfo.subtype == StarGodLegendConst.ITEM_REWARD then
+		local reward = {
+			type 	= cfgInfo.reward_type, 
+			value 	= cfgInfo.reward_value, 
+			size 	= cfgInfo.reward_size, 
+		}
+		local params = TypeConverter.convert(reward)
+		local itemSprite = display.newSprite(params.icon)
+		itemSprite:setCascadeOpacityEnabled(true)
+		itemNode:addChild(itemSprite)
+
+	elseif cfgInfo.subtype == StarGodLegendConst.ITEM_BOX then
+
+		local box = display.newSprite(G_Url:getUIUrl("stargodlegend",cfgInfo.res_id))
+		--上下浮动
+		local action1 = cc.MoveBy:create(0.9, cc.p(0, 15))
+		local action2 = cc.MoveBy:create(0.9, cc.p(0, -15))
+		local seq = cc.Sequence:create(action1,action2)
+		local rep = cc.RepeatForever:create(seq)
+		box:runAction(rep)
+		box:setPositionY(5)
+		box:setScale(0.8)
+		box:setCascadeOpacityEnabled(true)
+	    itemNode:addChild(box)
+
+	elseif cfgInfo.subtype == StarGodLegendConst.ITEM_ONCEBOX then
+		--一次性宝箱如果之前领取过了就不再显示了
+		for _,eventId in pairs(self._getBoxList) do
+			if eventId == cfgInfo.map_id then
+				return
+			end
+		end
+
+		--跳动的宝箱
+	    local box = require("app.effect.EffectMovingNode").new("moving_bxtd",
+	        function(effect)
+	            if effect == "effect_bxtd_1_1" or effect == "effect_bxtd_1_2" then
+	               local effect1 = require("app.effect.EffectNode").new("effect_bxtd_1")
+	                effect1:play()
+	                return effect1
+	            elseif effect == "effect_bxtd_2_1" or effect == "effect_bxtd_2_2" or effect == "effect_bxtd_2_3" or effect == "effect_bxtd_2_4" or effect == "effect_bxtd_2_5" then
+	                local effect2 = require("app.effect.EffectNode").new("effect_bxtd_2")
+	                effect2:play()
+	                return effect2
+	            elseif effect == "card" then
+	                local boxImg = display.newSprite(G_Url:getUIUrl("stargodlegend",cfgInfo.res_id))
+	                boxImg:setAnchorPoint(0.5, 0.5)
+	                return boxImg
+	            end
+	        end
+	    )
+	    box:setScale(0.8)
+	    box:play()
+	    box:setAutoRelease(true)
+	    box:setCascadeOpacityEnabled(true)
+	    box:setPositionY(25)
+	    itemNode:addChild(box)
+	elseif cfgInfo.subtype == StarGodLegendConst.ITEM_MAPITEM then
+		local itemSprite = display.newSprite(G_Url:getUIUrl("stargodlegend",cfgInfo.res_id))
+		itemSprite:setScale(0.8)
+		itemSprite:setPositionY(15)
+		itemSprite:setCascadeOpacityEnabled(true)
+		local shineEffect = require("app.effect.EffectNode").new("effect_jct_buff")
+		shineEffect:play()
+		shineEffect:setScale(0.5)
+		shineEffect:setAutoRelease(true)
+		itemNode:addChild(shineEffect)
+		itemNode:addChild(itemSprite)
+	else
+		assert(nil,"Error: The item is unknown type, id = "..tostring(cfgInfo.id))
+	end
+	itemNode:setCascadeOpacityEnabled(true)
+	self:addChild(itemNode,StarGodLegendMapLayer.ORDER_AWARD)
+	itemNode:setPosition(self:_getPos(posX,posY))
+
+	self:_addToCollisionQueue(itemNode,cfgInfo,name)
+
+	self._eventNode[name] = itemNode
+end
+
+-->>Function
+--	Destription:	添加一个BUFF
+function StarGodLegendMapLayer:_addBuff(posX,posY,cfgInfo)
+	
+	--创建Buff
+	local buffNode = ccui.Layout:create()
+    buffNode:setContentSize(cc.size(self._cellWidth,self._cellHeight))
+
+	--创建BUFF标志
+	local node = nil
+	local buff = require("app.effect.EffectMovingNode").new("moving_jct_buff",function(name)
+		if(name == "card")then
+			node = display.newNode()
+			local buff2 = display.newSprite("newui/thirtyThree/tt_buff_buff02.png")
+			buff2:setPositionY(-10)
+			node:addChild(buff2)
+			local imgTextBuff = display.newSprite("newui/text/system/txt_sys_com_tt_buff.png")
+			imgTextBuff:setPositionY(-50)
+			node:addChild(imgTextBuff)
+			return node
+		elseif(name == "buffEffect")then
+			local buffLightEffect = require("app.effect.EffectNode").new("effect_jct_buff_zi")
+			buffLightEffect:play()
+			return buffLightEffect
+		end
+	end)
+	buff:setScale(0.4)
+	buff:play()
+	buff:setAutoRelease(true)
+	buff:setPosition(buffNode:getContentSize().width / 2, buffNode:getContentSize().height / 2 + 10)
+	buffNode:addChild(buff)
+
+	self:addChild(buffNode,StarGodLegendMapLayer.ORDER_BUFF)
+	buffNode:setPosition(self:_getPos(posX,posY))
+
+	local name = posX.."_"..posY
+	self:_addToCollisionQueue(buffNode,cfgInfo,name)
+	--设置草丛事件透明的穿透
+	buffNode:setCascadeOpacityEnabled(true)
+	node:setCascadeOpacityEnabled(true)
+	self._eventNode[name] = buffNode
+end
+
+-->>Function
+--	Destription:	设置陷阱的状态
+function StarGodLegendMapLayer:_setTrapState(effect,name)
+	local trapUnit = self._collisionQueue[name]
+	if trapUnit == nil then
+		return
+	end
+
+	local trapCon 		= trapUnit.node
+    local delayState 	= cc.DelayTime:create(StarGodLegendConst.TRAP_TIME)
+    local showAction 	= cc.CallFunc:create(function (  )
+    	trapUnit.state = true
+    	effect:play()
+    end)
+
+    --显示逻辑状态变化逻辑:添加尖刺—播放1s循环执行下面流程：停播特效--设置状态为无陷阱--维持状态2s--播放尖刺--设置状态为陷阱
+    local setStateAction = cc.Sequence:create(delayState,showAction)
+    trapCon:runAction(setStateAction)
+end
+
+--暂停
+function StarGodLegendMapLayer:pause(  )
+	if self._isPause == true then
+		return
+	end
+	self._isPause = true
+	if self._player then
+		self._player:stopWalk()
+		self:_clearPathWays( )
+	end
+	for _,unit in pairs(self._spyEnemyQueue) do
+		unit.node:stopWalk()
+	end
+end
+
+--继续
+function StarGodLegendMapLayer:continue(  )
+	if self._isPause == false then
+		return
+	end
+	self._isPause = false
+	local targetPos = self:_convertPositionToIndex(cc.p(self._player:getPosition()))
+	for _,protalNode in pairs(self._protalQueue) do
+		if type(protalNode.partol) == "function" then
+			protalNode.partol()
+		end
+	end
+	self:_checkEnemySpy(targetPos)
+end
+
+-->>Function
+--	Destription:	将一个单位添加到碰撞检测队列中
+function StarGodLegendMapLayer:_addToCollisionQueue(unit,cfgInfo,name)
+	self._collisionQueue[name] = {
+			node 		= unit,						--节点信息
+			type 		= cfgInfo.type,				--节点类型
+			state 		= true,						--当前是否开启碰撞检测
+			bubble  	= cfgInfo.bubble_id ~= "",	--是否有气泡对白
+			stopPlayer 	= true,						--接触后是否停止主角移动
+			isTouchEvent= true, 					--点击是否强制打开碰撞检测
+	}
+	local collisionUnit = self._collisionQueue[name]
+
+	if cfgInfo.type == StarGodLegendConst.TYPE_ENEMY then
+		--如果这是个敌方单位,添加这个单位的战斗检测
+		collisionUnit.range = StarGodLegendConst.COLLISION_BATTLE
+		collisionUnit.event = function() self:_onEnemyEvent(name,cfgInfo) end
+	elseif cfgInfo.type == StarGodLegendConst.TYPE_TRAP then
+		--这是一个陷阱
+		collisionUnit.range = StarGodLegendConst.COLLISION_TRAP
+		collisionUnit.event = function() self:_onTrapEvent(cfgInfo) end
+		if cfgInfo.subtype == StarGodLegendConst.TRAP_NORMAL then
+			collisionUnit.isTouchEvent = false
+			collisionUnit.stopPlayer = false
+		end
+	elseif cfgInfo.type == StarGodLegendConst.TYPE_NPC then
+		--这是一个友军
+		collisionUnit.range = StarGodLegendConst.COLLISION_DIALOGUE
+		collisionUnit.event = function() self:_onNpcEvent(cfgInfo) end
+	elseif cfgInfo.type == StarGodLegendConst.TYPE_ITEM then
+		--这是一个道具
+		collisionUnit.range = StarGodLegendConst.COLLISION_ITEM
+		collisionUnit.event = function() self:_onItemEvent(cfgInfo) end
+	elseif cfgInfo.type == StarGodLegendConst.TYPE_BUFF then
+		--这是一个Buff
+		collisionUnit.range = StarGodLegendConst.COLLISION_BUFF
+		collisionUnit.event = function() self:_onBuffEvent(cfgInfo) end
+	end
+	assert(self._collisionQueue[name],"Unknown type ,cfgInfo.id = "..cfgInfo.id)
+end
+
+--[[
+	<<--Function-->>
+	@unit			索敌单位
+	@unitInfo		单位信息
+	@event			脱战事件
+]]
+--	Destription:	将一个单位添加到搜索队列中
+function StarGodLegendMapLayer:_addToSpyEnemyQueue(unit,cfgInfo,outFunc,name)
+	
+	-->>Function
+	--	Destription:	搜寻玩家
+	local function seekPlayer()
+		if self._grassField > 0 then
+			--在草丛里直接就不搜寻了
+			return
+		end
+		local playerPos = cc.p(self._player:getPosition())
+		local targetPos = self:_convertPositionToIndex(playerPos)
+		unit:showWarning(true)
+		--在很极端的情况下会停止追逐，这里在每次追逐结束后再判断一次位置重新规划路径
+		self:_moveCharacterToDst(unit,targetPos,StarGodLegendConst.SPEED_PARTOL,seekPlayer)
+	end
+
+	if cfgInfo.type == StarGodLegendConst.TYPE_ENEMY then
+		if cfgInfo.subtype == StarGodLegendConst.TYPE_SPY or cfgInfo.subtype == StarGodLegendConst.TYPE_PARTOL then
+			self._spyEnemyQueue[name] = {
+				node 		= unit,
+				seekType 	= cfgInfo.subtype,
+				state 		= StarGodLegendConst.SPY_OUT,
+				eventSeek 	= seekPlayer,
+				eventOut 	= function()
+					unit:stopWalk()
+					unit:showWarning(false)
+					if type(outFunc) == "function" then
+						outFunc()
+					end
+				end,
+			}
+		end
+	end
+end
+
+-->>Function
+--	Destription:	为一个敌军增加巡逻路径
+function StarGodLegendMapLayer:_addPartol(enemy,roleInfo,name)
+	local partol = nil
+	if roleInfo.subtype == StarGodLegendConst.TYPE_PARTOL then
+ 		--如果这是一个巡逻怪
+
+		--寻找终点
+		local endStrPos = string.split(roleInfo.subtype_value,",")
+		local endPos = {
+			x = tonumber(endStrPos[3]),
+			y = tonumber(endStrPos[4]),
+		}		
+		local startPos = {
+			x = tonumber(endStrPos[1]),
+			y = tonumber(endStrPos[2]),
+		}
+		--反复巡逻
+		local partolState = 1
+		partol =  function()
+			local currentPos = cc.p(enemy:getPosition())
+			local characterPos = self:_convertPositionToIndex(currentPos)
+			if characterPos.x == endPos.x and characterPos.y == endPos.y then
+				partolState = 2
+			elseif characterPos.x == startPos.x and characterPos.y == startPos.y then
+				partolState = 1
+			end
+			if partolState == 2 then 
+				self:_moveCharacterToDst(enemy,startPos,StarGodLegendConst.SPEED_PARTOL,partol)
+			elseif partolState == 1 then
+				self:_moveCharacterToDst(enemy,endPos,StarGodLegendConst.SPEED_PARTOL,partol)
+			end
+		end
+
+		partol()
+		self._protalQueue[name] = {
+			node = enemy,
+			partol = partol,
+		}
+	end
+	return partol
+end
+
+
+-->>Function
+--	Destription:	移除一个节点
+function StarGodLegendMapLayer:removeEventNode(cfgInfo)
+	local name = cfgInfo.x.."_"..cfgInfo.y
+	self._mapCells[cfgInfo.x][cfgInfo.y]:setPass(true,true)
+	self:_removeNodeByName(name)
+end
+
+-->>Function
+--	Destription:	还原一个单位的碰撞
+function StarGodLegendMapLayer:setNodeCollision(cfgInfo)
+	local name = cfgInfo.x.."_"..cfgInfo.y
+	if self._collisionQueue[name] then
+		self._collisionQueue[name].state = true
+	end
+end
+
+-->>Function
+--	Destription:	处理敌军交互事件
+function StarGodLegendMapLayer:_onEnemyEvent(name,cfgInfo)
+	
+	local enemyEvent = function ( )
+		--移除碰撞检测
+		self._collisionQueue[name].state = false
+		self:_sendMoveEvent(cfgInfo)
+	end
+
+	local dislogueEvent = cfgInfo.dialogue_type
+	if dislogueEvent > 0 then
+		--如果这个敌军有剧情
+		self:pause()
+		StarGodLegendHelper.openDialogue(self._playerRes,dislogueEvent,nil,function (isRight)
+			self:continue()
+			if isRight == true then
+				--目前处理方式一样
+				enemyEvent()
+			else
+				enemyEvent()
+			end
+		end)
+	else
+		enemyEvent()
+	end
+end
+
+-->>Function
+--	Destription:	处理NPC交互事件
+function StarGodLegendMapLayer:_onNpcEvent(cfgInfo)
+	local dislogueEvent = cfgInfo.dialogue_type
+	if dislogueEvent > 0 then
+		self:pause()
+		StarGodLegendHelper.openDialogue(self._playerRes,dislogueEvent,nil,function (isRight)
+			self:continue()
+			if isRight ~= false then
+				if cfgInfo.stage_end > 0 then
+					self:_sendMoveEvent(cfgInfo)
+				end
+			end
+		end)
+	else
+		if cfgInfo.stage_end > 0 then
+			self:_sendMoveEvent(cfgInfo)
+		end
+	end
+end
+
+-->>Function
+--	Destription:	处理陷阱交互事件
+function StarGodLegendMapLayer:_onTrapEvent(cfgInfo)
+	if cfgInfo.subtype == StarGodLegendConst.TRAP_HIDE then
+		--触发隐藏陷阱后把玩家停下
+		self:_clearPathWays()
+		local dislogueEvent = cfgInfo.dialogue_type
+		if dislogueEvent > 0 then
+			--如果这个敌军有剧情
+			self:pause()
+			StarGodLegendHelper.openDialogue(self._playerRes,dislogueEvent,nil,function (isRight)
+				self:continue()
+				if isRight ~= false then
+					self:_sendMoveEvent(cfgInfo)
+				end
+			end)
+		else
+			self:_sendMoveEvent(cfgInfo)
+		end
+	else
+		self:_sendMoveEvent(cfgInfo)
+	end
+end
+
+-->>Function
+--	Destription:	处理道具交互事件
+function StarGodLegendMapLayer:_onItemEvent(cfgInfo)
+	local dislogueEvent = cfgInfo.dialogue_type
+	if dislogueEvent > 0 then
+		--触发对话后把玩家停下
+		self:_clearPathWays()
+		self._player:stopWalk()
+		self:pause()
+		StarGodLegendHelper.openDialogue(self._playerRes,dislogueEvent,nil,function ()
+			self:continue()
+			self:_sendMoveEvent(cfgInfo)
+		end)
+	else
+		self:_sendMoveEvent(cfgInfo)
+	end
+end
+
+-->>Function
+--	Destription:	处理BUFF交互事件
+function StarGodLegendMapLayer:_onBuffEvent(cfgInfo)
+	self:_sendMoveEvent(cfgInfo)
+end
+
+
+-->>Function
+--	Destription:	发送移动事件
+function StarGodLegendMapLayer:_sendMoveEvent(cfgInfo)
+	--一个已经完成的阶段任务就不发送协议了
+	if cfgInfo.stage_end > 0 and cfgInfo.stage < self._taskStage then
+		if cfgInfo.type ~= StarGodLegendConst.TYPE_ENEMY then
+			--除非这是一个怪物
+			return
+		end
+	end
+	--暂停也不发送协议（比如在陷阱上暂停）
+	if self._isPause then
+		return
+	end
+
+	G_HandlersManager.starGodLegendHandler:sendMoveEvent(cfgInfo.map_id)
+	if cfgInfo.type == StarGodLegendConst.TYPE_ENEMY then
+		--不要频繁发送战斗请求
+		self:pause()
+	end
+end
+
+function StarGodLegendMapLayer:getMapContentSize( )
+
+	local boundRect = self:getCascadeBoundingBox()
+
+	return cc.size(boundRect.width, boundRect.height)
+
+end
+
+function StarGodLegendMapLayer:updateCharacterBlood(hp)
+	self._player:palyHurtEffect(hp)
+	self._player:updateBlood(hp)
+end
+
+function StarGodLegendMapLayer:changePlayerRes(resId)
+
+	resId = tonumber(resId) or 0
+	assert(resId > 0,"Error:The Npc who changes Player res must has subvalue")
+	self._isPause = true
+	self._player:updateRes(resId)
+	local effect = require("app.effect.EffectNode").new("effect_netherworld_appear",function (event)
+    	if event == "finish" then
+    		self._isPause = false
+    	end
+	end)
+	effect:play()
+	effect:setAutoRelease(true)
+	self._player:addChild(effect)
+
+	self._playerRes.res = resId
+	self._playerRes.dress = false
+end
+
+------------------------------------------------------------------------------------------------------------
+--寻路相关
+------------------------------------------------------------------------------------------------------------
+function StarGodLegendMapLayer:_clearPathWays(  )
+	if #self._pathWays > 0 then
+		for _, node in pairs(self._pathWays) do
+			node:removeFromParent(true)
+		end
+		self._pathWays = {}
+	end
+end
+
+--每走过一个路径点移除方向标识
+function StarGodLegendMapLayer:_removeOnePathWay(  )
+	if #self._pathWays > 0 then
+		self._pathWays[1]:removeFromParent(true)
+		table.remove(self._pathWays,1)
+	end
+end
+
+--转换地图的位置为所站在的地图cell坐标
+function StarGodLegendMapLayer:_convertPositionToIndex(pos)
+	local characterPosX = math.ceil(math.div(pos.x,self._cellSide))
+	local characterPosY = self._mapRows - math.floor(math.div(pos.y,self._cellSide))
+
+	return cc.p(characterPosX,characterPosY)
+end
+
+--[[
+	<<--Function-->>
+	@character		当前参与移动的这个角色对象
+	@target			目标点
+	@eventClick		目的地是有事件cell
+	@speed			速度
+	@callback		到达目标点后执行的事件
+]]
+--	Destription:	移动一个角色
+function StarGodLegendMapLayer:_moveCharacterToDst(character,targetPos,speed,callback)
+	if character == nil or targetPos == nil then 
+		return
+	end
+
+	local currentPos = cc.p(character:getPosition())
+	local characterPos = self:_convertPositionToIndex(currentPos)
+	character:stopWalk()
+	local isPlayer = character == self._player
+	--清除路径标识
+	if isPlayer then
+		--只有主角可以清除和绘制
+		self:_clearPathWays()
+	end
+
+	local path 		= {}
+	local isFind 	= false
+	isFind, path = self:_getBFSMovingPath(characterPos,targetPos,isPlayer)
+	--如果第一次没有找到？
+	if not isFind and isPlayer then
+		isFind, path = self:_getBFSMovingPath(characterPos,targetPos,isPlayer,true)
+	end
+
+	if isFind then
+		character:addWalkEffect()
+		if isPlayer then
+			--画路径
+			self:_drawPathWays(path)
+		end
+		self:_moveByPath(path,character,true,speed,callback)
+	else
+		if isPlayer then
+			G_Popup.tip(G_lang.get("lang_stargodlegend_bfs_tip"))
+		end
+	end
+	path = nil
+end
+
+
+-->>Function
+--	Destription:	绘制路径
+function StarGodLegendMapLayer:_drawPathWays( path )
+	self._pathWays = {}
+
+	if #path == 0 then return end
+
+	for i = #path - 1, 2, -1 do
+	
+		local preNode = path[i]
+		local curNode = path[i-1]
+
+		local diffX = curNode.x - preNode.x
+		local diffY = curNode.y - preNode.y
+		--中间路径点用方向箭头标识，终点用×标识
+		local direcTipImg = display.newSprite(G_Url:getUI_common("img_com_btn_arrow09b"))			
+		local rotation = StarGodLegendHelper.convertDirectionToAngle(diffX,diffY)
+		direcTipImg:setScale(0.6)
+		direcTipImg:setRotation(rotation)			
+		self._pathWays[#self._pathWays + 1] = direcTipImg
+		self:addChild(direcTipImg,StarGodLegendMapLayer.ORDER_WAYS)
+		direcTipImg:setPosition(self._mapCells[preNode.x][preNode.y]:getPosition())	
+	end
+
+	--终点单独设置
+	local destNode = path[1]
+	local cell = self._mapCells[destNode.x][destNode.y]
+	local destTipImg = display.newSprite(G_Url:getUI_common("img_com_btn_add00"))
+	self:addChild(destTipImg,StarGodLegendMapLayer.ORDER_WAYS)
+	self._pathWays[#self._pathWays + 1] = destTipImg
+	destTipImg:setPosition(cell:getPosition())
+
+end
+
+
+-->>Function
+--	Destription:	移动预测节点是否合理
+function StarGodLegendMapLayer:_isDirectionPreviewValid(path,character,node)
+
+	local nodeCell 				= self._mapCells[node.x][node.y]
+	local nodePosX,nodePosY 	= nodeCell:getPosition() 
+	local playerPosX,playerPosY = character:getPosition()
+
+	local targetNode = path[#path]--默认为第一个路经点
+
+	if #path > 1 then
+		targetNode = path[#path - 1] --下一节点
+	end
+	local targetCell = self._mapCells[targetNode.x][targetNode.y]
+	local targetPosX,targetPosY = targetCell:getPosition()
+
+	local lineA = cc.p(nodePosX - playerPosX, nodePosY - playerPosY)
+	local lineB = cc.p(targetPosX - playerPosX, targetPosY - playerPosY)
+
+	local vecDot = cc.pDot(lineA,lineB)
+
+	return vecDot > 0 
+end
+
+-->>Function
+--	Destription:	依据路径移动
+function StarGodLegendMapLayer:_moveByPath(path,character,isStartPos,speed,callback)
+	if #path > 0 then
+		local pathNode = clone(path[#path])
+		--移动到起始点需要进行移动预测，防止出现倒退现象
+		if isStartPos and not self:_isDirectionPreviewValid(path,character,pathNode)  then
+			table.remove(path,#path)	
+			self:_moveByPath(path,character,false,speed,callback)
+			return
+		end
+		table.remove(path,#path)
+
+
+		local cell = self._mapCells[pathNode.x][pathNode.y]		
+		local targetPos = cc.p(cell:getPositionX(),cell:getPositionY()-10)
+		local characterPos = cc.p(character:getPosition())
+
+		--计算当前位置距离下一路径点的距离计算实际需要的时间 moveInterval表示移动完整一格需要的时间
+		
+		local distance 		= StarGodLegendHelper.distanceOfTwoPoint(characterPos,targetPos)
+		local interval 		= math.div(distance,self._cellSide) * speed
+		local moveAction 	= cc.MoveTo:create(interval,targetPos)
+		local squenceAction = nil
+		local isPlayer 		= character == self._player
+		--下一个路经点为终点
+		if #path == 0 then
+			squenceAction = cc.Sequence:create(moveAction,cc.CallFunc:create(function ( )
+				character:stopWalk()
+				if isPlayer then
+					self:_removeOnePathWay()
+				end
+				if type(callback) == "function" then
+					callback()
+				end
+			end))
+		else
+			squenceAction = cc.Sequence:create(moveAction,cc.CallFunc:create(function ()
+				self:_moveByPath(path,character,false,speed,callback)
+				if isPlayer then
+					self:_removeOnePathWay()
+				end
+			end))
+		end
+		character:runAction(squenceAction)
+		if isPlayer and type(self._moveViewFunc) == "function" then
+			self._moveViewFunc(targetPos,interval or 0,character:getPositionX())
+		end
+	end
+end
+
+-->>Function
+--	Destription:	BFS最短路径
+function StarGodLegendMapLayer:_getBFSMovingPath(startPos, targetPos,isPlayer,secondPass)
+
+	local path 			= {}
+	local searchQueue 	= {} --节点搜索队列
+	local visit 		= {} --访问节点标记数组
+	local mapCellList 	= {} --与地图cell一一对应的数组用于保存寻路路径信息
+
+	for row = 1, self._mapColumns do
+		for col = 1,self._mapRows do
+
+			if visit[row] == nil then visit[row] = {} end
+			if mapCellList[row] == nil then mapCellList[row] = {} end
+
+			visit[row][col] = false
+			mapCellList[row][col]= {x = row, y = col, preNode = nil}
+		end
+	end
+	
+	--插入起始点，从起始点开始搜索
+	table.insert(searchQueue,mapCellList[startPos.x][startPos.y])
+	--设置节点已经访问
+	visit[startPos.x][startPos.y] = true
+
+	--如果起始点就是终点直接返回
+	if startPos.x == targetPos.x and startPos.y == targetPos.y then
+		path = {cc.p(startPos)}
+		return true, path
+	end
+
+	while #searchQueue > 0 do
+		local searchNode = searchQueue[1]
+		table.remove(searchQueue,1)
+
+		--搜索当前节点的可达节点
+		for _,direction in pairs(StarGodLegendConst.DIR) do
+			local linkX = searchNode.x + direction.x
+			local linkY = searchNode.y + direction.y
+			local linkNode = {
+				x = linkX,
+				y = linkY,
+				preNode = nil
+			}
+			--找到目标点
+			if linkNode.x == targetPos.x and linkNode.y == targetPos.y then
+				mapCellList[linkX][linkY].preNode = searchNode
+				--根据保存信息输出路径
+				path = self._getBFSPath(mapCellList,linkX,linkY)
+				return true,path
+			end
+
+			if self:_isValidCell(linkX,linkY,false) 
+				and self._mapCells[linkNode.x][linkNode.y]:getIsCanPass(isPlayer,self._grassField,secondPass)
+				and not visit[linkX][linkY] then
+
+				table.insert(searchQueue,linkNode)
+				visit[linkX][linkY] = true
+				mapCellList[linkX][linkY].preNode = searchNode
+			end
+		end
+	end
+	--路径不通，找不到路径
+	return false,path
+end
+
+
+-->>Function
+--	Destription:	根据记录的路径点生成路径
+function StarGodLegendMapLayer._getBFSPath(mapCellList, x, y)
+	local path = {}
+
+	local targetPos = mapCellList[x][y]
+	
+	table.insert(path,{x = targetPos.x, y = targetPos.y})
+
+	while targetPos.preNode ~= nil do
+		--推入路径节点
+		targetPos = mapCellList[targetPos.preNode.x][targetPos.preNode.y]
+		table.insert(path,{x = targetPos.x, y = targetPos.y})
+	end
+	return path
+end
+
+-->>Function
+--	Destription:	地图边界判断
+function StarGodLegendMapLayer:_isValidCell(cellIdxX, cellIdxY, isCatch)
+	local isValid = cellIdxX > 0 and cellIdxX <= self._mapColumns and cellIdxY > 0 and cellIdxY <= self._mapRows
+	assert(not isCatch or isValid,"Error:The event at X = "..tostring(cellIdxX)..",Y ="..tostring(cellIdxY).."is inValid")
+	return isValid
+end
+
+-->>Function
+--	Destription:	遍历执行整个地图
+function StarGodLegendMapLayer:_eachMap(callFun)
+	assert(type(callFun) == "function","ERROR: callFunction is not a function when traversal a map")
+	for row = 1, self._mapColumns do
+		for col = 1, self._mapRows do
+			callFun(self._mapCells[row][col],row,col)
+		end
+	end
+end
+
+-->>Function
+--	Destription:	根据坐标获取实际的位置
+function StarGodLegendMapLayer:_getPos( posX,posY )
+	return cc.p(
+		self._mapCells[posX][posY]:getPositionX(),
+		self._mapCells[posX][posY]:getPositionY() - 10
+	)
+end
+
+function StarGodLegendMapLayer:removeHandler()
+    if self._trapHandler ~= nil then
+        scheduler.unscheduleGlobal(self._trapHandler)
+        self._trapHandler = nil
+    end
+end
+
+
+-->>Function
+--	Destription:	删除这个点全部的事件
+function StarGodLegendMapLayer:_removeNodeByName(name)
+	if self._eventNode[name] then
+		if self._eventNode[name]:getChildByName("node_target") then
+			--这里要特殊处理下标记在被删除节点上的标记
+			self._target = nil
+		end
+		self._eventNode[name]:removeSelf()
+		self._eventNode[name] = nil
+	end
+	if self._collisionQueue[name] then
+		self._collisionQueue[name] = nil
+	end		
+	if self._protalQueue[name] then
+		self._protalQueue[name] = nil
+	end	
+	if self._spyEnemyQueue[name] then
+		self._spyEnemyQueue[name] = nil
+	end
+end
+
+return StarGodLegendMapLayer

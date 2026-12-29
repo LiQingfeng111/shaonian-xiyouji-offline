@@ -1,0 +1,806 @@
+--[[
+    宝物皓月页面
+    author: 秦武建
+    date: 2022-05-09
+]]
+
+local TreasureBrightMoonLayer = class("TreasureBrightMoonLayer",function()
+    return cc.Layer:create()
+end)
+
+local UpdateButtonHelper =require("app.common.UpdateButtonHelper")
+local TreasureCommon = require("app.scenes.treasure.TreasureCommon")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+local EffectNode = require("app.effect.EffectNode")
+
+function TreasureBrightMoonLayer:ctor(treasureId, posId)
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+    self._parentLayer = nil         -- 父节点
+    self._treasureId = treasureId
+    self._posId = posId
+    self._nCurLineIndex = 1         -- 默认进入界面为天线
+
+    self._arImgLinesSky = {}        -- 天线月亮图片集合
+    self._arImgLinesLand = {}       -- 地线月亮图片集合
+    self._arActivatedEffectSky = {} -- 天线已激活特效集合
+    self._arActivieEffectSky = {}   -- 天线正在激活特效集合
+    self._arActivatedEffectLand = {}-- 地线已激活特效集合
+    self._arActivieEffectLand = {}   -- 地线正在激活特效集合
+    self._arCurLevelAttr = {}       -- 当前等级属性文字集合
+    self._arNextLevelAttr = {}      -- 下一等级属性文字集合
+    self._arAddValueText = {}       -- 升级增加值文字集合
+    self._arAddValueImg = {}        -- 升级增加值图片集合
+    self._arProgressLine = {}       -- 进度条中间的线集合
+    self._arProgressImage = {}      -- 进度条等级图片集合
+
+    self._panelCurLevel = nil             -- 当前等级属性面板
+    self._panelNextLevel = nil            -- 下一等级属性面板 
+    self._txtNextNotOpen = nil            -- 下级暂未开放
+    self._imageTreasure = nil             -- 宝物图片
+    self._nodeEffect = nil                -- 特效层
+end
+
+function TreasureBrightMoonLayer:onEnter()
+    self:_initData()
+
+    self:_initUI()
+
+    self:_updateView()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_BRIGHTMOON, self._onBrightMoonSuccess, self)
+end
+
+function TreasureBrightMoonLayer:_initData()
+    self._treasureData = G_Me.treasureData:getTreasureByID(self._treasureId)
+    self._baseId =  self._treasureData.base_id
+    assert(self._treasureData, "TreasureBrightMoonLayer:getTreasureByID error id = "..self._treasureId)
+    self._treasureCfgData = G_ConfigHelper.get("treasure_info",self._baseId)
+    -- 处理培养圆满换宝物的情况
+    self._baseId = TreasureCommon.getOldTreasureId(self._baseId)
+    assert(self._treasureCfgData, "TreasureBrightMoonLayer: getTreasureInfo error id = ".. self._treasureData.base_id)
+
+end
+
+function TreasureBrightMoonLayer:setParent(parent)
+    self._parentLayer = parent
+end
+
+function TreasureBrightMoonLayer:_initUI()
+    -- 添加ui界面文件
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureBrightMoonLayer","treasure"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    --天赋按钮
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_tianfu"), {
+        texture = G_Url:getUI_icon("icon_lv1_flypreview"),
+        text = G_lang.get("lang_brightmoon_treasure_talent"),
+        callback = handler(self,self._onBtnTalentClicked)
+    })
+
+    -- 添加界面特效
+    self:_addPageEffect()
+    -- 获取两条线的node
+    self:_getLiensItems()
+    -- 获取切线按钮相关node
+    self:_getLineButtons()
+
+    -- 宝物图片
+    self._imageTreasure = self._csbNode:getSubNodeByName("Image_treasure")
+    -- 宝物名字
+    self._txtTreasureName = self._csbNode:getSubNodeByName("Text_treasure_name")
+
+    --播放悬浮动画(不能在刷新的地方播放，防止移位)
+    self._imageTreasure:stopAllActions()
+    EquipCommon.playFloatEffect(self._imageTreasure)
+
+    ---获取宝物属性信息
+    self:_getAttrsItems()
+
+    -- 升级按钮
+    UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Button_levelup"),{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_upgrade"),
+        callback = function ( ... )
+            self:_onLevelUpClicked()
+        end
+    })
+
+    -- 一键升级按钮
+    UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Button_levelup_onekey"),{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("lang_treasure_green_onekey"),
+        callback = function ( ... )
+            self:_onLevelUpOneKeyClicked()
+        end
+    })
+
+    -- "皓月材料"文字
+    self._csbNode:updateLabel("Text_material_title",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    -- 天赋属性激活文字
+    local panelMaterialTitle = self._csbNode:getSubNodeByName("Image_title_bright_moon")
+    self._txtTalentTip = panelMaterialTitle:getSubNodeByName("Text_levelup_tip")
+    self._txtTalentTip:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+    -- 一条线培养完成之后，再次进入直接切到另外一条正在培养的线
+    local curLevel = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND and self._treasureData.brightMoonLandLevel or self._treasureData.brightMoonSkyLevel
+    local curLineMaxLevel = G_Me.treasureData:getMaxBrightMoonLevel( self._baseId,self._nCurLineIndex)
+    if curLevel == curLineMaxLevel then
+        self._nCurLineIndex = self._nCurLineIndex == 1 and 2 or 1
+    end
+
+end
+
+-- 添加界面特效
+function TreasureBrightMoonLayer:_addPageEffect()
+    -- 特效层（所有的特效都加在上面）
+    self._nodeEffect = self._csbNode:getSubNodeByName("Node_LeveUp_Effect")
+    if self._nodeEffect ~= nil then
+        self._nodeEffect:removeAllChildren()
+    end
+    local actPage1 = self:_createEffect("effect_dian01_jiemian_baixiaoge")
+    if actPage1 then 
+        self._nodeEffect:addChild(actPage1)
+    end
+    
+    local actPage2 = self:_createEffect("effect_dian02_jiemian_baixiaoge")
+    if actPage2 then 
+        self._nodeEffect:addChild(actPage2)
+    end
+end
+
+-- 获取切线按钮相关node
+function TreasureBrightMoonLayer:_getLineButtons()
+    -- 切线按钮
+    local btnLeft = self._csbNode:getSubNodeByName("Button_left")
+    btnLeft:setTouchEnabled(true)
+    btnLeft:addTouchEventListenerEx(function( sender,state )
+        if(state == ccui.TouchEventType.ended or state ==  ccui.TouchEventType.canceled )then
+            local moveOffset = sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x
+            if  math.abs(moveOffset) <= 20 then
+                self:_onChangeLine(TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND)
+            end
+        end
+    end)
+
+    local btnRight = self._csbNode:getSubNodeByName("Button_right")
+    btnRight:setTouchEnabled(true)
+    btnRight:addTouchEventListenerEx(function( sender,state )
+        if(state == ccui.TouchEventType.ended or state ==  ccui.TouchEventType.canceled )then
+            local moveOffset = sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x
+            if  math.abs(moveOffset) <= 20 then
+                self:_onChangeLine(TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.SKY)
+            end
+        end
+    end)
+    
+    -- 取消吞噬触摸才能左右滑动切换宝物
+    self._csbNode:getSubNodeByName("Button_left"):setSwallowTouches(false)
+    self._csbNode:getSubNodeByName("Button_right"):setSwallowTouches(false)
+
+    self._csbNode:updateButton("Button_sky",{
+        callback = function( ... )
+            self:_onChangeLine(TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND)
+        end
+    })
+
+    self._csbNode:updateButton("Button_land",{
+        callback = function( ... )
+            self:_onChangeLine(TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.SKY)
+        end
+    })
+end
+-- 获取培养线的ui节点
+function TreasureBrightMoonLayer:_getLiensItems()
+
+    local offx,offy = 320,253 -- 特效偏移坐标
+    
+    -- 天地二线两边的月亮图片以及状态特效的添加
+    for i=1,TreasureCommon.BRIGHTMOON_MAX_BIGLEVEL do
+        local skyItem = self._csbNode:getSubNodeByName("Image_land_moon" .. i)
+        if skyItem then
+            local posSky = cc.p(skyItem:getPositionX(),skyItem:getPositionY())
+            local actActivated = self:_createEffect("effect_ui_haojin_bwyc_1",true)
+            self._nodeEffect:addChild(actActivated)
+            actActivated:setPosition(posSky.x ,posSky.y - offy)
+            actActivated:setVisible(false)
+            table.insert(self._arActivatedEffectSky,actActivated)
+
+            local actActive = self:_createEffect("effect_ui_haojin_bwyc_2")
+            self._nodeEffect:addChild(actActive)
+            actActive:setPosition(posSky.x ,posSky.y - offy)
+            actActive:setVisible(false)
+            table.insert(self._arActivieEffectSky,actActive)
+
+            table.insert(self._arImgLinesSky,skyItem)
+        end
+
+        local landItem = self._csbNode:getSubNodeByName("Image_sky_moon" .. i)
+        if landItem then
+            local posLand = cc.p(landItem:getPositionX() - offx,landItem:getPositionY())
+            local actActivated = self:_createEffect("effect_ui_haojin_bwyc_1",true)
+            self._nodeEffect:addChild(actActivated)
+            actActivated:setPosition(posLand.x ,posLand.y - offy)
+            actActivated:setVisible(false)
+            table.insert(self._arActivatedEffectLand,actActivated)
+
+            local actActive = self:_createEffect("effect_ui_haojin_bwyc_2",true)
+            self._nodeEffect:addChild(actActive)
+            actActive:setPosition(posLand.x ,posLand.y - offy)
+            actActive:setVisible(false)
+            table.insert(self._arActivieEffectLand,actActive)
+
+            table.insert(self._arImgLinesLand,landItem)
+        end
+    end
+
+    -- 中间的圆月
+    self._imageCircleMoon = self._csbNode:getSubNodeByName("Image_moon")
+    self._effectCircleMoon = self:_createEffect("effect_ui_haojin_bwyc_1")
+    self._imageCircleMoon:addChild(self._effectCircleMoon)
+    self._effectCircleMoon:setScale(1.2)
+    self._effectCircleMoon:setPosition(cc.p(60,60))
+    self._effectCircleMoon:setVisible(false)
+end
+
+-- 获取属性node
+function TreasureBrightMoonLayer:_getAttrsItems()
+    -- 属性面板
+    local panelAttrs = self._csbNode:getSubNodeByName("Panel_attrs")
+
+    -- 当前等级属性面板
+    self._panelCurLevel = panelAttrs:getSubNodeByName("Panel_curLevel")
+    if self._panelCurLevel then
+        self._arCurLevelAttr["name"] = self._panelCurLevel:getSubNodeByName("Text_curLevel_info")
+        self._arCurLevelAttr["name"]:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+        for i=1,TreasureCommon.BRIGHTMOON_ATTR_NUM do
+            local txtType = self._panelCurLevel:getSubNodeByName("Text_curType_" .. i)
+            local txtValue = self._panelCurLevel:getSubNodeByName("Text_curValue_" .. i)
+            txtType:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+            txtValue:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+            self._arCurLevelAttr["attrTitle" .. i] = txtType
+            self._arCurLevelAttr["attrValue" .. i] = txtValue
+        end
+    end
+    
+    -- 下一等级属性面板
+    self._panelNextLevel = panelAttrs:getSubNodeByName("Panel_nextLevel")
+    if self._panelNextLevel then
+        self._arNextLevelAttr["name"] = self._panelNextLevel:getSubNodeByName("Text_nextLevel_info")
+        self._arNextLevelAttr["name"]:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+        for i=1,TreasureCommon.BRIGHTMOON_ATTR_NUM do
+            local txtType = self._panelNextLevel:getSubNodeByName("Text_nextType_" .. i)
+            local txtValue = self._panelNextLevel:getSubNodeByName("Text_nextValue_" .. i)
+            txtType:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+            txtValue:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+            self._arNextLevelAttr["attrTitle" .. i] = txtType
+            self._arNextLevelAttr["attrValue" .. i] = txtValue
+
+            local addText = self._panelNextLevel:getSubNodeByName("Text_addValue_" .. i)
+            addText:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+            table.insert(self._arAddValueText,addText)
+            local addImg = self._panelNextLevel:getSubNodeByName("Image_addArrow_" .. i)
+            table.insert(self._arAddValueImg,addImg)
+            TeamUtils.playBlinkEffect(addImg)
+        end
+    end
+     -- 下级暂未开放
+    self._txtNextNotOpen = panelAttrs:getSubNodeByName("Text_nextNotOpen_73")
+    panelAttrs:updateLabel("Text_nextNotOpen_73",{
+        text = G_lang.get("lang_brightmoon_treasure_full_level"),
+        visible = false,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        color = G_Colors.COLOR_SCENE_TIP,
+    })
+
+    -- 进度面板
+    local panelProgress = panelAttrs:getSubNodeByName("Panel_progress")
+    if panelProgress then
+        for i=1,TreasureCommon.BRIGHTMOON_MAX_PRO_NUM do
+            if i <= TreasureCommon.BRIGHTMOON_MAX_PRO_NUM -1 then
+                local imgLine = panelProgress:getSubNodeByName("line" .. i)
+                imgLine:setScaleX(0)
+                table.insert(self._arProgressLine,imgLine)
+            end
+            table.insert(self._arProgressImage,panelProgress:getSubNodeByName("Image_level" .. i))
+        end
+    end
+end
+-- 切换培养线
+function TreasureBrightMoonLayer:_onChangeLine( nToIndex )
+    if self._isUpgrade then
+        return
+    end
+    if self._nCurLineIndex == nToIndex then return end
+    
+    self._nCurLineIndex = nToIndex
+    self:_updateView()
+end
+
+-- 点击皓月天赋按钮
+function TreasureBrightMoonLayer:_onBtnTalentClicked( ... )
+    local params = {
+        title = G_lang.get("lang_brightmoon_treasure_talent"),
+        dataList = TreasureCommon.getBrightMoonTalentList( self._baseId, self._treasureData.brightMoonSkyLevel,self._treasureData.brightMoonLandLevel)
+    }
+    G_Popup.newPopup(function()
+        return require("app.common.CommonTianFuPreviewPop").new(params)
+    end)
+end
+
+
+-- 刷新UI界面
+function TreasureBrightMoonLayer:_updateView()
+    self:_updateTreasurePanel()
+
+    self:_updateTalentPanel()
+
+    self:_updateAttrsPanel()
+
+    self:_updateMaterialPanel()
+
+    self:_updateProgressPanel()
+end
+
+--更新宝物图标面板
+function TreasureBrightMoonLayer:_updateTreasurePanel( ... )
+    self._csbNode:updateImageView("Image_treasure",
+        G_Url:getImage_treasure(self._treasureCfgData.res_id))
+
+    --宝物特效
+    local TreasureUIHelper = require("app.scenes.treasure.TreasureUIHelper")
+    TreasureUIHelper.playGildEffect(self._imageTreasure,self._treasureCfgData,self._treasureData)
+
+    -- 更新宝物名字
+    UpdateNodeHelper.updateQualityLabel(self._txtTreasureName,self._treasureCfgData.color,
+        self._treasureCfgData.name, 26)
+end
+
+--更新天赋说明栏
+function TreasureBrightMoonLayer:_updateTalentPanel()
+    local level = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND and self._treasureData.brightMoonLandLevel or self._treasureData.brightMoonSkyLevel
+
+    local nMaxBrightMoonLevel = G_Me.treasureData:getMaxBrightMoonLevel( self._baseId,self._nCurLineIndex)
+
+    -- 要查询的下一级要显示的天赋属性
+    local lineLevel = math.min(level + 1 , nMaxBrightMoonLevel)
+    local talentConf = nil
+    local baseId = self._baseId
+    if baseId > 1300 then
+		baseId = baseId % 100 + 1200
+	end
+    -- 向下查找10最多条数据，看是否有描述文本
+    for i=1,TreasureCommon.BRIGHTMOON_SEARCH_TEXT_NUM do
+        local cfgData = G_ConfigHelper.get("treasure_greengold_info",baseId,self._nCurLineIndex,lineLevel)
+        if cfgData and cfgData.skill_name ~= "0" then
+            talentConf = cfgData 
+            break
+        else
+            lineLevel = lineLevel + 1
+        end
+    end
+
+    local strTalent = ""
+    if talentConf then
+        local strLine = self._nCurLineIndex == 1 and G_lang.get("lang_brightmoon_treasure_line_sky") or G_lang.get("lang_brightmoon_treasure_line_land")
+        local strContent = G_lang.get("lang_brightmoon_treasure_talent_tip",{line = strLine,name = talentConf.node_name})
+        strTalent = strContent .. talentConf.skill_name
+    end
+    self._txtTalentTip:setString(strTalent)
+end
+
+--更新宝物皓月属性
+function TreasureBrightMoonLayer:_updateAttrsPanel()
+    local curAttrs = {}
+    local level = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND and self._treasureData.brightMoonLandLevel or self._treasureData.brightMoonSkyLevel
+
+    if level == 0 then
+        local firstAttrs = TreasureCommon.getBrightMoonAttrsDescription( self._baseId,self._nCurLineIndex,1)
+        local attrNum = math.min(#firstAttrs, TreasureCommon.BRIGHTMOON_ATTR_NUM)
+        for i=1, attrNum do
+            table.insert(curAttrs,{
+                type = firstAttrs[i].type,
+                type_suffix = firstAttrs[i].type_suffix,
+                value = 0,
+                value_suffix = firstAttrs[i].value_suffix,
+            })
+        end
+    else
+        curAttrs = TreasureCommon.getBrightMoonAttrsDescription( self._baseId,self._nCurLineIndex,level)
+    end
+    
+    ------------------设置当前等级属性----------------
+    local baseId = self._baseId
+    if baseId > 1300 then
+		baseId = baseId % 100 + 1200
+	end
+    local curLvConf = ConfigHelper.get("treasure_greengold_info", baseId,self._nCurLineIndex,level)
+    local strLine = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.SKY and G_lang.get("lang_brightmoon_treasure_line_sky") or G_lang.get("lang_brightmoon_treasure_line_land")
+    self._arCurLevelAttr["name"]:setString(strLine .. curLvConf.node_name)
+
+    local attrNum = math.min(#curAttrs, TreasureCommon.BRIGHTMOON_ATTR_NUM)
+
+    for i=1,TreasureCommon.BRIGHTMOON_ATTR_NUM do
+        self._arCurLevelAttr["attrTitle" .. i]:setVisible(attrNum >= i)
+        self._arCurLevelAttr["attrValue" .. i]:setVisible(attrNum >= i)
+        self._arCurLevelAttr["attrTitle" .. i]:setString(attrNum >= i and curAttrs[i].type..curAttrs[i].type_suffix or "")
+        self._arCurLevelAttr["attrValue" .. i]:setString(attrNum >= i and tostring(curAttrs[i].value)..curAttrs[i].value_suffix or "")
+    end
+
+    --------------------设置下一等级属性------------------- 
+    local nMaxBrightMoonLevel = G_Me.treasureData:getMaxBrightMoonLevel( self._baseId,self._nCurLineIndex)
+    local nNextBrightMoonLevel = math.min( level + 1 ,  nMaxBrightMoonLevel)
+    self._txtNextNotOpen:setVisible(level >= nMaxBrightMoonLevel)
+    self._panelNextLevel:setVisible(level < nMaxBrightMoonLevel)
+
+    -- 有下一级的情况，刷新下一级信息以及增加属性
+    if level < nMaxBrightMoonLevel then
+        local nextLvConf = ConfigHelper.get("treasure_greengold_info", baseId,self._nCurLineIndex,nNextBrightMoonLevel)
+        self._arNextLevelAttr["name"]:setString(strLine .. nextLvConf.node_name)
+
+        local nextAttrs = TreasureCommon.getBrightMoonAttrsDescription( self._baseId,self._nCurLineIndex,nNextBrightMoonLevel)
+        local nextAttrNum = math.min(#nextAttrs,TreasureCommon.BRIGHTMOON_ATTR_NUM)
+        local curAttrNum = #curAttrs
+        -- 设置属性和增加值
+        for i=1,TreasureCommon.BRIGHTMOON_ATTR_NUM do
+            self._arNextLevelAttr["attrTitle" .. i]:setVisible(nextAttrNum >= i)
+            self._arNextLevelAttr["attrValue" .. i]:setVisible(nextAttrNum >= i)
+            if curAttrNum >= i then
+                self._arNextLevelAttr["attrTitle" .. i]:setString(nextAttrNum >= i and nextAttrs[i].type..nextAttrs[i].type_suffix or "")
+                
+                self._arNextLevelAttr["attrValue" .. i]:setString(nextAttrNum >= i and tostring(nextAttrs[i].value)..nextAttrs[i].value_suffix or "")
+               
+            end
+
+            local addValueStr = (curAttrNum >= i and nextAttrNum >= i) and "+"..tostring(nextAttrs[i].value - curAttrs[i].value)..curAttrs[i].value_suffix
+                                or (nextAttrNum >= i and "+"..tostring(nextAttrs[i].value)..nextAttrs[i].value_suffix or "")
+
+            self._arAddValueText[i]:setString(nextAttrNum >= i and addValueStr or "")
+        end
+    end
+end
+
+-- 更新觉醒消耗物品面板
+function TreasureBrightMoonLayer:_updateMaterialPanel( ... )
+    local level = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND and self._treasureData.brightMoonLandLevel or self._treasureData.brightMoonSkyLevel 
+    local maxBrightMoonLevel = G_Me.treasureData:getMaxBrightMoonLevel( self._baseId,self._nCurLineIndex)
+
+    self._csbNode:getSubNodeByName("Image_cost_empty1"):setVisible(level >= maxBrightMoonLevel)
+    self._csbNode:getSubNodeByName("Node_cost1"):setVisible(level < maxBrightMoonLevel)
+    local baseId = self._baseId
+    if baseId > 1300 then
+		baseId = baseId % 100 + 1200
+	end
+    if level < maxBrightMoonLevel then
+        local nMaxBrightMoonLevel = G_Me.treasureData:getMaxBrightMoonLevel( self._baseId,self._nCurLineIndex)
+        local nNextBrightMoonLevel = math.min( level + 1 ,  nMaxBrightMoonLevel)
+        local nextLvConf = ConfigHelper.get("treasure_greengold_info", baseId,self._nCurLineIndex,nNextBrightMoonLevel)
+
+        local btnDesc = nextLvConf.node_size == 1 and G_lang.get("common_btn_upgrade") or G_lang.get("common_text_upRank")
+        UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Button_levelup"),{
+            desc = btnDesc
+        })
+
+        local costNode1 = self._csbNode:getSubNodeByName("Node_cost1")
+        local itemNumOwn = G_Me.propsData:getPropItemNum(nextLvConf.cost_value)
+        local params = TypeConverter.convert({
+            type = nextLvConf.cost_type,
+            value = nextLvConf.cost_value,
+            size = nextLvConf.cost_size,
+            nameVisible = false,
+            sizeVisible = false,
+            levelVisible = false,
+        })
+
+        TeamUIHelper.updateIconFabaoCost(costNode1,params,function ( ... )
+            if itemNumOwn >= nextLvConf.cost_value then
+                G_Popup.showBaseInfo(nextLvConf.cost_type, nextLvConf.cost_value)
+            else
+                --弹出获取弹窗
+                G_Popup.newPopup(function ()
+                    return require("app.scenes.common.guiderPop.ItemGuiderPop").new(nextLvConf.cost_type, 
+                        nextLvConf.cost_value)
+                end)
+            end
+        end)
+    else
+        UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Button_levelup"),{
+            desc = G_lang.get("common_btn_upgrade")
+        })
+    end
+end
+
+-- 刷新月亮图片
+function TreasureBrightMoonLayer:_updateProgressPanel()
+    local smallLevel = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND and self._treasureData.brightMoonLandLevel or self._treasureData.brightMoonSkyLevel
+    local progressIndex = math.mod(smallLevel,TreasureCommon.BRIGHTMOON_MAX_PRO_NUM)
+    if smallLevel > 0 and progressIndex == 0 then
+        progressIndex = TreasureCommon.BRIGHTMOON_MAX_PRO_NUM
+    end
+    local skyBigLv = math.floor(self._treasureData.brightMoonSkyLevel / TreasureCommon.BRIGHTMOON_MAX_PRO_NUM)
+    local landBigLv = math.floor(self._treasureData.brightMoonLandLevel / TreasureCommon.BRIGHTMOON_MAX_PRO_NUM)
+    for i=1,TreasureCommon.BRIGHTMOON_MAX_BIGLEVEL do
+
+        self._arImgLinesSky[i]:setTexture(G_Url:getUI_treasure("treasure_greengold_moon0"..i..(i <= skyBigLv and "a" or "b")))
+        self._arImgLinesLand[i]:setTexture(G_Url:getUI_treasure("treasure_greengold_moon0"..i..(i <= landBigLv and "a" or "b")))
+        
+        -- 设置特效
+        self._arActivatedEffectSky[i]:setVisible(i <= skyBigLv)
+        self._arActivatedEffectLand[i]:setVisible(i <= landBigLv)
+        self._arActivieEffectSky[i]:setVisible(i == skyBigLv + 1)
+        self._arActivieEffectLand[i]:setVisible(i == landBigLv + 1)
+
+        local delaytime = 0
+        if i>=2 and i< TreasureCommon.BRIGHTMOON_MAX_BIGLEVEL then
+            if i - 1 <= progressIndex -1 then
+                self._arProgressLine[i -1]:runAction(cc.ScaleTo:create(0.1,1,1))
+                delaytime = 0.11
+            else
+                self._arProgressLine[i -1]:setScaleX(0)
+            end
+        end
+
+        local imgIndex = i == TreasureCommon.BRIGHTMOON_MAX_PRO_NUM and "0" or "1"
+        if i <= progressIndex then
+            local arrAct = {}
+            table.insert(arrAct,cc.DelayTime:create(delaytime))
+            table.insert(arrAct,cc.CallFunc:create(function()
+                self._arProgressImage[i]:setTexture(G_Url:getUI_treasure("treasure_greengold_point0" .. imgIndex .."a"))
+            end))
+            self._arProgressImage[i]:runAction(cc.Sequence:create(arrAct))
+        else
+            if self._arProgressImage[i] then
+                self._arProgressImage[i]:setTexture(G_Url:getUI_treasure("treasure_greengold_point0" .. imgIndex .."b"))
+            end
+        end
+    end
+
+    -- 判断满月的显示情况
+    local isFullLv = self._treasureData.brightMoonLandLevel == TreasureCommon.BRIGHTMOON_MAX_LINE_LEVEL and self._treasureData.brightMoonSkyLevel == TreasureCommon.BRIGHTMOON_MAX_LINE_LEVEL
+    self._imageCircleMoon:setTexture(G_Url:getUI_treasure("treasure_greengold_moon00" .. (isFullLv and "a" or "b")))
+    self._effectCircleMoon:setVisible(isFullLv)
+end
+
+
+-- 一键升级、升阶按钮点击回调
+function TreasureBrightMoonLayer:_onLevelUpOneKeyClicked()
+    if self._isUpgrade then
+        return
+    end
+    self._isUpgrade = true
+    self._lastPower = G_Me.userData.power
+    local level = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND and self._treasureData.brightMoonLandLevel or self._treasureData.brightMoonSkyLevel
+    local maxLevel = G_Me.treasureData:getMaxBrightMoonLevel( self._baseId,self._nCurLineIndex)
+    -- 满级
+    if level == maxLevel then
+        G_Popup.langTip("lang_brightmoon_treasure_full_level_tip")
+        self._isUpgrade = false
+        return
+    end
+    local baseId = self._baseId
+    if baseId > 1300 then
+		baseId = baseId % 100 + 1200
+	end
+    local confData = G_ConfigHelper.get("treasure_greengold_info",baseId,self._nCurLineIndex,level + 1)
+    if not confData then
+        self._isUpgrade = false
+        return
+    end
+
+    local isEnough = G_Responder.enoughGood(
+        {type = confData.cost_type,value = confData.cost_value,size = confData.cost_size,},
+        function ()
+            G_HandlersManager.treasureHandler:sendBrightMoonTreasureOnekey(self._treasureId)
+        end
+    )
+    if not isEnough and self._isUpgrade then self._isUpgrade = false end 
+end
+
+-- 升级、升阶按钮点击回调
+function TreasureBrightMoonLayer:_onLevelUpClicked()
+    if self._isUpgrade then
+        return
+    end
+    self._isUpgrade = true
+    self._lastPower = G_Me.userData.power
+    local level = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND and self._treasureData.brightMoonLandLevel or self._treasureData.brightMoonSkyLevel
+    local maxLevel = G_Me.treasureData:getMaxBrightMoonLevel( self._baseId,self._nCurLineIndex)
+    -- 满级
+    if level == maxLevel then
+        G_Popup.langTip("lang_brightmoon_treasure_full_level_tip")
+        self._isUpgrade = false
+        return
+    end
+    local baseId = self._baseId
+    if baseId > 1300 then
+		baseId = baseId % 100 + 1200
+	end
+    local confData = G_ConfigHelper.get("treasure_greengold_info",baseId,self._nCurLineIndex,level + 1)
+    if not confData then
+        self._isUpgrade = false
+        return
+    end
+
+    local isEnough = G_Responder.enoughGood(
+        {type = confData.cost_type,value = confData.cost_value,size = confData.cost_size,},
+        function ()
+            G_HandlersManager.treasureHandler:sendBrightMoonTreasure(self._treasureId, self._nCurLineIndex)
+        end
+    )
+    if not isEnough and self._isUpgrade then self._isUpgrade = false end 
+end
+
+-- 皓月升级成功回调
+function TreasureBrightMoonLayer:_onBrightMoonSuccess( decodeBuffer )
+    if decodeBuffer.ret == G_NetMsgError.RET_OK then
+        G_AudioManager:playSoundById(9074)
+        self:_initData()
+        local level = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND and self._treasureData.brightMoonLandLevel or self._treasureData.brightMoonSkyLevel
+        local baseId = self._baseId
+        if baseId > 1300 then
+            baseId = baseId % 100 + 1200
+        end
+        local confData = G_ConfigHelper.get("treasure_greengold_info",baseId,self._nCurLineIndex,level)
+        if not confData then
+            return
+        end
+
+        if confData.node_size == 2 then -- 升阶
+            -- 最后一次培养完成
+            self:_playerBigLvUpEffect()
+        else
+            local effectNode = self:_createEffect("effect_baozha01_huanjin_cjbaowu", true,function()
+                self._isUpgrade = false
+                self:_updateView()
+                self:_playerPowerEffect()
+            end)
+            self._nodeEffect:addChild(effectNode)
+            
+        end
+    else
+        self._isUpgrade = false
+    end
+end
+
+--进阶的大爆炸特效
+function TreasureBrightMoonLayer:_playerBigLvUpEffect()
+    local skyBigLv = cc.clampf(math.floor(self._treasureData.brightMoonSkyLevel / 4),1,5)
+    local landBigLv = cc.clampf(math.floor(self._treasureData.brightMoonLandLevel / 4),1,5)
+    local curNode = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND and self._arActivieEffectLand[landBigLv] or self._arActivieEffectSky[skyBigLv] 
+    local effectNode = self:_createEffect("effect_baozha01_huanjin_cjbaowu", true,function()
+        self:_playerFlyEffect(curNode)
+    end)
+    self._nodeEffect:addChild(effectNode)
+end
+
+--进阶的飞行特效
+function TreasureBrightMoonLayer:_playerFlyEffect(curNode)
+    local flyEffect = self:_createEffect("effect_xianzhen_jhh",false)
+    self._nodeEffect:addChild(flyEffect)
+
+    local angle = math.atan(curNode:getPositionY() / curNode:getPositionX())
+    angle = math.deg(angle)
+    flyEffect:setRotation(180 - angle)
+
+    local arrAct = {}
+    table.insert(arrAct,cc.MoveTo:create(0.2,cc.p(curNode:getPositionX(),curNode:getPositionY())))
+    table.insert(arrAct,cc.CallFunc:create(function()
+        self:_playerLinkEffect(curNode)
+        flyEffect:removeFromParent(true)
+    end))
+    flyEffect:runAction(cc.Sequence:create(arrAct))
+end
+
+--闪烁特效,小爆炸
+function TreasureBrightMoonLayer:_playerLinkEffect(curNode)
+    local linkEffect = self:_createEffect("effect_xianzhen_jhs_b_1",true,function()
+        self:_playStepEffect()
+        self:_updateView()
+    end)
+
+    linkEffect:setPosition(curNode:getPosition())
+    self._nodeEffect:addChild(linkEffect)
+end
+
+-- 播放进阶全屏动画
+function TreasureBrightMoonLayer:_playStepEffect( ... )
+    local linkEffect = self:_createEffect("effect_xianzhen_jhs_b_1",true,function()
+        local resultLayer = require("app.scenes.treasure.TreasureBrightMoonResultLayer").new({id = self._treasureId,lineType = self._nCurLineIndex},function()
+            self._isUpgrade = false
+            self:_playerPowerEffect()
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_KNIGHT_EFFECT_FINISH,nil,false)
+        end)
+        display.getRunningScene():addToTopLayer(resultLayer)
+    end)
+    self._csbNode:getSubNodeByName("Node_LeveUp_Effect"):addChild(linkEffect)
+end
+
+--[[
+    创建特效的接口
+    @effectName -- 特效名字
+    @autoRel    -- 是否自动释放
+    @func       -- 播放完成后的回调
+--]]
+function TreasureBrightMoonLayer:_createEffect(effectName,autoRel,func)
+    local effect = EffectNode:create(effectName, function(event)
+        if event == "finish" and type(func) == "function" then
+            func()
+        end
+    end)
+    effect:setAutoRelease(autoRel ~= false)
+    effect:play()
+    return effect
+end
+
+--战力提升
+function TreasureBrightMoonLayer:_playerPowerEffect(isBigLevelUp)
+    if self._posId > 0 then
+        local difPower =  G_Me.userData.power - self._lastPower
+        self._lastPower = G_Me.userData.power
+        G_Popup.newPowerAddEffect(difPower,display.height*0.6, 0.5)
+    end
+    local summaryList = {}
+    local level = self._nCurLineIndex == TreasureCommon.ENUM_BRIGHTMOON_LINETYPE.LAND and self._treasureData.brightMoonLandLevel or self._treasureData.brightMoonSkyLevel
+    local baseId = self._baseId
+    if baseId > 1300 then
+		baseId = baseId % 100 + 1200
+	end
+    local info = G_ConfigHelper.get("treasure_greengold_info",baseId,self._nCurLineIndex,level)
+    if not info then 
+        return
+    end
+    -- 新增属性漂移的最终位置节点对象
+    local attrLabel = self._csbNode:getSubNodeByName("ProjectNode_tianfu")
+    local dst = attrLabel:convertToWorldSpace(cc.p(0.5,0.5))
+    for i = 1,TreasureCommon.BRIGHTMOON_STEP_ATTR_NUM do
+        if info["attr_type" .. i] and info["attr_type" .. i] > 0 then
+            local curValue = info["attr_size" .. i]
+            local skillType = info["attr_type" .. i]
+            local desc,value = GlobalFunc.getAttrDesc(skillType, curValue)
+            summaryList[#summaryList+1] = {
+                group= 1,
+                content = G_lang.get("equip_text_property_add",{type = desc,value = value,}),
+                dstPosition = cc.p(dst.x,dst.y),
+            }
+        end
+    end
+    G_Popup.textSummary(summaryList)
+end
+
+function TreasureBrightMoonLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    display:getRunningScene():clearTextSummary()
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent()
+        self._csbNode = nil
+    end
+    self._parentLayer = nil
+
+    self._arImgLinesSky = {}        
+    self._arImgLinesLand = {}       
+    self._arActivatedEffectSky = {}
+    self._arActivieEffectSky = {}   
+    self._arActivatedEffectLand = {}
+    self._arActivieEffectLand = {}   
+    self._arCurLevelAttr = {}       
+    self._arNextLevelAttr = {}      
+    self._arAddValueText = {}      
+    self._arAddValueImg = {}       
+    self._arProgressLine = {}      
+    self._arProgressImage = {}    
+    
+end
+
+return TreasureBrightMoonLayer

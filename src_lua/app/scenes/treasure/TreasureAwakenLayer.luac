@@ -1,0 +1,852 @@
+--[[
+	金色宝物觉醒页面
+	author: li_j
+	date: 2017-7-19
+]]
+
+local TreasureAwakenLayer = class("TreasureAwakenLayer",function()
+	return cc.Layer:create()
+end)
+
+local UpdateButtonHelper =require("app.common.UpdateButtonHelper")
+local TreasureCommon = require("app.scenes.treasure.TreasureCommon")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+
+function TreasureAwakenLayer:ctor(treasureId, posId)
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._parentLayer = nil
+	self._treasureId = treasureId or 0
+
+	self._isPlaying = false
+
+	self._treasureData = nil
+	self._treasureCfgData = nil
+
+	self._posId = posId or 0
+
+	self._curStarPosx = nil
+
+	self._masterResultNode = nil
+	self._awakenResultNode = nil
+
+	self._nextTargetLevel = 0
+	self._lastTargetLevel = 0
+	self._lastMasterLevel = 0
+
+	self._lastAttrTable = {}         --养成影响战斗力属性表
+    self._lastMasterAttrTable = {}   --强化大师影响战斗力属性表
+end
+
+function TreasureAwakenLayer:onEnter()
+	self:_initData()
+
+	self:_initUI()
+
+	self:_updateView()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_AWAKEN, self._onAwakenSuccess, self)
+end
+
+function TreasureAwakenLayer:_initData()
+	local treasureInfo = require("app.cfg.treasure_info")
+	self._treasureData = G_Me.treasureData:getTreasureByID(self._treasureId)
+	assert(self._treasureData, "TreasureAwakenLayer:getTreasureByID error id = "..self._treasureId)
+
+	self._treasureCfgData = treasureInfo.get(self._treasureData.base_id)
+	assert(self._treasureCfgData, "TreasureAwakenLayer: getTreasureInfo error id = "..self._treasureData.base_id)
+
+	local nextAwakenLevel = G_Me.treasureData:getNextAwakenLevel(self._treasureData)
+	self._curAwakenCfgData = ConfigHelper.get("goldtreasure_awaken_info",self._treasureData.base_id, self._treasureData.awaken_level)
+	self._nextAwakenCfgData = ConfigHelper.get("goldtreasure_awaken_info",self._treasureData.base_id, nextAwakenLevel)
+end
+
+function TreasureAwakenLayer:setParent(parent)
+	self._parentLayer = parent
+end
+
+function TreasureAwakenLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureAwakenLayer","treasure"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	--初始更新一些静态UI 
+	--技能按钮
+	self._treasureImage = self._csbNode:getSubNodeByName("Image_treasure")
+	self._treasureImage:setScale(EquipCommon.EQUIP_NORMAL_SCALE)
+	self._treasureImage:setSwallowTouches(false)
+    self._treasureImage:setTouchEnabled(true)
+    self._treasureImage:addTouchEventListenerEx(handler(self,self._onTreasureTouch))
+
+	self._talentPanel = self._csbNode:getSubNodeByName("Panel_awakenTalent")
+
+	self._csbNode:getSubNodeByName("Text_need_condition"):setVisible(false)
+
+	self._csbNode:updateLabel("Text_material_title",{
+		text = G_lang.get("equip_text_awaken_material"),
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+	})
+
+    self._csbNode:updateLabel("Text_need_condition",{
+    	outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	--天赋按钮
+	self._csbNode:updateButton("Button_talent",{
+		callback = handler(self, self._onTalentClicked)
+	})
+	self._csbNode:updateLabel("Text_talent_title",{
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+
+	local awakenButton = self._csbNode:getSubNodeByName("Button_awaken")
+	UpdateButtonHelper.updateBigButton(awakenButton,{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_awaken"),
+		callback = function ( ... )
+			self:_onAwakenClicked()
+		end
+	})
+
+	for i=1,TreasureCommon.AWAKEN_ATTR_NUM do
+		local addArrowImg = self._csbNode:getSubNodeByName("Image_addArrow_"..i)
+		TeamUtils.playBlinkEffect(addArrowImg)
+	end
+
+	self._curStarPosx = self._csbNode:getSubNodeByName("Image_curStar_3"):getPositionX()
+	self._nextStarPosx = self._csbNode:getSubNodeByName("Image_nextStar_3"):getPositionX()
+
+	self:_addSceneEffects()
+end
+
+
+function TreasureAwakenLayer:_onTreasureTouch( sender,state )
+    if(state == ccui.TouchEventType.began)then
+        return true
+
+    elseif(state == ccui.TouchEventType.moved)then
+
+    elseif(state == ccui.TouchEventType.ended or state ==  ccui.TouchEventType.canceled )then
+
+        local moveOffset = sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x
+
+        if  math.abs(moveOffset) <= 20 then
+            if self._parentLayer then
+                self._parentLayer:onClickBack()
+            end
+        end
+    end
+end
+
+function TreasureAwakenLayer:_addSceneEffects()
+	local platformImage = self._csbNode:getSubNodeByName("Image_treasure_bg")
+	local platformSize = platformImage:getContentSize()
+	TeamUtils.playEffect("effect_bwqh_zhen1", {x=platformSize.width/2, y=platformSize.height*0.93},
+		platformImage)
+end
+
+function TreasureAwakenLayer:_updateView(showAni)
+	self:_updateAwakenContionTip()
+
+	self:_updateTreasurePanel()
+
+	self:_updateTalentPanel()
+
+	self:_updateNameTitlePanel()
+
+	self:_updateAttrsPanel(showAni)
+
+	self:_updateMaterialPanel()
+end
+
+function TreasureAwakenLayer:_updateAwakenContionTip()
+	if self._treasureCfgData.color < 8 then return end
+	local Info = require("app.cfg.goldtreasure_awaken_info")
+	local cfg = Info.get(self._treasureData.base_id, self._treasureData.awaken_level + 1)
+	if cfg == nil then return end
+	local redGoldLevel = self._treasureData.redGoldLevel
+	self._csbNode:getSubNodeByName("Text_need_condition"):setVisible(cfg ~= nil and  cfg.redgold_lv > redGoldLevel)
+	if cfg == nil then return end
+	local star = math.floor(cfg.redgold_lv / TreasureCommon.REDGOLD_SMALL_NODE)
+	local rank = cfg.redgold_lv % TreasureCommon.REDGOLD_SMALL_NODE
+	self._csbNode:updateLabel("Text_need_condition",G_lang.get("treasure_awaken_redgold_contion_desc",{
+		star = star,
+		level = rank
+	}))
+end
+
+--更新宝物图标面板
+function TreasureAwakenLayer:_updateTreasurePanel( ... )
+	self._csbNode:updateImageView("Image_treasure",
+		G_Url:getImage_treasure(self._treasureCfgData.res_id))
+
+	--播放悬浮动画
+	self._treasureImage:stopAllActions()
+	EquipCommon.playFloatEffect(self._treasureImage)
+
+	--宝物特效
+    local TreasureUIHelper = require("app.scenes.treasure.TreasureUIHelper")
+    TreasureUIHelper.playGildEffect(self._treasureImage,self._treasureCfgData,self._treasureData)
+end
+
+--更新天赋说明栏
+function TreasureAwakenLayer:_updateTalentPanel()
+	--
+	local talentCfgData = nil
+	if self._curAwakenCfgData.talent_id > 0 then
+		talentCfgData = ConfigHelper.get("goldtreasure_talent_info", self._curAwakenCfgData.talent_id)
+	end
+
+	--self._talentPanel:setVisible(true)
+	--当前激活天赋
+
+	--下级激活天赋
+	local nextLevel, nextTalentId = G_Me.treasureData:getNextTalentLevel(self._treasureData)
+	local nextTalentCfgData = nil
+	if nextTalentId ~= 0 then
+		nextTalentCfgData = ConfigHelper.get("goldtreasure_talent_info", nextTalentId)
+	end
+
+	local awakenStage, awakenStar = TreasureCommon.getAwakenStarDesc(nextLevel)
+	local talentName = nextTalentCfgData ~= nil and nextTalentCfgData.name or ""
+    local strContent = G_lang.get("treasure_awaken_next_talent", {level=awakenStar, stage=awakenStage})
+	self._talentPanel:updateLabel("Text_nextTalent",{
+		text = strContent..talentName,
+		visible = not(nextLevel == 0  or  nextTalentId == 0),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+	self._talentPanel:updateImageView("Image_talent_bg",{
+		visible = not(nextLevel == 0  or  nextTalentId == 0),
+	})
+	-- else
+	-- 	self._talentPanel:setVisible(false)
+	-- end
+end
+
+--更新宝物名称
+function TreasureAwakenLayer:_updateNameTitlePanel( ... )
+	local treasureNameLabel = self._csbNode:getSubNodeByName("Text_treasure_name")
+	UpdateNodeHelper.updateQualityLabel(treasureNameLabel,self._treasureCfgData.color,
+		self._treasureCfgData.name, 26)
+end
+
+--更新宝物觉醒属性
+function TreasureAwakenLayer:_updateAttrsPanel(showAni)
+	local curAwakenLevel = self._treasureData.awaken_level
+	local curAttrs = {}
+
+	if curAwakenLevel == 0 then
+		local firstAttrs = TreasureCommon.getGoldAttrsDescription(self._treasureId, "awaken", 1)
+		local attrNum = math.min(#firstAttrs, TreasureCommon.AWAKEN_ATTR_NUM)
+		for i=1, attrNum do
+			table.insert(curAttrs,{
+				type = firstAttrs[i].type,
+            	type_suffix = firstAttrs[i].type_suffix,
+            	value = 0,
+            	value_suffix = firstAttrs[i].value_suffix,
+			})
+		end
+	else
+		curAttrs = TreasureCommon.getGoldAttrsDescription(self._treasureId, "awaken", curAwakenLevel)
+	end
+
+	self:_updatePanelLastAttrs(curAttrs,showAni)
+	self:_updatePanelNextAttrs(curAttrs)
+end
+
+--更新宝物当前觉醒属性
+function TreasureAwakenLayer:_updatePanelLastAttrs(curAttrs,showAni)
+	self._csbNode:updateLabel("Text_curLevel_info",{
+		text = G_lang.get("treasure_text_awaken_before"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	})
+
+	local curLevelPanel = self._csbNode:getSubNodeByName("Panel_curLevel")
+
+	local attrNum = math.min(#curAttrs, TreasureCommon.AWAKEN_ATTR_NUM)
+
+	for i=1,TreasureCommon.AWAKEN_ATTR_NUM do
+		curLevelPanel:updateLabel("Text_curType_"..i,{
+			text = attrNum >= i and curAttrs[i].type..curAttrs[i].type_suffix or "",
+			visible = attrNum >=i,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2
+		})
+
+		curLevelPanel:updateLabel("Text_curValue_"..i,{
+			visible = attrNum >= i,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2
+		})
+
+		if showAni then
+			curLevelPanel:getSubNodeByName("Text_curValue_"..i):updateTxtValue(
+				attrNum >= i and tostring(curAttrs[i].value)..curAttrs[i].value_suffix or "")
+		else
+			curLevelPanel:updateLabel("Text_curValue_"..i,{
+				text = attrNum >= i and tostring(curAttrs[i].value)..curAttrs[i].value_suffix or ""
+			})
+		end
+	end
+
+	local imgCount = self._treasureData.awaken_level
+
+    while imgCount > 5 do
+        imgCount = imgCount - 5
+    end
+
+    local stars = {}
+    for i=1, 5 do
+        local star = curLevelPanel:updateImageView("Image_curStar_"..tostring(i), {
+            visible = i <= imgCount,
+            texture = G_Url:getEquipAwakenStarIcon(self._treasureData.awaken_level, true, 2),
+            scale = 0.9
+        })
+        if star:isVisible() then
+        	table.insert(stars,star)
+        end
+    end
+
+    --X居中设置
+    local function updateNodeAlign(basePosX, nodes, nodeWidth, space)
+
+        local middlePosX = basePosX or 0
+        local nodeWidth = nodeWidth/2 or 0
+        local startPosX = middlePosX - (#nodes-1)/2 *(nodeWidth + space)
+
+        for i=1, #nodes do
+            local node = nodes[i]
+            node:setPositionX(startPosX + (i-1)*(nodeWidth+space))
+        end
+    end
+
+    local nodeWidth = self._csbNode:getSubNodeByName("Image_curStar_3"):getContentSize().width
+    updateNodeAlign(self._curStarPosx, stars, nodeWidth, 9)
+end
+
+function TreasureAwakenLayer:_updatePanelNextAttrs(curAttrs)
+	local maxAwakenLevel = G_Me.treasureData:getMaxAwakenLevel(self._treasureData.base_id)
+	local nextAwakenLevel = G_Me.treasureData:getNextAwakenLevel(self._treasureData)
+	local curAwakenLevel = self._treasureData.awaken_level
+
+	local nextLevelPanel = self._csbNode:getSubNodeByName("Panel_nextLevel")
+	if curAwakenLevel < maxAwakenLevel then
+		local nextAttrs = TreasureCommon.getGoldAttrsDescription(self._treasureId, "awaken", nextAwakenLevel)
+		local nextAttrNum = math.min(#nextAttrs, TreasureCommon.AWAKEN_ATTR_NUM)
+		local curAttrNum = #curAttrs
+
+		self._csbNode:updateLabel("Text_nextLevel_info",{
+			text = G_lang.get("treasure_text_awaken_after"),
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2
+		})
+
+		for i=1,TreasureCommon.AWAKEN_ATTR_NUM do
+			nextLevelPanel:updateLabel("Text_nextType_"..i,{
+				text = nextAttrNum >= i and nextAttrs[i].type..nextAttrs[i].type_suffix or "",
+				visible = nextAttrNum >= i,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2
+			})
+
+			nextLevelPanel:updateLabel("Text_nextValue_"..i,{
+				text = nextAttrNum >= i and tostring(nextAttrs[i].value)..nextAttrs[i].value_suffix or "",
+				visible = nextAttrNum >= i,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2
+			})
+			
+			local addValueStr = curAttrNum >= i and "+"..tostring(nextAttrs[i].value - curAttrs[i].value)..curAttrs[i].value_suffix
+								or (nextAttrNum >= i and "+"..tostring(nextAttrs[i].value)..nextAttrs[i].value_suffix or "")
+
+			local addValueVisible = false
+			if curAttrNum >= i then
+				addValueVisible =  nextAttrs[i].value - curAttrs[i].value > 0
+			else
+				addValueVisible = nextAttrNum >= i
+			end
+			nextLevelPanel:updateLabel("Text_addValue_"..i,{
+				text = nextAttrNum >= i and addValueStr or "",
+				visible = addValueVisible,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2
+			})
+
+			local addArrowImg = self._csbNode:getSubNodeByName("Image_addArrow_"..i)
+			addArrowImg:setVisible(addValueVisible)
+		end
+
+		local imgCount = nextAwakenLevel
+
+	    while imgCount > 5 do
+	        imgCount = imgCount - 5
+	    end
+
+	    local stars = {}
+	    for i=1, 5 do
+	        local star = nextLevelPanel:updateImageView("Image_nextStar_"..tostring(i), {
+	            visible = i <= imgCount,
+	            texture = G_Url:getEquipAwakenStarIcon(nextAwakenLevel, true, 2),
+	            scale = 0.9
+	        })
+	        if star:isVisible() then
+	        	table.insert(stars,star)
+	        end
+	    end
+
+	    --X居中设置
+	    local nodeWidth = self._csbNode:getSubNodeByName("Image_nextStar_3"):getContentSize().width
+	    self:_updateNodeAlign(self._nextStarPosx, stars, nodeWidth, 9)
+	else
+		nextLevelPanel:setVisible(false)
+	end
+
+	self._csbNode:updateLabel("Text_nextNotOpen",{
+		text = G_lang.get("treasure_awaken_max_level"),
+		visible = curAwakenLevel >= maxAwakenLevel,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		color = G_Colors.COLOR_SCENE_TIP,
+	})
+end
+
+function TreasureAwakenLayer:_updateNodeAlign(basePosX, nodes, nodeWidth, space)
+	local middlePosX = basePosX or 0
+    local nodeWidth = nodeWidth/2 or 0
+    local startPosX = middlePosX - (#nodes-1)/2 *(nodeWidth + space)
+
+    for i=1, #nodes do
+        local node = nodes[i]
+        node:setPositionX(startPosX + (i-1)*(nodeWidth+space))
+    end
+end
+--[[
+	更新觉醒消耗物品面板
+]]
+function TreasureAwakenLayer:_updateMaterialPanel( ... )
+	local curAwakenLevel = self._treasureData.awaken_level
+	local maxAwakenLevel = G_Me.treasureData:getMaxAwakenLevel(self._treasureData.base_id)
+
+	--更新需要的银两
+	local costMoneyNum = self._nextAwakenCfgData.cost_silver
+	local numMoneyOwn = G_Me.userData.money
+
+	if curAwakenLevel < maxAwakenLevel then
+		self:_updateCostMaterialView()
+	else
+		costMoneyNum = 0
+		self._csbNode:getSubNodeByName("Node_cost1"):setVisible(false)
+		self._csbNode:getSubNodeByName("Node_cost2"):setVisible(false)
+
+		self._csbNode:getSubNodeByName("Image_cost_empty1"):setVisible(true)
+		self._csbNode:getSubNodeByName("Image_cost_empty2"):setVisible(true)
+	end
+	--更新需要的银两
+	local numColor = numMoneyOwn >= costMoneyNum and G_Colors.COLOR_SCENE_DESC_NOTE or G_Colors.COLOR_POPUP_NOTE
+	self._csbNode:updateLabel("Text_cost_money", {text=tostring(costMoneyNum),
+		color = numColor,
+        fontSize=22,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+end
+
+--[[
+	更新材料面板
+	同名宝物材料在第一栏
+	觉醒石材料在第二栏
+]]
+function TreasureAwakenLayer:_updateCostMaterialView()
+	--更新材料1
+	local costNode1 = self._csbNode:getSubNodeByName("Node_cost1")
+	local costNode2 = self._csbNode:getSubNodeByName("Node_cost2")
+	costNode1:setVisible(false)
+	costNode2:setVisible(false)
+
+	local costMaterialNode = costNode1
+	local treasureMaterialNode = nil
+
+	if self._nextAwakenCfgData.cost_card > 0 then
+		costMaterialNode = costNode2
+		treasureMaterialNode = costNode1
+		costMaterialNode:setVisible(true)
+		treasureMaterialNode:setVisible(true)
+	else
+		costMaterialNode:setVisible(true)
+	end
+
+	local itemNumOwn = G_Me.propsData:getPropItemNum(self._nextAwakenCfgData.material_value_1)
+	local params = TypeConverter.convert({
+		type = self._nextAwakenCfgData.material_type_1,
+		value = self._nextAwakenCfgData.material_value_1,
+		size = self._nextAwakenCfgData.material_size_1,
+		nameVisible = false,
+		sizeVisible = false,
+		levelVisible = false,
+	})
+	--更新材料2
+	TeamUIHelper.updateIconFabaoCost(costMaterialNode,params,function ( ... )
+		if itemNumOwn >= self._nextAwakenCfgData.material_size_1 then
+    		--G_Popup.tip("功能暂未开放")  --TODO
+    		G_Popup.showBaseInfo(self._nextAwakenCfgData.material_type_1, self._nextAwakenCfgData.material_value_1)
+    	else
+    		--弹出获取弹窗
+    		G_Popup.newPopup(function ()
+           		return require("app.scenes.common.guiderPop.ItemGuiderPop").new(self._nextAwakenCfgData.material_type_1, 
+           			self._nextAwakenCfgData.material_value_1)
+        	end)
+    	end
+	end)
+
+	if treasureMaterialNode ~= nil then
+		local treasureCostList = G_Me.treasureData:getTreasureListForAwakenMaterial(self._treasureData)
+		local costBaseId = G_Me.treasureData:getTreasureQuenchBaseId(self._treasureData.base_id,true)
+		local treasureParams = TypeConverter.convert({
+			type = TypeConverter.TYPE_TREASURE,
+	        value = costBaseId,
+	        --name = tostring(#foodList.."/"..self._purifyCostData.cost_card),
+	        nameVisible = false,
+	        levelVisible = false,
+	        sizeVisible = false,
+	        size = self._nextAwakenCfgData.cost_card,
+	        ownNum = #treasureCostList
+		})
+
+		TeamUIHelper.updateIconFabaoCost(treasureMaterialNode,treasureParams,function ( ... )
+        	if #treasureCostList >= self._nextAwakenCfgData.cost_card  then
+        		G_Popup.showBaseInfo(TypeConverter.TYPE_TREASURE, costBaseId)
+        	else
+        		--弹出获取弹窗
+        		G_Popup.newPopup(function ()
+               		return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_TREASURE, 
+               			costBaseId)
+            	end)
+        	end
+        end)
+	end
+end
+
+
+function TreasureAwakenLayer:_onAwakenClicked( ... )
+	if self._isPlaying then 
+		return 
+	end
+	--是否达到最高级
+	if self._treasureData.awaken_level >= G_Me.treasureData:getMaxAwakenLevel(self._treasureData.base_id) then
+		G_Popup.tip(G_lang.get("treasure_awaken_max_level"))
+		return 
+	end
+
+	if self._treasureCfgData.color >= 8 then
+		local cfg = ConfigHelper.get("goldtreasure_awaken_info",self._treasureData.base_id, self._treasureData.awaken_level + 1)
+		if cfg == nil then
+			G_Popup.tip(G_lang.get("treasure_awaken_full_tip"))
+			return
+		end	
+
+		local redGoldLevel = self._treasureData.redGoldLevel
+		if redGoldLevel < cfg.redgold_lv then
+			local star = math.floor(cfg.redgold_lv / TreasureCommon.REDGOLD_SMALL_NODE)
+			local rank = cfg.redgold_lv % TreasureCommon.REDGOLD_SMALL_NODE
+			G_Popup.tip(G_lang.get("lang_redgold_treasure_not_contion_tip",{
+				star = star,
+				level = rank
+			}))
+			return
+		end
+	end
+
+	--检查材料1
+	local isMaterialEnough = true
+	local itemNumOwn = G_Me.propsData:getPropItemNum(self._nextAwakenCfgData.material_value_1)
+	if itemNumOwn < self._nextAwakenCfgData.material_size_1 then
+		isMaterialEnough = false
+		G_Popup.newPopup(function ()
+       		return require("app.scenes.common.guiderPop.ItemGuiderPop").new(self._nextAwakenCfgData.material_type_1, 
+       			self._nextAwakenCfgData.material_value_1)
+    	end)
+    	return
+	end
+	--检查材料2
+	local treasureIds = {}
+	if self._nextAwakenCfgData.cost_card > 0 then
+		local treasureCostList = G_Me.treasureData:getTreasureListForAwakenMaterial(self._treasureData)
+		if #treasureCostList < self._nextAwakenCfgData.cost_card then
+			isMaterialEnough = false
+			local baseId = G_Me.treasureData:getTreasureAwakenBaseId(self._treasureData.base_id)
+			G_Popup.newPopup(function ()
+	       		return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_TREASURE, 
+	       			baseId)
+	    	end)
+	    	return 
+		else
+			for i=1,#treasureCostList do
+				if i > self._nextAwakenCfgData.cost_card then
+					break
+				else
+					treasureIds[#treasureIds+1] = treasureCostList[i].id
+				end
+			end
+		end
+	end
+
+	if isMaterialEnough then
+		local costMoney = self._nextAwakenCfgData.cost_silver
+		G_Responder.enoughMoney(costMoney,function()
+			if self._posId > 0 then
+				self._nextTargetLevel, self._lastTargetLevel, self._lastMasterLevel = G_Me.teamData:getTreasureMasterTargetLevel(6, self._posId)
+		       	local knightData =  G_Me.teamData:getKnightDataByPos(self._posId)
+		       	self._lastAttrTable = G_Me.teamData:getKnightTreasureAttrsByID(knightData.serverData.id)
+		        self._lastMasterAttrTable = G_Me.teamData:getKnightMasterAttrsByID(knightData.serverData.id)
+		    end
+
+			G_HandlersManager.treasureHandler:sendAwakenTreasure(self._treasureId, treasureIds)
+		end)
+	end
+end
+
+function TreasureAwakenLayer:_playAwakenSuccessEffect()
+	self._isPlaying = true
+
+	local treasureImagePos = cc.p(self._treasureImage:getPositionX(),self._treasureImage:getPositionY())
+    TeamUtils.playEffect("effect_fbqh_sj",  --effect_bwjl_1
+	    	{x=treasureImagePos.x,y=treasureImagePos.y+30}, 
+	    	self._treasureImage:getParent(),"finish",function()
+				G_Popup.newPopup(function ( ... )
+    				self._awakenResultNode = require("app.scenes.treasure.TreasureAwakenResultNode").new(
+    							self._treasureId,handler(self, self._onAwakenEffectFinished))
+    				return self._awakenResultNode
+    			end)
+			end)
+
+    --觉醒音效
+    G_AudioManager:playSoundById(9076)
+end
+
+--属性变化飘字效果
+function TreasureAwakenLayer:_playAttrsEffect()
+	local lastAwakenLevel = self._treasureData.awaken_level - 1
+	local lastAttrs = {}
+	local levelupAttrs = {}
+
+	if lastAwakenLevel <= 0 then
+		local firstAttrs = TreasureCommon.getGoldAttrsDescription(self._treasureId, "awaken", lastAwakenLevel + 1)
+		local attrNum = math.min(#firstAttrs, TreasureCommon.AWAKEN_ATTR_NUM)
+		for i=1, attrNum do
+			table.insert(lastAttrs,{
+				type = firstAttrs[i].type,
+            	type_suffix = firstAttrs[i].type_suffix,
+            	value = 0,
+            	value_suffix = firstAttrs[i].value_suffix,
+			})
+		end
+	else
+		lastAttrs = TreasureCommon.getGoldAttrsDescription(self._treasureId, "awaken", lastAwakenLevel)
+	end
+
+	levelupAttrs = TreasureCommon.getGoldAttrsDescription(self._treasureId, "awaken", self._treasureData.awaken_level)
+
+    local lastAttrNum = math.min(table.nums(lastAttrs),TreasureCommon.AWAKEN_ATTR_NUM)
+    local attrNum = math.min(table.nums(levelupAttrs),TreasureCommon.AWAKEN_ATTR_NUM)
+
+    local summaryList = {}
+
+    for i=1, TreasureCommon.AWAKEN_ATTR_NUM do
+
+        if attrNum >= i then
+            local addValue = 0
+
+            local attr_value = 0
+            if lastAttrNum >= i then
+                attr_value = lastAttrs[i].value
+            end
+
+            local summary = G_lang.get("equip_text_property_add",
+                {   
+                    type = levelupAttrs[i].type,
+                    value = tostring(levelupAttrs[i].value-attr_value)..levelupAttrs[i].value_suffix,
+                })
+
+            local attrLabel = self._csbNode:getSubNodeByName("Text_curValue_"..i)
+            local dst = attrLabel:convertToWorldSpace(cc.p(0.5,0.5))
+            
+            table.insert(summaryList, {group= 1, content = summary,
+                dstPosition = cc.p(dst.x+20,dst.y), 
+                finishCallback = (i==1) and handler(self, self._playAttrNumberChangeAni) or nil                       
+            } )
+        end
+
+    end
+
+    --战斗力增加飘字
+    -- G_Popup.newPowerAddEffect(nil, display.height*0.5, 0.5)
+    if self._posId > 0 then
+        local lastPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 2, self._lastAttrTable)
+        local nowPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 0)
+        local difPower = nowPower - lastPower
+        G_Popup.newPowerAddEffect(difPower,display.height*0.58, 0.5)
+    end
+    --飘字效果
+    G_Popup.textSummary(summaryList)
+end
+
+function TreasureAwakenLayer:_playAttrNumberChangeAni( ... )
+	self:_updateAttrsPanel(true)
+
+	if not self:_playMasterEffect() then
+		self._isPlaying = false
+	end
+
+end
+
+function TreasureAwakenLayer:_onAwakenSuccess(decodeBuffer)
+	if decodeBuffer.ret == 1 then
+		self:_playAwakenSuccessEffect()
+		----------------------
+	else
+		self._isPlaying = false
+	end
+end
+
+--添加觉醒大师达成效果
+function TreasureAwakenLayer:_playMasterEffect( )
+    -- body
+    if self._posId > 0 then
+    	local nextTargetLevel = 0
+    	local lastTargetLevel = 0
+    	local masterLevel = 0
+	    nextTargetLevel, lastTargetLevel, masterLevel = G_Me.teamData:getTreasureMasterTargetLevel(6, self._posId)
+
+	    self._nextTargetLevel = lastTargetLevel
+	    
+	    --觉醒大师等级提升
+	    if masterLevel > self._lastMasterLevel then 
+	        --延迟一会
+	        self:performWithDelay(function ( ... )
+	            G_Popup.newPopup(function()
+	                self._masterResultNode =  require("app.scenes.equip.EquipMasterActiveNode").new(6, 
+	                    self._lastTargetLevel,self._nextTargetLevel,  masterLevel, self._lastMasterLevel, handler(self,self._finishMasterEffect))
+	                return self._masterResultNode
+	            end,false)
+
+	        end, 0.5)
+	        
+	        return true
+	    end
+	end
+	return false
+end
+
+--觉醒大师特效完成后属性飘字
+function TreasureAwakenLayer:_finishMasterEffect(summaryList)
+    --战斗力增加飘字
+    --G_Popup.newPowerAddEffect(nil, display.height*0.6, 0.5)
+
+    if self._posId > 0 then
+        local lastPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 3, self._lastMasterAttrTable)
+        local nowPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 0)
+        G_Popup.newPowerAddEffect(nowPower-lastPower,display.height*0.6, 0.5)
+    end
+
+    self._masterResultNode = nil
+
+    self._isPlaying = false
+
+    if type(summaryList) == "table" then
+
+        local summary = {}
+
+        local dst = self._parentLayer:getMasterBtnPos()
+
+        table.insert(summary, {
+            content = G_lang.get("equip_master_new_level",{
+            name=G_lang.get("equip_master_tab_6"), level=self._lastMasterLevel+1}), 
+            dstPosition = dst, 
+            group = 1
+        })
+
+        for i=1, #summaryList do
+            table.insert(summary, {
+            	content = summaryList[i], 
+                dstPosition = dst, group = 1,
+                finishCallback = #summaryList==i and function()
+                   self._parentLayer:playMasterBtnAni() 
+                end or nil
+            })
+        end
+
+        G_Popup.textSummary(summary)
+    end
+
+end
+
+function TreasureAwakenLayer:_onAwakenEffectFinished( ... )
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_TREASURE_AWAKEN_SUCCESS)
+	--self._isPlaying = false
+	self._awakenResultNode = nil
+
+	self:_initData()
+
+	self:_playAttrsEffect()
+
+	self:_updateView()
+end
+
+function TreasureAwakenLayer:_onTalentClicked( ... )
+	local treasureData = G_Me.treasureData:getTreasureByID(self._treasureId)
+	local baseId = treasureData.base_id
+	local treasureAwakenInfo = G_ConfigHelper.get("goldtreasure_awaken_info", baseId, treasureData.awaken_level)
+	local params = {
+		title = G_lang.get("team_knight_awaken_tianfu_title"),
+		dataList = TreasureCommon.getAwakenTalentList(treasureData.base_id, treasureAwakenInfo.talent_id)
+	}
+	G_Popup.newPopup(function()
+		return require("app.common.CommonTianFuPreviewPop").new(params)
+	end)
+end
+
+function TreasureAwakenLayer:onExit()
+	G_UserNoticeService:stop(G_UserNoticeService.TREASURE_AWAKEN)
+	uf_eventManager:removeListenerWithTarget(self)
+
+	if self._awakenResultNode then
+        self._awakenResultNode:removeFromParent(true)
+        self._awakenResultNode = nil
+    end
+
+    if self._masterResultNode then
+        self._masterResultNode:removeFromParent(true)
+        self._masterResultNode = nil
+    end
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+	self._isPlaying = false
+	
+	self._parentLayer = nil
+	self._treasureId = nil
+
+	self._treasureData = nil
+	self._treasureCfgData = nil
+
+	self._nextTargetLevel = 0
+	self._lastTargetLevel = 0
+	self._lastMasterLevel = 0
+	self._lastPower = 0
+end
+
+return TreasureAwakenLayer

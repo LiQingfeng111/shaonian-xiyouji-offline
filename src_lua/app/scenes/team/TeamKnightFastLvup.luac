@@ -1,0 +1,288 @@
+--
+-- Author: lyChen
+-- Date: 2016-09-05 14:00:12
+--
+local TeamKnightFastLvup = class("TeamKnightFastLvup",function()
+	return display.newNode()
+end)
+
+local TeamCheckListHelper = require("app.scenes.team.TeamCheckListHelper")
+
+function TeamKnightFastLvup:ctor( knightId,moneyFactor )
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._costMoney = 0
+	self._knightId = knightId
+	self._maxCount = 0
+	self._count = 0
+	self._currLevel = 0
+	self._expType = 0
+	self._nowExp = 0
+	self._limitLevel = 0
+	self._moneyFactor = moneyFactor or 0
+	self._foodsList = nil
+	-- 4.4.0 一键升级长按优化
+    self._delay	= 0
+    self._numStep = 0
+end
+
+function TeamKnightFastLvup:_initUI( ... )
+	-- body
+	self:setPosition(display.cx,display.cy)
+	-- [4.4.0]神将、法宝一键升级使用通用弹框
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("CommonFastLevelUp", "common"))
+	self:addChild(self._csbNode)
+
+	require("app.common.UpdateNodeHelper").updateCommonNormalPop(self,G_lang.get("common_txt_one_key_lvup"))
+
+	local nodeBtnCancel = self._csbNode:getSubNodeByName("ProjectNode_cancel")
+	local nodeBtnSure = self._csbNode:getSubNodeByName("ProjectNode_sure")
+	local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+	UpdateButtonHelper.updateNormalButton(nodeBtnCancel,{
+		desc = G_lang.get("common_btn_cancel"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = function()
+			self:removeFromParent(true)
+		end
+	})
+
+	UpdateButtonHelper.updateNormalButton(nodeBtnSure,{
+		desc = G_lang.get("common_btn_sure"),
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		callback = function()
+			G_Responder.enoughMoney(self._costMoney,function()
+				local idList = require("app.scenes.team.TeamCheckListHelper").getCheckList()
+				-- dump(idList)
+				G_HandlersManager.teamHandler:sendKnightLevelUp(self._knightId,idList)
+				self:removeFromParent(true)
+			end)
+		end
+	})
+
+	--------------------------------------------------------------------------------
+	local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+	if knightData == nil then return end
+
+	local TeamUtils = require("app.scenes.team.TeamUtils")
+	local knightLevel = knightData.serverData.level
+	local expType = knightData.cfgData.exp_type
+	local nowExp = knightData.serverData.exp
+	local teamMaxLevel = require("app.cfg.basic_figure_info").get(17).max_limit
+	local limitLevel = G_Me.userData.level < G_Me.userData:getMaxLevel() and G_Me.userData.level or teamMaxLevel
+	local foodsList = G_Me.teamData:getKnights2Eat(self._knightId,false,false,true) or {}
+
+	self._foodsList = foodsList
+	self._currLevel = knightLevel
+	self._expType = expType
+	self._nowExp = nowExp
+	self._limitLevel = limitLevel
+
+	local nodeSpine = self._csbNode:getSubNodeByName("Node_spine")
+	local knightSpine = require("app.common.KnightImg").new(knightData.cfgRankData.res_id)
+	knightSpine:setScale(0.6)
+	nodeSpine:addChild(knightSpine)
+
+	local wantLevel = self._limitLevel - 1
+	local expNeed = 0
+	local knight_exp_info = require("app.cfg.knight_exp_info")
+	for i=self._currLevel,wantLevel do
+		local info = knight_exp_info.get(i,expType)
+		assert(info,string.format("knight_exp_info can't find type = %d level = %d",expType,i))
+		expNeed = info.exp + expNeed
+	end
+	expNeed = expNeed - nowExp
+
+	self._maxCount = 0
+	local expAdd = 0
+	for i=1,#foodsList do
+		local knightData = foodsList[i]
+		local lv = knightData.serverData.level
+		local eType = knightData.cfgData.exp_type
+		local expUsed = TeamUtils.getKnightLevelUpExpUsed(eType,lv)
+		expAdd = expAdd + knightData.cfgData.base_exp + knightData.serverData.exp + expUsed
+		self._maxCount = self._maxCount + 1
+		if expAdd >= expNeed then
+			break
+		end
+	end
+
+	--后端只支持最多100个
+	self._maxCount = math.min(300,self._maxCount)
+
+	-------------------------------------------------------------------
+	local imgArrow = self._csbNode:getSubNodeByName("Image_arrow_add")
+	TeamUtils.playBlinkEffect(imgArrow)
+
+	local nodeName = self._csbNode:getSubNodeByName("ProjectNode_name")
+	nodeName:updateLabel("Text_item_name", {
+		text = knightData.cfgData.name,
+		color = G_Colors.getColor(knightData.cfgData.color),
+		outlineSize = 2,
+		outlineColor = G_Colors.getColorOutline(knightData.cfgData.color),
+	})
+
+	self._csbNode:updateLabel("Text_title_level", {
+		outlineSize = 2,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	self._csbNode:updateLabel("Text_curr_level", {
+		text = tostring(knightLevel),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+
+	self._csbNode:updateLabel("Text_next_level", {
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+
+	self._csbNode:updateLabel("Text_add_level", {
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+
+	-- self._csbNode:updateLabel("Text_title_cost", {text = G_lang.get("spooky_txt_cost")})
+	self._csbNode:updateLabel("Text_cost_money", {text = "0"})
+	-- 4.4.0 一键升级长按优化
+	self:_updateSelectNumPanel()
+
+	self:_onChangeCount(self._maxCount)
+end
+
+function TeamKnightFastLvup:_onChangeCount( value )
+	-- body
+	TeamCheckListHelper.clearCheckList()
+	self._count = self._count + value
+	if self._count <= 1 then
+		self._count = 1
+	elseif self._count >= self._maxCount then
+		self._count = self._maxCount
+	end
+
+	local TeamUtils = require("app.scenes.team.TeamUtils")
+	local expAdd = 0
+	local foodsNum = #self._foodsList
+	local finalLevel = self._currLevel
+	for i=1,self._count do
+		local knightData = self._foodsList[i]
+		TeamCheckListHelper.setCellData(knightData.serverData.id,knightData)
+		local lv = knightData.serverData.level
+		local eType = knightData.cfgData.exp_type
+		local expUsed = TeamUtils.getKnightLevelUpExpUsed(eType,lv)
+		expAdd = expAdd + knightData.cfgData.base_exp + knightData.serverData.exp + expUsed
+	end
+
+	local limitLevel = self._limitLevel - 1
+	local expNeed = 0
+	local knight_exp_info = require("app.cfg.knight_exp_info")
+	for i=self._currLevel,limitLevel do
+		local info = knight_exp_info.get(i,self._expType)
+		assert(info,string.format("knight_exp_info can't find type = %d level = %d",self._expType,i))
+		expNeed = info.exp + expNeed
+		if expAdd + self._nowExp < expNeed then
+			finalLevel = i
+			break
+		end
+
+		if expAdd + self._nowExp >= expNeed and i == limitLevel then
+			finalLevel = i + 1
+			break
+		end
+	end
+
+	local costMoney = expAdd * self._moneyFactor
+	self._costMoney = costMoney
+
+	self._csbNode:updateLabel("Text_next_level", {text = tostring(finalLevel)})
+	self._csbNode:updateLabel("Text_amount", {text = tostring(self._count)})
+	self._csbNode:updateLabel("Text_cost_exp", {text = tostring(expAdd)})
+	self._csbNode:updateLabel("Text_add_level", {text = "+"..tostring(finalLevel - self._currLevel),visible = finalLevel > self._currLevel})
+	self._csbNode:updateImageView("Image_arrow_add", {visible = finalLevel > self._currLevel})
+	self:_updateCost()
+end
+
+function TeamKnightFastLvup:_updateCost( ... )
+	-- body
+	local ownMoney = G_Me.userData.money
+	local costColor = ownMoney >= self._costMoney and G_Colors.COLOR_POPUP_DESC_NOTE or G_Colors.COLOR_POPUP_NOTE
+
+	self._csbNode:updateLabel("Text_cost_money", {
+		text = tostring(self._costMoney),
+		color = costColor,
+	})
+end
+
+function TeamKnightFastLvup:_onUserDataUpdate( ... )
+	-- body
+	self:_updateCost()
+end
+
+function TeamKnightFastLvup:onEnter( ... )
+	-- body
+	self:_initUI()
+	-- 4.4.0 一键升级长按优化
+	self:addNodeEventListener(cc.NODE_ENTER_FRAME_EVENT,handler(self,self._onEnterFrame))
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO, self._onUserDataUpdate, self)
+end
+
+function TeamKnightFastLvup:onExit( ... )
+	-- body
+	TeamCheckListHelper.clearCheckList()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+-- 4.4.0 一键升级长按优化
+function TeamKnightFastLvup:_onEnterFrame( dt )
+    self._delay = self._delay + dt
+    if self._delay > 1/3 then
+        self:_onChangeCount(self._numStep)
+    end
+end
+
+-- 4.4.0 一键升级长按优化
+--更新选择数量
+function TeamKnightFastLvup:_updateSelectNumPanel()
+        
+    local btnSub10 = self._csbNode:getSubNodeByName("Button_sub10")
+    btnSub10:addTouchEventListenerEx(function(sender,state)
+       self:_onBtnTouchHandler(state,-10)
+    end)
+
+    local btnSub1 = self._csbNode:getSubNodeByName("Button_sub1")
+    btnSub1:addTouchEventListenerEx(function(sender,state)
+       self:_onBtnTouchHandler(state,-1)
+    end)
+
+    local btnAdd10 = self._csbNode:getSubNodeByName("Button_add10")
+    btnAdd10:addTouchEventListenerEx(function(sender,state)
+       self:_onBtnTouchHandler(state,10)
+    end)
+
+    local btnAdd1 = self._csbNode:getSubNodeByName("Button_add1")
+    btnAdd1:addTouchEventListenerEx(function(sender,state)
+       self:_onBtnTouchHandler(state,1)
+    end)
+
+    -- 默认使用数量
+    self:_onChangeCount(0)
+end
+
+-- 4.4.0 一键升级长按优化
+function TeamKnightFastLvup:_onBtnTouchHandler( state,addNum )
+	self._numStep = addNum
+    if state == ccui.TouchEventType.began then
+    	self._delay	= 0
+        self:_onChangeCount(self._numStep)
+        self:scheduleUpdate()
+    elseif state == ccui.TouchEventType.ended or state == ccui.TouchEventType.canceled then
+        self:unscheduleUpdate()
+    end
+end
+
+return TeamKnightFastLvup

@@ -1,0 +1,199 @@
+--
+-- Author: lyChen
+-- Date: 2017-05-23 11:13:20
+--
+local GuildDungeonFastPkPop = class("GuildDungeonFastPkPop",function()
+	return cc.Node:create()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+
+function GuildDungeonFastPkPop:ctor( chapterId,isSix )
+	-- body
+	self._chapterId 	= chapterId
+	self._isSix 		= isSix
+	self:setNodeEventEnabled(true)
+	self._csbNode 			= nil
+	self._listView 			= nil
+	self._dataList 			= nil
+	self._dungeonIdList 	= nil
+	self._dungeonIndex 		= 1
+	self._isStop 			= false
+	self._fixedListener 	= nil
+end
+
+function GuildDungeonFastPkPop:_initUI( ... )
+	-- body
+	self:center()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("CommonNormalBigPop2","common"))
+	self:addChild(self._csbNode)
+	local updateNodeHelper = require("app.common.UpdateNodeHelper")
+	updateNodeHelper.updateCommonNormalPop(self,G_lang.get("mission_one_key_excute_stages"))
+
+	local nodeStop = self._csbNode:getSubNodeByName("Button_finish")
+	UpdateButtonHelper.updateNormalButton(nodeStop,{
+		desc = G_lang.get("common_btn_stop"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		--callback = handler(self,self._onFinishClick),
+	})
+
+	self._fixedListener = nodeStop:addClickWithFixedPriority(function()
+		self:_onFinishClick()
+	end)
+
+	--避免列表不能滚动
+	self:getSubNodeByName("ListView_reportList"):setVisible(false)
+
+	local panelList = self._csbNode:getSubNodeByName("Panel_list")
+	local panelSize = panelList:getContentSize()
+	self._listView = require("app.ui.WListView").new(panelSize.width,panelSize.height,panelSize.width,195)
+	self._listView:setCreateCell(function(view,idx)
+		return require("app.scenes.guild.GuildDungeonFastCell").new()
+	end)
+	self._listView:setUpdateCell(function(view,cell,idx)
+		cell:updateCell(self._dataList[idx+1],idx)
+	end)
+
+	panelList:addChild(self._listView)
+
+	local groupList = G_Me.userBehaviorData:getGuildDungeonSweepSetting(self._isSix)
+	local cfg = require("app.cfg.guild_dungeon_chapter_info")
+	local chapterInfo = cfg.get(self._chapterId)
+	assert(chapterInfo,"guild_dungeon_chapter_info can't find id = "..tostring(self._chapterId))
+	local idList = {}
+	local GuildConst = require("app.const.GuildConst")
+	for i = 1,GuildConst.THREE_EDX do
+
+		local id = groupList[i]
+		local dungeonId = cfg.hasKey("dungeon_"..tostring(id)) and chapterInfo["dungeon_"..tostring(id)] or 0
+		if dungeonId ~= 0 then
+			idList[#idList + 1] = dungeonId
+		end
+	end
+
+	local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+	TeamUIHelper.addDropItemPanel(self._csbNode,cc.p(0,-290),G_FunctionConst.FUNC_GUILD_DUNGEON)
+	dump(idList)
+	self._dungeonIdList = idList
+	self._dungeonIndex = 1
+	self:_doAttack()
+end
+
+function GuildDungeonFastPkPop:_setStop( ... )
+	-- body
+	self._isStop = true
+	UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("Button_finish"),{
+		desc = G_lang.get("common_btn_finish"),
+	})
+end
+
+function GuildDungeonFastPkPop:_doAttack( ... )
+	-- body
+	local dungeonId = self._dungeonIdList[self._dungeonIndex]
+	if dungeonId == nil then
+		self:_setStop()
+		return
+	end
+
+	local isAllKilled = G_Me.guildData:isTodayDungeonBossAllKilled(self._chapterId)
+	if isAllKilled then
+		G_Popup.tip(G_lang.get("lang_guild_dungeon_had_all_killed_tips"))
+		self:_setStop()
+		return
+	end
+
+	local isInPkTime = require("app.scenes.guild.GuildUtils").isDungeonInPkTime()
+	if not isInPkTime then
+		G_Popup.tip(G_lang.get("lang_guild_dungeon_out_pk_time"))
+		self:_setStop()
+		return
+	end
+
+	local isDead = G_Me.guildData:isDungeonBossKilled(dungeonId)
+	if isDead then
+		self._dungeonIndex = self._dungeonIndex + 1
+		self:_doAttack()
+	else
+		G_HandlersManager.guildHandler:sendGuildDungeonAttack(dungeonId,1)
+	end
+end
+
+function GuildDungeonFastPkPop:_onAttack( decodeBuffer )
+	-- body
+	if self._dataList == nil then
+		self._dataList = {}
+	end
+	-- required uint32 ret = 1;
+	-- required uint32 id = 2;
+	-- optional BattleReport battle_report = 3;//戰報
+	-- optional uint64 max_harm = 4;  //最大伤害
+	-- optional uint64 sum_harm = 5; //累计伤害
+	-- optional uint32 count = 6; //攻击次数;
+	-- repeated Award awards = 7;//奖励
+	-- optional uint64 harm = 8; //单次伤害
+	-- optional uint32 left_count = 9; //剩余挑战次数
+	local t = {}
+	t["id"] = decodeBuffer["id"]
+	t["maxHarm"] = rawget(decodeBuffer,"max_harm") or 0
+	t["sumHarm"] = rawget(decodeBuffer,"sum_harm") or 0
+	t["count"] = rawget(decodeBuffer,"count") or 0
+	t["awards"] = rawget(decodeBuffer,"awards") or nil
+	t["harm"] = rawget(decodeBuffer,"harm") or 0
+	t["leftCount"] = rawget(decodeBuffer,"left_count") or 0
+	self._dataList[#self._dataList+1] = t
+
+	self._listView:setCellNums(#self._dataList,false)
+	self._listView:setLocation(#self._dataList-1,false,false)
+
+	if self._isStop then
+		return
+	end
+
+	if t["leftCount"] > 0 then
+		self:_doAttack()
+	else
+		G_Popup.tip(G_lang.get("lang_daily_dungeon_not_enough_count"))
+		self:_setStop()
+	end
+
+	local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+	TeamUIHelper.updateDropItem(self._csbNode,G_FunctionConst.FUNC_GUILD_DUNGEON,t["awards"])
+end
+
+function GuildDungeonFastPkPop:_onFinishClick( ... )
+	-- body
+	if self._isStop then
+		self:removeFromParent(true)
+		return
+	end
+	self:_setStop()
+end
+
+function GuildDungeonFastPkPop:onEnter( ... )
+	-- body
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_DUNGEON_ATTACK, self._onAttack, self)
+end
+
+function GuildDungeonFastPkPop:onExit( ... )
+	-- body
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+	if self._fixedListener ~= nil then
+		local dispatcher = cc.Director:getInstance():getEventDispatcher()
+		dispatcher:removeEventListener(self._fixedListener)
+		self._fixedListener = nil
+	end
+
+	-- 如果是复活关，请求下怪物列表
+	if G_Me.guildData:isSpecialChapter(self._chapterId)
+		and G_Me.guildData:isTodayDungeonBossAllKilled(self._chapterId) then
+		G_HandlersManager.guildHandler:sendGetGuildDungeonInfo(  )
+	end
+end
+
+return GuildDungeonFastPkPop

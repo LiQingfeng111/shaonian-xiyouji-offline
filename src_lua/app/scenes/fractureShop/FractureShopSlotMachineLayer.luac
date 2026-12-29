@@ -1,0 +1,464 @@
+--[[
+	骨折商店老虎机动画界面 - 用于确定折扣
+]]
+local FractureShopSlotMachineLayer = class("FractureShopSlotMachineLayer")
+
+local scheduler = require("framework.scheduler")
+
+-- 兼容：如果没有 table.clone，则提供一个简单实现
+if not table.clone then
+	function table.clone(t)
+		local r = {}
+		for k, v in pairs(t) do
+			r[k] = v
+		end
+		return r
+	end
+end
+
+-- 老虎机配置常量（可覆盖）
+FractureShopSlotMachineLayer.COL_COUNT 		  = 3 	-- 列数量
+FractureShopSlotMachineLayer.SYMBOLS_PER_REEL = 4 	-- 每个转轮的图标数量
+FractureShopSlotMachineLayer.SYMBOL_HEIGHT 	  = 100 -- 单个符号高度
+
+-- 默认动画配置
+FractureShopSlotMachineLayer.DEFAULT_CFG = {
+	startStagger = 0.25,    -- 三列启动的间隔（秒）
+	stopDelay    = 3.0,     -- 启动后到第一列开始收停的延迟（秒）
+	stopStagger  = 0.5,     -- 三列依次停止的间隔（秒）
+	acceleration = 1500,    -- 加/减速度（像素/秒^2）
+	maxSpeed     = 3000,    -- 最大滚动速度（像素/秒）
+	stopDuration = 0.5,
+}
+
+--老虎机状态
+FractureShopSlotMachineLayer.MACHINE_STATE = {
+	idle = 0,		--停止状态
+	ready_spin = 1,	--点击了spin
+	spinning = 2,	--开始滚动
+	stopping = 3,	--停止中
+}
+
+-- 列状态
+local COL_STATE = {
+	idle = 0,
+	spinning = 1,			--开始滚动
+	ready_stop = 2,			--准备停止，等待目标图标滚动到最上方
+	stopping = 3,			--目标图标从最上方渐停到正中
+}
+
+--折扣值
+FractureShopSlotMachineLayer.DISCOUNT = {
+	[1] = 80,	--8折
+	[2] = 65,	--6.5折
+	[3] = 50,	--5折
+}
+
+function FractureShopSlotMachineLayer:ctor(node)
+	self._csbNode = node
+
+	self._symbols = {
+		[1] = G_Url:getUI_activity("activity_guzhe_08"),
+		[2] = G_Url:getUI_activity("activity_guzhe_09"),
+		[3] = G_Url:getUI_activity("activity_guzhe_10"),
+		[4] = G_Url:getUI_activity("activity_guzhe_11"),
+		[5] = G_Url:getUI_activity("activity_guzhe_12"),
+		[6] = G_Url:getUI_activity("activity_guzhe_13"),
+		[7] = G_Url:getUI_activity("activity_guzhe_14"),
+	}
+	self._cfg = table.clone(FractureShopSlotMachineLayer.DEFAULT_CFG)
+	self._symbolIndex = {4, 4, 4}    -- 当前每列取图索引（循环）
+	self._reels = {}                 -- 每列的符号节点数组
+	self._colObj = {}                -- 列对象
+	self._targets = nil              -- 目标符号索引数组（中间对齐的 self._symbols 下标）
+	self._passedTime = 0             -- 运行时间
+	self._updateHandler = nil
+	self._stopCount = 0
+
+	--初始化老虎机状态
+	self._state = FractureShopSlotMachineLayer.MACHINE_STATE.idle
+
+	-- 初始化列状态
+	for col = 1, FractureShopSlotMachineLayer.COL_COUNT do
+		self._colObj[col] = {
+			startAt = (col - 1) * self._cfg.startStagger,	-- 本列开始进入滚动的时间点（秒），按列序号叠加启动间隔
+			state = COL_STATE.idle,	-- 当前列状态
+			speed = 0,					-- 当前列的滚动速度（像素/秒）
+		}
+	end
+
+	-- 开始按钮
+	self.btnSpin = self._csbNode:updateButton("Button_spin", handler(self, self._onStartSpinClick))
+	self.txtTip = self._csbNode:getSubNodeByName("Text_tip")
+	self.txtTip:setVisible(false)
+
+	node:setNodeEventEnabled(true)
+end
+
+function FractureShopSlotMachineLayer:onEnter()
+	self:refreshUI()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FRACTURE_SHOP_GET_INFO, self._onGetInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FRACTURE_SHOP_SLOT_RESULT, self._onSlotMachineResult, self)
+end
+
+function FractureShopSlotMachineLayer:getNode()
+	return self._csbNode
+end
+
+--获取骨折商店信息返回
+function FractureShopSlotMachineLayer:_onGetInfo()
+	self:refreshUI()
+end
+
+function FractureShopSlotMachineLayer:getState()
+	return self._state
+end
+
+function FractureShopSlotMachineLayer:refreshUI()
+	--查看是否已经参与
+	local discount = G_Me.fractureShopData:getDiscount()
+
+	self.btnSpin:setVisible(discount == 0)
+	self.txtTip:setString(string.format(G_lang.get("fracture_shop_slot_tip"), discount / 10))
+	self.txtTip:setVisible(discount > 0)
+
+	--如果参与过了，还原图案
+	local symbols = {5, 5, 5} --默认显示3个7
+	if discount > 0 then
+		symbols = self:getLocalSymbols()
+	end
+
+	-- 初始化每列符号初始位置
+	self:setIdleSymbols(symbols)
+end
+
+--设置初始图标（可视区显示 3 个：y=100,0,-100；多出的放在上方备用）
+function FractureShopSlotMachineLayer:setIdleSymbols(symbols)
+	--计算每列最低下的图案索引(显示图案索引减1)
+	for col = 1, FractureShopSlotMachineLayer.COL_COUNT do
+		self._symbolIndex[col] = symbols[col] - 1
+		if self._symbolIndex[col] < 1 then
+			self._symbolIndex[col] = #self._symbols
+		end
+	end
+
+	for col = 1, FractureShopSlotMachineLayer.COL_COUNT do
+		local reel = self._csbNode:getSubNodeByName("Node_col_"..col)
+		self._reels[col] = {}
+		for idx = 1, FractureShopSlotMachineLayer.SYMBOLS_PER_REEL do
+			local symbol = reel:getChildByName("Image_"..idx)
+			if symbol then
+				local imageName = self:getNextSymbolName(col)
+				symbol:loadTexture(imageName)
+				symbol:setPositionX(0)
+				symbol:setPositionY(FractureShopSlotMachineLayer.SYMBOL_HEIGHT * (idx - 2))
+				self._reels[col][idx] = symbol
+			end
+		end
+	end
+end
+
+function FractureShopSlotMachineLayer:getLocalSymbols()
+	--读取本地记录花色
+	local LocalDataHelper = require("app.common.LocalDataHelper")
+	local localData = LocalDataHelper.getData(LocalDataHelper.CUSTOM_SLOT_RESULT_KEY)
+	return localData.result
+end
+
+-- 开始滚动指定列（独立函数）
+function FractureShopSlotMachineLayer:_startColumn(col)
+print("开始滚动"..col)
+	local col = self._colObj[col]
+	col.state = COL_STATE.spinning
+	col.speed = 0
+	self._stopCount = 0
+end
+
+function FractureShopSlotMachineLayer:startSpin(targetIdxArray)
+	if self._state ~= FractureShopSlotMachineLayer.MACHINE_STATE.idle then
+		print("failed:正在滚动中...")
+		return
+	end
+	assert(type(targetIdxArray) == "table" and #targetIdxArray == FractureShopSlotMachineLayer.COL_COUNT, "Spin targets invalid")
+	self._targets = targetIdxArray
+	self._passedTime = 0
+	self._state = FractureShopSlotMachineLayer.MACHINE_STATE.ready_spin
+
+	self:_startUpdateLoop()
+end
+
+function FractureShopSlotMachineLayer:_startUpdateLoop()
+	if self._updateHandler then
+		return
+	end
+	self._updateHandler = scheduler.scheduleUpdateGlobal(function(dt)
+		self:_updateSpin(dt)
+	end)
+end
+
+function FractureShopSlotMachineLayer:_stopUpdateLoop()
+	if self._updateHandler then
+		scheduler.unscheduleGlobal(self._updateHandler)
+		self._updateHandler = nil
+	end
+end
+
+-- 主循环：每帧驱动滚动与依次收停
+-- 1) 按 startStagger 依次进入 spin 状态
+-- 2) 图标整体向下移动，超出下边界则补到最上方形成循环
+function FractureShopSlotMachineLayer:_updateSpin(dt)
+	if self._state == FractureShopSlotMachineLayer.MACHINE_STATE.idle then
+		return
+	end
+
+	--判断滚轴是否开始滚动
+	if self._state == FractureShopSlotMachineLayer.MACHINE_STATE.ready_spin then
+		self._passedTime = self._passedTime + dt
+		for col = 1, self.COL_COUNT do
+			local colObj = self._colObj[col]
+			local state = colObj.state
+			if state == COL_STATE.idle and self._passedTime >= colObj.startAt then
+				self:_startColumn(col)
+				if col == self.COL_COUNT then
+					self._state = FractureShopSlotMachineLayer.MACHINE_STATE.spinning
+				end
+			end
+		end
+
+	end
+
+	--滚轴转动中
+	for col = 1, self.COL_COUNT do
+		local colObj = self._colObj[col]
+		local state = colObj.state
+		--加速阶段/匀速阶段
+		if state == COL_STATE.spinning or state == COL_STATE.ready_stop then
+			local maxSpeed = self._cfg.maxSpeed
+			local accel = self._cfg.acceleration
+			colObj.speed = math.min(maxSpeed, colObj.speed + accel * dt)
+			local offsetY = colObj.speed * dt
+			local minY = self._reels[col][1]:getPositionY() - offsetY
+			for idx, node in ipairs(self._reels[col]) do
+				node:setPositionY(minY + (idx - 1) * self.SYMBOL_HEIGHT)
+			end
+			self:checkBottomSymbol(col)
+		--减速阶段
+		elseif state == COL_STATE.stopping then
+			--滚轴开始减速用doAction
+			self:checkBottomSymbol(col)
+		end
+	end
+end
+
+--底部图标移到列顶部时，更新节点的保存顺序
+function FractureShopSlotMachineLayer:checkBottomSymbol(col)
+	local bottomThreshold = -self.SYMBOL_HEIGHT * 2
+	local bottomNode = self._reels[col][1]
+
+	--把底部图标移动到最上方
+	if bottomNode:getPositionY() <= bottomThreshold then
+		table.remove(self._reels[col], 1)
+		self._reels[col][self.SYMBOLS_PER_REEL] = bottomNode
+
+		bottomNode:setPositionY(self._reels[col][1]:getPositionY() + self.SYMBOL_HEIGHT * (self.SYMBOLS_PER_REEL - 1))
+
+		local symbolName, idx = self:getNextSymbolName(col)
+		if self._colObj[col].state == COL_STATE.ready_stop then
+			
+			--直接设置目标图案
+			--bottomNode:loadTexture(self._symbols[self._targets[col]])
+			--self:_beginStopColumn(col, -bottomNode:getPositionY())
+
+			bottomNode:loadTexture(symbolName)
+			-- 如果要始终保持图案顺序，就用下面代码
+			if idx == self._targets[col] then
+				self:_beginStopColumn(col, -bottomNode:getPositionY())
+				return
+			end
+
+		else
+			bottomNode:loadTexture(symbolName)
+		end
+	end
+end
+
+-- 准备停止指定列
+function FractureShopSlotMachineLayer:_beginReadyStopColumn(col)
+	if self._colObj[col].state ~= COL_STATE.spinning then
+		return
+	end
+	self._colObj[col].state = COL_STATE.ready_stop
+end
+
+-- 停止指定列
+function FractureShopSlotMachineLayer:_beginStopColumn(col, stopDistance)
+	if self._colObj[col].state ~= COL_STATE.ready_stop then
+		return
+	end
+	self._colObj[col].state = COL_STATE.stopping
+
+	for idx, node in ipairs(self._reels[col]) do
+		local moveByAction = cc.MoveBy:create(self._cfg.stopDuration, cc.p(0, stopDistance))
+		local easeAction = cc.EaseBackOut:create(moveByAction)
+		local sequence = cc.Sequence:create(easeAction, cc.CallFunc:create(function() self:onStopped(col) end))
+		if idx == 1 then
+			node:runAction(sequence)
+		else
+			node:runAction(easeAction)
+		end
+		
+	end
+end
+
+--列完全停止回调
+function FractureShopSlotMachineLayer:onStopped(col)
+	--print("列停止", col)
+	if self._colObj[col].state ~= COL_STATE.stopping then
+		return
+	end
+	self._stopCount = self._stopCount + 1
+	self._colObj[col].state = COL_STATE.idle
+	if self._stopCount == self.COL_COUNT then
+		self._state = FractureShopSlotMachineLayer.MACHINE_STATE.idle
+		self:_stopUpdateLoop()
+		self.txtTip:setVisible(true)
+		--发送结束消息
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_FRACTURE_SHOP_SLOT_ANI_END, nil, false)
+	end
+end
+
+-- 回弹动画（独立函数）
+-- 参数：col=列索引，initSpeed=开始回弹时的速度（像素/秒）
+-- 如果 initSpeed <= 0，则不回弹，直接归一化
+function FractureShopSlotMachineLayer:_startBounceColumn(col)
+	
+end
+
+-- 获取指定列的下一个图标纹理路径（循环）
+function FractureShopSlotMachineLayer:getNextSymbolName(col)
+	local symbolIndex = self._symbolIndex[col]
+	local symbolName = self._symbols[symbolIndex]
+	self._symbolIndex[col] = self._symbolIndex[col] + 1
+	if self._symbolIndex[col] > #self._symbols then
+		self._symbolIndex[col] = 1
+	end
+	return symbolName, symbolIndex
+end
+
+function FractureShopSlotMachineLayer:_onStartSpinClick()
+	self.btnSpin:setVisible(false)
+	G_HandlersManager.fractureShopHandler:sendPlaySlotMachine()
+end
+
+function FractureShopSlotMachineLayer:_onSlotMachineResult()
+	local discount = G_Me.fractureShopData:getDiscount()
+	local sameCount = 1
+
+	self.txtTip:setString(string.format(G_lang.get("fracture_shop_slot_tip"), discount / 10))
+
+	if discount == FractureShopSlotMachineLayer.DISCOUNT[1] then
+		sameCount = 1
+	elseif discount == FractureShopSlotMachineLayer.DISCOUNT[2] then
+		sameCount = 2
+	elseif discount == FractureShopSlotMachineLayer.DISCOUNT[3] then
+		sameCount = 3
+	end
+
+	--随机获取相同的花色
+	local symbolIndexs = {}
+	local indexCopy = {}
+	for i = 1, #self._symbols do
+		table.insert(indexCopy, i)
+	end
+
+	--三个不同花色
+	if sameCount == 1 then
+		for i = 1, 3 do
+			local index = math.random(1, #indexCopy)
+			symbolIndexs[i] = indexCopy[index]
+			table.remove(indexCopy, index)
+		end
+	--两个相同花色
+	elseif sameCount == 2 then
+		--先分情况哪两列行啊同（3种情况）
+		local randNum = math.random(1, 3)
+		local sameCol = {}
+		if randNum == 1 then
+			sameCol = {1, 2, 3}
+		elseif randNum == 2 then
+			sameCol = {1, 3, 2}
+		else
+			sameCol = {2, 3, 1}
+		end
+
+		local index = math.random(1, #indexCopy)
+		for i=1, 2 do
+			symbolIndexs[sameCol[i]] = indexCopy[index]
+		end
+		table.remove(indexCopy, index)
+		index = math.random(1, #indexCopy)
+		for i = 3, 3 do
+			symbolIndexs[sameCol[i]] = indexCopy[index]
+		end
+		
+	--三个相同花色
+	elseif sameCount == 3 then
+		local index = math.random(1, #indexCopy)
+		for i = 1, 3 do
+			symbolIndexs[i] = indexCopy[index]
+		end
+	end
+--dump(symbolIndexs, "花色")
+	--保存花色到本地，下次进入界面时恢复显示
+	local LocalDataHelper = require("app.common.LocalDataHelper")
+	LocalDataHelper.saveData(
+		LocalDataHelper.CUSTOM_SLOT_RESULT_KEY,
+		{result = symbolIndexs}
+	)
+
+	--开始转动
+	if self._state == FractureShopSlotMachineLayer.MACHINE_STATE.idle then
+		self:startSpin(symbolIndexs)
+		
+		local delaytime = cca.delay(self._cfg.stopDelay)
+		local action = cca.seq({delaytime,cca.callFunc(function ( )
+			self:_startStopping()
+		end)})
+
+		self._csbNode:runAction(action)
+		return
+	end
+
+	
+	print("failed:无法转动", tostring(self._state))
+end
+
+--开始结束转动
+function FractureShopSlotMachineLayer:_startStopping()
+	if self._state == FractureShopSlotMachineLayer.MACHINE_STATE.spinning then
+		self._state = FractureShopSlotMachineLayer.MACHINE_STATE.stopping
+		local sequence = cc.Sequence:create(
+			cc.CallFunc:create(function()
+				self:_beginReadyStopColumn(1)
+			end),
+			cc.DelayTime:create(self._cfg.stopStagger),
+			cc.CallFunc:create(function()
+				self:_beginReadyStopColumn(2)
+			end),
+			cc.DelayTime:create(self._cfg.stopStagger * 2),
+			cc.CallFunc:create(function()
+				self:_beginReadyStopColumn(3)
+			end)
+		)
+		self._csbNode:runAction(sequence)
+	end
+end
+
+function FractureShopSlotMachineLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	self:_stopUpdateLoop()
+	self._csbNode:stopAllActions()
+end
+
+return FractureShopSlotMachineLayer

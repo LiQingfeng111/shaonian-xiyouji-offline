@@ -1,0 +1,441 @@
+--
+-- Author: QYQ
+-- Date: 2017-05-02 16:28:33
+--
+-- 强化页面
+local WingEnhanceLayer = class("WingEnhanceLayer", function ( ... )
+	return display.newLayer()
+end)
+
+local UpdateButtonHelper 	= require("app.common.UpdateButtonHelper")
+local UpdateUIHelper 		= require("app.common.UpdateUIHelper")
+local TypeConverter 		= require("app.common.TypeConverter")
+ 
+function WingEnhanceLayer:ctor( wingID)
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil		-- 布局
+	self._wingID = wingID	-- 神翼ID
+	self._knightNode = nil	-- spine
+	self._lastLevel = nil	-- 强化之前的等级
+	self._lastPower = nil	-- 强化之前的战力
+	self._fromGuard = false --是否护阵
+	self._lastGuardTupoLv = 0
+end
+
+function WingEnhanceLayer:onEnter( ... )
+	self:_initUI()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_WING_UPGRADE, self._onUpgrade, self)
+end
+
+function WingEnhanceLayer:onExit( ... )
+	self:_unInitUI()
+
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function WingEnhanceLayer:_initUI( ... )
+	self._fromGuard = G_Me.wingData:isWingOnGuardPos(self._wingID)
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("WingEnhanceLayer","wing"))
+	self:addChild(self._csbNode)
+
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	local panelBottom = self._csbNode:getSubNodeByName("Image_bottom_bg")
+	panelBottom:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+
+	local infoImage = self._csbNode:getSubNodeByName("Image_level_bg")
+	infoImage:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	infoImage:setLocalZOrder(1)
+
+	local nodeLimit = self._csbNode:getSubNodeByName("Node_limit")
+	nodeLimit:setLocalZOrder(2)
+
+    self._csbNode:updateLabel("Text_enhance_effect", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+    local param = TypeConverter.convert(
+    {
+    	type = TypeConverter.TYPE_ITEM,
+    	value = require("app.const.ItemConst").ITEM_WING_FEATHER,
+    })
+    self._csbNode:updateImageView("Image_feather", {texture = param.icon_mini, ignoreContentAdaptWithSize = false})
+
+    -- 角色
+    --从护阵界面跳转过来不显示角色只显示神翼
+    if not self._fromGuard then
+		self._knightNode = require("app.scenes.wing.WingKnightNode").new()
+		self._knightNode:setPosition(display.cx, display.height * 0.42)
+		self._knightNode:setWingID(self._wingID)
+		self._knightNode:setKnightScale(1.3)
+		self._csbNode:addChild(self._knightNode)
+
+		infoImage:setVisible(true)
+		nodeLimit:setVisible(false)
+	else
+		--wingId来自userData.wingId
+	 	--判断是否金翅所有护阵位满，满需要变style
+		local wingStyle = G_Me.wingData:isGoldWingGuardPosFull(self._wingID)
+		self._knightNode = require("app.common.WingImg").new(self._wingID,wingStyle)
+		self._knightNode:setPosition(display.cx, display.height * 0.42)
+		self._knightNode:setScale(1.3)
+		self._csbNode:addChild(self._knightNode)
+
+		infoImage:setVisible(false)
+		nodeLimit:setVisible(true)
+		self._csbNode:updateLabel("Text_limit_tip",{
+			text = G_lang.get("lang_wing_guard_enhance_limit_tip"),
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+		})
+	end
+	-- 按钮回调
+    local btnEffect = self._csbNode:getSubNodeByName("Button_enhance_effect")
+    btnEffect:setLocalZOrder(1)
+    local oneEnhance =  G_Responder.funcIsOpened(G_FunctionConst.FUNC_WING_ONE_KEY_ENHANCE)
+    UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_enhance"),
+    {
+    	state = UpdateButtonHelper.STATE_ATTENTION,
+    	desc =oneEnhance and G_lang.get("common_txt_one_key_enhance") or G_lang.get("common_btn_enhance"),
+    	callback = handler(self, self._onEnhanceClick)
+    })
+
+    if self._fromGuard then
+    	btnEffect:setBright(false)
+    	btnEffect:updateLabel("Text_enhance_effect",{
+    		color = G_Colors.COLOR_BUTTON_LITTLE_GRAY,
+    		outlineColor = G_Colors.COLOR_BUTTON_BIG_GRAY_OUTLINE,
+    		outlineSize = 2,
+    	})
+    end
+    self._csbNode:updateButton("Button_enhance_effect", handler(self, self._onMasterClick))
+    self:_updateAttr()
+    self:_updateCost()
+
+    if not self._fromGuard then
+    	self:_updateMaster()
+    end
+end
+
+function WingEnhanceLayer:_unInitUI( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	self._knightNode = nil
+end
+
+--播放升级特效
+function WingEnhanceLayer:_playEnhanceAni()
+
+	local parent = self._knightNode
+	parent:removeChildByName("Knight_enhance_ani")
+
+	local EffectNode = require "app.effect.EffectNode"
+
+	local node = EffectNode.new("effect_zbsx_over")
+
+	parent:addChild(node)
+	node:setAutoRelease(true)
+	node:setPositionY(100)
+	node:play()
+
+	node:setName("Knight_enhance_ani")
+
+end
+
+-- 更新属性显示
+function WingEnhanceLayer:_updateAttr( isAni )
+	isAni = checkbool(isAni)
+
+	local wingData = G_Me.wingData:getWingDataById(self._wingID)
+	local level = wingData.level
+
+	for i=1,3 do
+		local attrType = wingData.cfgData["lvlup_type_" .. i]
+		local attrValue = wingData.cfgData["lvlup_value_" .. i]
+		local totalAdd = attrValue * level
+		if attrType ~= 0 then
+			local attrDesc, totalShow = GlobalFunc.getAttrDesc(attrType, totalAdd)
+			local titleUI = self._csbNode:updateLabel("Text_attr_title" .. i, G_lang.get("lang_wing_attr_all", {attr = attrDesc}))
+			local valueUI = self._csbNode:getSubNodeByName("Text_attr_value" .. i)
+			if isAni then
+				valueUI:updateTxtValue(totalShow)
+			else
+				valueUI:setString(totalShow)
+			end
+			local addUI = self._csbNode:updateLabel("Text_attr_add" .. i, "+" ..  attrValue)
+			UpdateUIHelper.setAutoInterval(10,titleUI,valueUI,addUI)
+		else
+			self._csbNode:updateLabel("Text_attr_title" .. i, "")
+			self._csbNode:updateLabel("Text_attr_value" .. i, "")
+			self._csbNode:updateLabel("Text_attr_add" .. i, "")
+		end
+	end
+
+	self._csbNode:updateLabel("Text_attr_title", G_lang.get("lang_wing_level2", {level = level}))
+end
+
+-- 更新消耗列表
+function WingEnhanceLayer:_updateCost( ... )
+	local wingData = G_Me.wingData:getWingDataById(self._wingID)
+	local costInfo = G_Me.wingData:getEnhanceCost(self._wingID, wingData.level + 1)
+	if costInfo == nil then
+		self._csbNode:updateImageView("Image_feather", {visible = false})
+		self._csbNode:updateImageView("Text_feather", {visible = false})
+		self._csbNode:updateImageView("Image_money", {visible = false})
+		self._csbNode:updateImageView("Text_money", {visible = false})
+		return
+	end
+
+	local featherCount 	= G_Responder.getNumByTypeAndValue(costInfo[1].type,costInfo[1].value)
+	local moneyCount 	= G_Me.userData.money
+	local TextHelper 	= require("app.common.TextHelper")
+	self._csbNode:updateLabel("Text_feather", {
+		text 	= TextHelper.getAmountText(featherCount).."/"..TextHelper.getAmountText(costInfo[1].size), 
+		color 	= featherCount >= costInfo[1].size and G_Colors.COLOR_POPUP_ADD_PROPERTY or G_Colors.COLOR_POPUP_NOTE
+	})
+	self._csbNode:updateLabel("Text_money", {
+		text 	= TextHelper.getAmountText(moneyCount).."/"..TextHelper.getAmountText(costInfo[2].size), 
+		color 	= moneyCount >= costInfo[2].size and G_Colors.COLOR_POPUP_ADD_PROPERTY or G_Colors.COLOR_POPUP_NOTE
+	})
+end
+
+-- 更新强化大师显示
+function WingEnhanceLayer:_updateMaster( ... )
+	local wingData = G_Me.wingData:getWingDataById(self._wingID)
+	local masterList = G_Me.wingData:getWingMasterListByColor(wingData.cfgData.color)
+	local level = wingData.level
+
+	local nextMaster = nil
+	for i,masterInfo in ipairs(masterList) do
+		if level < masterInfo.level then
+			nextMaster = masterInfo
+			break
+		end
+	end
+
+	if nextMaster == nil then
+		self._csbNode:updateNodeByName("Image_level_bg", {visible = false})
+	else
+		self._csbNode:updateNodeByName("Image_level_bg", {visible = true})
+		self._csbNode:updateLabel("Text_next_level", G_lang.get("lang_wing_enhance_level",{level = nextMaster.level}))
+		self._csbNode:updateLabel("Text_next_effect", G_lang.get("lang_wing_enhance_active",{effect = nextMaster.name}))
+	end
+end
+
+-- Button Callback
+------------------------------------------------------------------------
+
+-- 强化大师按钮
+function WingEnhanceLayer:_onMasterClick( ... )
+	if self._fromGuard then
+		G_Popup.tip(G_lang.get("lang_wing_guard_enhance_limit_tip"))
+		return 
+	end
+
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.wing.WingLevelMasterPopup").new(self._wingID)
+	end)
+end
+--一键强化
+function WingEnhanceLayer:_onOneEnhanceClick()
+
+	local wingData = G_Me.wingData:getWingDataById(self._wingID)
+	self._lastLevel = wingData.level
+	self._lastPower = G_Me.userData.power
+    
+
+    -- 强化到角色等级上限
+	if wingData.level >= roleInfo.max_wing_level then
+		G_Popup.tip(G_lang.get("lang_wing_enhance_levelup"))
+		return
+	end
+
+    -- 配表上限
+	local costInfo = G_Me.wingData:getEnhanceCost(self._wingID, wingData.level + 1)
+	if costInfo == nil then
+		G_Popup.tip(G_lang.get("lang_wing_enhance_max"))
+		return
+	end
+
+	
+    -- 神羽不足
+	local featherCount = G_Responder.getNumByTypeAndValue(costInfo[1].type,costInfo[1].value)
+	if featherCount < costInfo[1].size then
+		G_Popup.tip(G_lang.get("lang_wing_enhance_lack_item"))
+		G_Popup.newPopup(function ()
+			return require("app.scenes.common.guiderPop.ItemGuiderPop").new(costInfo[1].type, costInfo[1].value)
+		end)
+		return
+	end
+
+	-- 银两不足
+	local moneyCount = G_Me.userData.money
+	if moneyCount < costInfo[2].size then
+		G_Popup.tip(G_lang.get("lang_wing_enhance_lack_money"))
+		G_Popup.newPopup(function ()
+			return require("app.scenes.common.guiderPop.ItemGuiderPop").new(costInfo[2].type, costInfo[2].value)
+		end)
+		return
+	end
+
+
+ 
+end
+-- 强化按钮点击
+function WingEnhanceLayer:_onEnhanceClick( ... )
+	if self._fromGuard then
+		local meWingId = G_Me.userData.wingId
+		local curTargetLevel,curBreakLevel = G_Me.wingData:getCurGuardBreakLevelById(meWingId)
+		self._lastGuardTupoLv = curBreakLevel
+	end
+
+	local wingData = G_Me.wingData:getWingDataById(self._wingID)
+
+	local role_info = require("app.cfg.role_info")
+	local roleInfo = role_info.get(G_Me.userData.level)
+
+	-- 配表上限
+	local costInfo = G_Me.wingData:getEnhanceCost(self._wingID, wingData.level + 1)
+	if costInfo == nil then
+		G_Popup.tip(G_lang.get("lang_wing_enhance_max"))
+		return
+	end
+
+	-- 强化到角色等级上限
+	if wingData.level >= roleInfo.max_wing_level then
+		if G_Me.userData:isMaxLevel() then
+			G_Popup.tip(G_lang.get("lang_wing_enhance_max"))
+		else
+			G_Popup.tip(G_lang.get("lang_wing_enhance_levelup"))
+		end
+		return
+	end
+
+	-- 神羽不足
+	local featherCount = G_Responder.getNumByTypeAndValue(costInfo[1].type,costInfo[1].value)
+	if featherCount < costInfo[1].size then
+		G_Popup.tip(G_lang.get("lang_wing_enhance_lack_item"))
+		G_Popup.newPopup(function ()
+			return require("app.scenes.common.guiderPop.ItemGuiderPop").new(costInfo[1].type, costInfo[1].value)
+		end)
+		return
+	end
+
+	-- 银两不足
+	local moneyCount = G_Me.userData.money
+	if moneyCount < costInfo[2].size then
+		G_Popup.tip(G_lang.get("lang_wing_enhance_lack_money"))
+		G_Popup.newPopup(function ()
+			return require("app.scenes.common.guiderPop.ItemGuiderPop").new(costInfo[2].type, costInfo[2].value)
+		end)
+		return
+	end
+
+	-- 记录等级和战力
+	self._lastLevel = wingData.level
+	self._lastPower = G_Me.userData.power
+    
+    local oneEnhance = G_Responder.funcIsOpened(G_FunctionConst.FUNC_WING_ONE_KEY_ENHANCE)
+    if oneEnhance then 
+        G_Popup.newPopup(function ( ... )
+			return require("app.scenes.wing.WingOneKeyNode").new(self._wingID)
+	    end)
+    else
+    	G_HandlersManager.wingHandler:sendWingUpgrade(self._wingID, 1)
+		self:stopAllActions()
+		self:_updateAttr()
+    end
+
+
+end
+
+function WingEnhanceLayer:_checkGuardTupoActive()
+	local meWingId = G_Me.userData.wingId
+	local curTargetLevel,curBreakLevel = G_Me.wingData:getCurGuardBreakLevelById(meWingId)
+
+	local isActive = curBreakLevel - self._lastGuardTupoLv  > 0
+	self._lastGuardTupoLv = curBreakLevel
+
+	if self._fromGuard and  isActive then
+		G_Me.wingData:setGuardTupoActive(true)
+	end
+end
+-- Server Callback
+------------------------------------------------------------------------
+
+-- 强化回应
+function WingEnhanceLayer:_onUpgrade( ... )
+    -- self:_updateAttr()
+    -- 更新
+    if self._fromGuard or self._wingId == G_Me.userData.wingId then
+    	self:_checkGuardTupoActive()
+    end
+    
+    self:_playEnhanceAni()
+    
+    self:_updateCost()
+   	if not self._fromGuard then
+    	self:_updateMaster()
+    end
+
+    -- 战力飘字
+	local diffPower = G_Me.userData.power - self._lastPower
+	if diffPower > 0 then
+		G_Popup.newPowerAddEffect(diffPower, display.height * 0.6)
+	end
+
+	-- 组装飘字
+	local wingData = G_Me.wingData:getWingDataById(self._wingID)
+	local diffLevel = wingData.level - self._lastLevel
+	if diffLevel > 0 then
+		local cfgData = wingData.cfgData
+		local param = {}
+
+		-- 有强化大师
+		local btnEffect = self._csbNode:getSubNodeByName("Button_enhance_effect")
+		local btnPos = btnEffect:convertToWorldSpace(cc.p(0,0))
+		if not self._fromGuard then
+			local levelMaster = G_Me.wingData:getWingMasterListByColor(cfgData.color)
+			for i,masterInfo in ipairs(levelMaster) do
+				if wingData.level >= masterInfo.level and self._lastLevel < masterInfo.level then
+					table.insert(param,
+					{
+						content = G_lang.get("lang_wing_enhance_master_json" ,{name = masterInfo.name}),
+						group = 1,
+						dstPosition = btnPos,
+					})
+				end
+			end
+		end
+
+		-- 各个属性
+		for i=1,3 do
+			local attrType = cfgData["lvlup_type_" .. i]
+			local attrValue = cfgData["lvlup_value_" .. i] * diffLevel
+			if attrType ~= 0 then
+				local desc,value = GlobalFunc.getAttrDesc(attrType, attrValue)
+				table.insert(param, 
+				{
+					content = G_lang.get("lang_wing_enhance_json" ,{attrName = desc, attrValue = value}),
+					group = 1,
+					dstPosition = cc.p(150,190),
+				})
+			end
+		end
+
+		G_Popup.textSummary(param)
+
+		-- 跑下delay然后字体更新缩放
+		self:stopAllActions()
+		self:runAction(cc.Sequence:create(cc.DelayTime:create(1),cc.CallFunc:create(function ( ... )
+			self:_updateAttr(true)
+		end)))
+	end
+end
+
+return WingEnhanceLayer

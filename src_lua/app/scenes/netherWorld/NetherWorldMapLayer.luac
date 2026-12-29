@@ -1,0 +1,1389 @@
+--[[
+	XXX关卡主界面
+	author：li_j
+	date:2017/10/11
+]]
+
+local NetherWorldMapLayer = class("NetherWorldMapLayer",function()
+	return display.newNode()
+end)
+
+
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local NetherWorldConst = require("app.const.NetherWorldConst")
+local NetherWorldHelper = require("app.scenes.netherWorld.NetherWorldHelper")
+local EffectMovingNode = require "app.effect.EffectMovingNode"
+local EffectNode = require "app.effect.EffectNode"
+local scheduler = require("src.framework.scheduler")
+
+local direction = {
+	{x = 0, y = 1},--下
+	{x = 0, y= -1},--上
+	{x = -1, y = 0},--左
+	{x = 1, y = 0},--右
+
+	-- {x= 1, y = 1},--右上
+	-- {x= -1, y = 1},--左上
+	-- {x= -1, y = -1},--左下
+	-- {x= 1, y = -1},--右下
+}
+
+function NetherWorldMapLayer:ctor(stageInfo,eventHandler)
+	self._stageId = stageInfo.id
+	self:setNodeEventEnabled(true)
+
+	self._eventHandler = eventHandler
+	self._mapRows = stageInfo.row 
+	self._mapColumns = stageInfo.column
+
+	self._characterPosX = stageInfo.initial_x
+	self._characterPosY = stageInfo.initial_y
+	self._lastCharacterPosX = 0
+	self._lastCharacterPosY = 0
+
+	self._cellWidth = 82
+	self._cellHeight = 82
+
+	self._mapCells = {}
+	--玩家主角
+	self._character = nil
+	--目标点
+	self._targetPosX = 0
+	self._targetPosY = 0
+	--记录上次点击地点防止连续点击同一个地方重复寻路
+	self._lastTargetPosX = 0
+	self._lastTargetPosY = 0
+
+	--记录路径
+	self._path = {}
+	--路径指引标识
+	self._directionTips = {}
+
+	--移动时间间隔
+	self._moveInterval = 0.5
+	--地图事件配置信息
+	self._mapInfo = G_Me.netherWorldData:getMapInfoByType(stageInfo.map_type)
+
+	--地图事件节点缓存，缓存各类事件形象（障碍物不用保存）
+	self._eventNode = {}
+
+	--踩到陷阱保护
+	self._isProtected = false
+
+	self._bossId = self:_getBossMapId()
+
+	self._isEntranceFind = false
+
+	self._isAllEventFinish = false
+
+	self:_initUI()
+end
+
+function NetherWorldMapLayer:_initUI( ... )
+	self:_initMapCells()
+	--还原主角上次位置
+	local isInited = false
+	if G_Me.netherWorldData:getCharacterPos() ~= nil then
+		self._characterPosX = G_Me.netherWorldData:getCharacterPos().x
+		self._characterPosY = G_Me.netherWorldData:getCharacterPos().y
+		isInited = true
+	end
+
+	self:_addCharacter(self._characterPosX,self._characterPosY,isInited)
+end
+
+--初始化地图单元格，包括位置、状态和事件信息
+function NetherWorldMapLayer:_initMapCells( ... )
+	self._mapCells = {}
+	--第一次创建
+	if G_Me.netherWorldData:getCellStateInfos() == nil then
+		--print("_______________________________NetherWorldMapLayer:_initMapCells————第一次")
+		for row=1, self._mapRows do
+			for col=1,self._mapColumns do
+				if self._mapCells[col] == nil then self._mapCells[col] = {} end
+				local mapCell = require("app.scenes.netherWorld.NetherWorldMapCell").new(handler(self,self._onTouchedCallBack))
+				--table.insert(self._mapCells[col],row,mapCell)
+				self._mapCells[col][row] = mapCell
+
+				self:addChild(mapCell)
+
+				local cellKey = col.."_"..row
+				mapCell:setName(cellKey)
+
+				local cellInfo = nil
+				if self._mapInfo[cellKey] ~= nil then
+					local mapId = self._mapInfo[cellKey]
+					cellInfo = require("app.cfg.netherworld_map").get(mapId)
+					mapCell:setCellInfo(clone(cellInfo))
+				end
+
+				G_Me.netherWorldData:setCellStateInfo(NetherWorldConst.CELL_STATE_UNOPEN,clone(cellInfo),col,row)
+
+				local posX = (col-1)*self._cellWidth + self._cellWidth/2
+				local posY = (self._mapRows - row)*self._cellHeight + self._cellHeight/2 
+
+				mapCell:setPosition(cc.p(posX, posY))
+			end
+		end
+	--战斗场景回来恢复地图原貌
+	else
+		--print("_______________________________NetherWorldMapLayer:_initMapCells————还原")
+		local cellStateInfos = G_Me.netherWorldData:getCellStateInfos()
+		for row=1, self._mapRows do
+			for col=1,self._mapColumns do
+				if self._mapCells[col] == nil then self._mapCells[col] = {} end
+				local mapCell = require("app.scenes.netherWorld.NetherWorldMapCell").new(handler(self,self._onTouchedCallBack))
+				--table.insert(self._mapCells[col],row,mapCell)
+				self._mapCells[col][row] = mapCell
+
+				self:addChild(mapCell)
+
+				local cellKey = col.."_"..row
+				mapCell:setName(cellKey)
+
+				--还原状态信息
+				local cellStateInfo = cellStateInfos[cellKey]
+				mapCell:setState(cellStateInfo.state)
+				mapCell:setCellInfo(clone(cellStateInfo.cellInfo))
+				
+				local posX = (col-1)*self._cellWidth + self._cellWidth/2
+				local posY = (self._mapRows - row)*self._cellHeight + self._cellHeight/2 
+
+				mapCell:setPosition(cc.p(posX, posY))
+
+				if cellStateInfo.state == NetherWorldConst.CELL_STATE_OPEN then
+					self:_openCell(mapCell,false)
+				end
+			end
+		end
+	end
+end
+
+function NetherWorldMapLayer:_getBossMapId()
+	local netherWorldStageInfo = require("app.cfg.netherworld_stage")
+	local stageInfo = netherWorldStageInfo.get(self._stageId)
+
+	local mapInfo = G_Me.netherWorldData:getMapInfoByType(stageInfo.map_type)
+
+	local bossId = nil
+	for k,mapId in pairs(mapInfo) do
+		if mapId == stageInfo.map_id then
+			bossId = mapId
+		end
+	end
+	assert(bossId, "NetherWorldMapLayer:_getBossMapId bossId error type="..stageInfo.map_type)
+	return bossId
+end
+
+function NetherWorldMapLayer:_onTouchedCallBack(sender, state)
+	if state == ccui.TouchEventType.began then
+    	return true
+	elseif state == ccui.TouchEventType.ended then
+		local moveOffsetX = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+		local moveOffsetY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+		if moveOffsetY < 20 and moveOffsetX < 20 then
+			local cellName = sender:getParent():getName()
+			self._targetPosX = NetherWorldHelper.convertNameToCoord(cellName).x
+			self._targetPosY = NetherWorldHelper.convertNameToCoord(cellName).y
+			--print("________________________onTouchedCallBack___"..self._targetPosX.."_"..self._targetPosY)
+			self:_moveCharacterToDst(false,false)
+		end
+	end
+end
+
+function NetherWorldMapLayer:openAllMapCells()
+	for row=1, self._mapRows do
+		for col=1,self._mapColumns do
+			local state = self._mapCells[col][row]:getState()
+			if state == NetherWorldConst.CELL_STATE_UNOPEN then
+				local cellInfo = self._mapCells[col][row]:getCellInfo()
+				--格子上有事件才播放打开特效
+				if cellInfo ~= nil then
+					local openEffect = require("app.effect.EffectNode").new("effect_home_build")
+					openEffect:play()
+					openEffect:setScale(0.26)
+					openEffect:setPosition(cc.p(self._mapCells[col][row]:getPositionX(),self._mapCells[col][row]:getPositionY()+30))
+					self:addChild(openEffect)
+				end
+				self:_openCell(self._mapCells[col][row],true)		
+			end
+		end
+	end 
+end
+
+function NetherWorldMapLayer:_createEffectNode( effectName,eventHandler, autoRelease )
+    -- body
+    local effectNode = EffectNode.new(effectName, eventHandler)
+    effectNode:setAutoRelease(autoRelease == true)
+    effectNode:play()
+    return effectNode
+end
+
+--主角移动到终点处理：打开目标格子周围临近未翻开的格子
+function NetherWorldMapLayer:_openTargetCells()
+	self._character:hideEffect()
+	--print("______________openTargetCells________________________")
+	local currentPosX,currentPosY = self._character:getPosition()
+	self._characterPosX, self._characterPosY = self:_convertPositionToIndex(currentPosX,currentPosY)
+	--缓存玩家的位置
+	G_Me.netherWorldData:setCharacterPos(self._characterPosX, self._characterPosY)
+	--检查终点事件
+	local targetCell = self._mapCells[self._targetPosX][self._targetPosY]
+	self:_handlerCellEvent(targetCell)
+
+	for i=1,#direction do
+		local cellIndexX = self._characterPosX + direction[i].x
+		local cellIndexY = self._characterPosY + direction[i].y
+		--判断行列有效性，存在地图cell
+		if self._mapCells[cellIndexX] and self._mapCells[cellIndexX][cellIndexY] then
+			local mapCell = self._mapCells[cellIndexX][cellIndexY]
+			if mapCell:getState() == NetherWorldConst.CELL_STATE_UNOPEN then
+				--TODO:检查翻开格子的类型事件
+				-- local openEffect = require("app.effect.EffectNode").new("effect_home_build")
+				
+				-- local effectOpen = EffectMovingNode.new("moving_difutexiao_fange",function(layerName)
+				-- 	if layerName == "3" then
+				-- 		return display.newSprite(G_Url:getUIUrl("netherworld","netherworld_a01"))
+				-- 	elseif layerName == "4" then
+				-- 		return display.newSprite(G_Url:getUIUrl("netherworld","netherworld_a02"))
+				-- 	elseif layerName == "1" then
+				-- 		return self:_createEffectNode("effect_difutexiao_xx01")
+				-- 	elseif layerName == "2" then
+				-- 		return self:_createEffectNode("effect_difutexiao_xx01")
+				-- 	end
+				-- end)
+				-- effectOpen:play()
+				-- effectOpen:setPosition(cc.p(mapCell:getPositionX(),mapCell:getPositionY()+30))
+				-- self:addChild(effectOpen)
+				self:_openCell(mapCell,true)
+			end
+		end
+	end
+end
+
+function NetherWorldMapLayer:_handlerCellEvent(targetCell)
+	local cellInfo = targetCell:getCellInfo()
+	if cellInfo ~= nil then
+		--点击同一个事件可以重复触发
+		self._lastTargetPosX = 0
+		self._lastTargetPosY = 0
+		--陷阱事件触发不在此发送，触发事件时就发送
+		if self._eventHandler and cellInfo.type ~= NetherWorldConst.EVENT_STATE_TRAP then
+    		self._eventHandler(cellInfo.map_id, targetCell:getCoordinate().x, targetCell:getCoordinate().y)
+    	end
+	end
+end
+
+--移除地图上的事件（不包括障碍物和陷阱）@mapId 地图事件id
+function NetherWorldMapLayer:removeMapEvent(mapId)
+	print("____________________removeMapEvent ->"..mapId)
+	local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+	local eventKey = mapInfo.x.."_"..mapInfo.y
+	--移除地图单元格上的事件信息
+	local eventCell = self._mapCells[mapInfo.x][mapInfo.y]
+	eventCell:setCellInfo()
+
+	G_Me.netherWorldData:setCellInfo(nil,mapInfo.x,mapInfo.y)
+
+	local eventNode = self._eventNode[eventKey]
+	if eventNode then
+		eventNode:removeFromParent(true)
+	end
+end
+
+--翻开地图单元格检查事件->添加事件
+function NetherWorldMapLayer:_openCell(mapCell,showInfo)
+	mapCell:setState(NetherWorldConst.CELL_STATE_OPEN)
+	--将格子状态缓存起来
+	G_Me.netherWorldData:setCellState(NetherWorldConst.CELL_STATE_OPEN,mapCell:getCoordinate().x,mapCell:getCoordinate().y)
+
+	local cellInfo = mapCell:getCellInfo()
+	if cellInfo ~= nil then
+		--陷阱
+		if cellInfo.type == NetherWorldConst.EVENT_STATE_BAR then
+			self:_addBar(mapCell)
+		elseif cellInfo.type == NetherWorldConst.EVENT_STATE_ITEM then
+			self:_addItem(mapCell)
+		elseif cellInfo.type == NetherWorldConst.EVENT_STATE_BUFF then
+			self:_addBuff(mapCell)
+		elseif cellInfo.type == NetherWorldConst.EVENT_STATE_MONSTER then
+			self:_addMonster(mapCell,showInfo)
+		elseif cellInfo.type == NetherWorldConst.EVENT_STATE_EVENT_NPC then
+			self:_addEventNpc(mapCell,showInfo)
+		elseif cellInfo.type == NetherWorldConst.EVENT_STATE_MULTI_CHOICE then
+			self:_addMultiChoice(mapCell,showInfo)
+		elseif cellInfo.type == NetherWorldConst.EVENT_STATE_TRAP then
+			self:_addTrap(mapCell)
+		end
+	end
+
+	self:_updateCharacterDirTip()
+end
+
+function NetherWorldMapLayer:_updateCharacterDirTip()
+	if self._character then
+		local directionTip = {false,false,false,false}
+		for i=1,#direction do
+			local cellIndexX = self._characterPosX + direction[i].x
+			local cellIndexY = self._characterPosY + direction[i].y
+			--判断行列有效性，存在地图cell
+			if self._mapCells[cellIndexX] and self._mapCells[cellIndexX][cellIndexY] then
+				local mapCell = self._mapCells[cellIndexX][cellIndexY]
+				local cellInfo = mapCell:getCellInfo()
+				if mapCell:getState() == NetherWorldConst.CELL_STATE_OPEN and cellInfo == nil then
+					directionTip[i] = true
+				end
+				if mapCell:getState() == NetherWorldConst.CELL_STATE_OPEN and cellInfo ~= nil and cellInfo.type == NetherWorldConst.EVENT_STATE_TRAP then
+					directionTip[i] = true
+				end
+			end
+		end
+		--dump(directionTip)
+		--显示移动预测
+		self._character:showDirectionTip(directionTip[2],directionTip[1],directionTip[3],directionTip[4])
+	end
+end
+--判断任务是否是某个任务的前置任务
+function NetherWorldMapLayer:_isPreEvent(cellInfo)
+	local cellId = cellInfo.map_id
+	for k, mapId in pairs(self._mapInfo) do
+		local info = require("app.cfg.netherworld_map").get(mapId)
+		if info.map_id ~= cellId then
+			if cellId == info.pre_map_id then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function NetherWorldMapLayer:setAllEventFinished()
+	self._isAllEventFinish = true
+end
+
+--完成通关任务添加出口
+function NetherWorldMapLayer:addExitTip(mapId)
+	self._isEntranceFind = true
+	local cellInfo = require("app.cfg.netherworld_map").get(mapId)
+	local mapCell = self._mapCells[cellInfo.x][cellInfo.y]
+	--创建出口
+	local exitCon = ccui.Layout:create()
+    self:addChild(exitCon)
+    exitCon:setAnchorPoint(0.5, 0.5)
+    exitCon:setPosition(mapCell:getPosition())
+    exitCon:setNodeEventEnabled(true)
+    exitCon:setTouchEnabled(true)
+    exitCon:setContentSize(cc.size(self._cellWidth,self._cellHeight))
+    exitCon:addClickEventListenerEx(function ( ... )
+    	self._targetPosX = mapCell:getCoordinate().x
+		self._targetPosY = mapCell:getCoordinate().y
+		--所有事件完成直接走到出口发送通关事件
+		if self._isAllEventFinish then
+			self:_moveCharacterToDst(false,true,function ( ... )
+				G_HandlersManager.netherWorldHandler:sendOperateInfo(NetherWorldConst.OPERATE_COMPLATE,self._stageId,G_Me.netherWorldData:getTotalSteps())
+			end)
+		else
+		--未完成所有事件，则弹出确认框，点击确定后继续走到出口并发送通关事件
+			self:_moveCharacterToDst(true,true,function ( ... )
+				G_Popup.newPopup(function ()
+					return require("app.scenes.netherWorld.NetherWorldStagePassPopup").new(function ()
+						self:_moveCharacterToDst(false,true,function ( ... )
+							G_HandlersManager.netherWorldHandler:sendOperateInfo(NetherWorldConst.OPERATE_COMPLATE,self._stageId,G_Me.netherWorldData:getTotalSteps())
+						end)
+					end)
+				end)
+			end)			
+		end
+    end)
+
+	--创建出口标志
+	local exitTip = display.newSprite(G_Url:getUIUrl("netherworld","netherworld_icon05"))
+	--exitTip:setScale(0.4)
+	exitTip:setPosition(exitCon:getContentSize().width/2, exitCon:getContentSize().height/2)
+	exitCon:addChild(exitTip)
+
+	local exitEffect = require("app.effect.EffectNode").new("effect_difutexiao_chuansongmen")
+	exitEffect:play()
+	exitEffect:setPosition(exitCon:getContentSize().width/2, exitCon:getContentSize().height/2)
+	exitCon:addChild(exitEffect)
+end
+
+--播放怪物死亡奖励特效
+function NetherWorldMapLayer:addAwardAction(parent,node,cell)
+	local startPos = self:convertToWorldSpace(cc.p(cell:getPositionX(),cell:getPositionY()))
+	local boxImg = display.newSprite(G_Url:getUI_icon("mission_box_c"))
+	boxImg:setPosition(startPos)
+	boxImg:setScale(0.5)
+	parent:addChild(boxImg,10000)
+
+	local endPos = cc.p(node:getPosition())
+
+	local moveScaleAction = cc.Spawn:create(cc.ScaleTo:create(0.4,0),cc.MoveTo:create(0.4,endPos))
+
+	boxImg:runAction(cc.Sequence:create(cc.DelayTime:create(0.3),moveScaleAction,cc.RemoveSelf:create(),cc.CallFunc:create(function ()
+		node:setScale(1.5)
+		local actionScale= cc.ScaleTo:create(0.3,1)
+		actionScale = cc.EaseBackOut:create(actionScale)
+		node:runAction(actionScale)
+	end)))
+
+end
+
+function NetherWorldMapLayer:getEventContainer(mapInfo)
+	return self._eventNode[mapInfo.x.."_"..mapInfo.y]
+end
+
+--单元格空地类型默认为0
+--添加障碍物--类型1
+function NetherWorldMapLayer:_addBar(mapCell)
+	local cellInfo = mapCell:getCellInfo()
+	--print("_____________________________________________addBar 1"..cellInfo.x.."----->"..cellInfo.y.."event = "..cellInfo.type)
+
+	local barCon = ccui.Layout:create()
+    self:addChild(barCon,400)
+    barCon:setAnchorPoint(0.5, 0.5)
+    barCon:setPosition(mapCell:getPosition())
+    barCon:setNodeEventEnabled(true)
+    barCon:setTouchEnabled(true)
+    barCon:setContentSize(cc.size(self._cellWidth,self._cellHeight))
+    barCon:addClickEventListenerEx(function ( ... )
+    	G_Popup.tip(G_lang.get("lang_netherworld_bar_click_tip"))
+    end)
+
+    barCon:setSwallowTouches(false)
+	--创建障碍物
+	local bar = display.newSprite(G_Url:getUIUrl("netherworld",cellInfo.res_id))
+	bar:setPosition(cc.p(barCon:getContentSize().width/2,barCon:getContentSize().height/2))
+	barCon:addChild(bar)
+end
+
+--添加物品--类型2
+function NetherWorldMapLayer:_addItem( mapCell )
+	local cellInfo = mapCell:getCellInfo()
+	--创建物品
+	local itemCon = ccui.Layout:create()
+    self:addChild(itemCon,400)
+    itemCon:setAnchorPoint(0.5, 0.5)
+    itemCon:setPosition(mapCell:getPosition())
+    itemCon:setNodeEventEnabled(true)
+    itemCon:setTouchEnabled(true)
+    itemCon:setContentSize(cc.size(self._cellWidth,self._cellHeight))
+    itemCon:addClickEventListenerEx(function ( ... )
+    	--找到boos直接交互
+    	if self._isEntranceFind  then
+    		self:_handlerCellEvent(mapCell)
+    	else
+
+	    	self._targetPosX = mapCell:getCoordinate().x
+			self._targetPosY = mapCell:getCoordinate().y
+			--print("________________________onTouchedCallBack___"..self._targetPosX.."_"..self._targetPosY)
+			self:_moveCharacterToDst(true,true)
+		end
+    end)
+   
+    local item = nil
+    if self:_isPreEvent(cellInfo) then
+    --上下移动的钥匙
+    	---item = display.newSprite(G_Url:getUIUrl("netherworld",cellInfo.res_id))
+		item = require("app.effect.EffectNode").new("effect_difutexiao_yaoshi")
+		item:play()
+		item:setPosition(itemCon:getContentSize().width/2, itemCon:getContentSize().height/2)
+		
+    	local action1 = cc.MoveBy:create(0.9, cc.p(0, 7))
+		local action2 = cc.MoveBy:create(0.9, cc.p(0, -7))
+		local seq = cc.Sequence:create(action1,action2)
+		local rep = cc.RepeatForever:create(seq)
+		item:runAction(rep)
+    else
+     --跳动的宝箱
+	    item = EffectMovingNode.new("moving_bxtd",
+	        function(effect)
+	            if effect == "effect_bxtd_1_1" or effect == "effect_bxtd_1_2" then
+	               local effect1 = EffectNode.new("effect_bxtd_1")
+	                effect1:play()
+	                return effect1
+	            elseif effect == "effect_bxtd_2_1" or effect == "effect_bxtd_2_2" or effect == "effect_bxtd_2_3" or effect == "effect_bxtd_2_4" or effect == "effect_bxtd_2_5" then
+	                local effect2 = EffectNode.new("effect_bxtd_2")
+	                effect2:play()
+	                return effect2
+	            elseif effect == "card" then
+	            	--TODO: 根据res_id确定创建内容G_Url:getUI_icon(res_id)
+	                local boxImg = display.newSprite(G_Url:getUI_icon(cellInfo.res_id))
+	                boxImg:setAnchorPoint(0.5, 0.5)
+	                return boxImg
+	            end
+	        end
+	    )
+
+	    item:play()
+	    item:setScale(0.7)
+
+	    item:setPosition(itemCon:getContentSize().width/2, itemCon:getContentSize().height/2+10)
+	end
+
+	itemCon:addChild(item)
+
+    local eventKey = cellInfo.x.."_"..cellInfo.y
+    self._eventNode[eventKey] = itemCon
+
+    if cellInfo.map_id == self._bossId then
+    	local target =  cc.CSLoader:createNode(G_Url:getCSB("NetherWorldTargetNode", "netherWorld"))
+    	target:setPosition(cc.p(itemCon:getContentSize().width/2,itemCon:getContentSize().height+30))
+    	itemCon:addChild(target)
+    	local action1 = cc.MoveBy:create(0.9, cc.p(0, 7))
+		local action2 = cc.MoveBy:create(0.9, cc.p(0, -7))
+		local seq = cc.Sequence:create(action1,action2)
+		local rep = cc.RepeatForever:create(seq)
+		target:runAction(rep)
+    end
+end
+
+--添加buff --类型3
+function NetherWorldMapLayer:_addBuff( mapCell )
+	local cellInfo = mapCell:getCellInfo()
+	--创建Buff
+	local buffCon = ccui.Layout:create()
+    self:addChild(buffCon,400)
+    buffCon:setAnchorPoint(0.5, 0.5)
+    buffCon:setPosition(mapCell:getPosition())
+    buffCon:setNodeEventEnabled(true)
+    buffCon:setTouchEnabled(true)
+    buffCon:setContentSize(cc.size(self._cellWidth,self._cellHeight))
+    buffCon:addClickEventListenerEx(function ( ... )
+    	--找到boos直接交互
+    	if self._isEntranceFind then
+    		self:_handlerCellEvent(mapCell)
+    	else
+	    	self._targetPosX = mapCell:getCoordinate().x
+			self._targetPosY = mapCell:getCoordinate().y
+			--print("________________________onTouchedCallBack___"..self._targetPosX.."_"..self._targetPosY)
+			self:_moveCharacterToDst(true,true)
+		end
+    end)
+
+	--创建BUFF标志
+	local buff = require("app.effect.EffectMovingNode").new("moving_jct_buff",function(name)
+		if(name == "card")then
+			local node = display.newNode()
+			local buff2 = display.newSprite("newui/thirtyThree/tt_buff_buff02.png")
+			buff2:setPositionY(-10)
+			node:addChild(buff2)
+			local imgTextBuff = display.newSprite("newui/text/system/txt_sys_com_tt_buff.png")
+			imgTextBuff:setPositionY(-50)
+			node:addChild(imgTextBuff)
+			return node
+		elseif(name == "buffEffect")then
+			local buffLightEffect = require("app.effect.EffectNode").new("effect_jct_buff_zi")
+			buffLightEffect:play()
+			return buffLightEffect
+		end
+	end)
+	buff:setScale(0.4)
+	buff:setPosition(buffCon:getContentSize().width/2, buffCon:getContentSize().height/2+10)
+	buffCon:addChild(buff)
+
+	local eventKey = cellInfo.x.."_"..cellInfo.y
+    self._eventNode[eventKey] = buffCon
+
+    if cellInfo.map_id == self._bossId then
+    	local target =  cc.CSLoader:createNode(G_Url:getCSB("NetherWorldTargetNode", "netherWorld"))
+    	target:setPosition(cc.p(buffCon:getContentSize().width/2,buffCon:getContentSize().height+30))
+    	buffCon:addChild(target)
+    	local action1 = cc.MoveBy:create(0.9, cc.p(0, 7))
+		local action2 = cc.MoveBy:create(0.9, cc.p(0, -7))
+		local seq = cc.Sequence:create(action1,action2)
+		local rep = cc.RepeatForever:create(seq)
+		target:runAction(rep)
+    end
+end
+
+--添加怪物--类型4
+function NetherWorldMapLayer:_addMonster( mapCell, showInfo)
+	local cellInfo = mapCell:getCellInfo()
+
+	local monster = require("app.scenes.netherWorld.NetherWorldNpcShowNode").new(function ( ... )
+		--找到boos直接交互
+		if self._isEntranceFind then
+			self:_handlerCellEvent(mapCell)
+		else
+			self._targetPosX = mapCell:getCoordinate().x
+			self._targetPosY = mapCell:getCoordinate().y
+			--print("________________________onTouchedCallBack___"..self._targetPosX.."_"..self._targetPosY)
+			self:_moveCharacterToDst(true,true,function ()
+				print("______monster_____________")
+			end)
+		end
+	end)
+
+	local isPreEvent = self:_isPreEvent(cellInfo)
+	local params = {
+		eventInfo = cellInfo,
+		isEvent = true,
+		isPreEvent = isPreEvent,
+		isBoss = cellInfo.map_id == self._bossId
+	}
+
+	monster:setInfo(params)
+	--self._character:setScale(0.4)
+	self:addChild(monster,1000)
+	--self._character:setAnchorPoint(cc.p(0.5,0))
+
+	monster:setPosition(cc.p(mapCell:getPositionX(),mapCell:getPositionY() - 10))
+
+	if showInfo then
+		local isLeft = mapCell:getCoordinate().x >= 2
+		local bubblePos = cc.p(mapCell:getPositionX(),mapCell:getPositionY() + 10)
+		monster:showInfo(self, bubblePos ,isLeft)
+	end
+
+	local eventKey = cellInfo.x.."_"..cellInfo.y
+    self._eventNode[eventKey] = monster
+
+    if cellInfo.map_id == self._bossId then
+    	local target =  cc.CSLoader:createNode(G_Url:getCSB("NetherWorldTargetNode", "netherWorld"))
+    	target:setPosition(cc.p(0,85))
+    	monster:addChild(target)
+    	local action1 = cc.MoveBy:create(0.9, cc.p(0, 7))
+		local action2 = cc.MoveBy:create(0.9, cc.p(0, -7))
+		local seq = cc.Sequence:create(action1,action2)
+		local rep = cc.RepeatForever:create(seq)
+		target:runAction(rep)
+
+		local shineEffect = require("app.effect.EffectNode").new("effect_jct_buff")
+		shineEffect:play()
+		shineEffect:setScale(0.45)
+		shineEffect:setPosition(cc.p(0,0))
+		monster:addChild(shineEffect)
+
+    elseif isPreEvent then
+    	local shineEffect = require("app.effect.EffectNode").new("effect_jct_buff")
+		shineEffect:play()
+		shineEffect:setScale(0.45)
+		shineEffect:setPosition(cc.p(0,0))
+		monster:addChild(shineEffect)
+	end
+end
+
+--添加事件NPC--类型5
+function NetherWorldMapLayer:_addEventNpc( mapCell,showInfo)
+	local cellInfo = mapCell:getCellInfo()
+
+	local isPreEvent = self:_isPreEvent(cellInfo)
+
+	local eventNpc = nil
+	--开宝箱任务等，value为前置任务道具类型值，若为前置任务，则显示任务道具
+	if cellInfo.value > 0 or (isPreEvent and cellInfo.dialogue_type == 0) then
+		eventNpc = ccui.Layout:create()
+	    self:addChild(eventNpc)
+	    eventNpc:setAnchorPoint(0.5, 0.5)
+	    eventNpc:setPosition(mapCell:getPosition())
+	    eventNpc:setNodeEventEnabled(true)
+	    eventNpc:setTouchEnabled(true)
+	    eventNpc:setContentSize(cc.size(self._cellWidth,self._cellHeight))
+	    eventNpc:addClickEventListenerEx(function ( ... )
+	    	--找到boos直接交互
+	    	if self._isEntranceFind then
+	    		self:_handlerCellEvent(mapCell)
+	    	else
+		    	self._targetPosX = mapCell:getCoordinate().x
+				self._targetPosY = mapCell:getCoordinate().y
+				--print("________________________onTouchedCallBack___"..self._targetPosX.."_"..self._targetPosY)
+				self:_moveCharacterToDst(true,true)
+			end
+	    end)
+	    --创建带锁的宝箱或者二选一任务道具
+	  
+	    local eventNpcItem = nil
+	    if isPreEvent then
+	    	--二选一任务道具
+	    	eventNpcItem = display.newSprite(G_Url:getUIUrl("netherworld",cellInfo.res_id))
+	    	eventNpc:addChild(eventNpcItem)
+	    	local flowereEffect = require("app.effect.EffectNode").new("effect_difutexiao_huaduo")
+			flowereEffect:play()
+			flowereEffect:setPosition(eventNpc:getContentSize().width/2, eventNpc:getContentSize().height/2)
+			eventNpc:addChild(flowereEffect)
+
+	    else
+	    	eventNpcItem = require("app.effect.EffectMovingNode").new("moving_jct_buff_bx",function(layerName)
+				if(layerName == "card")then
+					local node = display.newNode()
+					local layerEffect = display.newSprite(G_Url:getUIUrl("netherworld",cellInfo.res_id))
+					layerEffect:setScale(1/0.4)
+					--上下浮动
+					local action1 = cc.MoveBy:create(0.9, cc.p(0, 7))
+					local action2 = cc.MoveBy:create(0.9, cc.p(0, -7))
+					local seq = cc.Sequence:create(action1,action2)
+					local rep = cc.RepeatForever:create(seq)
+					layerEffect:runAction(rep)
+					node:addChild(layerEffect)
+					return node
+				elseif(layerName == "buffEffect")then
+					local layerEffect = require("app.effect.EffectNode").new("effect_jct_buff")
+					layerEffect:play()
+					return layerEffect
+				end
+			end)
+			eventNpcItem:setScale(0.35)
+			eventNpc:addChild(eventNpcItem)
+	    end	
+		eventNpcItem:setPosition(eventNpc:getContentSize().width/2, eventNpc:getContentSize().height/2)
+		
+	--救人事件等
+	elseif cellInfo.value == 0 then
+		eventNpc = require("app.scenes.netherWorld.NetherWorldNpcShowNode").new(function ()
+			--找到boos直接交互
+			if self._isEntranceFind then
+				self:_handlerCellEvent(mapCell)
+			else
+				self._targetPosX = mapCell:getCoordinate().x
+				self._targetPosY = mapCell:getCoordinate().y
+				--print("________________________onTouchedCallBack___"..self._targetPosX.."_"..self._targetPosY)
+				self:_moveCharacterToDst(true,true,function ()
+					print("______eventNpc_____________")
+				end)
+			end
+		end)
+
+		local params = {
+			eventInfo = cellInfo,
+			isEvent = true
+		}
+
+		eventNpc:setInfo(params)
+		--self._character:setScale(0.4)
+		self:addChild(eventNpc,1000)
+		--self._character:setAnchorPoint(cc.p(0.5,0))
+
+		eventNpc:setPosition(cc.p(mapCell:getPositionX(),mapCell:getPositionY() - 10))
+
+		if showInfo then
+			local isLeft = mapCell:getCoordinate().x >= 2
+			local bubblePos = cc.p(mapCell:getPositionX(),mapCell:getPositionY() + 10)
+			eventNpc:showInfo(self,bubblePos,isLeft)
+		end
+	end
+
+	local eventKey = cellInfo.x.."_"..cellInfo.y
+    self._eventNode[eventKey] = eventNpc
+
+    if cellInfo.map_id == self._bossId then
+    	local target =  cc.CSLoader:createNode(G_Url:getCSB("NetherWorldTargetNode", "netherWorld"))
+    	target:setPosition(cc.p(0,80))
+
+    	eventNpc:addChild(target)
+    	local action1 = cc.MoveBy:create(0.9, cc.p(0, 7))
+		local action2 = cc.MoveBy:create(0.9, cc.p(0, -7))
+		local seq = cc.Sequence:create(action1,action2)
+		local rep = cc.RepeatForever:create(seq)
+		target:runAction(rep)
+    end
+end
+
+--添加二选一事件--类型6
+function NetherWorldMapLayer:_addMultiChoice( mapCell,showInfo)
+	local cellInfo = mapCell:getCellInfo()
+
+	local multiNpc = require("app.scenes.netherWorld.NetherWorldNpcShowNode").new(function ( ... )
+		--找到boos直接交互
+		if self._isEntranceFind then
+			self:_handlerCellEvent(mapCell)
+		else
+			self._targetPosX = mapCell:getCoordinate().x
+			self._targetPosY = mapCell:getCoordinate().y
+			--print("________________________onTouchedCallBack___"..self._targetPosX.."_"..self._targetPosY)
+			self:_moveCharacterToDst(true,true,function ()
+				print("______multiNpc_____________")
+			end)
+		end
+	end)
+	local params = {
+		eventInfo = cellInfo,
+		isEvent = true,
+		isPreEvent = true
+	}
+
+	multiNpc:setInfo(params)
+	self:addChild(multiNpc,1000)
+
+	multiNpc:setPosition(cc.p(mapCell:getPositionX(),mapCell:getPositionY() - 10))
+
+	if showInfo then
+		local isLeft = mapCell:getCoordinate().x >= 2
+		local bubblePos = cc.p(mapCell:getPositionX(),mapCell:getPositionY() + 10)
+		multiNpc:showInfo(self,bubblePos,isLeft)
+	end
+
+	local eventKey = cellInfo.x.."_"..cellInfo.y
+    self._eventNode[eventKey] = multiNpc
+
+    if cellInfo.map_id == self._bossId then
+    	local target =  cc.CSLoader:createNode(G_Url:getCSB("NetherWorldTargetNode", "netherWorld"))
+    	target:setPosition(cc.p(0,80))
+    	multiNpc:addChild(target)
+    	local action1 = cc.MoveBy:create(0.9, cc.p(0, 7))
+		local action2 = cc.MoveBy:create(0.9, cc.p(0, -7))
+		local seq = cc.Sequence:create(action1,action2)
+		local rep = cc.RepeatForever:create(seq)
+		target:runAction(rep)
+    end
+end
+
+--添加陷阱--类型7
+function NetherWorldMapLayer:_addTrap( mapCell )
+	local cellInfo = mapCell:getCellInfo()
+	
+	--创建Buff
+	local trapCon = ccui.Layout:create()
+    self:addChild(trapCon,400)
+    trapCon:setAnchorPoint(0.5, 0.5)
+    trapCon:setPosition(mapCell:getPosition())
+    trapCon:setNodeEventEnabled(true)
+    trapCon:setTouchEnabled(true)
+    trapCon:setContentSize(cc.size(self._cellWidth,self._cellHeight))
+ 	trapCon:addClickEventListenerEx(function ( ... )
+    	self._targetPosX = mapCell:getCoordinate().x
+		self._targetPosY = mapCell:getCoordinate().y
+		--print("________________________onTouchedCallBack___"..self._targetPosX.."_"..self._targetPosY)
+		self:_moveCharacterToDst(false,false)
+    end)
+
+    --创建障碍物
+    local bar = require("app.effect.EffectNode").new("effect_difu_dici",function (event,idx,sender)
+    	if event == "finish" then
+    		sender:stop()
+    		self:_setTrapState(mapCell,sender)
+    		mapCell:setTrapActive(not mapCell:getTrapActive())
+    		--print("______________________________active_________________________0"..tostring(mapCell:getTrapActive()))
+    	end
+    end)
+	bar:play()
+	bar:setScale(0.9)
+	bar:setPosition(trapCon:getContentSize().width/2, trapCon:getContentSize().height/2-20)
+	trapCon:addChild(bar)
+
+	local eventKey = cellInfo.x.."_"..cellInfo.y
+    self._eventNode[eventKey] = trapCon
+
+end
+
+function NetherWorldMapLayer:_setTrapState(mapCell,effect)
+	local cellInfo = mapCell:getCellInfo()
+	local eventKey = cellInfo.x.."_"..cellInfo.y
+	local trapCon = self._eventNode[eventKey]
+
+    local delayState = cc.DelayTime:create(2.0)
+    local showAction = cc.CallFunc:create(function ( ... )
+    	effect:play()
+    	mapCell:setTrapActive(not mapCell:getTrapActive())
+    	--print("______________________________active_________________________1"..tostring(mapCell:getTrapActive()))
+    end)
+
+    --显示逻辑状态变化逻辑:添加尖刺—播放1s循环执行下面流程：停播特效--设置状态为无陷阱--维持状态2s--播放尖刺--设置状态为陷阱
+    local setStateAction = cc.Sequence:create(delayState,showAction)
+    trapCon:runAction(setStateAction)
+end
+
+function NetherWorldMapLayer:_checkTrapState( ... )
+	local currentPosX,currentPosY = self._character:getPosition()
+	self._characterPosX, self._characterPosY = self:_convertPositionToIndex(currentPosX,currentPosY)
+
+	--主角移动到不同的格子才检测
+	if self._characterPosX ~= self._lastCharacterPosX or self._characterPosY ~= self._lastCharacterPosY then
+		--记录玩家走过的步数
+		G_Me.netherWorldData:updateTotalSteps()
+		 uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_NETHERWORLD_STEP_INFO, nil, false, nil)
+		--print("____________________________getTotalSteps______"..G_Me.netherWorldData:getTotalSteps())
+		self._isProtected = false
+		--检测周围是否有事件，有事件显示气泡，是否翻开格子
+		for i=1,#direction do
+			local linkedPos = {x = self._characterPosX + direction[i].x, y = self._characterPosY + direction[i].y}
+			if self:_isValidCell(linkedPos.x,linkedPos.y) then
+				--print("___________________________checkTrapState)___________0"..linkedPos.x.."_"..linkedPos.y)
+				if self._mapCells[linkedPos.x][linkedPos.y]:getState() == NetherWorldConst.CELL_STATE_UNOPEN then
+					
+					self:_openCell(self._mapCells[linkedPos.x][linkedPos.y],true)
+				else
+					local tempCellInfo = self._mapCells[linkedPos.x][linkedPos.y]:getCellInfo()
+					if tempCellInfo and (tempCellInfo.type == NetherWorldConst.EVENT_STATE_MONSTER or 
+							tempCellInfo.type == NetherWorldConst.EVENT_STATE_EVENT_NPC or tempCellInfo.type == NetherWorldConst.EVENT_STATE_MULTI_CHOICE) then
+						--print("___________________________checkTrapState)___________1"..linkedPos.x.."_"..linkedPos.y)
+						local eventKey = linkedPos.x.."_"..linkedPos.y
+						local eventNode = self._eventNode[eventKey]
+						if eventNode and eventNode.showInfo then
+							local eventCell = self._mapCells[linkedPos.x][linkedPos.y]
+							local isLeft = eventCell:getCoordinate().x >= 2
+							local bubblePos = cc.p(eventCell:getPositionX(),eventCell:getPositionY() + 10)
+							eventNode:showInfo(self,bubblePos,isLeft)
+						end
+					end
+				end
+			end
+		end
+		self:_updateCharacterDirTip()
+	end
+
+	local mapCell = self._mapCells[self._characterPosX][self._characterPosY]
+	local cellInfo = mapCell:getCellInfo()
+	--踩到陷阱单元格处理
+	if cellInfo and cellInfo.type == NetherWorldConst.EVENT_STATE_TRAP then
+		--是否激活陷阱，并未处于保护期
+		if mapCell:getTrapActive() and not self._isProtected then
+			self._isProtected = true
+			--发送陷阱位置，受伤一次
+			if self._eventHandler then
+	    		self._eventHandler(cellInfo.map_id, mapCell:getCoordinate().x, mapCell:getCoordinate().y)
+	    	end
+		end
+	end
+
+	self._lastCharacterPosX,self._lastCharacterPosY = self._characterPosX,self._characterPosY
+
+	
+end
+
+function NetherWorldMapLayer:playCharacterHurtEffect(hp)
+	self._character:palyHurtEffect(hp)
+end
+
+function NetherWorldMapLayer:_addCheckHandler()
+    if self._trapHandler == nil then
+        self._trapHandler = scheduler.scheduleGlobal(handler(self,self._checkTrapState),0.01)
+    end
+end
+function NetherWorldMapLayer:_removeHandler()
+    if self._trapHandler ~= nil then
+        scheduler.unscheduleGlobal(self._trapHandler)
+        self._trapHandler = nil
+    end
+end
+
+--添加玩家主角
+function NetherWorldMapLayer:_addCharacter(posX, posY,isInited)
+	if posX > self._mapColumns or posY > self._mapRows
+		or posX <= 0 or posY <= 0 then return end
+
+	self._characterPosX = posX
+	self._characterPosY = posY
+
+	if self._character == nil then
+		
+		self._character = require("app.scenes.netherWorld.NetherWorldNpcShowNode").new()
+
+		--主角
+		local mainKnightData = G_Me.teamData:getKnightDataByPos(1)
+		local mainKnightResId = mainKnightData and mainKnightData.cfgRankData.res_id or nil
+
+		local params = {
+			eventInfo = {res_id = mainKnightResId},
+			isEvent = false
+		}
+
+		self._character:setInfo(params)
+		--self._character:setScale(0.4)
+		self:addChild(self._character,1001)
+		--self._character:setAnchorPoint(cc.p(0.5,0))
+
+		self._mapCells[posX][posY]:setState(NetherWorldConst.CELL_STATE_OPEN)
+		--缓存地图信息
+		G_Me.netherWorldData:setCellState(NetherWorldConst.CELL_STATE_OPEN,posX,posY)
+		G_Me.netherWorldData:setCharacterPos(self._characterPosX, self._characterPosY)
+		--初始化上次位置为当前位置
+		self._lastCharacterPosX,self._lastCharacterPosY = self._characterPosX,self._characterPosY
+
+		self._character:setPosition(cc.p(self._mapCells[posX][posY]:getPositionX(),self._mapCells[posX][posY]:getPositionY()-10))
+
+		local moveEffect = require("app.effect.EffectNode").new("effect_difu_yidong")
+		moveEffect:play()
+		moveEffect:setScale(0.6)
+		self._character:addEffect(moveEffect,cc.p(0,-18))
+
+		--self._character:showDirectionTip(true,true,true,true)
+	end
+
+	self:_initCellState(isInited)
+
+	--开启scheduler检测主角移动
+    self:_addCheckHandler()
+end
+
+--设置初始主角临近的8个格子为打开状态
+function NetherWorldMapLayer:_initCellState(isInited)
+	if isInited then return end
+	for i=1,#direction do
+		local cellIndexX = self._characterPosX + direction[i].x
+		local cellIndexY = self._characterPosY + direction[i].y
+		--判断行列有效性，存在地图cell
+		if self._mapCells[cellIndexX] and self._mapCells[cellIndexX][cellIndexY] then
+			local mapCell = self._mapCells[cellIndexX][cellIndexY]
+			self:_openCell(mapCell,true)
+		end
+	end
+end
+
+function NetherWorldMapLayer:getMapContentSize( ... )
+
+	local boundRect = self:getCascadeBoundingBox()
+
+	return cc.size(boundRect.width, boundRect.height)
+
+end
+
+function NetherWorldMapLayer:updateCharacterBlood(hp)
+	self._character:updateBlood(hp)
+end
+
+------------------------------------------------------------------------------------------------------------
+--寻路相关
+------------------------------------------------------------------------------------------------------------
+function NetherWorldMapLayer:_clearDirectionTips( ... )
+	if #self._directionTips > 0 then
+		for i, node in ipairs(self._directionTips) do
+			node:removeFromParent(true)
+		end
+		self._directionTips = {}
+	end
+end
+
+--每走过一个路径点移除方向标识
+function NetherWorldMapLayer:_removeDirectionTip( ... )
+	if #self._directionTips > 0 then
+		--print("___________________removeDirectionTip______________1")
+		self._directionTips[1]:removeFromParent(true)
+		table.remove(self._directionTips,1)
+	end
+end
+
+--转换主角在地图的位置为所站在的地图cell坐标
+function NetherWorldMapLayer:_convertPositionToIndex(posX,posY)
+	local characterPosX = math.ceil(posX/self._cellWidth)
+	local characterPosY= self._mapRows - math.floor(posY/self._cellHeight)
+
+	return characterPosX,characterPosY
+end
+
+--
+--@isDestOut 是否需要到达终点 @eventClick目的地是有事件cell
+function NetherWorldMapLayer:_moveCharacterToDst(isDestOut, eventClick,callback)
+	if self._lastTargetPosX ~= self._targetPosX or self._lastTargetPosY ~= self._targetPosY or eventClick then
+
+		local currentPosX,currentPosY = self._character:getPosition()
+
+		self._characterPosX, self._characterPosY = self:_convertPositionToIndex(currentPosX,currentPosY )
+
+		--print("__________________________moveCharacterToDst  current= "..self._characterPosX.."   + "..self._characterPosY)
+
+		self._character:stopAllActions()
+
+		--清除路径标识
+		self:_clearDirectionTips()
+
+		self._path = {}
+
+		local isFind = false
+
+		local startPos = {x = self._characterPosX,y = self._characterPosY}
+		local targetPos = {x = self._targetPosX, y = self._targetPosY}
+		isFind, self._path = self:_getBFSMovingPath(startPos,targetPos)
+
+		
+		--重复点击同一个目标，不重复寻路
+		self._lastTargetPosX = self._targetPosX
+		self._lastTargetPosY = self._targetPosY
+
+		if isFind then
+			--画路径标识
+			--print("**************************************BFS寻找最短路径***********************-")
+			self:_setWayDirectionTips()
+
+			--table.remove(self._path,#self._path)
+			self._character:showEffect()
+			self:_moveByPath(true,isDestOut,callback)
+		end
+	end
+end
+
+function NetherWorldMapLayer:_setWayDirectionTips( ... )
+	self._directionTips = {}
+
+	if #self._path == 0 then return end
+
+	for i=#self._path-1, 2, -1 do
+	
+		local preNode = self._path[i]
+		local curNode = self._path[i-1]
+
+		local diffX = curNode.x - preNode.x
+		local diffY = curNode.y - preNode.y
+		--中间路径点用方向箭头标识，终点用×标识
+		local direcTipImg = display.newSprite(G_Url:getUI_common("img_com_btn_arrow09b"))
+								
+		local rotation = NetherWorldHelper.convertDirectionToAngle(diffX,diffY)
+
+		direcTipImg:setScale(0.6)
+		direcTipImg:setRotation(rotation)
+		table.insert(self._directionTips, direcTipImg)
+		self:addChild(direcTipImg)
+		direcTipImg:setPosition(self._mapCells[preNode.x][preNode.y]:getPosition())
+		
+	end
+	--终点单独设置
+	local destNode = self._path[1]
+	if self._mapCells[destNode.x][destNode.y]:getCellInfo() == nil then
+		local destTipImg = display.newSprite(G_Url:getUI_common("img_com_btn_add00"))
+		self:addChild(destTipImg)
+		table.insert(self._directionTips, destTipImg)
+		destTipImg:setPosition(self._mapCells[destNode.x][destNode.y]:getPosition())
+	end
+
+end
+
+--移动预测节点是否合理
+function NetherWorldMapLayer:_isDirectionPreviewValid(node)
+
+	local playerPosX,playerPosY = self._character:getPosition()
+	local nodeCell = self._mapCells[node.x][node.y]
+	local nodePosX,nodePosY = nodeCell:getPosition() 
+
+	local targetNode = self._path[#self._path]--默认为第一个路经点
+
+	if #self._path > 1 then
+		targetNode = self._path[#self._path-1] --下一节点
+	end
+
+	local targetCell = self._mapCells[targetNode.x][targetNode.y]
+	local targetPosX,targetPosY = targetCell:getPosition()
+
+	local lineA = cc.p(nodePosX - playerPosX, nodePosY-playerPosY)
+	local lineB = cc.p(targetPosX - playerPosX, targetPosY - playerPosY)
+
+	local vecDot = cc.pDot(lineA,lineB)
+
+	return vecDot > 0 
+
+end
+
+function NetherWorldMapLayer:_moveByPath(isStartPos,isDestOut,callback)
+	if #self._path > 0 then
+		--dump(self._path)
+		local pathNode = clone(self._path[#self._path])
+		--移动到起始点需要进行移动预测，防止出现倒退现象
+		if isStartPos and not self:_isDirectionPreviewValid(pathNode)  then
+			--print("____________________isDirectionPreviewValid = false")
+			table.remove(self._path,#self._path)	
+			--下一个路经点为终点，不需要走到终点的情况处理（怪物、事件NPC等等）
+			if #self._path == 1 and isDestOut then
+				self:_removeDirectionTip()
+				self:_openTargetCells()
+				--执行回调
+				if callback then
+					callback()
+				end
+
+				return
+			end
+
+			self:_moveByPath(false,isDestOut,callback)
+			return
+		end
+
+		table.remove(self._path,#self._path)
+
+
+		--print("_moveByPath------>"..pathNode.x.."_____"..pathNode.y)
+		local cell = self._mapCells[pathNode.x][pathNode.y]
+		
+		local targetPos = cc.p(cell:getPositionX(),cell:getPositionY()-10)
+
+		local characterPosX, characterPosY = self._character:getPosition()
+
+		--计算当前位置距离下一路径点的距离计算实际需要的时间 moveInterval表示移动完整一格需要的时间
+		--local interval = cc.pDistance(cc.p(characterPosX,characterPosY),targetPos)/self._cellWidth*self._moveInterval
+		local distance = NetherWorldHelper.distanceOfTwoPoint(cc.p(characterPosX,characterPosY),targetPos)
+		local interval = distance/self._cellWidth*self._moveInterval
+
+		local moveAction = cc.MoveTo:create(interval,targetPos)
+
+		local squenceAction = cc.Sequence:create(moveAction,cc.CallFunc:create(function ()
+			--dump(self._directionTips)
+			--print("___________________removeDirectionTip______________0")
+			self:_removeDirectionTip()
+			self:_moveByPath(false,isDestOut,callback)
+			return
+		end))
+
+		--不需要走到终点的情况处理（怪物、事件NPC等等）
+		if #self._path == 1 and isDestOut then
+			squenceAction = cc.Sequence:create(moveAction,cc.CallFunc:create(function ( ... )
+				self:_removeDirectionTip()
+				self:_openTargetCells()
+				--执行回调
+				if callback then
+					callback()
+				end
+				return
+			end))
+		end
+
+		--下一个路经点为终点
+		if #self._path == 0 then
+			squenceAction = cc.Sequence:create(moveAction,cc.CallFunc:create(function ( ... )
+				self:_removeDirectionTip()
+				self:_openTargetCells()
+				--执行回调
+				if callback then
+					callback()
+				end
+				return
+			end))
+		end
+
+		self._character:runAction(squenceAction)
+
+	end
+end
+
+--BFS广度优先寻找最短可达路径
+function NetherWorldMapLayer:_getBFSMovingPath(startPos, targetPos)
+	local targetPos = targetPos
+	local startPos = startPos
+	local path = {}
+
+	--print("__________________targetPos"..targetPos.x.."_"..targetPos.y)
+	--节点搜索队列
+	local searchQueue = {}
+	--访问节点标记数组
+	local visit = {}
+	--与地图cell一一对应的数组用于保存寻路路径信息
+	local mapCellList = {}
+
+	for row=1, self._mapRows do
+		for col=1,self._mapColumns do
+
+			if visit[col] == nil then visit[col] = {} end
+			if mapCellList[col] == nil then mapCellList[col] = {} end
+
+			visit[col][row] = false
+			mapCellList[col][row]= {x = col, y = row, preNode = nil}
+		end
+	end
+	
+	--插入起始点，从起始点开始搜索
+	table.insert(searchQueue,mapCellList[startPos.x][startPos.y])
+	--设置节点已经访问
+	visit[startPos.x][startPos.y] = true
+
+	--如果起始点就是终点直接返回
+	if startPos.x == targetPos.x and targetPos.y ==startPos.y then
+		path = {{x = startPos.x, y = startPos.y}}
+		return true, path
+	end
+
+	while #searchQueue > 0 do
+		local searchPos = searchQueue[1]
+		table.remove(searchQueue,1)
+
+		--print("_getBFSMovingPath______searchPos"..searchPos.x.."_"..searchPos.y)
+		--按照上下左右的顺序搜索当前节点的可达节点
+		for i=1,#direction do
+			local linkedPos = {x = searchPos.x + direction[i].x, y = searchPos.y + direction[i].y}
+			
+			--找到目标点
+			--print("__________________linkedPos"..linkedPos.x.."_"..linkedPos.y)
+			if linkedPos.x == targetPos.x and linkedPos.y == targetPos.y then
+				mapCellList[linkedPos.x][linkedPos.y].preNode = {x = searchPos.x, y = searchPos.y}
+				--根据保存信息输出路径
+				path = self:_getBFSPath(mapCellList,linkedPos.x,linkedPos.y,isDestOut)
+				--dump(path)
+				return true,path
+			end
+
+			if self:_isValidCell(linkedPos.x, linkedPos.y) and self:_isCellCanPassBy(linkedPos.x, linkedPos.y) 
+				and not visit[linkedPos.x][linkedPos.y] then
+
+				table.insert(searchQueue,linkedPos)
+				visit[linkedPos.x][linkedPos.y] = true
+				--print("_getBFSMovingPath______linkedPos"..linkedPos.x.."_"..linkedPos.y)
+				mapCellList[linkedPos.x][linkedPos.y].preNode = {x = searchPos.x, y = searchPos.y}
+			end
+		end
+	end
+	--路径不通，找不到路径
+	return false,path
+end
+
+--根据记录的路径点生成路径
+function NetherWorldMapLayer:_getBFSPath(mapCellList, x, y)
+	local path = {}
+
+	local targetPos = mapCellList[x][y]
+	
+	table.insert(path,{x = targetPos.x, y = targetPos.y})
+
+	while targetPos.preNode ~= nil do
+		--print("_getBFSPath->"..targetPos.x.."_"..targetPos.y)
+
+		--推入路径节点
+		targetPos = mapCellList[targetPos.preNode.x][targetPos.preNode.y]
+		table.insert(path,{x = targetPos.x, y = targetPos.y})
+	end
+	--推入起点
+	--table.insert(path,{x = targetPos.x, y = targetPos.y})
+	--print("_getBFSPath->"..targetPos.x.."_"..targetPos.y)
+
+	--dump(path)
+	return path
+end
+
+--地图边界判断
+function NetherWorldMapLayer:_isValidCell(cellIdxX, cellIdxY)
+	return cellIdxX > 0 and cellIdxX <= self._mapColumns and cellIdxY > 0 and cellIdxY <= self._mapRows
+end
+
+--节点是否可通过
+function NetherWorldMapLayer:_isCellCanPassBy(x, y)
+	if self:_isValidCell(x,y) then
+		local cell = self._mapCells[x][y]
+		local state = cell:getState()
+		local cellInfo = cell:getCellInfo()
+		--陷阱单独处理：未激活的打开陷阱可以通过->后面改为无论是否激活都可以通过
+		if state == NetherWorldConst.CELL_STATE_OPEN and cellInfo ~= nil and cellInfo.type == NetherWorldConst.EVENT_STATE_TRAP then
+			-- if not cell:getTrapActive() then
+			-- 	return true
+			-- end
+			return true
+		end
+		--不是陷阱的事件不能通过-->改为周围有未打开的格子也可以通过
+		if state == NetherWorldConst.CELL_STATE_OPEN and cellInfo == nil then
+			-- for i=1,#direction do
+			-- 	local posX = x + direction[i].x
+			-- 	local posY = y + direction[i].y
+			-- 	--判断周围cell是否存在未开启的cell，存在则不可通过该cell
+			-- 	if self:_isValidCell(posX,posY) and self._mapCells[posX][posY]:getState() == NetherWorldConst.CELL_STATE_UNOPEN then
+			-- 		return false
+			-- 	end
+			-- end
+			return true
+		end
+	end
+
+	return false
+end
+
+--获取地图格
+function NetherWorldMapLayer:getCell(mapId)
+	local mapInfo = require("app.cfg.netherworld_map").get(mapId)
+	return self._mapCells[mapInfo.x][mapInfo.y]
+end
+
+function NetherWorldMapLayer:onExit( ... )
+	print("_______________________NetherWorldMapLayer:onExit removeHandler______________")
+	for k,cells in pairs(self._mapCells) do
+		for i,cell in pairs(cells) do
+			cell:removeFromParent(true)
+		end
+	end
+	self:_removeHandler()
+end
+
+return NetherWorldMapLayer

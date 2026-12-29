@@ -1,0 +1,605 @@
+--
+-- Author: lg
+-- Date: 20230308
+--
+-- 星君试炼主场景
+local XingjunTrialMainLayer = class("XingjunTrialMainLayer", function ( ... )
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local XingjunTrialConst = require("app.const.XingjunTrialConst")
+local ResTypeConst = require("app.const.ResTypeConst")
+local ShopConst = require("app.const.ShopConst")
+
+local XingjunTrialKnightPageNode = require("app.scenes.xingjunTrial.XingjunTrialKnightPageNode")
+local XingjunTrialEnemyDetailPopup = require("app.scenes.xingjunTrial.XingjunTrialEnemyDetailPopup")
+local XingjunTrialRewardPopup = require("app.scenes.xingjunTrial.XingjunTrialRewardPopup")
+local XingjunTrialRankPopup = require("app.scenes.xingjunTrial.XingjunTrialRankPopup")
+
+-- 页最大值
+local PAGE_MAX_COUNT = 9
+
+function XingjunTrialMainLayer:ctor( ... )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil			-- 布局
+	self._pageView = nil		-- pageview引用
+	self._lastEnemyData = nil	-- 上次挑战的敌人
+
+	self._pageIndex = 0			-- 页数
+	self._pageList = {}			-- 页列表
+	self._intervalTime = 0
+
+	self._receivedData = false	-- 是否接收过数据
+end
+
+function XingjunTrialMainLayer:onEnter( ... )
+	-- 过期判断
+	if G_Me.xingjunTrialData:isExpired() then
+		G_Me.xingjunTrialData:resetData()
+		self._receivedData = false
+	else
+		self._receivedData = G_Me.xingjunTrialData:hasCachedData()
+	end
+
+	-- 初始化UI
+	self:_initUI()
+	self:scheduleUpdateWithPriorityLua(handler(self,self._onUpdate), 0) 
+	-- 监听事件
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_XINGJUNTRIAL_GETINFO,	self._onGetInfo,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_XINGJUNTRIAL_FIGHT,		self._onFight,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_XINGJUNTRIAL_GETREWARD,	self._onGetAward,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_XINGJUNTRIAL_GETDAYAWARD,	self._updateBox,	self)
+
+	G_HandlersManager.xingjunTrialHandler:sendStarKingSecretGetInfo()
+end
+
+function XingjunTrialMainLayer:onExit( ... )
+	self:_unInitUI()
+
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function XingjunTrialMainLayer:_initUI( ... )
+	-- 布局加载
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB(self.__cname, "xingjunTrial"))
+	self:addChild(self._csbNode)
+
+	-- 自适应
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_stargodmare",false)
+	self._csbNode:getSubNodeByName("Image_title_bg"):setVisible(false)
+	self._csbNode:getSubNodeByName("Image_title"):setVisible(false)
+
+	-- 帮助
+	local btnHelp = self._csbNode:getSubNodeByName("ProjectNode_help"):getSubNodeByName("Button_help")
+	btnHelp:addClickEventListenerEx(handler(self, self._onHelpClick))
+
+	-- 返回
+	local btnBack = self._csbNode:getSubNodeByName("ProjectNode_back"):getSubNodeByName("Button_back")
+	btnBack:addClickEventListenerEx(handler(self, self._onBackClick))
+
+	-- 排行榜
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onRankClick),
+		text = G_lang.get("common_title_rank"),
+	})
+
+	-- 商店
+	local nodeShop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(nodeShop,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_shop"),
+		callback = handler(self, self._onShopClick),
+		text = G_ConfigHelper.getShopNameById(ShopConst.XingjunTrial_SHOP),
+	})
+
+	self._csbNode:updateLabel("Text_defeat_title",	{text = G_lang.get("lang_xingjuntrial_time_tip"),	outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	-- 左右+123按钮
+	self._csbNode:updateButton("Button_left",	handler(self, self._onLeftClick))
+	self._csbNode:updateButton("Button_right",	handler(self, self._onRightClick))
+	self._csbNode:updateButton("Button_1",		handler(self, self._on1Click))
+	self._csbNode:updateButton("Button_2",		handler(self, self._on2Click))
+	self._csbNode:updateButton("Button_3",		handler(self, self._on3Click))
+
+	local pageView = self._csbNode:getSubNodeByName("PageView")
+	pageView:setCustomScrollThreshold(100)
+
+	local pageSize = pageView:getContentSize()
+
+	-- 添加页，这里只添加最基础的页，内容先不加载
+	for i=1,PAGE_MAX_COUNT do
+		local knight = XingjunTrialKnightPageNode.new(i, pageSize.width, pageSize.height, handler(self, self._onKnightClick))
+		pageView:addPage(knight)
+		self._pageList[i] = knight
+	end
+
+	G_Me.xingjunTrialData:setPageIdx(self._pageIndex)
+
+	-- 定位上次的页
+	pageView:goToPage(self._pageIndex)
+
+	-- 添加事件
+	pageView:addEventListener(handler(self, self._onPageScroll))
+    self._pageView = pageView
+
+    -- 设置选中框
+    self:_updateBtnSelect(self._pageIndex, true)
+
+	--添加界面奖励
+	local boxImage = self._csbNode:getSubNodeByName("boxImage")
+    boxImage:addTouchEventListenerEx({
+        resultObj = boxImage,
+        callback = handler(self, self._onRewardClick)
+    })
+	self._csbNode:getSubNodeByName("Panel_bottom"):updateLabel("Text_tip",{outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self:_updateResNode(true)
+	-- 场景特效
+	self:_addSceneEffect()
+	self:_updateBoxImg()
+	self:_updatePageScore()
+end
+
+--将宝箱的图片切换为打开
+function XingjunTrialMainLayer:_updateBoxImg()
+	--修改宝箱图片
+	if G_Me.xingjunTrialData:getBoxReward() == 0 then
+		self._csbNode:updateImageView("boxImage", {texture = G_Url:getJpg_xingjunTrial(XingjunTrialConst["BOX_CLOSE"])})
+	else
+		self._csbNode:updateImageView("boxImage", {texture = G_Url:getJpg_xingjunTrial(XingjunTrialConst["BOX_OPEN"])})
+	end
+end
+--领取宝箱
+function XingjunTrialMainLayer:_updateBox( decodeBuffer )
+
+	local stageaward = rawget(decodeBuffer, "score_awards")
+	local awards = {}
+	for i=1,#stageaward do
+		awards[#awards+1] = {
+			type = stageaward[i].type,
+			value = stageaward[i].value,
+			size = stageaward[i].size
+		}
+	end
+
+	-- 弹窗显示奖励
+	G_Popup.awardTips(awards)
+	self:_updateBoxImg()
+	self:_updateResNode(true)
+end
+
+--播放积分飞行动画
+function XingjunTrialMainLayer:_playGetScoreAction()
+	G_Me.xingjunTrialData:setScoreAction(false)
+	local urlImg = G_Url:getText_system("txt_sys_stargodmare_03")
+	local pos = {
+		{x = display.width / 4,
+		y = display.height / 2 + (2 % 2 - 1) * 280 + 100},
+		{x = display.width * 2 / 4,
+		y = display.height / 2 + ((3) % 2 - 1) * 280 + 100},
+		{x = display.width * 3 / 4,
+		y = display.height / 2 + ((4) % 2 - 1) * 280 + 100},
+		{x = display.width / 4,
+		y = display.height / 2 + ((3) % 2 - 1) * 280 + 100},
+		{x = display.width * 2 / 4,
+		y = display.height / 2 + (2 % 2 - 1) * 280 + 100},
+		{x = display.width * 3 / 4,
+		y = display.height / 2 + ((3) % 2 - 1) * 280 + 100},
+	}
+	local page = self._pageList[self._pageIndex + 1]
+	if page then
+		if urlImg == nil then return end
+		local targetPos = {x = self._csbNode:getSubNodeByName("boxImage"):getPositionX(),
+		y = self._csbNode:getSubNodeByName("boxImage"):getPositionY()}
+		local sp = cc.ParticleSystemQuad:create("particle/particle_touch.plist")--cc.Sprite:create(urlImg)
+		self._csbNode:addChild(sp)
+		sp:setScale(1)
+		local degree = G_Me.xingjunTrialData:getGetDegreeInfo()
+		local chapter = G_Me.xingjunTrialData:getGetChapterInfo()
+		local posidx = degree + ((chapter + 1) % 2) * 3
+		sp:setPosition(pos[posidx].x,pos[posidx].y)
+		local action1 = cc.MoveTo:create(0.6,cc.p(targetPos.x,targetPos.y + 100))
+		local action2 = cc.ScaleTo:create(0.6,0)
+		local action3 = cc.CallFunc:create(function ()
+			self:_updatePageScore()
+		end)
+		local removeSelf = cc.RemoveSelf:create(true)
+		local spawn = cc.Spawn:create(action1,action2,action3)
+		local seq = cc.Sequence:create(spawn,removeSelf)
+		sp:runAction(seq)
+	end
+	--修改宝箱图片
+end
+
+function XingjunTrialMainLayer:_unInitUI( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	self._pageView = nil
+
+	self._pageList = {}
+end
+
+----------------------------------------------------------------------------------------------
+
+-- 场景特效
+function XingjunTrialMainLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local EffectNode = require("app.effect.EffectNode")
+
+		local effect = EffectNode.new("effect_bg_sjdf")
+		effect:play()
+		effect:setPosition(display.cx, display.cy)
+
+		self._pageView:addChild(effect)
+	end
+end
+
+function XingjunTrialMainLayer:_updateAllPage( ... )
+	for i=1,PAGE_MAX_COUNT do
+		self:_updatePageView(i - 1)
+	end
+end
+
+-- 更新指定的页
+function XingjunTrialMainLayer:_updatePageView( index )
+	local page = self._pageList[index + 1]
+	local enemyList = G_Me.xingjunTrialData:getFirstPassRewardList(index + 1)
+
+	page:setData(enemyList)
+end
+
+-- 更新按钮选择状态
+function XingjunTrialMainLayer:_updateBtnSelect( index, withOutAni )
+	withOutAni = checkbool(withOutAni)
+
+	local btnIndex = index + 1
+	if btnIndex > 1 and btnIndex < PAGE_MAX_COUNT then
+		btnIndex = 2
+	elseif btnIndex == PAGE_MAX_COUNT then
+		btnIndex = 3
+	end
+	for i=1,3 do
+		if index == 0 then
+			self._csbNode:updateLabel("Text_count_"..i,(i + index))
+		elseif index == PAGE_MAX_COUNT - 1 then
+			self._csbNode:updateLabel("Text_count_"..i,(i + index - 2))
+		else
+			self._csbNode:updateLabel("Text_count_"..i,(i + index - 1))
+		end
+	end
+	local btnTarget = self._csbNode:getSubNodeByName("Button_" .. btnIndex)
+	local frame = self._csbNode:getSubNodeByName("Image_frame")
+
+	-- 暂停动画
+	frame:stopAllActions()
+
+	-- 无动画，直接定位
+	if withOutAni then
+		frame:setPosition(btnTarget:getPosition())
+
+	-- 有动画，跑动画
+	else
+		frame:runAction(cc.MoveTo:create(0.05, cc.p(btnTarget:getPosition())))
+	end
+end
+
+-- 更新奖励红点
+-- function XingjunTrialMainLayer:_updateRewardRed( ... )
+-- 	local nodeReward = self._csbNode:getSubNodeByName("ProjectNode_reward")
+-- 	UpdateNodeHelper.updateUIBigButton(nodeReward,
+-- 	{
+-- 		redPoint = G_Me.xingjunTrialData:isRewardRed()
+-- 	})
+-- end
+
+-- 更新商店红点
+function XingjunTrialMainLayer:_updateShopRed( ... )
+	local nodeShop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(nodeShop,
+	{
+		redPoint = G_Me.xingjunTrialData:isShopRed()
+	})
+end
+
+-- 滚动至指定页
+function XingjunTrialMainLayer:_scorllToPage( index )
+	index = math.max(index, 0)
+	index = math.min(index, PAGE_MAX_COUNT - 1)
+	if self:_checkPageCanShow(index) then
+		--更新当前界面的总积分
+		self:_updatePageScore()
+		self._pageView:scrollToPage(index)
+	end
+end
+
+-- 设置当前页签的积分
+function XingjunTrialMainLayer:_updatePageScore( )
+	local score = 0
+	local idx = G_Me.xingjunTrialData:getPageIdx() + 1
+	for i=1,3 do
+		local stage = G_Me.xingjunTrialData:getStagesInfoByIndex(idx,i)
+		score = score + G_Me.xingjunTrialData:getStageDegreeInfo2(idx,stage)
+	end
+	self._csbNode:getSubNodeByName("Panel_bottom_0"):updateLabel("Text_tip_2",{text = G_lang.get("lang_xingjuntrial_score_title",{num = score})})
+end
+
+----------------------------------------------------------------------------------------------
+--点击帮助界面
+function XingjunTrialMainLayer:_onHelpClick( ... )
+	local title = G_lang.get("lang_xingjuntrial_help_title")
+	local subTitles = {}
+	local contents = {}
+	for i=1,1 do
+		table.insert(subTitles,G_lang.get("lang_xingjuntrial_help_subtitle" .. i))
+		table.insert(contents, G_lang.get("lang_xingjuntrial_help_content" .. i))
+	end
+	G_Popup.newHelpPopupWithSubTitle(title, subTitles, contents)
+end
+
+--点击返回
+function XingjunTrialMainLayer:_onBackClick( ... )
+	G_ModuleDirector:popModule()
+end
+-- 更新货币
+function XingjunTrialMainLayer:_updateResNode( withOutAni )
+	local curr = G_Me.userData:getUserRes(ResTypeConst.XINGJUN_TRIAL_GOLD)
+	UpdateNodeHelper.updateCommonSysResNode(self._csbNode:getSubNodeByName("ProjectNode_res"), 
+	TypeConverter.TYPE_NEW_RES, ResTypeConst.XINGJUN_TRIAL_GOLD, curr, checkbool(withOutAni))
+end
+--点击排行榜
+function XingjunTrialMainLayer:_onRankClick( ... )
+	G_Popup.newPopup(function ( ... )
+		return XingjunTrialRankPopup.new()
+	end)
+end
+--打开奖励界面
+function XingjunTrialMainLayer:_onRewardClick( ... )
+	if G_Me.xingjunTrialData:getBoxReward() == 0 then
+		G_Popup.newPopup(function ( ... )
+			return XingjunTrialRewardPopup.new(self._pageIndex)
+		end)
+	else
+		G_Popup.tip(G_lang.get("lang_xingjuntrial_had_get_box"))
+	end
+end
+--点击商店
+function XingjunTrialMainLayer:_onShopClick( ... )
+	G_ModuleDirector:pushModule(G_FunctionConst.XINGJUNTRIAL_SHOP, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.XINGJUNTRIAL_SHOP)
+	end)
+end
+
+function XingjunTrialMainLayer:_onLeftClick( ... )
+	local currentIndex = self._pageIndex
+
+	self:_scorllToPage(currentIndex - 1)
+end
+
+function XingjunTrialMainLayer:_onRightClick( ... )
+	local currentIndex = self._pageIndex
+
+	if self:_checkPageCanShow(currentIndex + 1) then
+		self:_scorllToPage(currentIndex + 1)
+	end
+end
+
+function XingjunTrialMainLayer:_on1Click( ... )
+	local currentIndex = self._pageIndex
+	if currentIndex + 1 == PAGE_MAX_COUNT then
+		currentIndex = PAGE_MAX_COUNT - 2
+	elseif currentIndex == 0 then
+		return
+	end
+	self:_scorllToPage(currentIndex - 1)
+	self:_updateBtnSelect(currentIndex - 1)
+end
+
+function XingjunTrialMainLayer:_on2Click( ... )
+	local currentIndex = self._pageIndex
+	if currentIndex + 1 == PAGE_MAX_COUNT then
+		currentIndex = PAGE_MAX_COUNT - 2
+	elseif currentIndex == 0 then
+		currentIndex = 1
+	end
+	if self:_checkPageCanShow(currentIndex) then
+		self:_scorllToPage(currentIndex)
+		self:_updateBtnSelect(currentIndex)
+	end
+end
+
+function XingjunTrialMainLayer:_on3Click( ... )
+	local currentIndex = self._pageIndex
+	if currentIndex + 1 == PAGE_MAX_COUNT then
+		return
+	elseif currentIndex == 0 then
+		currentIndex = 1
+	end
+	if self:_checkPageCanShow(currentIndex + 1) then
+		self:_scorllToPage(currentIndex + 1)
+		self:_updateBtnSelect(currentIndex + 1)
+	end
+end
+
+-- 翻页回调
+function XingjunTrialMainLayer:_onPageScroll( sender, eventType )
+	-- 页相同，不刷新
+	local currentIndex = self._pageView:getCurPageIndex()
+	if self._pageIndex == currentIndex then
+		return
+	end
+	--判断是否可以切页，如果不能切页，自动退回到当前可选中的页面
+	if not self:_checkPageCanShow(currentIndex) then
+		self._pageView:goToPage(G_Me.xingjunTrialData:getStarId())
+		return
+	end
+	-- 刷新按钮选中和页内容
+	if eventType == ccui.PageViewEventType.turning then
+		self._pageIndex = currentIndex
+		G_Me.xingjunTrialData:setPageIdx(self._pageIndex)
+		self:_updatePageScore()
+		self:_updateBtnSelect(self._pageIndex)
+		self:_updatePageView(self._pageIndex)
+	end
+end
+
+--检测是否可以切换到当前页面（如果未通过前两层，不允许当前这一层）
+function XingjunTrialMainLayer:_checkPageCanShow(idx)
+	local info = G_Me.xingjunTrialData:getDegreeInfo()
+	local curidx = #info / 3
+	if curidx > idx then
+		return true
+	elseif curidx == idx then
+		if G_Me.xingjunTrialData:getStagesInfoByIndex(idx, 1) == 5 
+		and G_Me.xingjunTrialData:getStagesInfoByIndex(idx, 2) == 5
+		and G_Me.xingjunTrialData:getStagesInfoByIndex(idx, 3) == 5 and curidx ~= PAGE_MAX_COUNT then
+			G_HandlersManager.xingjunTrialHandler:sendtarKingSecretEnter(idx + 1)
+		end
+		return true
+	end
+	G_Popup.tip(G_lang.get("lang_xingjuntrial_page_lock"))
+	return false
+end
+
+--入口点击
+function XingjunTrialMainLayer:_onKnightClick( data , idx ,pageidx)
+	local degree = G_Me.xingjunTrialData:getDegreeInfo()
+	if G_Me.xingjunTrialData:getStarId() >= pageidx or #degree / 3 >= pageidx then
+		self._lastEnemyData = data
+		G_Popup.newPopup(function ( ... )
+			return XingjunTrialEnemyDetailPopup.new(nil, self._lastEnemyData, idx,pageidx)
+		end)
+	else
+		G_Popup.tip(G_lang.get("lang_xingjuntrial_monster_tip"))
+	end
+end
+
+----------------------------------------------------------------------------------------------
+
+-- 入口协议回调
+function XingjunTrialMainLayer:_onGetInfo( ... )
+	-- 各种刷新
+    self:_updateAllPage()
+	-- self:_updateRewardRed()
+	self:_updateShopRed()
+
+	if G_Me.xingjunTrialData:getScoreAction() then
+		self:_playGetScoreAction()
+	else
+		self:_updatePageScore()
+	end
+	self:_updateBoxImg()
+	self:_updateResNode(true)
+	-- 记录标志位
+	self._receivedData = true
+end
+
+-- 挑战回调
+function XingjunTrialMainLayer:_onFight( decodeBuffer )
+	local isSkipBattle = G_Me.userBehaviorData:getLocalCommonCheck("xingjun_trial_skip_setting")
+	if  isSkipBattle then
+		G_Popup.newPopup(function()
+        	return self:_getSummaryLayer(decodeBuffer),function(event)
+        		if G_Popup.EVENT_POPUP_CLOSE == event then
+					self:_playGetScoreAction()
+					G_HandlersManager.xingjunTrialHandler:sendStarKingSecretGetInfo()
+        		end
+        	end
+   		end,nil,0)
+	else
+		G_Me.xingjunTrialData:setScoreAction(true)
+		G_ModuleDirector:pushModuleWithAni(nil,function()
+			return require("app.scenes.xingjunTrial.XingjunTrialBattleScene").new(decodeBuffer)
+		end)
+	end
+end
+
+function XingjunTrialMainLayer:_getSummaryLayer(decodeBuffer)
+	local battle = rawget(decodeBuffer,"battle")
+    local awards = {}
+    local tips = {G_lang.get("lang_xingjuntrial_battle_losetip")}
+
+	local BattleSummaryLayer 	= require "app.scenes.battle.summary.BattleSummaryLayer"
+	local battleResultLayer  = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_XINGJUNTRIAL,{
+        isWin = rawget(battle,"is_win"),
+        report = battle,
+		desc   = {{content = G_lang.get("lang_xingjuntrial_attack_succ")}},
+        awards = awards,
+        tips = tips,
+    })
+    return battleResultLayer
+end
+
+-- 获取首通奖励
+function XingjunTrialMainLayer:_onGetAward( decodeBuffer )
+
+	-- 根据ID获取到奖励内容
+	local stageaward = rawget(decodeBuffer, "stage_awards")
+	local awards = {}
+	for i=1,#stageaward do
+		-- if stageaward[i].type == 35 and stageaward[i].value == 175 then
+		-- else
+		-- end
+		awards[#awards+1] = {
+			type = stageaward[i].type,
+			value = stageaward[i].value,
+			size = stageaward[i].size
+		}
+	end
+
+	-- 弹窗显示奖励
+	G_Popup.awardTips(awards)
+
+	-- 刷新红点
+	-- self:_updateRewardRed()
+end
+
+function XingjunTrialMainLayer:getEndTimeDesc()
+
+	local now = G_ServerTime:getTime()
+	
+    local date = G_ServerTime:getDateObject(now)
+    local endTime = now - date.hour*3600 - date.min*60 - date.sec + 86400
+	
+	if endTime and endTime > 0 then
+		if now > endTime  then
+			return G_lang.get("lang_be_god_battle_over")
+		end
+	end
+
+	local leftTime = endTime - G_ServerTime:getTime()
+
+	local day = math.floor(leftTime / 86400)
+	if day > 0 then
+		local timeFormat = G_ServerTime:getLeftDHMFormat(endTime)
+		return timeFormat
+	else
+		return G_ServerTime:getLeftSecondsString(endTime)
+	end
+end
+
+function XingjunTrialMainLayer:_updateTime()
+	local timeText = self:getEndTimeDesc()
+	self._csbNode:updateLabel("Text_defeat", {
+		text = timeText, 
+	})
+end
+
+function XingjunTrialMainLayer:_onUpdate(dt)
+	if self._intervalTime > 1 then
+		self._intervalTime = 0
+		self:_updateTime()
+	end
+	self._intervalTime = self._intervalTime + dt
+end
+
+return XingjunTrialMainLayer

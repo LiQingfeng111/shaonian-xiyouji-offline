@@ -1,0 +1,288 @@
+
+--=========================
+--仙界战斗场景
+--=========================
+
+local FairyLandBattleScene = class("FairyLandBattleScene", function ()
+	return display.newScene("FairyLandBattleScene")
+end)
+
+local TypeConverter = require "app.common.TypeConverter"
+
+local BattleLayer = require "app.scenes.battle.BattleLayer"
+local BattleSummaryLayer = require "app.scenes.battle.summary.BattleSummaryLayer"
+
+local FairyLandStageInfo = require "app.cfg.fairyland_stage_info"
+
+FairyLandBattleScene.TYPE_BOSS = 3
+FairyLandBattleScene.TYPE_GUARD = 4
+
+function FairyLandBattleScene:ctor()
+	self._pack = {}
+	self._nextWaveID = 0
+    self._stageId = 0
+    self._battleLayerAdded = false
+    self:setNodeEventEnabled(true)
+end
+
+function FairyLandBattleScene:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_FAIRY_LAND_EXCUTE_STAGE, self._playBattle, self)
+end
+
+function FairyLandBattleScene:onExit()
+     uf_eventManager:removeListenerWithTarget(self)
+end
+
+----====
+----开始播放战斗
+----@decodeBuffer
+----@oldStageStarValue 是否已经三星
+----@starReport 星级奖励的报告 见FairyLandData的getStarReport
+function FairyLandBattleScene:playBattle(decodeBuffer, oldStageStarValue, starReport)
+	assert(type(decodeBuffer) == "table", "invalide decodeBuffer " .. tostring(decodeBuffer))
+
+    self._stageId = decodeBuffer.stage_id
+	self._nextWaveID = decodeBuffer.next_wave_id
+	self._pack.msg = decodeBuffer.battle
+    self._starReport = starReport
+	self._type = decodeBuffer.type ---仙界BOSS或者仙界守卫
+    oldStageStarValue = oldStageStarValue ~= nil and oldStageStarValue or 0
+    --战斗跳过配置
+    self:_handleSkip(self._pack, oldStageStarValue)
+
+    -- if G_Me.userData:isInSuperServer()  and info and info.super_level == 1 then
+    --     self._pack.skip = BattleLayer.SkipConst.SKIP_YES
+    -- else
+    --     --2.8.5可跳过副本战斗优化：达到跳过显示等级显示点击提示开放信息
+    --     local canSkip = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SKIP_BATTLE)
+    --     local showSkip = G_Responder.funcIsVisible(G_FunctionConst.FUNC_SKIP_BATTLE)
+
+    --     self._pack.skip = BattleLayer.SkipConst.SKIP_NO 
+
+    --     if canSkip or oldStageStarValue > 0 then
+    --         self._pack.skip = BattleLayer.SkipConst.SKIP_YES 
+    --     elseif showSkip then
+    --         self._pack.skip = BattleLayer.SkipConst.SKIP_YES_LIMIT
+    --         self._pack.skipCondition = false
+
+    --         local ConfigHelper = require"app.common.ConfigHelper"
+    --         self._pack.skipTip = ConfigHelper.get("function_level_info",G_FunctionConst.FUNC_SKIP_BATTLE).comment
+    --     end
+    -- end
+    
+    local mapId = FairyLandStageInfo.get(decodeBuffer.stage_id).in_res
+
+    if not string.find(mapId, ".json") then
+        self._pack.battleBg = G_Url:getImage_battleBg(mapId)
+    else
+        self._pack.battleBg = mapId
+    end
+
+    self._pack.battleType = BattleLayer.FAIRYLAND_BATTLE
+
+    self._battleLayer = BattleLayer.create(self._pack, function(event, ...)
+        if event == BattleLayer.BATTLE_FINISH then
+            if self._nextWaveID ~= 0 then
+                G_HandlersManager.fairyLandHandler:sendFairylandExecuteStage(self._stageId, self._type, self._nextWaveID, false)
+            else
+                if self._type == FairyLandBattleScene.TYPE_BOSS then
+                    self:_playBossBattleEnd(decodeBuffer)
+                elseif self._type == FairyLandBattleScene.TYPE_GUARD then
+                    self:_playGuardBattleEnd(decodeBuffer)
+                end
+            end
+        end
+    end)
+
+    if not self._battleLayerAdded then
+        self:addChild(self._battleLayer)
+        self._battleLayerAdded = true
+    end
+    
+    self._battleLayer:play()
+end
+
+--战斗跳过处理
+function FairyLandBattleScene:_handleSkip(param, oldStageStarValue)
+    if type(param) ~= "table" then return end
+
+    local info = require("app.cfg.function_level_info").get(G_FunctionConst.FUNC_FAIRYLAND)
+
+    -- 跳过处理 从开放等级高到低顺序处理
+    param.skip = BattleLayer.SkipConst.SKIP_NO
+    -- 普通跳过开放等级最高(60+级)
+    local normalSkip = G_Responder.funcIsOpened(G_FunctionConst.FUNC_SKIP_BATTLE)
+    -- 三星默认可跳过
+    if normalSkip or oldStageStarValue > 0  then
+        param.skip = BattleLayer.SkipConst.SKIP_YES
+    else
+        -- 超级服跳过（30+级）
+        if G_Me.userData:isInSuperServer() and info and info.super_level == 1 then
+            local superSkip = G_Responder.funcIsOpened(G_FunctionConst.FUNC_MISSION_SKIP_BATTLE)
+            if superSkip then
+                param.skip =  BattleLayer.SkipConst.SKIP_YES
+                return 
+            end
+        end
+
+        -- 回归老玩家跳过（老服80+级）
+        if G_Me.userData:isServerOldPlayerSkip() then
+            local oldPlayerSkip = G_Responder.funcIsOpened(G_FunctionConst.FUNC_OLD_PLAYER_BATTLE_SKIP)
+            if oldPlayerSkip then
+                param.skip =  BattleLayer.SkipConst.SKIP_YES
+                return 
+            end
+        end
+
+        -- 低等级一回合跳过处理（30-级）
+        -- 以上检查都是不能跳过状态，才最后检查低等级跳过是否满足
+        local lowSkip = G_Responder.funcIsOpened(G_FunctionConst.FUNC_BATTLE_SKIP_ONE)
+        local showLowSkip = G_Responder.funcIsVisible(G_FunctionConst.FUNC_BATTLE_SKIP_ONE)
+
+        if lowSkip then
+            param.skip = BattleLayer.SkipConst.SKIP_YES_ONE
+        elseif showLowSkip then
+            param.skip = BattleLayer.SkipConst.SKIP_YES_LIMIT
+            param.skipCondition = false
+            param.skipTip = G_ConfigHelper.get("function_level_info",G_FunctionConst.FUNC_BATTLE_SKIP_ONE).comment
+        end
+    end
+end
+
+function FairyLandBattleScene:_playBossBattleEnd(decodeBuffer)
+	print("on _playBossBattleEnd")
+    
+    local conds = {}
+    local starReportAll = true
+    -- 没赢则不一样
+    if decodeBuffer.battle.is_win then
+
+        for i=1, #self._starReport do
+            --
+            if not self._starReport[i].oldClear then starReportAll = false end
+            --
+            conds[#conds + 1] = {
+                desc = self._starReport[i].disc,
+                already = self._starReport[i].oldClear,
+                get = not self._starReport[i].oldClear and self._starReport[i].newClear,
+            }
+
+        end
+    end
+
+    --修行道具展示
+    local rewards = rawget(decodeBuffer,"awards") or {}
+    local resultAwards,dropItem = G_Me.teamData:getAwardsWithPracticeDropItem(rewards)
+    local baseAwards = {
+        -- type, value, size
+        {type = TypeConverter.TYPE_SOUL, size = decodeBuffer.soul_award},
+        {type = TypeConverter.TYPE_MONEY, size = decodeBuffer.stage_money},
+        {type = TypeConverter.TYPE_USER_EXPERIENCE, size = decodeBuffer.stage_exp},
+    }
+    if dropItem.value ~= nil then
+        baseAwards[#baseAwards + 1] = dropItem
+    end
+
+    local params = {
+        isWin = decodeBuffer.battle.is_win,
+        baseAwards = baseAwards,
+        conds = conds,
+        exp = decodeBuffer.stage_exp,
+        starReportAll = starReportAll,
+        addAwards = decodeBuffer.add_awards,
+        report = decodeBuffer.battle
+    }
+    
+    -- 三星后结算信息
+    if starReportAll then
+        baseAwards = {
+            -- type, value, size
+            {type = TypeConverter.TYPE_MONEY, size = decodeBuffer.stage_money},
+            {type = TypeConverter.TYPE_USER_EXPERIENCE, size = decodeBuffer.stage_exp},
+        }
+        table.insert(baseAwards, dropItem)
+        params = {
+            isWin = decodeBuffer.battle.is_win,
+            soulAwards = {
+                -- type, value, size
+                {type = TypeConverter.TYPE_SOUL, size = decodeBuffer.soul_award},
+            },
+            baseAwards = baseAwards,
+            conds = conds,
+            exp = decodeBuffer.stage_exp,
+            starReportAll = starReportAll,
+            addAwards = decodeBuffer.add_awards,
+            report = decodeBuffer.battle
+        }
+    end
+
+    local resultLayer = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_FAIRYLAND, params, function(node)
+        -- 删除结算界面
+        node:removeFromParent()
+        -- 升级界面
+        G_Responder.isLevelUp(
+            nil,
+            function()
+                G_ModuleDirector:popModule()
+            end
+        )
+    end)
+
+    display.getRunningScene():addToPopupLayer(resultLayer)
+
+end
+
+function FairyLandBattleScene:_playGuardBattleEnd(decodeBuffer)
+	print("on _playGuardBattleEnd")
+    -- G_ModuleDirector:popModule()
+
+    -- 奖励里不要将魂
+    local awards = {}
+    for i=1, #decodeBuffer.awards do
+        local award = decodeBuffer.awards[i]
+        -- if award.type ~= TypeConverter.TYPE_SOUL then
+            awards[#awards+1] = award
+        -- end
+    end
+    --修行道具展示
+    local resultAwards,dropItem = G_Me.teamData:getAwardsWithPracticeDropItem(awards)
+    local baseAwards = {
+        -- type, value, size
+        {type = TypeConverter.TYPE_SOUL, size = decodeBuffer.soul_award},
+        {type = TypeConverter.TYPE_MONEY, size = decodeBuffer.stage_money},
+        {type = TypeConverter.TYPE_USER_EXPERIENCE, size = decodeBuffer.stage_exp},
+    }
+    if dropItem.value ~= nil then
+        baseAwards[#baseAwards + 1] = dropItem
+    end
+
+    local params = {
+        isWin = decodeBuffer.battle.is_win,
+        baseAwards = baseAwards,
+        awards = awards,
+        exp = decodeBuffer.stage_exp,
+        star = 3,
+        report = decodeBuffer.battle
+    }
+    
+    local resultLayer = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_FAIRYLAND_GUARD, params, function(node)
+        -- 删除结算界面
+        node:removeFromParent()
+        -- 升级界面
+        G_Responder.isLevelUp(
+            nil,
+            function()
+                G_ModuleDirector:popModule()
+            end
+        )
+    end)
+
+    display.getRunningScene():addToPopupLayer(resultLayer)
+
+end
+
+function FairyLandBattleScene:_playBattle(data)
+	self:playBattle(data.decodeBuffer, data.oldStageStarValue, data.starReport)
+end
+
+return FairyLandBattleScene

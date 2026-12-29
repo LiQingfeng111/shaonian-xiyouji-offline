@@ -1,0 +1,423 @@
+
+--=====================
+---主线选择关卡层
+---====================
+local MissionStageBaseLayer = require "app.scenes.mission.stageLayout.MissionStageBaseLayer"
+local MissionChoseStageLayer = class("MissionChoseStageLayer", MissionStageBaseLayer)
+
+local ChapterConfigConst = require "app.const.ChapterConfigConst" 
+local MissionMoonBoxAppearLayer = require "app.scenes.mission.MissionMoonBoxAppearLayer"
+local MissionMovieBackground = require("app.scenes.mission.MissionMovieBackground")
+local TypeConverter = require("app.common.TypeConverter")
+local ItemConst = require("app.const.ItemConst")
+---===========
+---@missionId 章节数据
+---@stageSceneImages 关卡地图数据
+---@stageId 需要跳转到指定的关卡ID，(可选) 
+---@isGuidJump 是否是新手引导的跳转（可选）
+---===========
+function MissionChoseStageLayer:ctor(missionId, stageSceneImages, stageId, isGuidJump, isMissionHelper )
+    assert(type(missionId) == "number", "invalide missionId  " .. tostring(missionId))
+    assert(type(stageSceneImages) == "table", "invalide stageSceneImages  " .. tostring(stageSceneImages))
+
+    self._chapterId = missionId
+    self._missionData = nil
+    self._isGuidJump = isGuidJump
+    self._movingNode = nil
+    self._bgMovieLayer = nil
+    self._isNeedPopChalleng = true
+
+    -----获取指定跳转的关卡id下标
+    if stageId then
+        local stageList, _ = G_Me.allChapterData:getChapterStagesByID(missionId)
+        for i=1, #stageList do
+            local stageData = stageList[i]
+            if stageData:getId() == stageId then
+                self._initIndex = i
+                break
+            end
+        end
+    end
+
+    MissionChoseStageLayer.super.ctor(self, stageSceneImages, self._initIndex)
+    self._isMissionHelper = isMissionHelper
+end
+
+function MissionChoseStageLayer:_onChapterClearBoxClose( ... )
+    -- body
+    if self._missionData ~= nil and self._missionData:getCfgInfo().type == ChapterConfigConst.NORMAL_CHAPTER then
+        self:_playMoonboxAnim() ---播放月光宝盒获取动画        
+    else
+        G_Me.allChapterData:setNeedToJump2Next()
+        G_ModuleDirector:popModule()
+    end
+end
+
+function MissionChoseStageLayer:onEnter()
+    MissionChoseStageLayer.super.onEnter(self)
+    
+    self._missionData = G_Me.allChapterData:getChapterDataById(self._chapterId) --刷新本地数据。
+    local recordStageData = G_Me.allChapterData:getRecordStageStatus(self._chapterId)
+    self:showScrollItems(recordStageData)
+    self:setScrollIndex(recordStageData)
+
+    if self._missionData:getCfgInfo().bgm ~= 0 then
+        G_AudioManager:playBGM(self._missionData:getCfgInfo().bgm)
+    end
+
+    self._scrollLayer:setVisible(true)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_CLEAR_AWARDS_BOX_CLOSE,self._onChapterClearBoxClose,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_SUMAMARY_FINISH,self._onSumaryFinish,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MISSON_HELPER_START, self._onMissonHelperStart, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MISSON_HELPER_END, self._onMissonHelperEnd, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_AWARD_AUTO_CLOSE, self._onClearChapterEnter, self)
+	--围剿群妖击打boss
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_ATTACK_BOSS, self._onAttackBossCallback,self)
+    --击打boss失败
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_ATTACK_BOSS_FAIL, self._onAttackBossFailCallback,self)
+    if self._missionData:getCfgInfo().type == ChapterConfigConst.NORMAL_CHAPTER then
+        uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MISSON_HELPER_START1, self._onMissonHelperStart1, self)
+        if self._isMissionHelper then
+            self._isMissionHelper = false
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_MISSON_HELPER_START1, nil, false)
+        end
+    else
+        uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MISSON_HELPER_START1, self._onMissonHelperStart1, self)
+    end
+end
+
+function MissionChoseStageLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    MissionChoseStageLayer.super.onExit(self)
+    G_AudioManager:stopBGM(true)
+    G_AudioManager:playDefaultBGM()
+    self:removeChild(self._scrollLayer)
+    self._scrollLayer = nil
+    self._stageSceneImages=nil
+    self._initIndex = nil
+    self._isNeedPopChalleng = true
+    -- if self._missionData:getCfgInfo().type == ChapterConfigConst.NORMAL_CHAPTER and self._isMissonHelperStart and not G_Me.userBehaviorData:getLocalCommonCheck("mission_helper_normal_key02") then
+    --     self._isMissonHelperStart = false--保留一部分以前的代码，条件是新加的，如果加了这句代码，困难模式的跑不起来了
+    -- end
+end
+
+function MissionChoseStageLayer:showScrollItems(recordStageData)
+    --滑动场景
+    self._scrollLayer = require("app.scenes.mission.MissionStageScrollLayer").new(self._stageSceneImages, self._initIndex)
+    self:addChild(self._scrollLayer, 2)
+    self._scrollLayer:setUserGuideState(self._isGuidJump)
+    self._scrollLayer:setNeedPopChalleng(self._isNeedPopChalleng)
+    self._isNeedPopChalleng = false
+    self._scrollLayer:setOnScrollChange(function (index)
+        self:_onScrollChange(index)
+    end)
+    self._scrollLayer:setMissionData(self._missionData, recordStageData)
+end
+
+--刚刚通关本章节返回到关卡挑战地图
+function MissionChoseStageLayer:_onClearChapterEnter( ... )
+    -- body
+    local chapterId = self._missionData:getId()
+    self._scrollLayer:setFirstClearJump()
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_HIDE_HERO, nil, false, nil)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_HIDE_BOX_AND_RANK, nil, false, nil)
+    
+    if self._isMissonHelperStart and G_Me.userBehaviorData:getLocalCommonCheck("mission_helper_normal_key02") then
+        if self._missionData:hasRedPoint() then
+            self._scrollLayer:setAutoRunnig(true)
+            self:_showChapterBoxPop(chapterId, true)
+            return
+        else
+            local nextChapterId = self._missionData:getCfgInfo().next_chapter_id
+            if nextChapterId and nextChapterId > 0 then
+                G_ModuleDirector:replaceModule(nil, function()
+                    return require("app.scenes.mission.MissionChoseStageScene").new({missionId = nextChapterId}, true)
+                end)
+                return
+            end
+        end
+    end
+    
+    if self._missionData:getCfgInfo().type == ChapterConfigConst.NORMAL_CHAPTER then
+        if self._missionData:hasRedPoint() then
+            self:_showChapterBoxPop(chapterId)
+        else
+            self:_playMoonboxAnim() ---播放月光宝盒获取动画        
+        end
+    end
+end
+
+--非刚刚通关本章节返回到关卡挑战地图
+function MissionChoseStageLayer:_onOtherEnter( recordStageData )
+    -- body
+    if self._initIndex ~= nil then -- 指定跳转
+        self._scrollLayer:setDetermingJump()
+    else
+        -- self:_showChapterBoxPop(chapterId)
+        local hadEntered = self._missionData:getHasEnterd()
+        if hadEntered then --如果已经进入过
+            if recordStageData ~= nil then --在战斗之后的跳转，如果是第一次通关则往后跳转，否则正常跳转。
+                local isFinished = recordStageData:isFinished()
+                if isFinished then --不是第一次通关
+                    self._scrollLayer:setAfterBattleNotFirstFinishedJump(recordStageData:getId())
+                else
+                    self._scrollLayer:setAfterBattleFirstFinishedJump()
+                end
+            else
+                --普通情况下，如果全部关卡三星，而且所有的关卡宝箱都已经领取。直接跳转到最后一关
+                local stageList, progress = G_Me.allChapterData:getChapterStagesByID(self._missionData:getId())
+                local isAllClear = true
+                for i = 1, #stageList do
+                    local stage = stageList[i]
+                    if stage:getStar() ~= 3 or stage:hasRedPoint() then
+                        isAllClear = false
+                        break
+                    end
+                end
+                if isAllClear then
+                    self._scrollLayer:setAllClearJump()
+                else
+                    self._scrollLayer:setNormalJump()
+                end
+            end
+        else    
+            ---玩家首次进入
+            if G_Me.allChapterData:getOneKeyChapterNormal() and G_Me.userBehaviorData:getLocalCommonCheck("mission_helper_normal_key02") then
+                self._scrollLayer:setNormalJump()
+                self:_onMissonHelperStart1()
+            else
+                local isFirstAnimPlayed = G_Me.allChapterData:getChapterFirstEnterAnimPlayed(self._missionData:getId())
+                if not isFirstAnimPlayed then
+                    if self._missionData:getCfgInfo().poetry1 == "" then
+                        self._scrollLayer:setNormalJump()
+                    else
+                        self._scrollLayer:setFirstPlayAnim()
+                    end
+                    G_Me.allChapterData:setChapterFirstEnterAnimPlayed(self._missionData:getId())
+                else
+                    self._scrollLayer:setNormalJump()
+                end
+            end
+        end
+    end
+end
+
+function MissionChoseStageLayer:setScrollIndex(recordStageData)
+    local chapterId = self._missionData:getId()
+    local justClearChapterId = G_Me.allChapterData:getNormalChapterData():getJustClearChapterId()
+    if justClearChapterId == chapterId then
+        self:_onClearChapterEnter()
+    else
+        self:_onOtherEnter(recordStageData)
+    end
+end
+
+---播放获得月光宝盒碎片的动画
+function MissionChoseStageLayer:_playMoonboxAnim()
+    local moonBoxAppearLayer = MissionMoonBoxAppearLayer.new(function ()
+        self:removeChild(moonBoxAppearLayer)
+        G_Me.allChapterData:setNeedToJump2Next()
+        G_ModuleDirector:popModule()
+    end, G_lang.get("mission_chapter_title", {num = self._missionData:getOrder(), title = self._missionData:getCfgInfo().name}),  
+    self._missionData:getCfgInfo().subtitle)
+    self:addChild(moonBoxAppearLayer, 200)
+    moonBoxAppearLayer:setPosition(0, 0)
+
+    ---添加屏幕效果
+    self._bgMovieLayer = MissionMovieBackground.new()
+    self:addChild(self._bgMovieLayer, 300)
+end
+
+function MissionChoseStageLayer:_showChapterBoxPop( chapterId, autoRunning )
+    -- body
+    local function popEvent(eventType)
+        if eventType == G_Popup.EVENT_POPUP_CLOSE then
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_CLEAR_AWARDS_BOX_CLOSE,nil,false)
+        end
+    end
+
+    G_Popup.newPopupWithTouchEnd(function()
+        return require("app.scenes.mission.MissionPassChapterBoxPop").new(chapterId, autoRunning),popEvent
+    end)
+end
+
+--显示降妖界面
+function MissionChoseStageLayer:_showSpookyBossPop( buffData )
+    -- body
+    local function popEvent(eventType)
+        if eventType == G_Popup.EVENT_POPUP_CLOSE then
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SUMAMARY_FINISH,nil,false)
+        end
+    end
+
+    G_Popup.newPopupWithTouchEnd(function()
+        return require("app.scenes.mission.MissionSpookyBossPop").new(buffData,self._tempSpookyData),popEvent
+    end)
+end
+
+function MissionChoseStageLayer:_onSumaryFinish()
+    self:removeChild(self._scrollLayer)
+    self._missionData = G_Me.allChapterData:getChapterDataById(self._chapterId) --刷新本地数据。
+    local recordStageData = G_Me.allChapterData:getRecordStageStatus(self._chapterId)
+    self:showScrollItems(recordStageData)
+    self:setScrollIndex(recordStageData)
+    self:_onStartHelper()
+end
+
+function MissionChoseStageLayer:_onStartHelper()
+    if self._isMissonHelperStart then
+        --先处理一下围剿群妖(判断是都有围剿群妖的选项)
+        local settting = G_Me.userBehaviorData:getMissionSetting()
+        if settting and settting.autoUseJyl and G_Me.spookyData:hasMyBoss() then
+            local list = G_Me.spookyData:getBossList()
+            if #list > 0 then
+                self._tempSpookyData = self:_parseTempBossData(list[1])
+                self:_sendAttackSpookyBoss(self._tempSpookyData)
+                return
+            end
+        end
+        --继续执行关卡
+        local stage = self._missionData:getMinNotFinishStage()
+        if stage then
+            local items = self._scrollLayer:getItems()
+            for i = 1,#items do
+                local cStageData = items[i]:getStageData()
+                if cStageData and stage:getId() == cStageData:getId() then
+                    self._scrollLayer:_setSelectedIndex(i)
+                    items[i]:addChallengingNode(2,function()
+                        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_MISSON_HELPER_START,nil,false)
+                    end)
+                end
+            end
+        end
+    end
+end
+
+--发送挑战boss命令
+function MissionChoseStageLayer:_sendAttackSpookyBoss( devilData )
+	-- body
+	if type(devilData) ~= "table" then return end
+
+	if self._isStop == true then return end
+    self._spookySetting = G_Me.userBehaviorData:getSpookySetting()
+	local uid = devilData.uid
+	local cfg = devilData.cfg
+
+	local blue_check = self._spookySetting.blue_check
+	local purple_check = self._spookySetting.purple_check
+	local orange_check = self._spookySetting.orange_check
+
+	local mode = 1 --  //挑戰模式 1 普通攻擊 2 全力一擊
+	local attackType = 1 --//挑戰模式 0 正常挑战 1 扫荡
+
+	if cfg.quality == 3 then
+		mode = blue_check == 1 and 1 or 2
+	elseif cfg.quality == 4 then
+		mode = purple_check == 1 and 1 or 2
+	elseif cfg.quality >= 5 then
+		mode = orange_check == 1 and 1 or 2
+	end
+
+	local numCost = 1
+	if mode == 2 then
+		local isInEventTime = G_Me.spookyData:checkInSpecialEventTime(1)
+		numCost = isInEventTime and 1 or 2
+	end
+
+	local msg = {uid = uid, mode = mode,attack_type = attackType}
+	local currViagra = G_Me.userData.viagra --当前拥有的降妖次数
+	local numOwnJyl = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM,ItemConst.JIAO_YAO_LING_ID)
+    --todo 降妖令不足
+    local notEnough = function()
+        local params = TypeConverter.convert({type = 5,value = 4})
+        local strTips = G_lang.get("lang_vip_item_not_enough",{item = params.cfg.name})
+        G_Popup.tip(strTips)
+    end
+	if currViagra >= numCost then
+		G_HandlersManager.spookyHandler:sendAttackDevil(msg)
+	else
+		if numOwnJyl + currViagra >= numCost then
+			local isAutoUse = self._spookySetting.isAutoUse
+			if isAutoUse then
+				G_HandlersManager.PropsHandler:sendUseItem(ItemConst.JIAO_YAO_LING_ID,numCost - currViagra)
+			else
+                notEnough()
+			end
+		else
+            notEnough()
+		end
+	end
+end
+
+--挑战boss
+function MissionChoseStageLayer:_onAttackBossCallback( buffData )
+	-- body
+	if self._isStop == true then return end
+
+	assert(type(buffData) == "table","buffData can't be nii")
+	local status = rawget(buffData,"status")
+	local public = rawget(buffData,"public") or false
+	local uid = rawget(buffData,"uid") or 0
+    self._spookySetting = G_Me.userBehaviorData:getSpookySetting()
+    if status == 0 then
+        --未击杀
+
+        if public == true then
+            --分享
+            local isShare = self._spookySetting.isShare
+            if isShare then
+                self:_sendShareSpookyBoss()
+            else
+                self:_sendAttackSpookyBoss(self._tempSpookyData)
+            end
+        else
+            --继续击杀
+            self:_sendAttackSpookyBoss(self._tempSpookyData)
+        end
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SUMAMARY_FINISH,nil,false)
+    else
+        self:_showSpookyBossPop(buffData)
+    end
+end
+
+--解析群妖数据
+function MissionChoseStageLayer:_parseTempBossData( buffData )
+	local t = {}
+	t.id = rawget(buffData,"id") or 0
+	t.hp = rawget(buffData,"hp") or 0
+	t.uid = rawget(buffData,"user_id") or 0
+	t.level = rawget(buffData,"level") or 0
+	t.maxHp = rawget(buffData,"max_hp") or 0
+	t.name = rawget(buffData,"name") or 0
+	t.endTime = rawget(buffData,"end_time") or 0
+	t.public = rawget(buffData,"public") or 0
+	t.baseId = rawget(buffData,"base_id") or 0
+	t.cfg = require("app.cfg.devil_info").get(t.id)
+	assert(t.cfg,"devil_info can't find id = "..tostring(t.id))
+	return t
+end
+
+--分享降妖信息
+function MissionChoseStageLayer:_sendShareSpookyBoss( ... )
+	G_HandlersManager.spookyHandler:sendShare()
+end
+--挑战失败（已被他人击杀）
+function MissionChoseStageLayer:_onAttackBossFailCallback( ... )
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SUMAMARY_FINISH,nil,false)
+end
+
+function MissionChoseStageLayer:_onMissonHelperStart()
+    self._isMissonHelperStart = true
+end
+
+function MissionChoseStageLayer:_onMissonHelperStart1()
+    self._isMissonHelperStart = true
+    self:_onStartHelper()
+end
+
+function MissionChoseStageLayer:_onMissonHelperEnd()
+    G_Me.allChapterData:setOneKeyChapterNormal(false)
+    self._isMissonHelperStart = false
+end
+
+return MissionChoseStageLayer

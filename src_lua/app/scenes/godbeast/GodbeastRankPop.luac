@@ -1,0 +1,285 @@
+--[[
+	Author:			shuihuo
+	Data:			2019年10月14日
+	Description:	异兽来袭排行榜
+	Version:		4.3.0
+]]
+local GodbeastRankPop = class("GodbeastRankPop", function ( ... )
+	return display.newNode()
+end)
+
+local RankConst = require("app.const.RankConst")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local GodbeastHelper = require("app.scenes.godbeast.GodbeastHelper")
+local GodbeastConst = require("app.const.GodbeastConst")
+local TextHelper = require("app.common.TextHelper")
+
+GodbeastRankPop.TAB_DAMAGE = 1  --伤害排行
+GodbeastRankPop.TAB_AWARD  = 2  --奖励显示  
+
+GodbeastRankPop.CELL_NUM = 100  --排行数据
+
+function GodbeastRankPop:ctor(stageId, bossId)
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._panelSize = nil
+	self._myRank = 0
+	self._myValue = 0
+	self._index = GodbeastRankPop.TAB_DAMAGE
+	self._handler = nil
+	self._stageId = stageId or 1  --默认第一层
+	self._bossId = bossId or 0    --默认0，代表首领boss
+	self._rankType = bossId == 0 and 2 or 1 --排行榜类型（1表示普通boss,2表示首领boss）
+
+	self._rankDataList = {}
+	self._listViewList = {}
+end
+
+function GodbeastRankPop:onEnter( ... )
+	-- body
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_ALL_NEW_SERVICE_RANK, self._onGetNewCommonBossRank, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODBEAST_SMALL_BOSS_RANK, self._onGetCommonBossRank, self)
+	self:_initUI()
+end
+
+function GodbeastRankPop:_initUI( ... )
+	-- body
+	self:setPosition(display.cx,display.cy)
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GodbeastRankPop", "godbeast"))
+	self:addChild(self._csbNode)
+
+	UpdateNodeHelper.updateCommonFullPop(self,G_lang.get("common_title_rank"),function()
+		self:removeFromParent(true)
+	end)
+
+	self:_startHandler()
+	self._csbNode:updateLabel("Text_no_info", G_lang.get("common_text_no_rank_data"))
+	self._csbNode:updateLabel("Text_rank_title", G_lang.get("common_text_my_rank"))
+	self._csbNode:updateLabel("Text_award_title", G_lang.get("common_text_get_award"))
+	self._csbNode:updateLabel("Text_desc_info", G_lang.get("common_text_rank_award"))
+	self._csbNode:updateLabel("Text_desc_time", G_lang.get("lang_godbeast_rank_time"))
+	self._csbNode:getSubNodeByName("Panel_list")
+	self._csbNode:getSubNodeByName("Node_award"):setVisible(false)
+
+	self._panelSize = self._csbNode:getSubNodeByName("Panel_list"):getContentSize()
+
+	local nodeTab = self._csbNode:getSubNodeByName("ProjectNode_tab_buttons")
+	local TabButtonsHelper = require("app.common.TabButtonsHelper")
+	local tabCtrl = TabButtonsHelper.updateTabButtons(nodeTab,{
+		tabs = {
+			{text = G_lang.get("common_btn_damage_rank")},
+			{text = G_lang.get("common_rank_award")},
+		},
+		isBig = false,
+	}, handler(self, self._onTabChanged))
+	tabCtrl.setSelected(self._index)
+end
+
+function GodbeastRankPop:_startHandler()
+	local _,endTime = G_Me.godbeastData:getOpenTime()
+	local leftTime = endTime - G_ServerTime:getTime()
+    if self._handler == nil and leftTime > 0 then
+    	self._handler = GlobalFunc.addTimer(1, handler(self,self._updateSchedule))
+    end
+    self:_updateSchedule()
+end
+
+function GodbeastRankPop:_stoptHandler()
+    if self._handler ~= nil then
+    	GlobalFunc.removeTimer(self._handler)
+        self._handler = nil
+    end
+end
+
+function GodbeastRankPop:_updateSchedule()
+    --结束时间(区分好主题结束时间和赛季玩法结束时间)
+    local _,endTime = G_Me.godbeastData:getOpenTime()
+    local leftTime = endTime - G_ServerTime:getTime()
+    if leftTime < 0 then
+    	self._csbNode:updateLabel("Text_act_time", G_lang.get("activity_text_is_over"))
+    else
+    	local eTime = G_ServerTime:getLeftHMSFormat(endTime)
+		self._csbNode:updateLabel("Text_act_time", eTime)
+    end
+    if not G_Me.godbeastData:isOpen() then
+    	self:_stoptHandler()
+    end
+end
+
+function GodbeastRankPop:_onTabChanged( index )
+	local view = self._listViewList[self._index]
+	if view ~= nil then
+		view:setVisible(false)
+	end
+	if self._rankDataList[index] ~= nil then
+		self:_updateListView(index)
+	else
+		self:_requestRankData(index)
+	end
+
+	self._index = index
+	local viewNew = self._listViewList[self._index]
+	if viewNew ~= nil then
+		viewNew:setVisible(true)
+	end
+end
+
+function GodbeastRankPop:_updateListView(index)
+	--根据cell的类和单元格高度创建列表
+	local list = self._listViewList[index]
+	local data = self._rankDataList[index]
+	--全服的虚位以待
+	local allNum = index == GodbeastRankPop.TAB_DAMAGE and GodbeastRankPop.CELL_NUM or #data
+	if list == nil then
+		local panel = self._csbNode:getSubNodeByName("Panel_list")
+		local panelSize = panel:getContentSize()
+		local cellClass = "app.scenes.common.CommonRankRewardCell"
+		if index == GodbeastRankPop.TAB_DAMAGE then
+			cellClass = "app.scenes.common.CommonRankScoreCell"
+		end
+		local wWidth = 542
+		local wHight = 104
+		list = require("app.ui.WListView").new(panelSize.width, panelSize.height, wWidth, wHight)
+		panel:addChild(list)
+		list:setCreateCell(function (view, idx)
+			return require(cellClass).new()
+		end)
+		self._listViewList[index] = list
+		list:setUpdateCell(function (view, cell, idx)
+			cell:updataData(data[idx+1], idx)
+		end)
+		list:setCellNums(allNum)
+	else
+		list:updateCellNums(allNum)
+	end
+	self._csbNode:updateLabel("Text_no_info", {visible = allNum==0})
+	self:_updateUIInfo()
+end
+
+function GodbeastRankPop:_requestRankData(index)
+	if index == GodbeastRankPop.TAB_DAMAGE then
+		self:performWithDelay(function()
+			if self._bossId == 0 then
+				local rankId = RankConst.ID_GODBEAST_BIG_BOSS + self._stageId - 1
+    			G_HandlersManager.commonHandler:sendGetNewCommonCrossRank(rankId)
+			else
+				G_HandlersManager.godbeastHandler:sendGodBeastGetSmallBossRank(self._bossId)
+			end
+        end, 0.1)
+	elseif index == GodbeastRankPop.TAB_AWARD then
+		self._rankDataList[index] = GodbeastHelper.getAllRankAwardInfo(self._rankType, self._stageId)
+		self:_updateListView(index)
+	end
+end
+
+--重新调整奖励位置
+function GodbeastRankPop:_resetResNodePos()
+	local posX = 590
+	for i=1,GodbeastConst.GODBEAST_RANK_AWARD do
+		local resIndex = GodbeastConst.GODBEAST_RANK_AWARD-i+1
+		local proRes = self._csbNode:getSubNodeByName("ProjectNode_award_"..resIndex)
+		local rWidth = self:_getResNodeWidth(proRes)
+		posX = posX-rWidth-5
+		proRes:setPositionX(posX)
+	end
+	local awardTitle = self._csbNode:getSubNodeByName("Text_award_title")
+	awardTitle:setPositionX(posX-awardTitle:getContentSize().width-20)
+end
+
+--获取单个奖励宽度
+function GodbeastRankPop:_getResNodeWidth(node)
+	local width = 0
+	if node and node:isVisible() then
+		width =	width + node:getSubNodeByName("Image_res_icon"):getContentSize().width
+		width =	width + node:getSubNodeByName("Text_res_num"):getContentSize().width
+	end
+	return width
+end
+
+--更新底部信息
+function GodbeastRankPop:_updateUIInfo()
+	local strRank = self._myRank == 0 and G_lang.get("common_text_no_rank") or tostring(self._myRank)
+	self._csbNode:updateLabel("Text_rank_value",strRank)
+	local awards = GodbeastHelper.getRankAwards(self._rankType, self._stageId, self._myRank)
+	local awardNode = self._csbNode:getSubNodeByName("Node_award")
+	awardNode:setVisible(#awards>0)
+	for i=1,4 do
+		--奖励物品
+		local proRes = awardNode:getSubNodeByName("ProjectNode_award_"..i)
+		local award = awards[i]
+		if award then
+			UpdateNodeHelper.updateCommonResNode(proRes,{
+				type = award.type,
+				value = award.value,
+				size = award.size,
+				amountColor = G_Colors.COLOR_SCENE_TITLE
+			})
+		end
+		proRes:setVisible(award~=nil)
+	end
+	--updateNodeAlign无法计算node类型下多个元素宽度，适配暂时不适，此处自行适配
+	self:_resetResNodePos()
+end
+
+--boss排行榜信息
+function GodbeastRankPop:_onGetCommonBossRank( data )
+	local rankList 	= rawget(data, "damage_user") or {}
+	local myRank    = 0
+	local dataList = {}
+	for i=1,#rankList do
+		local simpleUser = GlobalFunc.parseSimpleUser(rawget(rankList[i], "simple_user") or {})
+		local damage = rawget(rankList[i], "damage") or 0
+		local userRank = i
+		if G_Me.userData.id == simpleUser.uid then
+			myRank = userRank
+		end
+		local userInfo = {
+			score 		= TextHelper.getAmountText(damage),
+			rank 		= userRank,
+			simpleUser  = simpleUser,
+			isAllServer = true,   --是否全服信息
+			scoreDesc 	= G_lang.get("txt_cell_attack")
+		}
+		table.insert(dataList, userInfo)
+	end
+	self._myRank = myRank
+	self._rankDataList[GodbeastRankPop.TAB_DAMAGE] = dataList
+	self:_updateListView(GodbeastRankPop.TAB_DAMAGE)
+end
+
+--boss排行榜信息
+function GodbeastRankPop:_onGetNewCommonBossRank( data )
+	local rankList 	= rawget(data, "rank_info") or {}
+	local dataList = {}
+	for i=1,#rankList do
+		local simpleUser = GlobalFunc.parseSimpleUser(rawget(rankList[i], "user") or {})
+		local damage = rawget(rankList[i], "rank_value") or 0
+		local userRank = rankList[i].rank
+		local userInfo = {
+			score 		= TextHelper.getAmountText(damage),
+			rank 		= userRank,
+			simpleUser  = simpleUser,
+			isAllServer = true,   --是否全服信息
+			scoreDesc 	= G_lang.get("txt_cell_attack")
+		}
+		table.insert(dataList, userInfo)
+	end
+	local selfRank = rawget(data,"self_info") or {}
+    self._myRank = rawget(selfRank, "self_rank") or 0
+	self._rankDataList[GodbeastRankPop.TAB_DAMAGE] = dataList
+	self:_updateListView(GodbeastRankPop.TAB_DAMAGE)
+end
+
+function GodbeastRankPop:onExit( ... )
+	-- body
+	self:_stoptHandler()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._listViewList = {}
+end
+
+return GodbeastRankPop

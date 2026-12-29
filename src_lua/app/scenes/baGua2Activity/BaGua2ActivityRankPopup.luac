@@ -1,0 +1,418 @@
+--[====================[
+
+	新八卦祈福排行榜
+
+]====================]
+
+local BaGua2ActivityRankPopup = class("BaGua2ActivityRankPopup", function ( ... )
+	return display.newNode()
+end)
+
+
+local SchedulerHelper = require("app.common.SchedulerHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local BaGuaActivityConst = require("app.const.BaGuaActivityConst")
+
+local TAB_INDEX_1 = 1      --排行榜1
+local TAB_INDEX_2 = 2      --排行奖励1
+local TAB_INDEX_3 = 3      --排行榜2
+local TAB_INDEX_4 = 4      --排行榜奖励2
+local REFRESH_INTERVAL = 1 --刷新间隔
+
+--最大页签
+BaGua2ActivityRankPopup.TAB_INDEX_MAXS = {
+	[BaGuaActivityConst.ACT_TYPE_GOLD] = 4,
+	[BaGuaActivityConst.ACT_TYPE_PURPLE] = 3,
+}
+
+--排行榜奖励类型
+BaGua2ActivityRankPopup.RANK_REWARD_TYPES = {
+	[BaGuaActivityConst.ACT_TYPE_GOLD] = 5,
+	[BaGuaActivityConst.ACT_TYPE_PURPLE] = 6,
+}
+
+function BaGua2ActivityRankPopup:ctor( ... )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+	self._tabIndex = 1 		-- 页签序号
+	self._viewList = {} 		-- 列表的列表
+
+	self._rankListData = {} 	-- 排行榜数据
+	self._rewardListData = {} 	-- 排行奖励数据（界面缓存）
+
+	self._tabBtns = nil 		-- 页签
+	self._refreshBtn = nil 		-- 刷新按钮
+	self._refreshHandler = nil  -- 刷新倒计时
+
+	self._scoreRank = 0
+	self._needScore = G_Me.baGua2ActivityData:getNeedScore()
+end
+
+function BaGua2ActivityRankPopup:onEnter( ... )
+	self._scoreRank = 0
+
+	self:_initUI()
+
+	self:_initRankRewardList()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BAGUA_ACTIVITY_GET_RANK,	self._onGetRank,	self)
+end
+
+function BaGua2ActivityRankPopup:onExit( ... )
+
+	if self._tabManager then
+		self._tabManager:removeAll()
+		self._tabManager = nil
+	end
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	if self._refreshHandler ~= nil then
+		SchedulerHelper.cancelCountdown(self._refreshHandler)
+		self._refreshHandler = nil
+	end
+
+	self._viewList = {}
+	self._rankListData = {}
+	self._tabBtns = nil
+
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+--获取排行榜奖励配置信息
+function BaGua2ActivityRankPopup:_initRankRewardList()
+	local baGuaActType = G_Me.baGua2ActivityData:getActType()
+	local rankRewardType = BaGua2ActivityRankPopup.RANK_REWARD_TYPES[baGuaActType]
+
+	self._rewardListData = {}
+
+	local dataList = {ConfigHelper.match("rank_reward_info", function(info)
+		return info.rank_type == rankRewardType end)
+	}
+	for i = 1,#dataList do
+		local info = dataList[i]
+		local rDataList = self._rewardListData[info.type] or {}
+		rDataList[#rDataList + 1] = info
+		self._rewardListData[info.type] = rDataList
+	end
+
+	for k,rDataList in pairs(self._rewardListData) do
+		table.sort(rDataList, function(lCfg, rCfg)
+			return lCfg.min_rank < rCfg.min_rank
+		end)
+	end
+end
+
+function BaGua2ActivityRankPopup:_onRefreshBtn( ... )
+	self:_sendGetRank()
+
+	if self._refreshHandler ~= nil then
+		SchedulerHelper.cancelCountdown(self._refreshHandler)
+		self._refreshHandler = nil
+	end
+
+	self._refreshHandler = SchedulerHelper.newCountdown(1,1,function ( time, remainDuration, key )
+		UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+		{
+			state = UpdateButtonHelper.STATE_GRAY,
+			desc = tostring(math.ceil(remainDuration))
+		})
+	end,
+	function ( ... )
+		UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+		{
+			state = UpdateButtonHelper.STATE_NORMAL,
+			desc = G_lang.get("common_btn_to_refresh")
+		})
+
+		self._refreshHandler = nil
+	end)
+
+	UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+	{
+		state = UpdateButtonHelper.STATE_GRAY,
+		desc = REFRESH_INTERVAL,
+	})
+end
+
+
+-- 初始化
+function BaGua2ActivityRankPopup:_initUI( ... )
+
+	self._tabManager = require("app.common.TabLayerController").new()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("BaGua2ActivityRankPopup","baGua2Activity"))
+	self:addChild(self._csbNode)
+	self:center()
+
+	UpdateNodeHelper.updateCommonFullPop(self,G_lang.get("common_title_rank"))
+	self._refreshBtn = self._csbNode:getSubNodeByName("ProjectNode_refresh")
+	self._panelList =self._csbNode:getSubNodeByName("Panel_list")
+
+	UpdateButtonHelper.updateNormalButton(self._refreshBtn,
+		{state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_to_refresh"),
+		callback = handler(self, self._onRefreshBtn),
+    })
+
+	--只有紫金时装3个页签，金时装4个页签
+	local tabs = {}
+	local actType = G_Me.baGua2ActivityData:getActType()
+	local maxTab = BaGua2ActivityRankPopup.TAB_INDEX_MAXS[actType]
+	for i=1,maxTab do
+		tabs[i] = {text = G_lang.get("lang_bagua2_activity_title_rank"..actType.. i)}
+	end
+
+	local nodeTabButtons = self._csbNode:getSubNodeByName("ProjectNode_tab_buttons")
+	local params = {
+        tabs = tabs,
+        defaultIndex = 1,
+        isBig = false,
+        bgWidth = 596,
+    }
+
+    -- 更新页签
+    self._tabBtns = require("app.common.TabButtonsHelper").updateTabButtons(nodeTabButtons,params,handler(self,self._showPanel))
+
+    self:_updatetRankInfo()
+end
+
+function BaGua2ActivityRankPopup:_updatetRankInfo()
+	local actType = G_Me.baGua2ActivityData:getActType()
+	local conditionLabel = self._csbNode:updateLabel("Text_tips1","")
+	local conditionLabel1 = self._csbNode:updateLabel("Text_tips2","")
+	local conditionLabel2 = self._csbNode:updateLabel("Text_tips3","")
+	local rankType
+	if actType == BaGuaActivityConst.ACT_TYPE_GOLD then
+		if self._tabIndex == TAB_INDEX_1 or self._tabIndex == TAB_INDEX_2 then
+			rankType = 1
+		end
+	end
+	if rankType ~= nil then
+		local richDesc = G_lang.get("lang_bagua2_activity_rank_tips3_rich",{
+			score = G_Me.baGua2ActivityData:getNeedScore(rankType)
+		})
+		self:_updateRichText(conditionLabel2,"tips3_rich",richDesc)
+	else
+		local needLevelRank = G_Me.baGua2ActivityData:getNeedLevelRank()
+		local needMoney = G_Me.baGua2ActivityData:getNeedRechargeMoney()
+
+		local conditionLabel = self._csbNode:updateLabel("Text_tips1","")
+		local richDesc = G_lang.get("lang_bagua2_activity_rank_tips1_rich",{
+			rank  = needLevelRank,
+			money = needMoney
+		})
+		self:_updateRichText(conditionLabel,"tips1_rich",richDesc)
+
+
+		local richDesc1 = G_lang.get("lang_bagua2_activity_rank_tips2_rich",{
+			score = G_Me.baGua2ActivityData:getNeedScore()
+		})
+		self:_updateRichText(conditionLabel1,"tips2_rich",richDesc1)
+	end
+
+	conditionLabel:setVisible(rankType == nil)
+	conditionLabel1:setVisible(rankType == nil)
+	conditionLabel2:setVisible(rankType ~= nil)
+end
+
+function BaGua2ActivityRankPopup:_updateRichText(parentNode,childName,richDesc)
+	local richTxt = parentNode:getChildByName(childName)
+	if richTxt == nil then
+		richTxt = ccui.RichText:createWithContent(richDesc)
+		richTxt:setName(childName)
+		parentNode:addChild(richTxt)
+	else
+		richTxt:setRichTextWithJson(richDesc)
+	end
+    richTxt:formatText()
+    local size = richTxt:getVirtualRendererSize()
+    richTxt:setPosition(cc.p(0, size.height/2-10))
+end
+
+--获取积分页签位置
+function BaGua2ActivityRankPopup:_getScoreIndex()
+	local scoreIndex
+	local actType = G_Me.baGua2ActivityData:getActType()
+	if actType == BaGuaActivityConst.ACT_TYPE_GOLD then
+		scoreIndex = TAB_INDEX_1
+	else
+		scoreIndex = TAB_INDEX_3
+	end
+	return scoreIndex
+end
+
+-- 更新排名
+function BaGua2ActivityRankPopup:_updateRank( ... )
+	local rankTxt = ""
+	local scoreIndex = self:_getScoreIndex()
+	local isScore = self._tabIndex == scoreIndex or (scoreIndex == TAB_INDEX_1 and self._tabIndex == TAB_INDEX_2)
+
+	if isScore then
+		rankTxt = self._scoreRank == 0 and G_lang.get("common_text_no_rank") or tostring(self._scoreRank)
+	else
+		local isQualify = G_Me.baGua2ActivityData:canEnterRank()
+		if not isQualify then
+			rankTxt = G_lang.get("common_text_no")
+		else
+			local rank = G_Me.baGua2ActivityData:getRank()
+			rankTxt = rank == 0 and G_lang.get("common_text_no_rank") or tostring(rank)
+		end
+	end
+	self._csbNode:updateLabel("Text_my_rank", rankTxt)
+
+	local actType = G_Me.baGua2ActivityData:getActType()
+	local isShowScoreTip = actType == BaGuaActivityConst.ACT_TYPE_PURPLE and
+						   self._tabIndex == TAB_INDEX_3
+
+	self._csbNode:updateLabel("Text_info", {
+		text = isShowScoreTip and G_lang.get("lang_bagua2_activity_rank_info") or G_lang.get("lang_be_god_rank_desc1")
+	})
+	self._csbNode:updateLabel("Text_rank_title", {
+		text = isScore and G_lang.get("lang_bagua2_activity_rank_score") or G_lang.get("common_text_my_rank")
+	})
+
+end
+
+-- 更新积分
+function BaGua2ActivityRankPopup:_updateScore( ... )
+	local score = G_Me.baGua2ActivityData:getTotalScore()
+	self._csbNode:updateLabel("Text_my_score", score)
+end
+
+
+-- 更新排行榜
+function BaGua2ActivityRankPopup:_updateRankList( ... )
+	local listView = self._tabManager:getLayerByIndex(self._tabIndex)
+	local needRefresh = false
+	if listView == nil then
+		local size = self._panelList:getContentSize()
+		listView = require("app.ui.WListView").new(size.width,size.height - 70,548,105)
+		listView:setPositionY(2)
+		self._tabManager:insertLayer(self._tabIndex,listView)
+
+		listView:setCreateCell(function ( view, idx )
+			return require("app.scenes.baGua2Activity.BaGua2ActivityRankCell").new()
+		end)
+
+		listView:setUpdateCell(function ( view,cell,idx )
+			cell:setInfo(self._rankListData[self._tabIndex][idx + 1], idx)
+		end)
+
+	end
+
+	--没有的话显示虚位以待
+	local actType = G_Me.baGua2ActivityData:getActType()
+	if self._tabIndex == TAB_INDEX_3 and actType == BaGuaActivityConst.ACT_TYPE_PURPLE then
+		local dataList = self._rankListData[self._tabIndex] or {}
+		listView:setCellNums(#dataList)
+	else
+		listView:setCellNums(100)
+	end
+end
+
+
+-- 更新排行奖励
+function BaGua2ActivityRankPopup:_updateRewardList(tabIndex)
+	local listView = self._tabManager:getLayerByIndex(tabIndex)
+	local baGuaActType = G_Me.baGua2ActivityData:getActType()
+	local dataIndex
+	if baGuaActType == BaGuaActivityConst.ACT_TYPE_GOLD then
+		dataIndex = tabIndex == TAB_INDEX_2 and 1 or 2
+	else
+		dataIndex = 2
+	end
+	if listView == nil then
+		listView = require("app.ui.WListView").new(self._panelList:getContentSize().width,self._panelList:getContentSize().height - 70,548,105)
+		listView:setPositionY(2)
+		self._tabManager:insertLayer(tabIndex,listView)
+		listView:setCreateCell(function ( view, idx )
+			return require("app.scenes.baGua2Activity.BaGua2ActivityRankRewardCell").new()
+		end)
+
+		listView:setUpdateCell(function ( view,cell,idx )
+			cell:setInfo(self._rewardListData[dataIndex][idx + 1])
+		end)
+
+		listView:setCellNums(#self._rewardListData[dataIndex])
+
+	end
+
+end
+
+-- 显示面板
+function BaGua2ActivityRankPopup:_showPanel( tabIndex )
+
+	self._tabIndex = tabIndex
+
+	--积分和排行榜
+	if tabIndex ~= TAB_INDEX_2 and tabIndex ~= TAB_INDEX_4 then
+		if self._rankListData[self._tabIndex] == nil then
+			self:_sendGetRank()
+			return
+		else
+			self:_updateRankList()
+		end
+	else
+		self:_updateRewardList(tabIndex)
+	end
+
+	self._refreshBtn:setVisible(tabIndex~= TAB_INDEX_2 and tabIndex ~= TAB_INDEX_4)
+
+	self._tabManager:switchTo(tabIndex,self._panelList)
+
+	-- 更新排名积分
+    self:_updateRank()
+    self:_updateScore()
+    self:_updatetRankInfo()
+end
+
+function BaGua2ActivityRankPopup:_sendGetRank()
+	local baGuaActType = G_Me.baGua2ActivityData:getActType()
+	if baGuaActType == BaGuaActivityConst.ACT_TYPE_GOLD then
+		G_HandlersManager.baGua2ActivityHandler:sendGetPrayRank(self._tabIndex == TAB_INDEX_3 and 2 or 1)
+	else
+		G_HandlersManager.baGua2ActivityHandler:sendGetPrayRank(self._tabIndex == TAB_INDEX_3 and 1 or 2)
+	end
+end
+
+
+-- 获取到排行
+function BaGua2ActivityRankPopup:_onGetRank( decodeBuffer )
+	if type(decodeBuffer) ~= "table" then return end
+
+	self._rankListData[self._tabIndex] = {}
+
+	local userRank = rawget(decodeBuffer, "user_rank") or 0
+	local scoreIndex = self:_getScoreIndex()
+	if self._tabIndex == scoreIndex then
+		self._scoreRank = userRank
+	end
+
+	local rankList = rawget(decodeBuffer,"rank_list") or {}
+	for i,data in ipairs(rankList) do
+		if self._tabIndex == TAB_INDEX_3 or
+			self._tabIndex == TAB_INDEX_1 then
+			local user = data.simple_user
+			local item = {}
+			item.id = data.user_id
+			item.rank = data.rank
+			item.score = data.score
+			item.baseId = user.base_id
+			item.name = user.name
+			item.title = user.title
+
+			table.insert(self._rankListData[self._tabIndex], item)
+		end
+	end
+
+	self:_showPanel(self._tabIndex)
+end
+
+return BaGua2ActivityRankPopup

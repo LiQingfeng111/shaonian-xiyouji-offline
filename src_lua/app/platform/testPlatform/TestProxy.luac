@@ -1,0 +1,195 @@
+--测试包用的平台接口代理类（开发包和qa包用）
+
+local TestProxy = class("TestProxy", require("app.platform.PlatformProxy"))
+local storage = require("app.storage.storage")
+local TEST_PROXY_FILE = "test_proxy.data"
+
+-- 测试充值地址
+TestProxy.RECHARGE_TEST_URL = "http://10.10.30.211/gm/tools/charge_test.php"
+
+function TestProxy:ctor(...)
+    TestProxy.super.ctor(self, ...)
+    self._opId=1
+end
+
+function TestProxy:_exitGame()
+    if G_NativeProxy.platform == "android" then
+        --退出游戏activity
+        G_NativeProxy.native_call("onExitGame",{})
+    end
+end
+
+-- 登陆平台
+function TestProxy:loginPlatform()
+    self._wantAutoEnterGame = false
+    self:_loginPlatform()
+end
+
+function TestProxy:_loginPlatform()
+    if not self._platform_uid or self._platform_uid == "" then
+        local proxyInfo = storage.load(storage.path(TEST_PROXY_FILE))
+        if proxyInfo and proxyInfo.userName ~= "" then
+            if DEBUG_FPS then
+                if proxyInfo[display.widthInPixels.."_"..display.heightInPixels] == nil then
+                    proxyInfo[display.widthInPixels.."_"..display.heightInPixels] = proxyInfo.userName
+                end
+                local deviceUserName = proxyInfo[display.widthInPixels.."_"..display.heightInPixels]
+                self:setUid(deviceUserName)
+                self:_onLoginedPlatform({uid=deviceUserName})
+            else
+                self:setUid(proxyInfo.userName)
+                self:_onLoginedPlatform({uid=proxyInfo.userName})
+            end
+        else
+            require("app.scenes.login.LoginPopup").new(display.getRunningScene(),function(name,pwd)
+                self:setUid(name)
+                self:_onLoginedPlatform({uid=name})
+            end)
+        end
+    else
+        require("app.common.ConfirmAlert").createConfirmText(G_lang.get("sdk_title_tishi"), G_lang.get("sdk_exit_message"), function()
+            self:setUid("")
+            local cfg = {}
+            if DEBUG_FPS then
+                cfg = storage.load(storage.path(TEST_PROXY_FILE)) or {}
+                cfg["userName"] = ""
+            else
+                cfg = {userName = ""}
+            end
+            storage.save(storage.path(TEST_PROXY_FILE), cfg)
+            require("app.scenes.login.LoginPopup").new(display.getRunningScene(),function(name,pwd)
+                self:setUid(name)
+                self:_onLoginedPlatform({uid=name})
+            end)
+        end)
+    end
+    
+
+    --一般来说这个时候是要弹出一个登陆框让玩家输入用户名和密码(参考91和PP助手)
+    --由于我们这里是测试用的假平台, 再做一个自动登陆好了
+    --[[if self._wantAutoEnterGame and self:getLoginUserName() ~= "" then
+        local userName = self:getLoginUserName()
+        self:_onLoginedPlatform({uid =userName})
+        return
+    end]]
+end
+
+function TestProxy:getToken(url, osdk_user_id, callback)
+    local server = self:getLoginServer()
+    local url = server.login
+    TestProxy.super.getToken(self, url, osdk_user_id, callback)
+end
+
+function TestProxy:_onLoginedPlatform(params)
+    self._osdk_user_id = params.uid
+    local cfg = {}
+    if DEBUG_FPS then
+        cfg = storage.load(storage.path(TEST_PROXY_FILE)) or {}
+        cfg[display.widthInPixels.."_"..display.heightInPixels] = self._osdk_user_id
+    end
+    cfg["userName"] = self._osdk_user_id
+    storage.save(storage.path(TEST_PROXY_FILE), cfg)
+     --开始跟verify接口交互取到token
+
+    --logError("TestProxy:_onLoginedPlatform uid= ", tostring(self._osdk_user_id))
+    local server = self:getLoginServer()
+    local url = server.login
+    self:getToken(url, self._osdk_user_id)
+end
+
+--设置opid， 用于批量创角
+function TestProxy:setOpId(opId)
+    self._opId = opId or 1
+end
+
+function TestProxy:getOpId()
+    if self._opId ~= 1 then return self._opId end
+    return TestProxy.super.getOpId(self)
+end
+
+function TestProxy:getLoginUserName()
+    if self._platform_uid and self._platform_uid ~= "" then
+        return self._platform_uid
+    end
+
+    return G_lang.get("sdk_platform_notlogined")
+end
+
+
+function TestProxy:recharge(price, productId, productName, payExtra)
+    if TestProxy.super.recharge(self, price, productId, productName, payExtra) == 0 then
+        --官方渠道会禁充
+        if self:getRechageStatus() == 0 then
+            G_Popup.tip(G_lang.get("lang_anti_addiction_ban_rechage_tip"))
+            return
+        end
+        if TestProxy.RECHARGE_TEST_URL == nil then
+            print('RECHARGE_TEST_URL is nil so faild one11111111111111111111111111')
+            G_Popup.tip("测试充值失败！！！")
+        else
+           self:pay(price, productId, productName, payExtra)
+        end
+    end
+end
+
+function TestProxy:pay(price, productId, productName, payExtra)
+    local sid = self:getLoginServer().id--服务器id
+    local uuid = G_Me.platformData.yzuid
+    local order_id = G_ServerTime:getTime()--订单号
+    local product_id = productId--商品id
+    local amount = price--黄金数量
+    local opid = 1--渠道id
+    local url = TestProxy.RECHARGE_TEST_URL
+    url = url .. "?sid=" .. sid
+    url = url .. "&uuid=" .. uuid
+    url = url .. "&order_id=" .. order_id
+    url = url .. "&product_id=" .. product_id
+    url = url .. "&amount=" .. amount
+    url = url .. "&opid=" .. opid
+    url = url .. "&sdk_pay_extend=" .. payExtra  --额外充值参数，用于支持充值归属哪个模块
+
+
+    local xhr = cc.XMLHttpRequest:new()
+    xhr.responseType = cc.XMLHTTPREQUEST_RESPONSE_STRING
+    xhr:open("POST", url)
+
+    local function onReadyStateChange()
+        if xhr.readyState == 4 and (xhr.status >= 200 and xhr.status < 207) then
+            print(xhr.response)
+        else
+            print("xhr.readyState is:", xhr.readyState, "xhr.status is: ",xhr.status)
+            print('  faild two222222222222222')
+            G_Popup.tip("测试充值失败！！！")
+        end
+    end
+
+    xhr:registerScriptHandler(onReadyStateChange)
+    xhr:send()
+end
+
+
+function TestProxy:getAdDeviceId()
+    
+    local str = "Test Simulator"
+
+    local curAppVersion = G_NativeProxy.getAppVersion() or "1.2.0"
+    local tarAppVersion = "1.2.0"
+    local compare = G_NativeProxy.versionCompare(curAppVersion, tarAppVersion)
+
+    local content = {
+        device = str,
+        moblie = G_NativeProxy.model,
+        ad = compare >= 0 and require("upgrade.ComSdkUtils").call("getCollectionData", nil, "string") or ""
+    }
+
+    -- debug
+    content.ad = [[{"device_name":"Junchao's iPhone 6s","bundle_id":"com.uuzu.nznh","idfv":"7A64A21C-C624-4FB4-A36D-A850FFE206A4","os_version":"iOS10.0.2","operator":"chinaMobile","language":"zh-Hans-CN","device_type":"iPhone 6s","network":"WiFi","idfa":"0951FD47-788E-4042-B491-7E73C2711EDA"}]]
+
+    str = json.encode(content)
+    -- dump(str)
+
+    return str
+
+end
+
+return TestProxy

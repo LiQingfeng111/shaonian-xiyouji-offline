@@ -16,3 +16,23 @@ end
 if G_Me and G_Me.userData then
   G_Me.userData.id = G_Me.userData.id or 1
 end
+
+-- 离线无服务端活动列表时 WListView 尚未 reloadData，等价于服务端下发空列表
+local WListView = require("app.ui.WListView")
+if WListView then
+  local __orig_getCreatedCells = WListView.getCreatedCells
+  function WListView:getCreatedCells()
+    return __orig_getCreatedCells(self) or {}
+  end
+end
+
+-- 三圣试炼：play_info 由服务端下发，离线给出三种模式的默认开启数据
+if G_Me and G_Me.threeSaintsData then
+  local C = require("app.const.ThreeSaintsConst")
+  local d = G_Me.threeSaintsData
+  for _, mode in ipairs({C.NORMAL, C.ELITE, C.INCUBI}) do
+    if not d._PlayInfo[mode] then
+      d._PlayInfo[mode] = { isOpen = 0, nowStage = 1 }
+    end
+  end
+end

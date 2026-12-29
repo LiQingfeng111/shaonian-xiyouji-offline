@@ -1,0 +1,168 @@
+
+--[=================[
+	
+	网络图片精灵类：用于下载网络图片资源缓存本地，并创建精灵节点
+	用法：如NetSprite.new(url):addTo(self)
+    暂时只支持jpg格式图片下载(实际png也支持，下载比较慢)
+	kaka
+]=================]
+
+local NetSprite = class("NetSprite",function()
+    return display.newSprite()
+end)
+
+local storage = require("app.storage.storage")
+local fu = cc.FileUtils:getInstance()
+
+NetSprite.OVER_TIME = 30   				--写数据重试次数
+NetSprite.IMAGE_SUFFIX = ".jpg"			--保存图片文件名后缀
+NetSprite.DEFAULT_DIR = "netImages"		--默认网络图片保存目录
+NetSprite.SAVE_FILE = "net_images"		--本地保存图片md5值文件名
+
+NetSprite.EVENT_REQUEST_OVER = "evnet_request_over"  --请求下载事件
+
+--imageUrl 网络图片链接，"http://*/*.jpg",   png也支持，不建议使用
+--folderPath 本地存储目录, 可选
+function NetSprite:ctor(imageUrl, folderPath)
+
+    self:setNodeEventEnabled(true)
+
+    self._url = imageUrl
+    self._path = fu:getWritablePath().."res/"
+
+    --本地完整存储目录
+    if folderPath then   
+    	self._path = self._path..folderPath.."/" 
+    else
+    	self._path = self._path..NetSprite.DEFAULT_DIR.."/"
+    end
+
+    self._filename = nil   --本地存储文件完整路径
+
+end
+
+function NetSprite:onEnter()
+
+    uf_eventManager:addEventListener(NetSprite.EVENT_REQUEST_OVER,self._onRequestFinished,self)
+
+    --目录不存在，创建此目录
+    if not fu:isDirectoryExist(self._path) then
+        fu:createDirectory(self._path) 
+    end
+
+    --检查url前缀和后缀是否合法
+    local prefix = string.sub(self._url, 1, 4)
+    local suffix = string.sub(self._url, -4)
+    if prefix == "http" and suffix == NetSprite.IMAGE_SUFFIX then
+        self:_createSprite()
+    end
+end
+
+function NetSprite:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+end
+
+--获取本地是否存在文件，以及完整路径名
+function NetSprite:_getUrlMd5()
+    local tempMd5 = crypto.md5(self._url)
+
+    self._filename = self._path..tempMd5..NetSprite.IMAGE_SUFFIX  
+
+    --读取本地数据, 减少io操作
+    if #(G_Url.netSprite) == 0 then 
+    	local saveFile = storage.path(NetSprite.SAVE_FILE)
+        local data = storage.load(saveFile)
+        -- dump(data)
+        if data ~= nil then
+       		G_Url.netSprite = data
+       	end
+    end
+
+    --判断本地是否缓存过，图片不会很多
+    for i=1, #(G_Url.netSprite) do
+        if G_Url.netSprite[i] == tempMd5 then
+            return true
+        end
+    end
+
+    return false
+end
+
+--保存md5, isOvertime是否超时
+--可优化：
+--	解析url中的图片名，key-value方式存储， 但要处理url有中文字符情况
+--  还可能存在图片名一致，但完整url不一致的情况
+function NetSprite:_setUrlMd5(isOvertime)
+    if not isOvertime then
+        table.insert(G_Url.netSprite, crypto.md5(self._url)) --缓存保存下载后的文件MD5值
+        -- dump(G_Url.netSprite)
+        local saveFile = storage.path(NetSprite.SAVE_FILE)
+   		storage.save(saveFile, G_Url.netSprite)  --更新本地文件
+    end
+end
+
+--创建NetSprite
+function NetSprite:_createSprite()
+    local isExist = self:_getUrlMd5()
+    if isExist then --如果存在，直接更新纹理
+        self:_updateTexture() 
+    else --如果不存在，启动http下载
+        if network.getInternetConnectionStatus() == cc.kCCNetworkStatusNotReachable then
+            G_Popup.tip("net error")   --不处理掉线
+            return
+        end
+        --请求网络图片
+        local request = network.createHTTPRequest(function(event)           
+            if event.name == "completed" then
+                uf_eventManager:dispatchEvent(NetSprite.EVENT_REQUEST_OVER, nil, false, {event=event,filename=self._filename})
+            end
+        end, self._url, "GET")
+        request:start()
+    end
+end
+
+--请求回调
+function NetSprite:_onRequestFinished(params)
+    --dump(params)
+    local event = params.event or ""
+    local filename = params.filename or ""
+
+    --不是同一张图片不处理
+    if filename ~= self._filename then return end
+
+    local request = event.request
+
+    local code = request:getResponseStatusCode()
+
+    -- 请求结束，但没有返回 200 响应代码
+    if code ~= 200 then
+        G_Popup.tip("request error, status code ="..code)
+        return
+    end
+
+    -- 请求成功，显示服务端返回的内容
+    local response = request:getResponseString()
+    
+    --保存下载数据到本地文件，如果不成功，重试30次。
+    local times = 1 
+    while (not request:saveResponseData(filename)) and times < NetSprite.OVER_TIME do
+        times = times + 1
+    end
+    local isOvertime = (times == NetSprite.OVER_TIME)
+    self:_setUrlMd5(isOvertime)
+    self:_updateTexture()
+end
+
+--更新sprite 纹理
+function NetSprite:_updateTexture()
+    local sprite = display.newSprite(self._filename)
+    if not sprite then return end
+    local texture = sprite:getTexture()
+    local size = texture:getContentSize()
+    self:setTexture(texture)
+    self:setContentSize(size)
+    self:setTextureRect(cc.rect(0,0,size.width,size.height))
+end
+
+
+return NetSprite

@@ -1,0 +1,525 @@
+--[====================[
+    家园扩展——作物
+    作者：kaka
+]====================]
+
+local HomelandPlant = class("HomelandPlant",function()
+	return ccui.Layout:create()
+end)
+
+local HomelandConst = require("app.const.HomelandConst")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local HomelandUIHelper = require ("app.scenes.homeland.HomelandUIHelper")
+
+function HomelandPlant:ctor(buildingInfo, friendId, clickCallback, clickAwardCallback, loadedCallback )
+	-- body
+	self:setNodeEventEnabled(true)
+	self._plantImg = nil     --作物图片
+	self._plantResUrl = nil
+	self._tipsImage = nil       --缺水提示图片
+	self._awardImage = nil      --可收获图片
+	-- self._effectNode = nil      --特效
+    self._outputLabel = nil     --产量lable
+    self._leftTimeLabel = nil   --剩余时间label
+
+	self._friendId = friendId or 0 
+	self._clickCallback = clickCallback or nil  --点击作物回调
+	self._clickAwardCallback = clickAwardCallback or nil  --点击奖励提示回调
+    self._loadedCallback = loadedCallback or nil  --加载完后回调
+	self._buildingInfo = buildingInfo or nil
+
+    self._plantInfo = nil          --作物服务器数据
+	self._plantCfg = nil           --作物基础配置信息
+    self._plantGrowthCfg = nil     --作物成长配置信息
+    self._gainTimer = nil          --收获计时器
+    self._gainCount = 0            --当前可收获次数
+
+	self:setSwallowTouches(false)
+	self:setTouchEnabled(false)
+	self:setAnchorPoint(0.5,0)
+end
+
+function HomelandPlant:_initData( ... )
+	-- body
+	if self._buildingInfo then
+        self._plantInfo = self._buildingInfo.plantInfo
+        self._plantCfg = require("app.common.ConfigHelper").get("new_resource_info", self._plantInfo.id)
+		self._plantGrowthCfg = require("app.common.ConfigHelper").get("home_seed", self._plantInfo.id)
+	end
+
+end
+
+function HomelandPlant:_initUI( )
+
+    if not self._plantGrowthCfg then return end
+
+    --注册点击事件
+    self:addTouchEventListenerEx(handler(self, self._onClick))
+
+    local resUrl = G_Url:getUI_homeland(self._plantGrowthCfg.plant_picture_1) --初始状态
+	--异步加载
+	cc.Director:getInstance():getTextureCache():addImageAsync(resUrl, function(texture)
+    	self._plantImg = display.newSprite(texture)
+    	self:addChild(self._plantImg)
+    	local size = self._plantImg:getContentSize()
+		self:setTouchEnabled(true)
+        -- dump(size)
+        self._plantImg:setAnchorPoint(0.5,0)
+		self._plantImg:setPosition(size.width/2+3, self._plantGrowthCfg.offset_y+5)
+        self:setContentSize(size)
+
+		self:_updateView()
+        
+        if type(self._loadedCallback) == "function" then
+            self._loadedCallback()
+        end
+    end)
+	
+    self._plantResUrl = resUrl
+end
+
+function HomelandPlant:_unbindAsync( ... )
+	-- body
+	if self._plantResUrl ~= nil then
+		cc.Director:getInstance():getTextureCache():unbindImageAsync(self._plantResUrl)
+		self._plantResUrl = nil
+	end
+end
+
+--点击作物
+function HomelandPlant:_onClickPlant()
+     if self._buildingInfo and type(self._clickCallback) == "function" then
+        self._clickCallback(self._buildingInfo, self._plantInfo, self._friendId)
+    end
+end
+
+--点击奖励
+function HomelandPlant:_onClickAward()
+    if self._buildingInfo and type(self._clickAwardCallback) == "function" then
+        self._clickAwardCallback(self._buildingInfo, self._plantInfo, self._friendId)
+    end
+end
+
+
+--点击回调
+function HomelandPlant:_onClick(widget, event)
+
+	if not self._plantImg then return end
+
+    if event == cc.EventCode.BEGAN then
+    	self._plantImg:setScale(1.05)
+        return true
+    elseif event == cc.EventCode.MOVED then
+
+    elseif event == cc.EventCode.ENDED or event == cc.EventCode.CANCELLED then
+        local moveOffsetX = widget:getTouchEndPosition().x - widget:getTouchBeganPosition().x
+        local moveOffsetY = widget:getTouchEndPosition().y - widget:getTouchBeganPosition().y
+        if(math.abs(moveOffsetX) <= 10 and math.abs(moveOffsetY) <= 10) then
+           self:_onClickPlant()
+        end
+
+        self._plantImg:setScale(1)
+    end
+end
+
+
+--更新作物形象
+--gainCount 可收获次数
+--isMature 是否成熟过
+function HomelandPlant:_updatePlantImage( gainCount, isMature )
+	if not self._plantGrowthCfg  then return end
+
+    local resUrl = ""
+
+    --有收获次数或者好友家园的作物被收获过
+    if self._gainCount > 0 or (isMature and self._friendId ~= 0) then
+        resUrl = self._plantGrowthCfg.plant_picture_2
+    elseif isMature then
+        resUrl = self._plantGrowthCfg.plant_picture_3
+    else
+        resUrl = self._plantGrowthCfg.plant_picture_1
+    end
+
+    -- dump(isMature)
+    -- dump(resUrl)
+    -- dump(self._plantResUrl)
+    --有些可能没有中间状态
+    local plantResUrl = G_Url:getUI_homeland(resUrl)
+    if resUrl ~= "" and plantResUrl ~= self._plantResUrl then
+        self._plantResUrl = plantResUrl
+        self._plantImg:setTexture(plantResUrl)
+    end
+
+end
+
+--更新缺水提示
+function HomelandPlant:_updateTipsImage( ... )
+	-- 好友植物不显示
+	if not self._plantGrowthCfg or self._friendId ~= 0 then return end
+
+    local waterCount = G_Me.homelandData:getPlantWaterCount(self._plantInfo, self._friendId)
+
+    local isLackWater = waterCount > 0  --是否缺水
+    local awardImageVisible = self._awardImage and self._awardImage:isVisible() or false
+    local needShowWater = isLackWater and not awardImageVisible
+
+    --缺水提示
+	if not self._tipsImage and needShowWater then 
+        self._tipsImage = ccui.ImageView:create(G_Url:getUI_common("img_com_dialogbox02a"))
+        self._tipsImage:setAnchorPoint(1,0)
+        local size = self._plantImg:getContentSize()
+        self._tipsImage:setPosition(size.width*0.4,size.height*0.6)
+        self:addChild(self._tipsImage)
+        HomelandUIHelper.playPopEffect(self._tipsImage)
+
+        --水滴
+        local imageSize = self._tipsImage:getContentSize()
+        local resImage = ccui.ImageView:create(G_Url:getUI_homeland("homeland_needwater"))
+        self._tipsImage:addChild(resImage)
+        resImage:setName("waterImage")
+        resImage:setScale(1.2)
+        resImage:setPosition(imageSize.width*0.3, imageSize.height*0.5)
+
+        --数量
+        local countLabel = cc.Label:createWithTTF("X"..waterCount,G_Path.getNormalFont(),24)
+        countLabel:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+        countLabel:setColor(G_Colors.COLOR_POPUP_SPECIAL_NOTE)
+        self._tipsImage:addChild(countLabel)
+        countLabel:setName("waterCount")
+        countLabel:setPosition(imageSize.width*0.6, imageSize.height*0.48)
+
+        --点击事件
+        self._tipsImage:setTouchEnabled(true)
+        self._tipsImage:setSwallowTouches(true)
+        self._tipsImage:addClickEventListenerEx(function(...)
+            self:_onClickPlant()
+        end)   
+
+    end
+
+    --更新水滴次数
+    if self._tipsImage then
+    	self._tipsImage:setVisible(needShowWater)
+        if needShowWater then
+            local countLabel = self._tipsImage:getChildByName("waterCount")
+            local imageSize = self._tipsImage:getContentSize()
+            local waterImage = self._tipsImage:getChildByName("waterImage")
+            countLabel:setString("X"..waterCount)
+            if waterCount <= 1 then
+                countLabel:setVisible(false)
+                waterImage:setPositionX(imageSize.width*0.5)
+            else
+                waterImage:setPositionX(imageSize.width*0.3)
+                countLabel:setVisible(true)
+            end
+        end
+    end
+
+end
+
+--更新作物形象、可收获图片、浇水图片等状态
+function HomelandPlant:_updatePlantInfo( ... )
+
+	if not self._plantGrowthCfg then return end
+
+    local gainCount,_,isMature = G_Me.homelandData:getPlantGainInfo(self._plantInfo, self._friendId)
+    self._gainCount = gainCount
+
+    local hasAward = self._gainCount > 0 --是否可收获
+
+    --收获奖励提示
+    if not self._awardImage and hasAward then
+    	self._awardImage = ccui.ImageView:create(G_Url:getUI_common("img_com_dialogbox02a"))
+    	self._awardImage:setAnchorPoint(1,0)
+        local size = self._plantImg:getContentSize()
+    	self._awardImage:setPosition(size.width*0.4,size.height*0.6)
+    	self:addChild(self._awardImage)
+        HomelandUIHelper.playPopEffect(self._awardImage)
+
+    	local imageSize = self._awardImage:getContentSize()
+
+        --手指
+    	local resImage = ccui.ImageView:create(G_Url:getUI_homeland("homeland_gain"))
+    	self._awardImage:addChild(resImage)
+    	-- resImage:setScale(1.2)
+        resImage:setName("gainImage")
+        resImage:setPosition(imageSize.width*0.3, imageSize.height*0.5)
+
+        --数量
+        local countLabel = cc.Label:createWithTTF("X"..gainCount,G_Path.getNormalFont(),24)
+        countLabel:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+        countLabel:setColor(G_Colors.COLOR_POPUP_SPECIAL_NOTE)
+        self._awardImage:addChild(countLabel)
+        countLabel:setName("gainCount")
+    	countLabel:setPosition(imageSize.width*0.63, imageSize.height*0.48)
+   
+
+		--点击事件
+		self._awardImage:setTouchEnabled(true)
+		self._awardImage:setSwallowTouches(true)
+		self._awardImage:addClickEventListenerEx(function(...)
+    		self:_onClickAward()
+    	end)
+
+    end
+
+    --更新奖励次数
+    if self._awardImage then
+    	self._awardImage:setVisible(hasAward)
+        if hasAward then
+            local countLabel = self._awardImage:getChildByName("gainCount")
+            local imageSize = self._awardImage:getContentSize()
+            local gainImage = self._awardImage:getChildByName("gainImage")
+            countLabel:setString("X"..gainCount)
+            if gainCount <= 1 then
+                countLabel:setVisible(false)
+                gainImage:setPositionX(imageSize.width*0.5)
+            else
+                gainImage:setPositionX(imageSize.width*0.3)
+                countLabel:setVisible(true)
+            end
+        end
+    end
+
+    self:_updatePlantImage(gainCount, isMature)
+
+    self:_updateTipsImage()
+
+    self:_updateOutputLabel()
+
+    self:_updateLeftTimeLabel()
+
+end
+
+--更新产量label
+function HomelandPlant:_updateOutputLabel( ... )
+
+    if not self._plantGrowthCfg or not self._plantInfo then 
+        return 
+    end
+
+    local home_plant_level = require("app.cfg.home_plant_level")
+    local maxLength = home_plant_level.getLength()
+    local level = 1
+
+    if self._friendId == 0 then
+        level = G_Me.userData.plantLevel
+    else
+        local friendInfo = G_Me.homelandData:getFriendInfoById(self._friendId)
+        level = friendInfo.plantLevel
+    end
+
+    level = math.min(level, maxLength) --万一超过上限
+    local levelInfo = require("app.common.ConfigHelper").get("home_plant_level", level)
+
+    --基础收益*（浇水增加倍率+种植技巧等级倍率）
+    local rate = self._plantInfo.totalRate
+    local totalOutput = self._plantGrowthCfg.gain*levelInfo.gain_add_rate*(rate+100)/10000
+
+    totalOutput = math.floor(totalOutput)  --向下取整
+
+    local hasOutput = totalOutput > 0
+
+    if not self._outputLabel and hasOutput then
+        self._outputLabel = cc.Label:createWithTTF("",G_Path.getNormalFont(),20)
+        self._outputLabel:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+        self._outputLabel:setColor(G_Colors.COLOR_SCENE_DESC_NORMAL)
+        self._outputLabel:setPosition(self:getContentSize().width*0.4,20)
+        self:addChild(self._outputLabel)
+        self._outputLabel:setScale(HomelandConst.MAP_SCALE)
+    end
+
+    if self._outputLabel then
+        self._outputLabel:setVisible(hasOutput)
+        if hasOutput then
+            local outStr = G_lang.get("homeland_txt_gain_total",{total=totalOutput})
+            self._outputLabel:setString(outStr)
+        end
+    end
+
+end
+
+--更新剩余时间label
+function HomelandPlant:_updateLeftTimeLabel( ... )
+
+    local hasLeftTime = self:_getNextGainTimeAndCount() > 0
+
+    if not self._leftTimeLabel and hasLeftTime then
+        self._leftTimeLabel = cc.Label:createWithTTF("",G_Path.getNormalFont(),20)
+        self._leftTimeLabel:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+        self._leftTimeLabel:setColor(G_Colors.COLOR_SCENE_NOTE)
+        self._leftTimeLabel:setPosition(self:getContentSize().width*0.4,5)
+        self:addChild(self._leftTimeLabel)
+        self._leftTimeLabel:setScale(HomelandConst.MAP_SCALE)
+    end
+
+    if self._leftTimeLabel then
+        self._leftTimeLabel:setVisible(hasLeftTime)
+    end
+
+end
+
+
+--更新收获剩余时间
+function HomelandPlant:_updateLeftTime()
+
+    if not self._leftTimeLabel or not self._leftTimeLabel:isVisible() then
+        return 
+    end
+
+    local nextGainTime, gainCount, isMature = self:_getNextGainTimeAndCount()
+    local leftSeconds = G_ServerTime:getLeftSeconds(nextGainTime)
+    -- dump(leftSeconds)
+    if leftSeconds > 0 then
+        local timeString = G_ServerTime:getLeftSecondsString(nextGainTime)
+        if self._plantGrowthCfg.gain_counts > 1 and (gainCount > 0 or isMature) then
+            timeString = G_lang.get("homeland_txt_gain_left_time",{time=timeString})
+        end
+        self._leftTimeLabel:setString(timeString)
+
+        self:_updateTipsImage()
+
+        --计算下一次收获时间
+        if self._gainCount ~= gainCount then
+            self:_updatePlantInfo()
+        end
+
+    else
+        -- 时间到了
+        self._leftTimeLabel:setVisible(false)
+        self:_updatePlantInfo()
+        self:_removeTimer()
+    end
+
+end
+
+--获取下次收获时间、可收获次数
+function HomelandPlant:_getNextGainTimeAndCount()
+
+    if not self._plantInfo then return 0 end
+
+    local gainCount, nextGainTime, isMature = G_Me.homelandData:getPlantGainInfo(self._plantInfo, self._friendId)
+    
+    return nextGainTime, gainCount, isMature
+end
+
+function HomelandPlant:_updateView()
+
+    self:_updatePlantInfo()
+
+    self:_addTimer()
+end
+
+function HomelandPlant:_addTimer()
+    self:_removeTimer()
+    local gainTime = self:_getNextGainTimeAndCount()
+    local leftSeconds = G_ServerTime:getLeftSeconds(gainTime)
+    if leftSeconds > 0 then
+        self:_updateLeftTime()
+        self._gainTimer = GlobalFunc.addTimer(1, handler(self, self._updateLeftTime))
+    end
+
+end
+
+function HomelandPlant:_removeTimer()
+    if self._gainTimer then
+        GlobalFunc.removeTimer(self._gainTimer)
+        self._gainTimer = nil
+    end
+end
+
+-- 浇水成功
+function HomelandPlant:_onWaterPlant( data )
+
+    if not self._buildingInfo then return end
+
+    if type(data) ~= "table" then return end
+
+    local buildId = data.build_id
+    --只更新当前作物
+    if buildId == self._buildingInfo.id then
+        self._plantInfo = G_Me.homelandData:getMyPlantByBuildId(self._buildingInfo.id)
+        self:_updateTipsImage()
+        self:_updateOutputLabel(true)
+    end
+    
+end
+
+--收取果实
+function HomelandPlant:_onGetFruit( data )
+    if not self._buildingInfo then return end
+
+    if type(data) ~= "table" then return end
+
+    local buildId = data.build_id
+
+    --只更新当前作物
+    if buildId == self._buildingInfo.id then
+        --这两个方法其实可以封装成1个，通过传入friendid分别取值
+        if self._friendId == 0 then
+            self._plantInfo = G_Me.homelandData:getMyPlantByBuildId(buildId)
+        else
+            self._plantInfo = G_Me.homelandData:getFriendPlantByBuildId(self._friendId, buildId)
+        end
+
+        --全收获了，则删除
+        if G_Me.homelandData:hasGainAll(self._plantInfo) then
+            -- dump(self._plantInfo)
+            self:removeFromParent()
+        else
+            self:_updatePlantInfo()
+        end
+    end
+end
+
+function HomelandPlant:_onGetFruitError( data )
+    if not self._buildingInfo then return end
+
+    if type(data) ~= "table" then return end
+
+    local buildId = data.build_id
+
+    --移除作物
+    if buildId == self._buildingInfo.id then
+        self._plantInfo = nil
+        self:removeFromParent()
+    end
+
+end
+
+function HomelandPlant:onEnter( ... )
+
+    self:_initData()
+    self:_initUI()
+
+	-- 自己庄园建筑才监听
+	if self._friendId == 0 then
+        uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_GET_WATER_PLANT, self._onWaterPlant, self)
+        uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_GET_MY_FRUIT, self._onGetFruit, self)
+    else
+        uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_GET_FRIEND_FRUIT, self._onGetFruit, self)
+        uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOMELAND_GET_FRIEND_ERROR, self._onGetFruitError, self)
+    end
+end
+
+function HomelandPlant:onExit( ... )
+    uf_eventManager:removeListenerWithTarget(self)
+
+	-- body
+	self._plantImg = nil
+	self._tipsImage = nil
+	self._awardImage = nil
+    self._outputLabel = nil
+    self._leftTimeLabel = nil
+
+	-- if self._effectNode then
+	-- 	self._effectNode:removeFromParent(true)
+	-- 	self._effectNode = nil
+	-- end
+
+    self:_removeTimer()
+	self:_unbindAsync()
+
+end
+
+return HomelandPlant

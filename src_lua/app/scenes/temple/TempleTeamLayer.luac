@@ -1,0 +1,978 @@
+--
+-- Author: Wangqiang
+-- Date: 2017-08-22 21:05:08
+--
+-- 组队界面
+local TempleTeamLayer = class("TempleTeamLayer", function ( ... )
+	return display.newLayer()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local SchedulerHelper = require("app.common.SchedulerHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local ConfirmAlert = require("app.common.ConfirmAlert")
+local ResTypeConst = require("app.const.ResTypeConst")
+local TempleConst = require("app.const.TempleConst")
+
+function TempleTeamLayer:ctor(  )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+	self._panelKnights = nil
+	self._movingKnight = nil
+	self._menuNode = nil
+	self._knightList = {}
+
+	self._clickIndex = nil
+	self._handler = nil
+	self._timeout = 0
+
+	self._isCaptain = nil
+
+	self._closeTalk = G_Me.templeData:isCloseTalk()
+	self._isAuto = G_Me.templeData:isAutoReady()
+
+	self._curLayer = 1
+	self._mode = 1
+
+    self._friendCointEffect = nil
+end
+-- 更新天宫币
+function TempleTeamLayer:_updateCoin(  )
+	UpdateNodeHelper.updateCommonSysResNode(self._csbNode:getSubNodeByName("ProjectNode_res"), TypeConverter.TYPE_NEW_RES, ResTypeConst.TEMPLE_COIN, G_Me.templeData:getTempleCoin(), true, true)
+
+	--更新友情币
+	local friendCoinNum = G_Me.userData:getUserRes(ResTypeConst.FRIEND_COIN)
+	local friendCoinNode = self._csbNode:getSubNodeByName("ProjectNode_res_friend")
+	local lastFriendCoinNum = G_Me.userData:getLastFriendCoin()
+	UpdateNodeHelper.updateCommonSysResNode(friendCoinNode, TypeConverter.TYPE_NEW_RES, ResTypeConst.FRIEND_COIN, lastFriendCoinNum, true, true)
+	local numDiff = friendCoinNum - lastFriendCoinNum
+	if numDiff > 0 then
+		if self._friendCointEffect then
+			self._friendCointEffect:removeFromParent()
+			self._friendCointEffect = nil
+		end
+		self._friendCointEffect = require("app.common.SceneEffectHelper").addNewResEffectByPos(
+			cc.p(display.cx, display.cy),
+			friendCoinNode:convertToWorldSpace(cc.p(-30, 0)),
+			numDiff,
+			function()
+				UpdateNodeHelper.updateCommonSysResNode(
+					friendCoinNode,
+					TypeConverter.TYPE_NEW_RES,
+					ResTypeConst.FRIEND_COIN,
+					friendCoinNum,
+					false,
+					true
+				)
+			end
+		)
+	end
+end
+function TempleTeamLayer:onEnter( ... )
+	if G_Me.templeData:getMyTeamID() == 0 then
+		G_Popup.tip(G_lang.get("common_team_info_noteam"))
+		G_ModuleDirector:popModule()
+		return
+	end
+
+	self:_initUI()
+	G_Me.templeData:setInBattle(false)
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_INFO,			self._udpateView,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_UPDATETEAM,		self._onUpdateTeam,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_BUYCOUNT,			self._onBuyCount,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_CHANGETEAMSTATE,	self._onChangeState,	self)
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_FLUSH_DATA,				self._onTeamError,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_SERVERERROR,		self._onTeamError,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_TEAMPLUS,			self._onTeamPlus,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAT_GET_MESSAGE,				self._onChatMessage,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_GET_TEAM_REPORT,				self._onGetReport,		self)
+	--邀请函和入队信息
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_INVITATION,	self._updateTeamInfoRed,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEMPLE_APPLYINFO,	self._updateTeamInfoRed,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_COUNT,	self._onExchangeCount,self)
+end
+
+function TempleTeamLayer:onExit( ... )
+	self:_unInitUI()
+
+	self._isCaptain = nil
+
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function TempleTeamLayer:onCleanup( ... )
+	if G_Me.templeData:getMyTeamID() ~= 0 then
+		G_HandlersManager.templeHandler:sendTempleTeamMemberReady(TempleConst.USER_QUIT)
+	end
+	G_Me.templeData:setMyTeamID(0)
+end
+
+function TempleTeamLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TempleTeamLayer","temple"))
+	self:addChild(self._csbNode)
+
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode, "txt_sys_title_heaven01",false)--5.8.0优化，使用代码创建--大闹天宫
+
+	self._curLayer 	= G_Me.templeData:getCurMapIdx()
+	self._mode 		= G_Me.templeData:getCurMapMode()
+	self._mapData 	= G_Me.templeData:getCurMapCfg( self._mode, self._curLayer )
+
+	-- 描边
+	self._csbNode:updateLabel("Text_score_title",	{text = G_lang.get("common_score_title"), outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_team_title",	{text = G_lang.get("common_team_plus"), outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_tip_1",			{text = G_lang.get("common_team_tip1"), outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_tip_2",			{text = G_lang.get("common_team_tip2"), outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_tip_drag",		{text = G_lang.get("common_team_drag"), outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_layer_title",	{text = G_lang.get("lang_temple_layer_title_string"), outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+
+	self._csbNode:updateLabel("Text_score_value", 	{text = "", outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_team_value", 	{text = "", outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_layer_value", 	{text = "", outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_open_room", 	{outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_close_talk", 	{outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	self._csbNode:updateLabel("Text_challenge_count",	{text = "", outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:getSubNodeByName("Panel_countdown"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	self._csbNode:getSubNodeByName("Panel_countdown_ready"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+
+	self._panelKnights = self._csbNode:getSubNodeByName("Panel_knights")
+
+	self._csbNode:updateButton("Button_add_count", handler(self, self._onAddCountClick))
+	self._csbNode:updateButton("Button_team", handler(self, self._onTeamPlusClick))
+
+	local backNode = self._csbNode:getSubNodeByName("ProjectNode_back")
+	backNode:updateButton("Button_back", handler(self, self._onBackClick))
+
+	local helpNode = self._csbNode:getSubNodeByName("ProjectNode_help")
+	helpNode:updateButton("Button_help", handler(self, self._onHelpClick))
+
+	local isCaptain = G_Me.templeData:isCaptain()
+
+	if isCaptain then
+		self._csbNode:updateCheckBox("Check_open_room", {callback = handler(self, self._onOpenClick), selected = G_Me.templeData:isOpenRoom()})
+	else
+		self._csbNode:updateCheckBox("Check_open_room", {callback = handler(self, self._onAutoClick), selected = self._isAuto})
+	end
+	self._csbNode:updateCheckBox("Check_close_talk", {callback = handler(self, self._onCloseTalkClick), selected = self._closeTalk})
+
+	local nodeTeamInfo = self._csbNode:getSubNodeByName("ProjectNode_teaminfo")
+	UpdateNodeHelper.updateUIBigButton(nodeTeamInfo,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_begodjournal"),
+		callback = handler(self, self._onTeamInfoClick),
+		text = G_lang.get("common_team_info"),
+	})
+
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onRank),
+		text = G_lang.get("lang_temple_rank_btn"),
+	})
+
+	local nodeTeam = self._csbNode:getSubNodeByName("ProjectNode_team")
+	UpdateNodeHelper.updateUIBigButton(nodeTeam,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_buzhen"),
+		callback = handler(self, self._onTeamClick),
+		text = G_lang.get("common_icon_formation"),
+	})
+
+	local nodeInvite = self._csbNode:getSubNodeByName("ProjectNode_invite")
+	UpdateNodeHelper.updateUIBigButton(nodeInvite,
+	{
+		texture = G_Url:getUI_icon("icon_lv2_yaoqing"),
+		callback = handler(self, self._onInvite),
+		text = G_lang.get("common_team_invite"),
+		scale = 0.8,
+	})
+
+	local nodeLeave = self._csbNode:getSubNodeByName("ProjectNode_leave")
+	UpdateNodeHelper.updateUIBigButton(nodeLeave,
+	{
+		texture = G_Url:getUI_icon("icon_lv2_undo"),
+		callback = handler(self, self._onBackClick),
+		text = G_lang.get("common_team_leave"),
+		scale = 0.8,
+	})
+
+	local nodeChat = self._csbNode:getSubNodeByName("ProjectNode_chat")
+	UpdateNodeHelper.updateUIBigButton(nodeChat,
+	{
+		texture = G_Url:getUI_icon("icon_lv2_hanhua"),
+		callback = handler(self, self._onChatInviteClick),
+		text = G_lang.get("common_team_say"),
+		scale = 0.8,
+	})
+
+	self._csbNode:updateNodeByName("Panel_countdown_ready", {visible = false})
+
+	self:_udpateView()
+end
+function TempleTeamLayer:_udpateView()
+	--开始按钮状态更新 todo可以合并
+	self:_updateButtonCallback()
+	self:_updateButton()
+
+	self:_updateStaticInfo()
+
+	--队伍加成
+	self:_updateTeamPlus()
+	--次数更新
+	self:_updateChallengeCount()
+	--队伍更新
+	self:_updateTeammate()
+	--气泡勾选
+	self:_updateCheckBox()
+	--开启30倒计时
+	self:_updateCountDown()
+	--准备倒计时
+	self:_checkReady()
+	--组队信息红点
+	self:_updateTeamInfoRed()
+	--假的顶部条
+	self:_updateTopBar()
+	self:_addSceneEffect()
+
+	self:_updateCoin()
+end
+-- 场景特效
+function TempleTeamLayer:_addSceneEffect( ... )
+	if G_GameSetting:isEffectEnabled() then
+		local nodeBgEffect = self._csbNode:getSubNodeByName("Node_bg_effect")
+		local bgEffect = require("app.effect.EffectNode").new("effect_bg_temple01")
+		bgEffect:play()
+		bgEffect:setPosition(display.cx, display.cy)
+		nodeBgEffect:addChild(bgEffect)
+	end
+end
+
+function TempleTeamLayer:_unInitUI( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	if self._menuNode ~= nil then
+		self._menuNode:removeFromParent()
+		self._menuNode = nil
+	end
+
+	if self._friendCointEffect then
+		self._friendCointEffect:removeFromParent()
+		self._friendCointEffect = nil
+	end
+
+	self._movingKnight = nil
+	self._panelKnights = nil
+	self._knightList = {}
+
+	self:_stopHandler()
+end
+----------------静态信息
+function TempleTeamLayer:_updateStaticInfo( ... )
+
+	--积分
+	local myRank = G_Me.templeData:getMyRank()
+
+	local after = G_lang.get("spooky_rank_num", {rank = myRank})
+	if myRank == 0 then
+		after = G_lang.get("spooky_no_rank")
+	end
+
+	self._csbNode:updateLabel("Text_score_value", G_Me.templeData:getMyScore() .. after)
+
+	-- 4.5.6 增加精英
+	local mode = self._mode
+	-- 2.5.5添加当前层数显示
+	local layerStr = G_lang.get("lang_temple_layer_value_string_"..mode, {layer = self._curLayer})
+	self._csbNode:updateLabel("Text_layer_value", layerStr)
+end
+
+
+-- 更新队伍加成
+function TempleTeamLayer:_updateTeamPlus( ... )
+	self._csbNode:updateLabel("Text_team_value", G_Me.templeData:getTeamPlus() .. "%")
+end
+
+function TempleTeamLayer:_updateChallengeCount( ... )
+	self._csbNode:updateLabel("Text_challenge_count", G_lang.get("common_team_challenge_count", {num = G_Me.templeData:getLeftCount()}))
+end
+
+-- 更新队友
+function TempleTeamLayer:_updateTeammate( ... )
+	local isCaptain = G_Me.templeData:isCaptain()
+
+	for i=1,TempleConst.MAX_TEAMMATE_COUNT do
+		local knight = self._knightList[i]
+		if knight == nil then
+			knight = require("app.scenes.temple.TempleKnightNode").new(i)
+			self._csbNode:getSubNodeByName("Node_" .. i):addChild(knight)
+			self._knightList[i] = knight
+		end
+
+		knight:updateView()
+		if isCaptain then
+			knight:setTouchCallback(handler(self, self._onCaptainKnightTouch))
+		else
+			knight:setTouchCallback(handler(self, self._onMemberKnightTouch))
+		end
+	end
+end
+
+-- 更新勾选框
+function TempleTeamLayer:_updateCheckBox( ... )
+	local isCaptain = G_Me.templeData:isCaptain()
+
+	if isCaptain then
+		self._csbNode:updateLabel("Text_open_room", {text = G_lang.get("common_team_open")})
+		self._csbNode:updateCheckBox("Check_open_room", {selected = G_Me.templeData:isOpenRoom()})
+	else
+		self._csbNode:updateLabel("Text_open_room", {text = G_lang.get("common_team_auto")})
+		self._csbNode:updateCheckBox("Check_open_room", {selected = self._isAuto})
+	end
+end
+
+-- 更新按钮点击回调
+function TempleTeamLayer:_updateButtonCallback( ... )
+	if self._isCaptain == G_Me.templeData:isCaptain() then
+		return
+	end
+
+	local btnStart = self._csbNode:getSubNodeByName("ProjectNode_start")
+
+	if G_Me.templeData:isCaptain() then
+		UpdateButtonHelper.updateBigButton(btnStart,
+		{
+			callback = handler(self, self._onStartClick)
+		})
+		self._csbNode:updateCheckBox("Check_open_room", {callback = handler(self, self._onOpenClick)})
+	else
+		UpdateButtonHelper.updateBigButton(btnStart,
+		{
+			callback = handler(self, self._onReadyClick)
+		})
+		self._csbNode:updateCheckBox("Check_open_room", {callback = handler(self, self._onAutoClick)})
+	end
+
+	self._isCaptain = G_Me.templeData:isCaptain()
+end
+
+function TempleTeamLayer:_updateButton( ... )
+	local isCaptain = G_Me.templeData:isCaptain()
+
+	-- 根据状态刷新按钮
+	if not isCaptain then
+		self:_updateMemberButton()
+	else
+		self:_updateCaptainButton()
+	end
+
+	self._csbNode:updateNodeByName("ProjectNode_chat", {visible = isCaptain})
+	self._csbNode:updateNodeByName("ProjectNode_invite", {visible = isCaptain})
+end
+
+function TempleTeamLayer:_updateMemberButton( ... )
+	local isReady = G_Me.templeData:isReady()
+	local param = {}
+	local needLight = true
+
+	if isReady then
+		param.state = UpdateButtonHelper.STATE_NORMAL
+		param.desc = G_lang.get("common_team_cancel_ready")
+		needLight = false
+	else
+		param.state = UpdateButtonHelper.STATE_ATTENTION
+		param.desc = G_lang.get("common_team_ready")
+	end
+
+	local btnStart = self._csbNode:getSubNodeByName("ProjectNode_start")
+	UpdateButtonHelper.updateBigButton(btnStart, param)
+
+	RoundEffectHelper.removeRoundEffect(btnStart)
+	if needLight then
+		RoundEffectHelper.addBigBtnRoundEffect(btnStart)
+	end
+end
+
+function TempleTeamLayer:_updateCaptainButton( ... )
+	local param = {}
+	local needLight = G_Me.templeData:isTeamReady()
+
+	param.state = UpdateButtonHelper.STATE_ATTENTION
+	param.desc = G_lang.get("common_team_start")
+
+	local btnStart = self._csbNode:getSubNodeByName("ProjectNode_start")
+	UpdateButtonHelper.updateBigButton(btnStart, param)
+
+	RoundEffectHelper.removeRoundEffect(btnStart)
+	if needLight then
+		RoundEffectHelper.addBigBtnRoundEffect(btnStart)
+	end
+end
+
+-- 更新倒计时
+function TempleTeamLayer:_updateCountDown( ... )
+	if G_Me.templeData:isTeamReady() then
+		self:_startCountDown()
+	else
+		self:_stopCountDown()
+	end
+end
+
+-- 假的顶部条
+function TempleTeamLayer:_updateTopBar( ... )
+	local topNode = self._csbNode:getSubNodeByName("ProjectNode_top")
+	UpdateNodeHelper.updateTopBar(topNode,UpdateNodeHelper.TOP_BAR_POWER)
+end
+
+function TempleTeamLayer:_startCountDown( ... )
+	self:_startHandler()
+
+	self._csbNode:updateNodeByName("Panel_countdown", {visible = true})
+end
+
+function TempleTeamLayer:_stopCountDown( ... )
+	self:_stopHandler()
+
+	self._csbNode:updateNodeByName("Panel_countdown", {visible = false})
+end
+
+--
+function TempleTeamLayer:_getKnightCopyByIndex( index )
+	if G_Me.templeData:getKnightDataByIndex(index) == nil then
+		self:_clearKnightCopy()
+		return nil
+	end
+
+	if self._movingKnight == nil then
+		self._movingKnight = require("app.scenes.temple.TempleKnightNode").new(index)
+		self._movingKnight:updateView()
+		self._movingKnight:hideBottom()
+
+		self._panelKnights:addChild(self._movingKnight)
+	end
+
+	return self._movingKnight
+end
+
+function TempleTeamLayer:_clearKnightCopy( ... )
+	if self._movingKnight ~= nil then
+		self._movingKnight:removeFromParent()
+		self._movingKnight = nil
+	end
+end
+
+function TempleTeamLayer:_checkHitIndex( worldPos )
+	local localPos = self._panelKnights:convertToNodeSpace(worldPos)
+	for i=1,TempleConst.MAX_TEAMMATE_COUNT do
+		local node = self._csbNode:getSubNodeByName("Node_" .. i)
+		local nodePos = cc.p(node:getPosition())
+		local nodeSize = cc.size(150, 220)
+		local targetRect = cc.rect(nodePos.x - nodeSize.width / 2,nodePos.y,nodeSize.width,nodeSize.height)
+		if cc.rectContainsPoint(targetRect, localPos) then
+			return i
+		end
+	end
+
+	return 0
+end
+
+function TempleTeamLayer:_startHandler( ... )
+	if self._handler == nil then
+		self._handler = SchedulerHelper.newSchedule(handler(self,self._updateSchedule),1)
+		self._timeout = G_ServerTime:getTime() + 30
+		self:_updateSchedule(0)
+	end
+end
+
+function TempleTeamLayer:_stopHandler( ... )
+	if self._handler ~= nil then
+		SchedulerHelper.cancelSchedule(self._handler)
+		self._handler = nil
+	end
+end
+
+function TempleTeamLayer:_updateSchedule( dt )
+	local leftSec = self._timeout - G_ServerTime:getTime()
+	if leftSec < 0 then
+		self:_stopHandler()
+
+		self._csbNode:updateNodeByName("Panel_countdown", {visible = false})
+
+
+		return
+	end
+
+	self._csbNode:updateLabel("Text_tip_second", G_lang.get("lang_temple_second", {num = leftSec}))
+end
+
+function TempleTeamLayer:_switchLocation( uid, endIndex )
+	G_HandlersManager.templeHandler:sendTempleSwitchTeamMemberPos(uid, endIndex)
+end
+
+function TempleTeamLayer:_showMenuNode( index )
+	local knightData = G_Me.templeData:getKnightDataByIndex(index)
+	if knightData.simpleUser and knightData.simpleUser.uid == G_Me.userData.id then
+		return
+	end
+
+	if self._menuNode == nil then
+		self._menuNode = ccui.Layout:create()
+		self._menuNode:setContentSize(display.width, display.height)
+		self._menuNode:setTouchEnabled(true)
+		self._menuNode:setSwallowTouches(false)
+		self._menuNode:addClickEventListener(handler(self, self._onTouchLayerClick))
+
+		local menuItem = cc.CSLoader:createNode(G_Url:getCSB("TempleMenuNode","temple"))
+		menuItem:setName("menuItem")
+		self._menuNode:addChild(menuItem)
+
+		self:addChild(self._menuNode)
+
+		local viewBtn = self._menuNode:getSubNodeByName("ProjectNode_view")
+		local kickBtn = self._menuNode:getSubNodeByName("ProjectNode_kick")
+
+		UpdateButtonHelper.updateNormalButton(viewBtn,
+		{
+			state = UpdateButtonHelper.STATE_ATTENTION,
+			desc = G_lang.get("common_btn_view"),
+			callback = handler(self, self._onViewUser)
+		})
+
+		UpdateButtonHelper.updateNormalButton(kickBtn,
+		{
+			state = UpdateButtonHelper.STATE_NORMAL,
+			desc = G_lang.get("common_team_kick"),
+			callback = handler(self, self._onKickUser)
+		})
+	end
+
+	local menuItem = self._menuNode:getSubNodeByName("menuItem")
+	local knightNode = self._csbNode:getSubNodeByName("Node_" .. index)
+	local worldPos = knightNode:convertToWorldSpace(cc.p(0,0))
+
+	self._clickIndex = index
+
+	menuItem:setPosition(worldPos)
+
+	self._menuNode:setVisible(true)
+end
+
+function TempleTeamLayer:_hideMenuNode( ... )
+	if self._menuNode ~= nil then
+		self._menuNode:setVisible(false)
+	end
+end
+
+function TempleTeamLayer:_updateChatRedPoint( ... )
+	self._csbNode:updateNodeByName("Image_chat_redPoint", {visible = G_Me.chatData:hasRedPoint()})
+end
+
+function TempleTeamLayer:_updateTeamInfoRed( ... )
+	local nodeTeam = self._csbNode:getSubNodeByName("ProjectNode_teaminfo")
+	UpdateNodeHelper.updateUIBigButton(nodeTeam,
+	{
+		redPoint = G_Me.templeData:hasInvitation() or G_Me.templeData:hasReqJoin()
+	})
+end
+
+function TempleTeamLayer:_checkReady( ... )
+	local isReady = G_Me.templeData:isReady()
+	local isCaptain = G_Me.templeData:isCaptain()
+
+	if not isReady and not isCaptain then
+		local isAutoReady = G_Me.templeData:isAutoReady()
+		if isAutoReady then
+			-- self:_doReady()
+			local panel = self._csbNode:updateNodeByName("Panel_countdown_ready", {visible = true})
+			panel:stopAllActions()
+
+			local function updateReadySec( sec )
+				if sec > 0 then
+					panel:updateLabel("Text_tip_second", G_lang.get("lang_temple_second", {num = sec}))
+					panel:runAction(cc.Sequence:create(cc.DelayTime:create(1),cc.CallFunc:create(function ( ... )
+						updateReadySec(sec - 1)
+					end)))
+				else
+					panel:setVisible(false)
+					self:_doReady()
+				end
+			end
+
+			updateReadySec(3)
+		end
+	end
+end
+
+function TempleTeamLayer:_doReady( ... )
+	local leftCount = G_Me.templeData:getLeftCount()
+
+	if G_Me.templeData:noReadyConfirm() or leftCount > 0 then
+		G_HandlersManager.templeHandler:sendTempleTeamMemberReady(TempleConst.USER_READY)
+	else
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.temple.TempleReadyConfirmPopup").new(function ( ... )
+				G_HandlersManager.templeHandler:sendTempleTeamMemberReady(TempleConst.USER_READY)
+			end)
+		end)
+	end
+
+	self._csbNode:updateNodeByName("Panel_countdown_ready", {visible = false}):stopAllActions()
+end
+
+
+---------------------------------------------------------------------------------------
+
+function TempleTeamLayer:_onViewUser( ... )
+	local knightData = G_Me.templeData:getKnightDataByIndex(self._clickIndex)
+	if knightData and knightData.simpleUser then
+		local simpleUser = knightData.simpleUser
+		if G_Me.userData.id ~= simpleUser.uid then
+			if knightData.robot == false then
+				--G_HandlersManager.commonHandler:sendGetCommonBattleUser(simpleUser.uid , 1)
+				G_Popup.showUserInfo(simpleUser)
+			else
+				--G_HandlersManager.subtitleHandler:sendGetCrossBattleTeam(simpleUser.sid, simpleUser.uid, simpleUser.name)
+				G_Popup.showUserInfo(simpleUser, nil, true)
+			end
+		else
+			G_Popup.tip(G_lang.get("common_team_info_self"))
+		end
+	end
+
+	self:_hideMenuNode()
+end
+
+function TempleTeamLayer:_onKickUser( ... )
+	local knightData = G_Me.templeData:getKnightDataByIndex(self._clickIndex)
+	if knightData and knightData.simpleUser then
+		local simpleUser = knightData.simpleUser
+		G_HandlersManager.templeHandler:sendTempleKickTeamMember(simpleUser.uid)
+	end
+
+	self:_hideMenuNode()
+end
+
+function TempleTeamLayer:_onTouchLayerClick( ... )
+	self:_hideMenuNode()
+end
+
+function TempleTeamLayer:_onBackClick( ... )
+	ConfirmAlert.createConfirmText(nil, G_lang.get("common_team_leave_confirm"), function ( ... )
+		G_ModuleDirector:popModule()
+	end)
+end
+
+--一键喊
+function TempleTeamLayer:_onChatInviteClick( ... )
+	local mode = self._mode
+	G_Popup.newChatPopup(function (  )
+		local strLayer = self._curLayer
+		local idLayer = G_Me.templeData:getCurLayer()
+		local ChatConst = require("app.const.ChatConst")
+		local str = G_lang.get("lang_temple_team_invite_str_"..mode, {layer = strLayer ,num = #G_Me.templeData:getAllTeammate()})
+		return require("app.scenes.chat.ChatLayer").new(ChatConst.TAB_WORLD, str, G_Me.chatData:getTempleExtraInfo(G_Me.templeData:getMyTeamID(),idLayer))
+	end)
+end
+
+function TempleTeamLayer:_onHelpClick( ... )
+	local title = G_lang.get("lang_temple_help_title")
+	local subTitles = {}
+	local contents = {}
+	for i = 1,7 do
+		subTitles[#subTitles + 1] = G_lang.get("lang_temple_help_sub"..i)
+		contents[#contents + 1] = G_lang.get("lang_temple_help_content"..i)
+	end
+	G_Popup.newHelpPopupWithSubTitle(title, subTitles, contents)
+end
+
+function TempleTeamLayer:_onTeamInfoClick( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.temple.TempleTeamInfoPopup").new(true)
+	end)
+end
+
+function TempleTeamLayer:_onRank( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.temple.TempleRankPopup").new()
+	end)
+end
+
+function TempleTeamLayer:_onTeamClick( ... )
+	G_Popup.newPopup(function()
+        return require("app.scenes.team.lineup.LineUpPop").new()
+    end)
+end
+
+function TempleTeamLayer:_onAddCountClick( ... )
+	require("app.scenes.temple.TempleHelper").buyCountCallBack()
+end
+
+function TempleTeamLayer:_onChatClick( ... )
+	G_Popup.newChatPopup(function ( ... )
+		return require("app.scenes.chat.ChatLayer").new()
+	end)
+end
+
+function TempleTeamLayer:_onTeamPlusClick( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.temple.TempleTeamPlusPopup").new()
+	end)
+end
+
+function TempleTeamLayer:_onInvite( ... )
+	local nextTime = G_Me.templeData:getInviteTime()
+	if nextTime > G_ServerTime:getTime() then
+		G_Popup.tip(G_lang.get("common_team_nexttime", {sec = nextTime - G_ServerTime:getTime()}))
+		return
+	end
+
+	if G_Me.templeData:isTeamFull() then
+		G_Popup.tip(G_lang.get("common_team_info_full"))
+		return
+	end
+
+	G_HandlersManager.templeHandler:sendTempleOneKeyRequest()
+end
+
+function TempleTeamLayer:_onStartClick( ... )
+	if not G_Me.templeData:isTeamFull() then
+		G_Popup.tip(G_lang.get("common_team_not_full"))
+		return
+	end
+
+	if not G_Me.templeData:isTeamReady() then
+		G_Popup.tip(G_lang.get("common_team_not_allready"))
+		return
+	end
+
+	local leftCount = G_Me.templeData:getLeftCount()
+
+	--开启战斗 等待服务端，
+	if G_Me.templeData:noReadyConfirm() or leftCount > 0 then
+		G_HandlersManager.templeHandler:sendTempleBattleBegin(2,self._curLayer)
+	else
+		--次数不足提示
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.temple.TempleReadyConfirmPopup").new(function ( ... )
+				G_HandlersManager.templeHandler:sendTempleBattleBegin(2,self._curLayer)
+			end)
+		end)
+	end
+end
+
+function TempleTeamLayer:_onReadyClick( ... )
+	local isReady = G_Me.templeData:isReady()
+
+	if isReady then
+		G_HandlersManager.templeHandler:sendTempleTeamMemberReady(TempleConst.USER_CANCEL_READY)
+	else
+		self:_doReady()
+	end
+end
+
+function TempleTeamLayer:_onOpenClick( sender, state )
+	local opType = G_Me.templeData:isOpenRoom() and 2 or 1
+	G_HandlersManager.templeHandler:sendTempleTeamOpen(opType)
+end
+
+function TempleTeamLayer:_onAutoClick( sender, state )
+	self._isAuto = state == 0
+	G_Me.templeData:setAutoReady(self._isAuto)
+
+	self:_checkReady()
+
+	if self._isAuto == false and G_Me.templeData:isReady() == true then
+		G_HandlersManager.templeHandler:sendTempleTeamMemberReady(TempleConst.USER_CANCEL_READY)
+	end
+end
+
+function TempleTeamLayer:_onCloseTalkClick( sender, state )
+	self._closeTalk = state == 0
+	G_Me.templeData:setCloseTalk(self._closeTalk)
+end
+
+function TempleTeamLayer:_onCaptainKnightTouch( index, sender, eventType )
+	if eventType == ccui.TouchEventType.began then
+		local knight = self:_getKnightCopyByIndex(index)
+		if knight ~= nil then
+			local pos = sender:getTouchBeganPosition()
+			local localPos = self._panelKnights:convertToNodeSpace(pos)
+			localPos.y = localPos.y - 60
+			knight:setPosition(localPos)
+
+			self._knightList[index]:setKnightInfoVisible(false)
+		end
+
+	elseif eventType == ccui.TouchEventType.moved then
+		local knight = self:_getKnightCopyByIndex(index)
+		if knight ~= nil then
+			local movePos = sender:getTouchMovePosition()
+			local localPos = self._panelKnights:convertToNodeSpace(movePos)
+			localPos.y = localPos.y - 60
+			knight:setPosition(localPos)
+		end
+
+	elseif eventType == ccui.TouchEventType.ended or
+	eventType == ccui.TouchEventType.canceled then
+		local knight = self:_getKnightCopyByIndex(index)
+		if knight ~= nil then
+			self:_clearKnightCopy()
+			self._knightList[index]:setKnightInfoVisible(true)
+
+			local endPos = sender:getTouchEndPosition()
+			local endIndex = self:_checkHitIndex(endPos)
+
+			if endIndex ~= 0 and endIndex ~= index then
+				local knightData = G_Me.templeData:getKnightDataByIndex(index)
+				self:_switchLocation(knightData.simpleUser.uid,endIndex)
+
+			elseif endIndex == index then
+				local moveOffsetX = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+				local moveOffsetY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+				if moveOffsetX < 10 and moveOffsetY < 10 then
+					self:_showMenuNode(index)
+				end
+
+			end
+
+		else
+			local moveOffsetX = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+			local moveOffsetY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+			if moveOffsetX < 10 and moveOffsetY < 10 then
+				self:_onInviteFriend()
+			end
+		end
+
+	end
+end
+
+function TempleTeamLayer:_onMemberKnightTouch( index, sender, eventType )
+	if eventType == ccui.TouchEventType.ended then
+		if G_Me.templeData:getKnightDataByIndex(index) == nil then
+			self:_onInviteFriend()
+		else
+			self._clickIndex = index
+			self:_onViewUser()
+		end
+	end
+end
+
+function TempleTeamLayer:_onInviteFriend( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.temple.TempleInviteFriendPopup").new(self._mode)
+	end)
+end
+
+--更新----------------------------------------------------------------------------------------------------------------------
+function TempleTeamLayer:_checkTeam( ... )
+	if G_Me.templeData:getMyTeamID() == 0 then
+		G_Popup.tip(G_lang.get("common_team_leave"))
+		G_ModuleDirector:popModule()
+		return
+	end
+end
+function TempleTeamLayer:_onUpdateTeam( ... )
+	--等于0时应该是退出队伍了
+	if G_Me.templeData:getCurLayer() > 0 then
+		self._curLayer 	= G_Me.templeData:getCurMapIdx()
+		self._mode 		= G_Me.templeData:getCurMapMode()
+		self._mapData 	= G_Me.templeData:getCurMapCfg( self._mode, self._curLayer )
+	end
+
+	self:_checkTeam()
+	self:_updateTeammate()
+	self:_updateCheckBox()
+	self:_updateButton()
+	self:_updateCountDown()
+	--2.5.5 房间更新，层数也要更新
+	self:_updateStaticInfo()
+
+	self:_updateButtonCallback()
+end
+
+function TempleTeamLayer:_onChangeState( ... )
+	self:_updateCheckBox()
+end
+
+function TempleTeamLayer:_onBuyCount( ... )
+	G_Popup.tip(G_lang.get("common_team_buycount"))
+
+	self:_updateChallengeCount()
+	self:_updateTopBar()
+end
+
+function TempleTeamLayer:_onExchangeCount()
+	G_Popup.tip(G_lang.get("common_team_exchangecount"))
+
+	self:_updateChallengeCount()
+	self:_updateTopBar()
+end
+
+function TempleTeamLayer:_onTeamError( ... )
+	G_ModuleDirector:popModule()
+end
+
+
+function TempleTeamLayer:_onTeamPlus( ... )
+	self:_updateTeamPlus()
+end
+
+function TempleTeamLayer:_onChatMessage( msg )
+	if G_Me.templeData:isCloseTalk() then
+		return
+	end
+
+	if msg:getChannel() == 6 then
+		local pos = 0
+		for i=1,TempleConst.MAX_TEAMMATE_COUNT do
+			local knightData = G_Me.templeData:getKnightDataByIndex(i)
+			if knightData and knightData.simpleUser then
+				if knightData.simpleUser.uid == msg:getSenderId() then
+					pos = i
+					break
+				end
+			end
+		end
+
+		if pos ~= 0 then
+			local knightNode = self._csbNode:getSubNodeByName("Node_" .. pos)
+			local bubbleNode = cc.CSLoader:createNode(G_Url:getCSB("TempleBubbleNode", "temple"))
+			local panel = self._csbNode:getSubNodeByName("Panel_knights")
+			local panelContainer = bubbleNode:getSubNodeByName("Panel_container")
+			local nodeText = bubbleNode:getSubNodeByName("Node_text_add")
+			msg:addRichTextNode(nodeText)
+			local posX = knightNode:getPositionX()
+			local posY = knightNode:getPositionY() + 120
+
+			panel:addChild(bubbleNode)
+
+			bubbleNode:setPosition(posX, posY)
+
+			panelContainer:setAnchorPoint(cc.p(0,0))
+			panelContainer:setScale(0)
+
+			panelContainer:runAction(cc.Sequence:create(cc.EaseBackOut:create(cc.ScaleTo:create(0.5, 0.6))))
+			bubbleNode:runAction(cc.Sequence:create(cc.DelayTime:create(3), cc.RemoveSelf:create()))
+		end
+	end
+end
+
+function TempleTeamLayer:_onGetReport( data )
+	G_ModuleDirector:pushModule(nil, function()
+		return require("app.scenes.temple.TempleBattleScene").new(data,self._mode)
+	end)
+end
+
+return TempleTeamLayer

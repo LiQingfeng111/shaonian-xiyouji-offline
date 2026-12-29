@@ -1,0 +1,636 @@
+
+-- DressTabLayer.lua
+
+--[===========================[
+
+	时装页签界面
+
+]===========================]
+
+local DressUIHelper = require "app.scenes.dress.DressUIHelper"
+local ConfigHelper = require "app.common.ConfigHelper"
+local Utf8 = require "app.common.tools.Utf8"
+local UpdateButtonHelper = require ("app.common.UpdateButtonHelper")
+local DressTabLayer = class("DressTabLayer", function()
+	return cc.Layer:create()
+end)
+
+function DressTabLayer:ctor(control)
+
+	-- 当前时装id
+	self._curDressId = nil
+	-- 当前时装的数据
+	self._curDressData = nil
+	-- 上回穿的时装的id
+	self._lastDressId = nil
+
+	-- 从DressMainLayer传过来的控制句柄，用来获取当前玩家选择操作的
+	self._control = control
+
+	self:registerScriptHandler(function(event)
+        if event == "enter" then
+            self:onEnter()
+        elseif event == "exit" then
+            self:onExit()
+        elseif event == "cleanup" then
+            self:onCleanup()
+        end
+    end)
+
+end
+
+function DressTabLayer:onEnter()
+
+	-- 获取当前选中的时装，可能没有
+	local selectId = self._control:getSelectedDressId()
+
+	-- 时装id
+	self._curDressId = selectId or 0
+
+	-- 当前选择的时装的数据，可能为空
+	local dressData = G_Me.dressData
+	self._curDressData = selectId and dressData:getDressDataById(selectId) or nil
+
+	-- 上一次穿的，即当前穿的
+	local curDressData = dressData:getCurDressData()
+	self._lastDressId = curDressData and curDressData.id or 0
+
+	-- 布局
+	local csbLayer = cc.CSLoader:createNode(G_Url:getCSB("DressTabLayer", "dress"))
+	self:addChild(csbLayer)
+	self._csbLayer = csbLayer
+
+	-- 适配
+	local contentSize = self:getParent():getContentSize()
+	csbLayer:setContentSize(contentSize)
+	ccui.Helper:doLayout(csbLayer)
+
+	-- 更新界面
+	self:_updateView()
+
+	-- 播放入场
+	self._control:lock()
+
+	local resId = self:_getDressRes()
+
+	DressUIHelper.playEnterKnightAni(
+		self._csbLayer:getSubNodeByName("ProjectNode_dress_knight"),
+		{
+			resId = resId,
+			isDress = checkbool(self._curDressData),
+		},
+		function()
+			self._control:unlock()
+		end
+	)
+
+	-- 事件注册
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DRESS_USE_NOTIFY, self._onUseDress, self)
+	--添加icon按钮
+	local btnImage = ccui.ImageView:create(G_Url:getUI_icon("main_lv2_transform"))--icon_lv1_buzhen
+	btnImage:setPosition(40,-75)
+	self._csbLayer:getSubNodeByName("Button_dress_skill"):addChild(btnImage,10)
+	btnImage:setTouchEnabled(true)
+	btnImage:setScale(0.9)--设置缩放
+	btnImage:addClickEventListener(function()
+			local cfg = require("app.cfg.dress_info").get(self._curDressId)
+			if cfg.avatar_id == G_Me.userData.avatar then
+				G_Popup.tip(G_lang.get("lang_dress_huanhua_tip2"))
+			else
+				G_HandlersManager.avatarHandler:sendUseAvatar(cfg.avatar_id)
+				G_Popup.tip(G_lang.get("lang_dress_huanhua_tip1"))
+			end
+	end)
+	--添加名称
+	local nameText = cc.Label:createWithTTF("", G_Path.getNormalFont(), 26)
+	btnImage:addChild(nameText)
+	nameText:setPosition(50, 15)
+	nameText:setColor(G_Colors.COLOR_SCENE_TIP)
+	nameText:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	nameText:setString(G_ConfigHelper.get("function_level_info",G_FunctionConst.FUNC_KNIGHT_TRANSFORM).name)
+
+end
+
+function DressTabLayer:onExit()
+
+	if self._csbLayer then
+		-- 消除时装spine做动画用的缓存，必须在csb销毁之前
+		DressUIHelper.destroyDressKnight(self._csbLayer:getSubNodeByName("Panel_knight_container"))
+
+		self._csbLayer:removeFromParent(true)
+		self._csbLayer = nil
+	end
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+end
+
+--[====================[
+
+	选中某个时装的回调函数
+
+	@param dressId 时装id，可能没有，没有就表示是穿的主角的
+
+]====================]
+
+function DressTabLayer:onSelectedDress(dressId)
+
+	local selectedDressId = dressId or 0
+	local curDressId = self._curDressId
+
+	-- 更新当前选择
+	if curDressId ~= selectedDressId then
+
+		local dressData = G_Me.dressData
+		self._curDressData = dressId and dressData:getDressDataById(dressId) or nil
+		self._curDressId = selectedDressId
+
+		local resId = self:_getDressRes()
+
+		-- 隐藏UI元素，这里主要是穿戴按钮（如果显示）
+		self:_setTabUIVisible(false)
+		-- 界面锁定，不让其他人点击
+		self._control:lock()
+
+		DressUIHelper.playSwitchKnightAni(
+			self._csbLayer:getSubNodeByName("ProjectNode_dress_knight"),
+			{
+				resId = resId,
+				isDress = checkbool(self._curDressData),
+			},
+			function()
+				self:_setTabUIVisible(true)
+				self._control:unlock()
+				self:_updateView()
+			end
+		)
+	end
+
+end
+
+-- 获取时装资源，分有时装和没有时装的情况
+-- @return 返回时装资源id，和是男是女
+
+function DressTabLayer:_getDressRes()
+
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+	local isBoy = knightData.cfgData.sex == 1
+
+	-- 没有时装，则去主角，否则取时装
+	if not self._curDressData then
+		-- 取主角
+		-- 女性时装的资源id 是男性资源id+1
+		return knightData.cfgRankData.res_id, isBoy
+	else
+		local dressInfo = self:_getDressInfo()
+		if require("app.common.DressResHelper").isDressSexSame(dressInfo.id) then
+			return dressInfo.res_id, isBoy
+		end
+		return dressInfo.res_id + (isBoy and 0 or 1), isBoy
+	end
+
+end
+
+-- 获取时装本地数据
+-- @return 返回时装数据
+
+function DressTabLayer:_getDressInfo()
+
+	if not self._curDressData then
+		return nil
+	end
+
+	return ConfigHelper.get("dress_info", self._curDressData.id)
+
+end
+
+-- 更新界面
+
+function DressTabLayer:_updateView()
+
+	-- 本地数据，主角的和时装的
+	local dressInfo = self:_getDressInfo()
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+
+	-- 首先看看有没有时装，没有时装要隐藏属性面板
+	if not self._curDressData then
+		-- 隐藏属性面板
+		self._csbLayer:updatePanel("Panel_attr", {visible = false})
+
+	else
+		-- 显示属性面板
+		self._csbLayer:updatePanel("Panel_attr", {visible = true})
+
+		local panel = self._csbLayer:getSubNodeByName("Panel_attr_point")
+		panel:removeAllChildren()
+
+		-- 更新属性
+
+		-- 基础属性/强化属性
+		local attrDescPanel = DressUIHelper.createLabels{
+			texts={
+				{msg=G_lang.get("lang_dress_property_basic"), fontSize=24, color=G_Colors.COLOR_SCENE_DESC_NOTE, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+				{msg=G_lang.get("lang_dress_property_enhance"), fontSize=24, color=G_Colors.COLOR_SCENE_DESC_NOTE, outlineColor=G_Colors.COLOR_SCENE_OUTLINE},
+			},
+			space = 38
+		}
+		panel:addChild(attrDescPanel)
+		attrDescPanel:setPosition(50, -10)
+
+		-- 各个具体属性的值
+
+		-- 第一列
+		local bAttr1, bValue1 = GlobalFunc.getAttrDesc(dressInfo["basic_type_1"], dressInfo["basic_value_1"])
+		local bAttr2, bValue2 = GlobalFunc.getAttrDesc(dressInfo["basic_type_3"], dressInfo["basic_value_3"])
+		local bAttr3, bValue3 = GlobalFunc.getAttrDesc(dressInfo["strength_type_1"], dressInfo["strength_value_1"] * self._curDressData.level)
+		local bAttr4, bValue4 = GlobalFunc.getAttrDesc(dressInfo["strength_type_3"], dressInfo["strength_value_3"] * self._curDressData.level)
+
+		local bAttrs = {bAttr1, bAttr2, bAttr3, bAttr4}
+		local bValues = {bValue1, bValue2, bValue3, bValue4}
+
+		local params = {
+			texts = {
+				{msgs = {}, space = 10},
+				{msgs = {}, space = 10},
+				{msgs = {}, space = 10},
+				{msgs = {}, space = 10},
+			},
+			space = 5
+		}
+
+		for i=1, 4 do
+			table.insert(params.texts[i].msgs, {
+				msg=bAttrs[i]:len() > 0 and G_lang.get("lang_dress_property_desc", {prop = bAttrs[i]}) or bAttrs[i],
+				fontSize=24,
+				color=G_Colors.COLOR_SCENE_TIP,
+				outlineColor=G_Colors.COLOR_SCENE_OUTLINE
+			})
+			table.insert(params.texts[i].msgs, {
+				msg=bValues[i],
+				fontSize=24,
+				color=G_Colors.COLOR_SCENE_DESC_NORMAL,
+				outlineColor=G_Colors.COLOR_SCENE_OUTLINE
+			})
+		end
+
+		local attrPanel = DressUIHelper.createMultiplxLabels(params)
+		panel:addChild(attrPanel)
+		attrPanel:setPosition(180, -10)
+
+		-- 第二列
+		bAttr1, bValue1 = GlobalFunc.getAttrDesc(dressInfo["basic_type_2"], dressInfo["basic_value_2"])
+		bAttr2, bValue2 = GlobalFunc.getAttrDesc(dressInfo["basic_type_4"], dressInfo["basic_value_4"])
+		bAttr3, bValue3 = GlobalFunc.getAttrDesc(dressInfo["strength_type_2"], dressInfo["strength_value_2"] * self._curDressData.level)
+
+		bAttrs = {bAttr1, bAttr2, bAttr3}
+		bValues = {bValue1, bValue2, bValue3}
+
+		params = {
+			texts = {
+				{msgs = {}, space = 10},
+				{msgs = {}, space = 10},
+				{msgs = {}, space = 10},
+			},
+			space = 5
+		}
+
+		for i=1, 3 do
+			table.insert(params.texts[i].msgs, {
+				msg=bAttrs[i]:len() > 0 and G_lang.get("lang_dress_property_desc", {prop = bAttrs[i]}) or bAttrs[i],
+				fontSize=24,
+				color=G_Colors.COLOR_SCENE_TIP,
+				outlineColor=G_Colors.COLOR_SCENE_OUTLINE
+			})
+			table.insert(params.texts[i].msgs, {
+				msg=bValues[i],
+				fontSize=24,
+				color=G_Colors.COLOR_SCENE_DESC_NORMAL,
+				outlineColor=G_Colors.COLOR_SCENE_OUTLINE
+			})
+		end
+
+		attrPanel = nil
+		attrPanel = DressUIHelper.createMultiplxLabels(params)
+		panel:addChild(attrPanel)
+		attrPanel:setPosition(380, -10)
+
+	end
+
+	-- 更新武将信息
+	local knightNode = self._csbLayer:getSubNodeByName("ProjectNode_dress_knight")
+
+	local resId, isBoy = self:_getDressRes()
+
+	DressUIHelper.updateDressKnightInfo(knightNode, {
+		dressId = self._curDressId,
+		resId = resId,
+		isDress = checkbool(self._curDressData),
+		name = dressInfo and dressInfo.name or G_Me.userData.name,
+		color = dressInfo and dressInfo.color or knightData.cfgData.color,
+		showStar = checkbool(self._curDressData),
+		star = self._curDressData and self._curDressData.star or 0,
+		bubble = dressInfo and dressInfo.dress_txt or G_lang.get("lang_dress_main_bubble_desc"),
+		control = self._control,
+	})
+
+	-- 穿戴按钮
+	local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+
+	local btn = self._csbLayer:getSubNodeByName("ProjectNode_wear")
+	local effect = btn:getChildByName("Button_round_effect")
+
+	if not effect then
+		local RoundEffectHelper = require "app.common.RoundEffectHelper"
+		effect = RoundEffectHelper.addNormalBtnRoundEffect(btn)
+		effect:setName("Button_round_effect")
+	end
+
+	UpdateButtonHelper.updateNormalButton(btn, {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_equip"),
+		visible = self._lastDressId ~= self._curDressId,
+		callback = function()
+			G_HandlersManager.dressHandler:sendUseDress(self._curDressId)
+		end,
+	})
+
+	-- 时装技能按钮
+	self._csbLayer:updateLabel("Text_dress_skill", {
+		text = G_lang.get("lang_dress_button_skill"),
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	self._csbLayer:updateButton("Button_dress_skill", {
+		visible = checkbool(self._curDressData),
+		callback = function(sender)
+			self:_onDressSkillClick(sender)
+		end
+	})
+
+	-- 刻印技能按钮
+	self._csbLayer:updateLabel("Text_dressMark_skill", {
+		text = G_lang.get("lang_dress_button_mark_skill"),
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+
+	self._csbLayer:updateButton("Button_dressMark_skill", {
+		visible = G_Me.dressData:getMarkIsOpen(self._curDressId),
+		callback = function(sender)
+			self:_onDressMarkSkillClick(sender)
+		end
+	})
+
+end
+
+-- 隐藏/开启界面UI元素，主要是针对界面切换动画的时候，哪些应该随之隐藏\开启
+
+function DressTabLayer:_setTabUIVisible(visible)
+
+	-- 穿戴按钮
+	self._csbLayer:getSubNodeByName("ProjectNode_wear"):setVisible(visible)
+	-- 属性面板
+	self._csbLayer:updatePanel("Panel_attr", {visible = false})
+
+end
+
+-- 时装按钮点击
+
+function DressTabLayer:_onDressSkillClick(sender)
+
+	if not self._curDressData then return end
+
+	local function updateDescNode( node, title, content )
+		local panel = node:getSubNodeByName("Node_desc")
+		local imgBg = node:getSubNodeByName("Image_bg")
+		local descHeight = math.ceil(Utf8.utf8len(content) / 22) * 26
+		node:updateLabel("Text_title", {
+			text = title,
+			color = G_Colors.COLOR_POPUP_TITLE_TINY})
+		local contentUI = node:updateLabel("Text_content", {
+			text = content,
+			color = G_Colors.COLOR_POPUP_DESC_NORMAL,
+			fontSize = 20})
+		contentUI:ignoreContentAdaptWithSize(false)
+		contentUI:setTextAreaSize(cc.size(imgBg:getContentSize().width - 60, descHeight))
+		contentUI:setTextHorizontalAlignment(cc.TEXT_ALIGNMENT_LEFT)
+		contentUI:setTextVerticalAlignment(cc.VERTICAL_TEXT_ALIGNMENT_TOP)
+
+		local height = math.abs(contentUI:getPositionY() - descHeight - 10)
+		imgBg:setContentSize(imgBg:getContentSize().width, height)
+		panel:setContentSize(imgBg:getContentSize().width, height)
+
+		return height
+	end
+
+	G_Popup.newPopup(function()
+
+		-- 创建弹框
+		local csbNode = cc.CSLoader:createNode(G_Url:getCSB("DressSkillPanelTipNode", "dress"))
+		csbNode:setPosition(display.cx, display.cy)
+
+		require("app.common.UpdateNodeHelper").updateCommonNormalPop(csbNode,G_lang.get("lang_dress_button_skill"))
+
+		local scrollView = csbNode:getSubNodeByName("ScrollView")
+		local scrollContentSize = scrollView:getContentSize()
+
+		local curId = self._curDressData.id
+		local curStar = self._curDressData.star
+
+		local nodeDesc = csbNode:getSubNodeByName("Node_desc")
+		local nodeList = {nodeDesc}
+
+		local starInfo = ConfigHelper.get("dress_star_info", curId, curStar)
+		local skills = {}
+		skills[#skills + 1] = starInfo.dress_common_skill
+		skills[#skills + 1] = starInfo.dress_special_skill
+		skills[#skills + 1] = starInfo.dress_unite_skill
+
+		local dressInfo = self:_getDressInfo()
+		local knightData = G_Me.teamData:getKnightDataByPos(1)
+
+		local height = 0
+		local space = 2
+		for i=1, #skills do
+			local skillId = skills[i]
+			if skillId ~= 0 then
+				local skillInfo = ConfigHelper.get("skill_info", skillId)
+				local prefix = G_lang.get("lang_dress_skill_preview_desc"..tostring(i))
+				-- 3是合击，合击技能描述要单独处理
+				local suffix = ""
+				local isChief = true
+				--金时装特殊处理
+				if i == 3 and dressInfo.color < 7 then
+					local instrumentInfo = ConfigHelper.get("instrument_info", dressInfo.instrument_id, knightData.serverData.instrumentRank)
+					local knightInfo = ConfigHelper.get("knight_info", instrumentInfo.unite_knight_id)
+					isChief = instrumentInfo.is_chief == 1
+					suffix = G_lang.get(isChief and "lang_dress_detail_unite_knight_active" or "lang_dress_detail_unite_knight_active1", {name = knightInfo.name, knight = knightInfo.name})
+				end
+
+				local node = nodeList[i]
+				if node == nil then
+					node = nodeDesc:clone()
+					nodeList[i] = node
+
+					scrollView:addChild(node)
+				end
+				local wudaoReplaceStr = ""
+    			local wudaoReplaceDes = ""
+
+    			local knightData = G_Me.teamData:getKnightDataByPos(1)
+    			--悟道属性添加
+				local wudaoSkill = G_Me.teamData:getWudaoSkill(self._curDressData.id)
+
+				if wudaoSkill then
+					wudaoReplaceStr = wudaoSkill.skill_size ==0 and ""  or G_lang.get("lang_wudao_refine_skill_add",{per = wudaoSkill.skill_size/10})
+					-- dump(wudaoSkill)
+					wudaoReplaceDes = wudaoSkill.describe
+					local treeId = knightData.serverData.wudaoTreeId
+					local knightId = knightData.serverData.knightId
+					local wudaoInfo = require("app.cfg.wudao_info").get(knightId,treeId)
+					if wudaoInfo then
+						wudaoNamePre = G_lang.get("lang_wudao_team_detail_name_pre_" .. wudaoInfo.wudao_type )
+					end
+				end
+
+				local skillDesc = string.gsub(skillInfo.description,"#smelt#","")
+				skillDesc = string.gsub(skillDesc,"#wudao#",wudaoReplaceStr)
+        		skillDesc = string.gsub(skillDesc,"#wudaoDes#",wudaoReplaceDes)
+
+				local descHeight = updateDescNode(node, prefix .. skillInfo.name, (isChief and skillDesc or "")..suffix)
+
+				height = height + descHeight + space
+			end
+		end
+
+		local size = cc.size(scrollContentSize.width, scrollContentSize.height > (height-space) and scrollContentSize.height or (height-space))
+		scrollView:setInnerContainerSize(size)
+
+		local height = size.height
+		for i=1, #nodeList do
+			nodeList[i]:setPositionY(height)
+			height = height - nodeList[i]:getContentSize().height - space
+		end
+
+		-- 下一级预告，有才显示，没有则不显示
+		-- local nextStarInfo = require("app.cfg.dress_star_info").get(curId, curStar+1)
+		csbNode:updateLabel("Text_fabao", {
+			text = G_lang.get("lang_dress_skill_preview_desc4"),
+			visible = true,
+			color = curStar >= 4 and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_POPUP_DESC_NORMAL,
+			-- outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+
+		return csbNode
+
+	end, false, nil, true)
+
+end
+
+-- 刻印技能按钮点击
+
+function DressTabLayer:_onDressMarkSkillClick(sender)
+
+	if not self._curDressData then return end
+
+	if not G_Me.dressData:getMarkIsOpen(self._curDressData.id) then return end
+
+	local function updateDescNode( node, title, content ,level)
+		local curLevel = G_Me.dressData:getHolyMarkSumLevelById(self._curDressData.id)
+
+		local panel = node:getSubNodeByName("Node_desc")
+		local imgBg = node:getSubNodeByName("Image_bg")
+		local descHeight = math.ceil(Utf8.utf8len(content) / 22) * 26
+		node:updateLabel("Text_title", {
+			text = title,
+			color = G_Colors.COLOR_POPUP_TITLE_TINY})
+		local contentUI = node:updateLabel("Text_content", {
+			text = content,
+			color = curLevel >= level and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_POPUP_DESC_NORMAL,
+			fontSize = 20})
+		contentUI:ignoreContentAdaptWithSize(false)
+		contentUI:setTextAreaSize(cc.size(imgBg:getContentSize().width - 60, descHeight))
+		contentUI:setTextHorizontalAlignment(cc.TEXT_ALIGNMENT_LEFT)
+		contentUI:setTextVerticalAlignment(cc.VERTICAL_TEXT_ALIGNMENT_TOP)
+
+		local height = math.abs(contentUI:getPositionY() - descHeight - 10)
+		imgBg:setContentSize(imgBg:getContentSize().width, height)
+		panel:setContentSize(imgBg:getContentSize().width, height)
+
+		return height
+	end
+
+	G_Popup.newPopup(function()
+
+		-- 创建弹框
+		local csbNode = cc.CSLoader:createNode(G_Url:getCSB("DressSkillPanelTipNode", "dress"))
+		csbNode:setPosition(display.cx, display.cy)
+
+		require("app.common.UpdateNodeHelper").updateCommonNormalPop(csbNode,G_lang.get("lang_dress_button_mark_skill"))
+
+		local scrollView = csbNode:getSubNodeByName("ScrollView")
+		local scrollContentSize = scrollView:getContentSize()
+
+		local curId = self._curDressData.id
+
+		local nodeDesc = csbNode:getSubNodeByName("Node_desc")
+		local nodeList = {nodeDesc}
+
+		local markSkillInfo = G_Me.dressData:getHolyMarkCfgById(curId)
+
+		local height = 0
+		local space = 2
+		for i=1, #markSkillInfo do
+			local cfg = markSkillInfo[i]
+			local node = nodeList[i]
+			if node == nil then
+				node = nodeDesc:clone()
+				nodeList[i] = node
+
+				scrollView:addChild(node)
+			end
+
+			local descHeight = updateDescNode(node, cfg.skill_name,cfg.skill_short,cfg.total_level)
+			
+			height = height + descHeight + space
+		end
+
+		local size = cc.size(scrollContentSize.width, scrollContentSize.height > (height-space) and scrollContentSize.height or (height-space))
+		scrollView:setInnerContainerSize(size)
+
+		local height = size.height
+		for i=1, #nodeList do
+			nodeList[i]:setPositionY(height)
+			height = height - nodeList[i]:getContentSize().height - space
+		end
+
+		-- 下一级预告，有才显示，没有则不显示
+		-- local nextStarInfo = require("app.cfg.dress_star_info").get(curId, curStar+1)
+		csbNode:updateLabel("Text_fabao", {
+			text = G_lang.get("lang_dress_mark_skill_preview_desc"),
+			visible = true,
+			color = G_Colors.COLOR_POPUP_NOTE,
+			-- outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+
+		return csbNode
+
+	end, false, nil, true)
+
+end
+
+-- 使用时装通知
+
+function DressTabLayer:_onUseDress()
+
+	-- 记录当前穿着的时装id
+	self._lastDressId = self._curDressId
+
+	G_Popup.tip(G_lang.get("lang_dress_wear_success"))
+
+	self:_updateView()
+
+end
+
+return DressTabLayer

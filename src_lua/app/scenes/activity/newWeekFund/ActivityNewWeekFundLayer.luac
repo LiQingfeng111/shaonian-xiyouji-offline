@@ -1,0 +1,267 @@
+--[[
+   4.9.0最新周基金主面板
+]]
+local ActivityNewWeekFundLayer = class("ActivityNewWeekFundLayer",function()
+    return cc.Layer:create()
+end)
+
+local TypeConverter = require "app.common.TypeConverter"
+local ActivityConst = require("app.const.ActivityConst")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+function ActivityNewWeekFundLayer:ctor(groupId)
+    self:setNodeEventEnabled(true)
+    self._groupId = groupId
+    self._csbNode = nil
+    self._timer = nil
+    self._listView = nil
+    self._curWeekFund = nil
+    self._groupCfg = G_Me.activityNewWeekFundData:getGroupCfgById(groupId)
+	self._dataList = G_Me.activityNewWeekFundData:getGroupDayCfgsById(groupId)
+end
+
+function ActivityNewWeekFundLayer:_initUI( )
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ActivityNewWeekFundLayer","activity"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    UpdateNodeHelper.updateCommonBackgroundImg(self,{imgUrl ="bg_activity02a"})
+
+    --价值xx倍效果提示,7日获得提示
+    self._csbNode:updateLabel("Text_tip_cost",{
+        text = G_lang.get("lang_new_week_fund_cost_desc",{num=ActivityConst.NEW_WEEK_FUND_COST_VAL}),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+    self._csbNode:updateLabel("Text_desc_tip",{
+        text = G_lang.get("lang_new_week_fund_seven_day_tip")
+    })
+    --剩余时间显示
+    self._csbNode:updateLabel("Text_time_tip",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+    --spine显示
+    local spineParams = {spineType = self._groupCfg.spine_type, spineId = self._groupCfg.spine, scale = self._groupCfg.spine_scale/1000}
+    UpdateNodeHelper.updateCommonSpineImg(self._csbNode:getSubNodeByName("Node_npc"),spineParams)
+    --艺术字标题
+    self._csbNode:updateImageView("Image_title",{
+        texture = G_Url:getText_system(self._groupCfg.title_picture)
+    })
+    --奖励列表
+    local panelList = self._csbNode:getSubNodeByName("Panel_listView")
+    local panelSize = panelList:getContentSize()
+    self._listView = require("app.ui.WListView").new(panelSize.width,panelSize.height,panelSize.width,133, true)
+    self._listView:setCreateCell(function(view,idx)
+        return require("app.scenes.activity.newWeekFund.ActivityNewWeekFundCell").new(handler(self,self._onGetAwardClick))
+    end)
+    self._listView:setUpdateCell(function(view,cell,idx)
+        cell:updateCell(self._dataList[idx+1],idx)
+    end)
+    panelList:addChild(self._listView)
+    --累计获得资源展示
+    local awards = G_Me.activityNewWeekFundData:getAllKindGoodsById(self._groupId)
+    local scrollView = self._csbNode:getSubNodeByName("ScrollView_items")
+    if #awards > 0 then
+        self:_createAwardItems(scrollView, awards)
+    end
+    --直充按钮处理
+    UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("Button_go_active"),{
+        state = UpdateButtonHelper.STATE_ATTENTION,
+        desc = G_lang.get("lang_new_week_fund_cost_buy",{num = self._groupCfg.cost}),
+        callback = handler(self,self._onGoActiveClick)
+    })
+end
+
+function ActivityNewWeekFundLayer:_createAwardItems(scrollView, awards)
+    local WidgetTools = require("app.common.WidgetTools")
+    local scrollSize = scrollView:getContentSize()
+
+    local iconList = WidgetTools.createIconsInPanel(scrollView, {awards=awards, scale = UpdateNodeHelper.NODE_SCALE_80, sizeDefault = true, xOffset = -5, leftMargin = -3})
+    if #awards > 3 then
+        scrollView:setBounceEnabled(true)
+        scrollView:setSwallowTouches(true)
+    else
+        scrollView:setBounceEnabled(false)
+        scrollView:setSwallowTouches(false)
+    end
+    --添加特效
+    local len = #iconList
+    for i = 1, len do
+        if awards[i].newWeekFundStreamer == 1 then
+            require("src.app.common.RoundEffectHelper").addCommonIconRoundEffect(iconList[i])
+        end
+    end
+    --总宽度
+    scrollView:setInnerContainerSize(cc.size(#awards*90 - 7,scrollSize.height))
+end
+
+function ActivityNewWeekFundLayer:_updateView( withAni )
+    if withAni ~= false then
+        self._listView:setCellNums(#self._dataList,withAni)
+    else
+        self._listView:updateCellNums(#self._dataList)
+    end
+    --活动提示效果
+    self:_updateActTime()
+    if nil == self._timer then
+        self._timer = GlobalFunc.addTimer(1, handler(self, self._updateActTime))
+    end
+    --激活充值按钮状态
+    local isCharge = self._curWeekFund:isCharged()
+    self._csbNode:updateImageView("Image_buyed", {visible = isCharge})
+    self._csbNode:updateButton("Button_go_active", {visible = not isCharge})
+end
+
+function ActivityNewWeekFundLayer:_updateActTime()
+    local activityEndTime = self._curWeekFund:getActivityEndTime() --活动截止时间
+    local awardEndTime = self._curWeekFund:getAwardEndTime() --奖励领取截止时间
+    local activeEndTime = self._curWeekFund:getActiveEndTime() --激活截止时间
+    local isCharge = self._curWeekFund:isCharged() --是否充值了
+    local nowTime = G_ServerTime:getTime()
+    local timeAddTip = ""
+    local timeTip = ""
+    if isCharge then --激活了
+        if nowTime >= awardEndTime then --领奖时间结束
+            self:_removeTimer()
+            timeAddTip = G_lang.get("lang_parade_over_tip") --已过期
+            timeTip = G_lang.get("lang_new_week_fund_reward_tip",{time = timeAddTip})
+        elseif nowTime >= activityEndTime then --领奖剩余时间
+            timeAddTip = G_ServerTime:getLeftFormat(awardEndTime)
+            timeTip = G_lang.get("lang_new_week_fund_reward_tip",{time = timeAddTip})
+        else --活动剩余时间
+            timeAddTip = G_ServerTime:getLeftFormat(activityEndTime)
+            timeTip = G_lang.get("lang_new_week_fund_act_tip",{time = timeAddTip})
+        end
+    else --未激活
+        if nowTime <= activeEndTime then --未到充值截止时间
+            timeAddTip = G_ServerTime:getLeftFormat(activeEndTime)
+            timeTip = G_lang.get("lang_new_week_fund_charge_tip",{time = timeAddTip})
+        else
+            self:_removeTimer()
+            timeAddTip = G_lang.get("lang_parade_over_tip") --已过期
+            timeTip = G_lang.get("lang_new_week_fund_charge_tip",{time = timeAddTip})
+        end
+    end
+    self._csbNode:updateLabel("Text_time_tip",{
+        text = timeTip,
+    })
+end
+
+function ActivityNewWeekFundLayer:_removeTimer()
+    if self._timer then
+        GlobalFunc.removeTimer(self._timer)
+        self._timer = nil
+    end
+end
+
+--点击领取奖励
+function ActivityNewWeekFundLayer:_onGetAwardClick( cellValue )
+    if type(cellValue) ~= "table" then return end
+    local isInGetAwardTime = self._curWeekFund:isInGetAwardTime()
+    if not isInGetAwardTime then
+        G_Popup.tip(G_lang.get("activity_text_award_expired"))
+        return
+    end
+    local groupDayCfg = self._curWeekFund:getGroupDayCfg(cellValue.day)
+    local curGroupId = self._curWeekFund:getGroupId()
+    if 0 ~= groupDayCfg.multi_select then --多选
+        local awardList = {}
+
+        for i=1,ActivityConst.NEW_WEEK_FUND_RWD_MAX do
+            local _type = groupDayCfg["type" .. i]
+            if _type > 0 then
+                local value = groupDayCfg["value" .. i]
+                local size = groupDayCfg["size" .. i]
+                local good = TypeConverter.convert({type=_type,value=value,size=size})
+                if good then
+                    table.insert(awardList,good)
+                end
+            end
+        end
+        G_Popup.newSelectRewardPopup(function(index)
+            isInGetAwardTime = self._curWeekFund:isInGetAwardTime()
+            if not isInGetAwardTime then
+                G_Popup.tip(G_lang.get("activity_text_award_expired"))
+                return
+            end
+            G_HandlersManager.activityNewWeekFundHandler:sendGetNewWeekFundAward(curGroupId,cellValue.day,index)
+        end, awardList, nil, false)
+    else
+        G_HandlersManager.activityNewWeekFundHandler:sendGetNewWeekFundAward(curGroupId,cellValue.day,0)
+    end
+end
+
+--点击激活
+function ActivityNewWeekFundLayer:_onGoActiveClick()
+    local isInActivateTime = self._curWeekFund:isInActivateTime()
+    if not isInActivateTime then
+        G_Popup.tip(G_lang.get("activity_text_is_expired"))
+        return
+    end
+    local RechargeConst = require("app.const.RechargeConst")
+    --这里直接弹窗提示并跳转到平台充值
+    local extraParam = {
+        price 		= self._groupCfg.cost,
+        extraType 	= RechargeConst.RECHARGE_NEW_WEEK_FUND_TYPE,
+        param 		= self._groupCfg.group,
+        name 		= self._groupCfg.title
+    }
+    require("app.common.CommonSimpleRechargeHelper").create(extraParam)
+end
+
+function ActivityNewWeekFundLayer:_getWeekFundAward( decodeBuffer )
+    if type(decodeBuffer) ~= "table" then return end
+    if rawget(decodeBuffer,"group_id") and rawget(decodeBuffer,"day") and decodeBuffer.group_id == self._groupId then
+        self:_updateView(false)
+        local awards = rawget(decodeBuffer,"awards") or {}
+        G_Popup.awardSummary(awards)
+    end
+end
+
+function ActivityNewWeekFundLayer:_getWeekFund()
+    if G_Me.activityNewWeekFundData:getCurGroupId() == self._groupId then
+        self:_updateView(true)
+    end
+end
+
+function ActivityNewWeekFundLayer:_getRechargeInfo(decodeBuffer)
+    if decodeBuffer.group_id == self._groupId then
+        self:_updateView(false)
+    end
+end
+
+function ActivityNewWeekFundLayer:onEnter()
+    self:_initUI()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NEW_WEEK_FUND_GOT_AWARD, self._getWeekFundAward, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NEW_WEEK_FUND_GET_INFO, self._getWeekFund, self)
+    uf_eventManager:addEventListener( G_EVENTMSGID.EVENT_NEW_WEEK_RECHARGE_INFO, self._getRechargeInfo, self)
+end
+
+function ActivityNewWeekFundLayer:focusOutPage()
+    self:_removeTimer()
+end
+
+function ActivityNewWeekFundLayer:focusOnPage()
+    G_Me.activityNewWeekFundData:setCurGroupId(self._groupId)
+    self._curWeekFund = G_Me.activityNewWeekFundData:getCurUnit()
+
+    if G_Me.activityNewWeekFundData:isExpired() then
+        G_HandlersManager.activityNewWeekFundHandler:sendGetNewWeekFund()
+    else
+        self:_updateView(true)
+    end
+end
+
+function ActivityNewWeekFundLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    self:_removeTimer()
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+    self._listView = nil
+    self._dataList = nil
+end
+
+return ActivityNewWeekFundLayer

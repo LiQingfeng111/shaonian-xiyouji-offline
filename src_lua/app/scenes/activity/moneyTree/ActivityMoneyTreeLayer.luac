@@ -1,0 +1,590 @@
+
+--[[
+	摇钱树活动Layer
+]]
+
+local SpineCache = sp.SpineCache:getInstance()
+local EffectMovingNode = require "app.effect.EffectMovingNode"
+local EffectNode = require("app.effect.EffectNode")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local ActivityMoneyTreeConst = require("app.const.ActivityMoneyTreeConst")
+local TypeConverter = require("app.common.TypeConverter")
+local TextHelper = require("app.common.TextHelper")
+
+local ActivityMoneyTreeLayer = class("ActivityMoneyTreeLayer", function()
+	return ccui.Layout:create()
+end)
+
+--宝箱名称
+local RewardBoxIconName = {
+	"baoxiangtong",
+	"baoxiangyin",
+    "baoxiangjin",
+    "baoxiangjin",  
+    "baoxiangjinlong"
+}
+
+ActivityMoneyTreeLayer.GOLD_SIVLER_RATE = 1000
+
+function ActivityMoneyTreeLayer:ctor()
+
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+
+	self._spineAni = nil
+
+	self._middleNode = nil
+	
+	--摇钱按钮
+	self._swingButton = nil
+
+	--摇钱树缩放比例
+	self._scaleRate = 1
+
+	--是否有粒子特效
+	self._isHaveParticleEffect = false
+
+	--摇钱消耗的元宝
+	self._costGold = 0
+
+end
+
+function ActivityMoneyTreeLayer:onEnter()
+	if G_Me.activityMoneyTreeData:isExpired() then
+		G_Me.activityMoneyTreeData:resetData()
+	end
+
+	self._boxData = G_Me.activityMoneyTreeData:getBoxsData()
+
+	self:_initView()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MONEY_TREE_SWINGED, self._onGetSwingReward, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_MONEY_TREE_GOT_BOX, self._onGetBoxReward, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECHARGE_SUCCESS, self._onRechargeMessage, self)
+end
+
+function ActivityMoneyTreeLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	G_SpineCacheManager:removeSpineLoadHandlerByTarget(self)
+	
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil 
+	end
+
+	self._spineAni = nil
+end
+
+function ActivityMoneyTreeLayer:focusOnPage()
+	self:_addMoneyTreeParticleEffect(self._scaleRate)
+end
+
+function ActivityMoneyTreeLayer:focusOutPage()
+    self:_removeMoneyTreeParticleEffect()
+end
+
+--初始化页面
+function ActivityMoneyTreeLayer:_initView()
+	local mainLayer = cc.CSLoader:createNode(G_Url:getCSB("ActivityMoneyTreeLayer","activity"))
+	self._csbNode = mainLayer
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    require("app.common.UpdateNodeHelper").updateCommonBackgroundImg(self._csbNode)
+
+	self._middleNode = mainLayer:getSubNodeByName("Node_content")
+
+    self:_initMoneTreeNode()
+
+    self:_initBoxScoreText()
+
+    self:_updateView()
+
+    self:_updateBoxNode()
+
+   	self._swingButton = mainLayer:getSubNodeByName("Button_swing")
+	local param = {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_money_tree_swing"),
+		callback = function ()
+			self:_onSwingHandler()
+		end
+	}
+	UpdateButtonHelper.updateBigButton(self._swingButton,param)
+
+	mainLayer:updateLabel("Text_get_title",{
+		text = G_lang.get("lang_money_tree_acc_get"),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	local accGetSilver = G_Me.activityMoneyTreeData:getTotalGetSilver()
+	mainLayer:updateLabel("Text_get_num",{
+		text = TextHelper.getAmountText(accGetSilver),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+    local detailImage = mainLayer:getSubNodeByName("Image_detail")
+	detailImage:addClickEventListenerEx(function()
+		self:_showDetailLayer()
+	end)
+
+	local btnBack = mainLayer:getSubNodeByName("Button_back")
+    btnBack:addClickEventListenerEx(function(sender)
+        G_ModuleDirector:popModule()
+    end)
+
+    local btnHelp = mainLayer:getSubNodeByName("Button_help")
+    btnHelp:addClickEventListenerEx(function(sender)
+        self:_showHelpPanel()
+    end)
+
+    local discountNode = mainLayer:getSubNodeByName("Node_discount")
+    --[[discountNode:updateLabel("Text_discount_title",{
+    	text = G_lang.get("lang_money_discount_title"),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })]]
+end
+
+--显示摇钱明细Layer
+function ActivityMoneyTreeLayer:_showDetailLayer()
+	G_Popup.newPopup(function()
+		return require("app.scenes.activity.moneyTree.ActivityMoneyTreeDetailLayer").new()
+	end)
+end
+
+--显示帮助弹框
+function ActivityMoneyTreeLayer:_showHelpPanel()
+	local content = G_lang.get("lang_money_tree_help_content")
+	G_Popup.newHelpPopup(nil,content)
+end
+
+--初始化宝箱的文本
+function ActivityMoneyTreeLayer:_initBoxScoreText()
+	local progressNode = self._csbNode:getSubNodeByName("Panel_progress")
+	for i = 1,5 do
+		local data = self._boxData[i]
+		if data == nil then return end 
+		progressNode:updateLabel("Text_score_"..i,{
+			text = G_lang.get("lang_money_tree_box_score",{num = data.time}),
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	end
+end
+
+--更新宝箱
+function ActivityMoneyTreeLayer:_updateBoxNode()
+	local progressNode = self._csbNode:getSubNodeByName("Panel_progress")
+	local useTime = G_Me.activityMoneyTreeData:getUseTime()
+	
+	for i = 1,5 do
+		local boxNode = progressNode:getSubNodeByName("Image_box"..i)
+		local data = self._boxData[i]
+		if data then
+			local iconFileName = RewardBoxIconName[i]
+			local effectNode = boxNode:getChildByName("flash_effect")
+
+			if data.isGetAward == true then
+				iconFileName = iconFileName.."_kong"
+				if effectNode then
+					effectNode:removeFromParent()
+				end
+			else
+				if data.time <= useTime then
+					iconFileName = iconFileName.."_kai"
+					self:_addFlashEffect(boxNode)
+				else
+					iconFileName = iconFileName.."_guan"
+					if effectNode then
+						effectNode:removeFromParent()
+					end
+				end
+			end
+			local fullPath = G_Url:getUI_icon(iconFileName)
+        	boxNode:loadTexture(fullPath, ccui.TextureResType.localType)
+			boxNode:addClickEventListenerEx(function()
+				if G_Me.activityMoneyTreeData:isExpired() then
+					G_Me.activityMoneyTreeData:resetData()
+					self:_updateView()
+				else 
+					G_Popup.newPopupFromTarget(function()
+				 		return require("app.scenes.activity.moneyTree.ActivityMoneyTreeBoxAwardLayer").new(data)
+					end,boxNode,true)
+				end
+			end)
+			
+		end
+	end
+	--宝箱进度值
+	local persent = 0
+	local preBoxTime = 0
+	for i = 1,5 do
+		local data = self._boxData[i]
+		if data == nil then break end
+		if data.time <= useTime then
+			persent = persent + 20
+		else 
+			persent = persent + (useTime - preBoxTime) / (data.time - preBoxTime) * 20
+			break
+		end
+		preBoxTime = data.time
+	end
+
+	local loadingBarNode = progressNode:getSubNodeByName("LoadingBar_progress")
+	loadingBarNode:setPercent(persent)
+end
+
+--添加可领奖特效
+function ActivityMoneyTreeLayer:_addFlashEffect(parent)
+	if parent:getChildByName("flash_effect") ~= nil then
+		return
+	end
+
+    local lightEffect = require("app.effect.EffectNode").new("effect_box_light")
+    lightEffect:setAnchorPoint(0, 0)
+    lightEffect:play()
+    lightEffect:setName("flash_effect")
+    parent:addChild(lightEffect)
+    local cSize = parent:getContentSize()
+    lightEffect:setPosition(cSize.width - 20, cSize.height * 0.5)
+end
+
+--初始化摇钱树
+function ActivityMoneyTreeLayer:_initMoneTreeNode()
+	local mainLayer = self._csbNode
+
+	local scaleRateY = 0.65 * display.height / 960
+	local scaleRateX = 0.65 * display.width / 640
+	local scaleRate = scaleRateX < scaleRateY and scaleRateY or scaleRateX
+	self._scaleRate = scaleRate
+	local spineForePath = "battle/boss/money_tree/money_tree"
+	G_SpineCacheManager:addSpineAsync(spineForePath, scaleRate, function ()
+		local spineAni = SpineCache:createSkeleton(spineForePath)
+		assert(spineAni, "Could not load the spine with path: "..tostring(spineForePath))
+		if spineAni then
+		    spineAni:setToSetupPose()
+		    spineAni:setSkin("rank_2_stage_1")
+		    spineAni:addAnimation(1, "idle", true)
+		   	self._middleNode:addChild(spineAni,1)
+		   	spineAni:setAnchorPoint(cc.p(0.5, 0))
+		    self._spineAni = spineAni
+		    self:_addMoneyTreeParticleEffect(scaleRate)
+	    end
+	end, self)
+end
+
+--粒子效果的添加
+function ActivityMoneyTreeLayer:_addMoneyTreeParticleEffect(scaleRate)
+	if G_GameSetting:isEffectEnabled() and self._isHaveParticleEffect == false and self._spineAni then
+		local mScaleRate = scaleRate * 1.5
+		self._emitterNode = display.newNode()
+		self._middleNode:addChild(self._emitterNode,10)
+
+		local emitterBottomNode = cc.ParticleSystemQuad:create("particle/shuxia.plist")
+		self._emitterNode:addChild(emitterBottomNode)
+		emitterBottomNode:setScale(mScaleRate)
+		emitterBottomNode:setPosition(0,125)
+
+		local emitterTopNode = cc.ParticleSystemQuad:create("particle/shushang.plist")
+		self._emitterNode:addChild(emitterTopNode)
+		emitterTopNode:setScale(mScaleRate)
+		emitterTopNode:setPosition(0,215)
+		self._isHaveParticleEffect = true
+	end
+end
+
+--粒子效果的移除
+function ActivityMoneyTreeLayer:_removeMoneyTreeParticleEffect()
+	if self._isHaveParticleEffect then
+		if self._emitterNode then
+			self._emitterNode:removeFromParent()
+			self._emitterNode = nil
+		end
+		self._isHaveParticleEffect = false
+	end
+end
+
+--更新页面
+function ActivityMoneyTreeLayer:_updateView()
+	local mainLayer = self._csbNode
+	
+	local freeTipText = mainLayer:getSubNodeByName("Text_free_tip")
+	local numTipNode = mainLayer:getSubNodeByName("Node_num_tip")
+	local discountNode = mainLayer:getSubNodeByName("Node_discount")
+
+	local costGold, exchangeMoney = G_Me.activityMoneyTreeData:getBasicGoldCostAndMoneyGet()
+	self._costGold = costGold
+	local totalSwingNum = G_Me.activityMoneyTreeData:getTotalUseTime()
+	local useTime = G_Me.activityMoneyTreeData:getUseTime()
+
+	local isFree = G_Me.activityMoneyTreeData:isFree()
+	local isHasUseTime = G_Me.activityMoneyTreeData:isHasUseedTime()
+	local textVisible = isFree or not isHasUseTime
+	numTipNode:setVisible(not textVisible)
+	freeTipText:setVisible(textVisible)
+	if textVisible then
+		local text 
+		if isFree then
+			text = G_lang.get("lang_money_tree_free")
+		else 
+			text = G_lang.get("lang_money_tree_no_times")
+		end
+		mainLayer:updateLabel("Text_free_tip",{
+			text = text,
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			visible = true
+		})
+		discountNode:setVisible(false)
+	else 
+		numTipNode:updateLabel("Text_gold_cost",{
+			text = tostring(costGold),
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+		local numTipText = numTipNode:updateLabel("Text_num_tip",{
+			text = G_lang.get("lang_money_tree_swing_progress",{num = useTime,total = totalSwingNum}),
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+
+		local trueGoldValue = exchangeMoney / ActivityMoneyTreeLayer.GOLD_SIVLER_RATE
+		if costGold < trueGoldValue then
+			local discountValue = costGold * 10 / trueGoldValue
+			if costGold * 10 % trueGoldValue ~= 0 then
+	            discountValue = string.format("%.1f", discountValue)
+	        end
+	        discountNode:updateFntLabel("BitmapFontLabel_discount",{
+	            visible = true, 
+	            text = G_lang.get("common_text_x_discount",{discount = discountValue})
+	        })
+	    end
+	    discountNode:setVisible(costGold < trueGoldValue)
+	end
+
+	--显示提示可获得银两提示
+	local getTipNode = mainLayer:getSubNodeByName("Node_get_tip")
+	local tipRichText = getTipNode:getChildByName("tipRichText")
+	if tipRichText == nil then
+		tipRichText = ccui.RichText:create()
+		tipRichText:setName("tipRichText")
+		getTipNode:addChild(tipRichText)
+	end
+	tipRichText:setVisible(isHasUseTime)
+	tipRichText:setRichTextWithJson(G_lang.get("lang_money_tree_get_tip_text",{num = exchangeMoney}))
+	tipRichText:formatText()
+
+	local accGetSilver = G_Me.activityMoneyTreeData:getTotalGetSilver()
+
+	local getNumText = mainLayer:updateLabel("Text_get_num",{
+		text = TextHelper.getAmountText(accGetSilver),
+	})
+	--getNumText:doScaleAnimation(0.3)
+	
+end
+
+--点击摇钱响应
+function ActivityMoneyTreeLayer:_onSwingHandler()
+	local isHasUseTime = not G_Responder.vipTimeOutCheck(ActivityMoneyTreeConst.VIP_FUNCTION_ID,{
+		usedTimes = G_Me.activityMoneyTreeData:getUseTime(),
+		tips = G_lang.get("lang_money_tree_no_times")
+	})
+	if isHasUseTime then
+		if G_Me.activityMoneyTreeData:isExpired() then
+			G_Me.activityMoneyTreeData:resetData()
+		end
+
+		if G_Me.activityMoneyTreeData:isFree() then
+			self:_sendSwingRequest()
+		else
+			G_Responder.enoughGold(self._costGold,function()
+				require("app.common.ConfirmAlert").createConfirmWithCheckBoxByKey(nil,
+		            G_lang.get("lang_money_tree_confirm_tip",{gold = self._costGold}),
+		            function()
+		                self:_sendSwingRequest()
+		            end,
+		            nil,
+		            "money_tree_swing"
+		        )
+			end)
+		end
+	end
+end
+
+function ActivityMoneyTreeLayer:_sendSwingRequest()
+	G_HandlersManager.activityMoneyTreeHandler:sendGoldHand()
+	UpdateButtonHelper.updateBigButton(self._swingButton,{
+		state = UpdateButtonHelper.STATE_GRAY
+	})
+end
+
+--充值成功,更新相关UI
+function ActivityMoneyTreeLayer:_onRechargeMessage()
+	self:_updateView()
+end
+
+--显示摇钱的奖励
+function ActivityMoneyTreeLayer:_onGetSwingReward(data)
+	self:_updateView()
+
+    self:_updateBoxNode()
+
+	local spineAni = self._spineAni
+	local hurtCallFuncAction = cc.CallFunc:create(function()
+		if spineAni then 
+			spineAni:setAnimation(1, "die", false)
+		end
+		self:_addCritAction(data.crit)
+		G_AudioManager:playSoundById(ActivityMoneyTreeConst.SILVER_DROP_PLAY_ID)
+		self:_addSilverDropEffect()
+	end)
+
+	--摇钱按钮恢复
+	local delayAction = cc.DelayTime:create(0.25)
+	local callFuncAction = cc.CallFunc:create(function()
+		UpdateButtonHelper.updateBigButton(self._swingButton,{
+			state = UpdateButtonHelper.STATE_NORMAL
+		})
+	end)
+	self._swingButton:runAction(cc.Sequence:create(delayAction,callFuncAction))
+	
+	local delayAction = cc.DelayTime:create(0.75)
+
+	local recoverCallFuncAction = cc.CallFunc:create(function()
+		G_Popup.awardTips({
+			{
+				type = TypeConverter.TYPE_MONEY,
+				value = 0,
+				size = data.silver
+			}
+		})
+	end)
+	self:runAction(cc.Sequence:create(hurtCallFuncAction,delayAction,recoverCallFuncAction))
+end
+
+--暴击飘字效果
+function ActivityMoneyTreeLayer:_addCritAction(critRate)
+	if critRate and critRate > 1 then
+		local effectNode = EffectMovingNode.new("moving_tree_baoji",function(effect)
+			if effect == "show_word1" then
+				return self:_createCritLayer(critRate)
+			end
+		end)
+		self:addChild(effectNode,2)
+		effectNode:setPosition(display.cx, display.cy - 50)
+		effectNode:setDouble(1.2)
+		effectNode:setAutoRelease(true)
+		effectNode:play()
+	end
+end
+
+--创建暴击飘字Layer
+function ActivityMoneyTreeLayer:_createCritLayer(critRate)
+	local node = display.newNode()
+
+	local midleImage = ccui.ImageView:create(G_Url:getText_system("txt_sys_tree_01"))
+	local leftImage = ccui.ImageView:create(G_Url:getText_system("txt_com_intensify_equip01"))
+	local rightImage = ccui.ImageView:create(G_Url:getText_system("txt_sys_tree_0"..tostring(critRate)))
+	node:addChild(midleImage)
+	node:addChild(leftImage)
+	node:addChild(rightImage)
+	
+	local mWidth = midleImage:getContentSize().width
+	local lWidth = leftImage:getContentSize().width
+	local rWidth = rightImage:getContentSize().width
+	local tWidth = (mWidth + lWidth + rWidth) / 2
+
+	leftImage:setPositionX(-tWidth + lWidth / 2)
+	rightImage:setPositionX(tWidth - rWidth / 2)
+	midleImage:setPositionX(-tWidth + lWidth + mWidth / 2)
+
+	return node
+end
+
+
+--显示领取宝箱奖励
+function ActivityMoneyTreeLayer:_onGetBoxReward(data)
+	local awards = G_Me.activityMoneyTreeData:getBoxAwardById(data.id)
+	if self._boxData then
+		local matchBox = nil
+		for i=1, #self._boxData do
+			if self._boxData[i].id == data.id then
+				matchBox = self._boxData[i]
+				break
+			end
+		end
+		matchBox.isGetAward = true
+	end
+	G_Popup.awardTips(awards)
+	self:_updateBoxNode()
+end
+
+--添加掉落银两的特效
+function ActivityMoneyTreeLayer:_addSilverDropEffect()
+	local count = ActivityMoneyTreeConst.SILVER_DROP_COUNT
+	local numRange = ActivityMoneyTreeConst.SILVER_DROP_SINGLE_NUMS_RANGE
+	local dropTime = ActivityMoneyTreeConst.SILVER_DROP_TIME
+
+	local actions = {}
+	for i = 1,count do
+		local callFuncAction = cc.CallFunc:create(function()
+			local num = math.random(numRange.min,numRange.max)
+			for j = 1,num do
+				self:_addSingleSilverDropEffect()
+			end
+		end)
+		actions[#actions + 1] = callFuncAction
+
+		local delayAction = cc.DelayTime:create(dropTime)
+		actions[#actions + 1] = delayAction
+	end
+	local finishAction = cc.CallFunc:create(function()
+		if self._spineAni then
+			self._spineAni:addAnimation(1, "idle", true)
+		end
+	end)
+	actions[#actions + 1] = finishAction
+	self._middleNode:runAction(cc.Sequence:create(actions))
+end
+
+--添加单步银两掉落
+function ActivityMoneyTreeLayer:_addSingleSilverDropEffect()
+	local rIndex = math.random(1,3)
+	local effecFileName = "moving_pantao_taozi_"..rIndex
+
+	local effectNode
+	effectNode = EffectMovingNode.new(effecFileName,handler(self, self._createLayerToEffect),function(event)
+		if event == "finish" then
+			
+		end
+	end)
+
+	effectNode:setAutoRelease(true)
+
+	local xR = display.width * 0.36
+	local x = math.random(-xR,xR)
+	local y = math.random(-30,40)
+	local angle = math.rad(math.random(-190, 10))
+
+	effectNode:setPosition(x * math.cos(angle),y * math.sin(angle))
+	effectNode:setScale(self._scaleRate)
+
+    self._middleNode:addChild(effectNode,1)
+    effectNode:play()
+end
+
+function ActivityMoneyTreeLayer:_createLayerToEffect(effect)
+	if effect == "pantao" then
+		local sprite = display.newSprite(G_Url:getCommonResIcon("100021"))
+		sprite:setScale(1.6)
+		return sprite
+	end
+	return display.newNode()
+end
+
+return ActivityMoneyTreeLayer

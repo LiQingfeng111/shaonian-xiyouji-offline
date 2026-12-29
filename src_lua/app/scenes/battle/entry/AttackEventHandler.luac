@@ -1,0 +1,2394 @@
+--[[
+	处理攻击事件处理类，用于拆解AttackEntry
+	parentSelf是父类AttackEntry
+]]
+
+local AttackEventHandler = class("AttackEventHandler")
+local Entry = require("app.scenes.battle.entry.Entry")
+local ActionEntry = require("app.scenes.battle.entry.ActionEntry")
+local AttackEntryHelper = require "app.scenes.battle.entry.AttackEntryHelper"
+local FileUtils = cc.FileUtils:getInstance()
+local DamageEntry = require "app.scenes.battle.entry.DamageEntry"
+local DamageSummaryEntry = require "app.scenes.battle.entry.DamageSummaryEntry"
+local EnergyDamageEntry = require "app.scenes.battle.entry.EnergyDamageEntry"
+local CommonDropHelper = require "app.common.CommonDropHelper"
+local EntryWrapper = require "app.scenes.battle.entry.EntryWrapper"
+local MoveEntry = require "app.scenes.battle.entry.MoveEntry"
+
+
+function AttackEventHandler.onAttackHandleFunc(parentSelf,eventStr, target, frameIndex, newAttacks)
+	local attacks = newAttacks or parentSelf._data
+    -- 事件如果为空？？则直接返回
+    if not eventStr then return end
+
+    local events = parentSelf:_splitEvents(eventStr)
+    -- 开始分支事件，主要有hit(hit_1, hit_2, ...)受击 hurt(hurt_1, hurt_2, ...)受伤 shoot射击, bullet_hurt射击受伤, finish动作结束等
+    for i=1, #events do
+        local event = events[i]
+        -- boss的攻击hit，与一般的hit做下区分
+        if event == "boss_hit" then
+        	AttackEventHandler.onAttackBossHitEventFunc(parentSelf,event,attacks)
+        elseif string.match(event, "hit_to_boss") then
+        	AttackEventHandler.onAttackHitBossEventFunc(parentSelf,event,attacks)
+        elseif string.match(event, "hit") and event ~= "hit_m" then
+        	AttackEventHandler.onAttackHitEventFunc(parentSelf,event,attacks)
+        elseif event == "hit_m" then
+            AttackEventHandler.onAttackHitMEventFunc(parentSelf,event,attacks)
+        --普通射击类型子弹掉血事件，每次对同一批目标发射相同数量的子弹
+       	elseif event == "bullet_hurt" then
+       		AttackEventHandler.onAttackBulletHurtEventFunc(parentSelf,event,target)
+        --特殊子弹受击事件，类似shoot_bullet事件
+        --伏羲和鸿钧法宝大招效果
+       	elseif event == "shoot_bullet_hurt" then
+       		AttackEventHandler.onAttackShootBulletHurtEventFunc(parentSelf,target)
+       	elseif string.match(event, "boss_hurt") then
+       		AttackEventHandler.onAttackBossHurtEventFunc(parentSelf,event,attacks)
+       	elseif string.match(event, "hurt") then
+       		AttackEventHandler.onAttackHurtEventFunc(parentSelf,event,attacks,target)
+        elseif event == "finish" then
+            AttackEventHandler.onAttackFinishEventFunc(parentSelf,event,frameIndex,target,attacks)
+       	--子弹类都是伤害类型，不单独处理非伤害操作
+       	elseif string.match(event, "shoot_bullet") then
+            AttackEventHandler.onAttackShootBulletEventFunc(parentSelf,event,attacks,target)
+        --每次对一个单位发射子弹
+        elseif string.match(event, "serial_shoot") then
+            AttackEventHandler.onAttackShootEventFunc(parentSelf,event,attacks,true)
+        --每次对所有目标发射相同个数的子弹
+        elseif string.match(event, "shoot") and not string.match(event, "shoot_bullet") then
+            AttackEventHandler.onAttackShootEventFunc(parentSelf,event,attacks)
+        elseif event == "evolution" then
+            AttackEventHandler.onAttackEvolutionEventFunc(parentSelf)
+        elseif event == "heidi" then
+            AttackEventHandler.onAttackHeiDiEventFunc(parentSelf,attacks)
+        elseif event == "tween" then
+            AttackEventHandler.onAttackTweenEventFunc(parentSelf,attacks)
+        elseif string.match(event, "sound") then
+            AttackEventHandler.onAttackSoundEventFunc(parentSelf,event)
+        --法宝变化效果
+        elseif event == "tween_skill" then
+            AttackEventHandler.onAttackTweenSkillEventFunc(parentSelf)
+        --金法术青龙雷鸣闪自嗜血,扣血在加攻击属性前表现
+        elseif event == "debuff" then
+            AttackEventHandler.onAttackDebuffEventFunc(parentSelf,attacks)
+        --第一批紫金（东皇、元始、教主）的法宝大招多波攻击数次,按顺序表现受击
+        elseif string.match(event, "attack") then
+            AttackEventHandler.onAttackEventFunc(parentSelf,event,attacks)
+        --第一批紫金（东皇、元始、教主）的法宝大招多波攻击数次,按顺序飘伤害
+        elseif string.match(event, "damage") then
+            AttackEventHandler.onAttackDamageEventFunc(parentSelf,event,attacks)
+        --技能表现中的法阵表现处理，添加通用法阵表现，层次在神将脚底，法阵表现id由play_info_id确定，暂时不用配表字段
+        elseif event == "magic_circle" then
+            AttackEventHandler.onAttackMagicCircleEventFunc(parentSelf)
+        elseif string.match(event, "fazhen") then
+            AttackEventHandler.onAttackFaZhenEventFunc(parentSelf,event,attacks)
+        elseif string.match(event, "bg_effect") then
+            AttackEventHandler.onAttackBgEffectEventFunc(parentSelf,event,attacks)
+        --webp类型的战斗动画播放
+        elseif string.match(event, "movie") then
+            AttackEventHandler.onMovieNodePlayEventFunc(parentSelf)
+        -- -- 4.3.0 针对出手增加"我方全体增益"的关键帧来播放增益动画
+        -- elseif event == "zengyi_buff" then
+        --     AttackEventHandler.onAllStartSpBuff(parentSelf)
+        -- 4.3.0 针对在一次出手中攻击X次，最后在该神将加一个总的受击飘一共收到了多少伤害
+        elseif event == "total_summary" then
+            AttackEventHandler.onShowTotalHurts(parentSelf,attacks)
+        end
+    end
+end
+
+function AttackEventHandler.onAttackBossHitEventFunc(parentSelf,event,attacks)
+	local victims = parentSelf._otherVictims or {}
+    parentSelf._otherVictims = victims
+    local knights = parentSelf._objects
+    local playInfo = parentSelf._playInfo
+
+    if #victims == 0 then
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            if not info.is_dot_buff and info.defense_member.order ~= attacks.attack_pos.order then
+                victims[#victims+1] = info
+            end
+        end
+    end
+
+    -- 震屏
+    if parentSelf._isSuperSkill then
+        local bMatch = false
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            if info.defense_member.order ~= attacks.attack_pos.order then
+                -- 技能如果有施加在敌方的就震屏（包括供给敌方后给我方加血），否则（只给攻击方加血）就不震
+                bMatch = true
+                break
+            end
+        end
+
+        -- 没有拉镜头的时候才震屏
+        if bMatch and not parentSelf._focusOn then
+            if not parentSelf._shakeEntry then
+                parentSelf._shakeEntry = require("app.scenes.battle.entry.ShakeEntry").new(15, 0, 30, parentSelf._battleField:getBattleField())
+                parentSelf:addEntryToQueue(parentSelf._shakeEntry, parentSelf._shakeEntry.updateEntry, nil, "shake")
+                parentSelf._shakeEntry:retainEntry()
+            else
+                if parentSelf._shakeEntry:isDone() then
+                    parentSelf._shakeEntry:initEntry()
+                    parentSelf:addEntryToQueue(parentSelf._shakeEntry, parentSelf._shakeEntry.updateEntry, nil, "shake")
+                end
+            end
+        end
+    end
+
+    -- 受击动画现在需要放到单独的entry当中，因为会有后续动作排在受击动画都播放完成之后
+    if not parentSelf._victimEntrySet then
+        parentSelf._victimEntrySet = Entry.new()
+        parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+        parentSelf._victimEntrySet:retainEntry()
+    else
+        if parentSelf._victimEntrySet:isDone() then
+            parentSelf._victimEntrySet:initEntry()
+            parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+        end
+    end
+
+    for idx=1, #victims do
+
+        local info = victims[idx]
+
+        local victim = knights[info.defense_member.order][tostring(info.defense_member.pos)]
+        victim:setBreathAniEnabled(false)
+
+        -- 受击action, 因为在一个受击action打击过程中如果又有一个打击，则需要重新开始受击动作
+        parentSelf._hitAction = parentSelf._hitAction or {}
+
+        -- 如果没有受击动作或者是一个超级受击动作，则创建新动作
+        if not parentSelf._hitAction[victim] or event == "hit_s" then
+
+
+            local BattleResLoadHelper = require("app.scenes.battle.BattleResLoadHelper")
+            -- 4.5.0 增加主次目标区分，对于伤害技能主目标和次目标的受击动画不同
+            local defend_action_id = nil
+
+            if AttackEntryHelper.isSuperHit(info) then
+                local _id = playInfo.super_defend_action_id
+                parentSelf._battleField:assertError(_id ~= "0", "The main target super_defend_action_id is 0")
+                defend_action_id = BattleResLoadHelper.checkReversal(_id,info.defense_member.order)
+            else
+                local _id = playInfo.defend_action_id
+                parentSelf._battleField:assertError(_id, "The playInfo.defend_action_id is nil")
+                defend_action_id = BattleResLoadHelper.checkReversal(_id,info.defense_member.order)
+            end
+
+            defend_action_id = G_Url:getBattle_action(defend_action_id)
+
+            local isDodge = false       -- 是否有闪避
+            local isGuard = false       -- 是否有格挡
+
+            for i=1, #info.hurt_infos do
+                -- 1 闪避 3 格挡
+                isDodge = isDodge or info.hurt_infos[i].id == 1
+                isGuard = isGuard or info.hurt_infos[i].id == 3
+            end
+
+            local hitEntry = ActionEntry.new(defend_action_id, victim,  parentSelf._battleField, nil, {isDodge = isDodge, isGuard = isGuard})
+            parentSelf._victimEntrySet:addEntryToQueue(hitEntry, hitEntry.updateEntry, nil, victim)
+            hitEntry:retainEntry()
+
+            -- 清除hit_s先前的引用
+            if parentSelf._hitAction[victim] then
+                parentSelf._hitAction[victim]:releaseEntry()
+            end
+
+            parentSelf._hitAction[victim] = hitEntry
+
+        else
+            -- 初始化引用动作
+            local isDone = parentSelf._hitAction[victim]:isDone()
+            parentSelf._hitAction[victim]:initEntry()
+
+            if isDone then
+                parentSelf._victimEntrySet:addEntryToQueue(parentSelf._hitAction[victim], parentSelf._hitAction[victim].updateEntry, nil, victim)
+            end
+
+        end
+
+    end
+end
+
+function AttackEventHandler.onAttackHitBossEventFunc(parentSelf,event,attacks)
+	local victims = {}
+    local positions = parentSelf:_calcHitAndHurtCount(event, "hit_to_boss_%d", 13, parentSelf._playInfo.defend_list)
+    if positions and table.nums(positions) ~= 0 then
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            if positions[info.defense_member.pos] and info.defense_member.order ~= attacks.attack_pos.order then
+                victims = {info}
+                break
+            end
+        end
+    else
+        victims = parentSelf._otherVictims or {}
+        parentSelf._otherVictims = victims
+        if #victims == 0 then
+            for i=1, #attacks.attack_infos do
+                local info = attacks.attack_infos[i]
+                if not info.is_dot_buff and info.defense_member.order ~= attacks.attack_pos.order then
+                    victims[#victims+1] = info
+                end
+            end
+        end
+    end
+
+    -- 震屏
+    if parentSelf._isSuperSkill then
+        local bMatch = false
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            if info.defense_member.order ~= attacks.attack_pos.order then
+                -- 技能如果有施加在敌方的就震屏（包括供给敌方后给我方加血），否则（只给攻击方加血）就不震
+                bMatch = true
+                break
+            end
+        end
+        if bMatch and not parentSelf._focusOn then
+            if not parentSelf._shakeEntry then
+                parentSelf._shakeEntry = require("app.scenes.battle.entry.ShakeEntry").new(15, 0, 30, parentSelf._battleField:getBattleField())
+                parentSelf:addEntryToQueue(parentSelf._shakeEntry, parentSelf._shakeEntry.updateEntry, nil, "shake")
+                parentSelf._shakeEntry:retainEntry()
+            else
+                if parentSelf._shakeEntry:isDone() then
+                    parentSelf._shakeEntry:initEntry()
+                    parentSelf:addEntryToQueue(parentSelf._shakeEntry, parentSelf._shakeEntry.updateEntry, nil, "shake")
+                end
+            end
+        end
+    end
+
+    -- 受击动画现在需要放到单独的entry当中，因为会有后续动作排在受击动画都播放完成之后
+    if not parentSelf._victimEntrySet then
+        parentSelf._victimEntrySet = Entry.new()
+        parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+        parentSelf._victimEntrySet:retainEntry()
+    else
+        if parentSelf._victimEntrySet:isDone() then
+            parentSelf._victimEntrySet:initEntry()
+            parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+        end
+    end
+
+    for idx=1, #victims do
+
+        local info = victims[idx]
+
+        local victim = parentSelf._objects[info.defense_member.order][tostring(info.defense_member.pos)]
+        victim:setBreathAniEnabled(false)
+
+        if victim.isBoss then
+            -- 超级受击
+            if event == "hit_to_boss_s" then
+                local check = victim:playSuperHit()
+                parentSelf._victimEntrySet:addEntryToQueue(nil, function(_, frameIndex)
+                    return check(frameIndex)
+                end, nil, victim)
+            else
+                local check = victim:playHit()
+                parentSelf._victimEntrySet:addEntryToQueue(nil, function(_, frameIndex)
+                    return check(frameIndex)
+                end, nil, victim)
+            end
+        end
+    end
+end
+
+function AttackEventHandler.onAttackHitEventFunc(parentSelf,event,attacks)
+	local victims = {}
+	local playInfo = parentSelf._playInfo
+    local positions = parentSelf:_calcHitAndHurtCount(event, "hit_%d", 5, playInfo.defend_list)
+    if positions and table.nums(positions) ~= 0 then
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            local isMess = AttackEntryHelper.isMessAttackInfo(info, parentSelf._attackers.release_knight)
+            if positions[info.defense_member.pos] and (isMess or info.defense_member.order ~= attacks.attack_pos.order) then
+                victims = {info}
+                break
+            end
+        end
+    else
+        victims = parentSelf:_mergeVictimAttackInfos(attacks.attack_infos)
+    end
+
+    -- dump(event)
+
+    -- 震屏
+    if parentSelf._isSuperSkill then
+        local bMatch = false
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            if info.defense_member.order ~= attacks.attack_pos.order then
+                -- 技能如果有施加在敌方的就震屏（包括供给敌方后给我方加血），否则（只给攻击方加血）就不震
+                bMatch = true
+                break
+            end
+        end
+        if bMatch and not parentSelf._focusOn then
+            if not parentSelf._shakeEntry then
+                parentSelf._shakeEntry = require("app.scenes.battle.entry.ShakeEntry").new(15, 0, 30, parentSelf._battleField:getBattleField())
+               parentSelf:addEntryToQueue(parentSelf._shakeEntry, parentSelf._shakeEntry.updateEntry, nil, "shake")
+                parentSelf._shakeEntry:retainEntry()
+            else
+                if parentSelf._shakeEntry:isDone() then
+                    parentSelf._shakeEntry:initEntry()
+                   parentSelf:addEntryToQueue(parentSelf._shakeEntry, parentSelf._shakeEntry.updateEntry, nil, "shake")
+                end
+            end
+        end
+    end
+
+    -- 受击动画现在需要放到单独的entry当中，因为会有后续动作排在受击动画都播放完成之后
+    if not parentSelf._victimEntrySet then
+        parentSelf._victimEntrySet = Entry.new()
+       parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+        parentSelf._victimEntrySet:retainEntry()
+    else
+        if parentSelf._victimEntrySet:isDone() then
+            parentSelf._victimEntrySet:initEntry()
+           parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+        end
+    end
+    for idx=1, #victims do
+
+        local victimData = victims[idx]
+        --受击动画只表现一次，victimInfo为同个defense_member受击者的伤害信息数组，只需要取数组第一个即可
+        local info = rawget(victimData,"isMerged") and victimData.victimInfo[1] or victimData
+
+        if info then
+            local victim = parentSelf._objects[info.defense_member.order][tostring(info.defense_member.pos)]
+            parentSelf._battleField:assertError(victim, string.format("Could not find the victim with order and pos: %s, %s", tostring(info.defense_member.order), tostring(info.defense_member.pos)))
+
+            victim:setBreathAniEnabled(false)
+
+            -- 受击action, 因为在一个受击action打击过程中如果又有一个打击，则需要重新开始受击动作
+            parentSelf._hitAction = parentSelf._hitAction or {}
+
+            -- 如果没有受击动作或者是一个超级受击动作，则创建新动作
+            if not parentSelf._hitAction[victim] or event == "hit_s" then
+
+                local BattleResLoadHelper = require("app.scenes.battle.BattleResLoadHelper")
+                -- 4.5.0 增加主次目标区分，对于伤害技能主目标和次目标的受击动画不同
+
+                local defend_action_id = nil
+
+                if AttackEntryHelper.isSuperHit(info) then
+                    local _id = playInfo.super_defend_action_id
+                    parentSelf._battleField:assertError(_id ~= "0", string.format("The main target super_defend_action_id is 0 [play group id = %s,skill id = %s]",playInfo.play_group_id,playInfo.skill_id))
+                    defend_action_id = BattleResLoadHelper.checkReversal(_id,info.defense_member.order)
+                else
+                    local _id = playInfo.defend_action_id
+                    parentSelf._battleField:assertError(_id, string.format("The defend_action_id is nil [play group id = %s,skill id = %s]",playInfo.play_group_id,playInfo.skill_id))
+                    defend_action_id = BattleResLoadHelper.checkReversal(_id,info.defense_member.order)
+                end
+
+                defend_action_id = G_Url:getBattle_action(defend_action_id)
+
+                local isDodge = false       -- 是否有闪避
+                local isGuard = false       -- 是否有格挡
+
+                for i=1, #info.hurt_infos do
+                    -- 1 闪避 3 格挡
+                    isDodge = isDodge or info.hurt_infos[i].id == 1
+                    isGuard = isGuard or info.hurt_infos[i].id == 3
+                end
+                local BossActionEntry = require "app.scenes.battle.entry.BossActionEntry"
+                local ActionEntryClass = victim.isBoss and BossActionEntry or ActionEntry
+                local hitEntry = ActionEntryClass.new(defend_action_id, victim, parentSelf._battleField, function (_event)
+                    --增加一种新的受攻击表现，被攻击瞬间隐藏
+                    if _event == "card_event_hide" then
+                        victim:setCardAllVisible(false)
+                    elseif _event == "card_event_show" then
+                        victim:setCardAllVisible(true)
+                    end
+                end, {isDodge = isDodge, isGuard = isGuard})
+                parentSelf._victimEntrySet:addEntryToQueue(hitEntry, hitEntry.updateEntry, nil, victim)
+                hitEntry:retainEntry()
+
+                -- 清除hit_s先前的引用
+                if parentSelf._hitAction[victim] then
+                    parentSelf._hitAction[victim]:releaseEntry()
+                end
+
+                parentSelf._hitAction[victim] = hitEntry
+
+            else
+                local isDone = parentSelf._hitAction[victim]:isDone()
+                parentSelf._hitAction[victim]:initEntry()
+                if isDone then
+                    parentSelf._victimEntrySet:addEntryToQueue(parentSelf._hitAction[victim], parentSelf._hitAction[victim].updateEntry, nil, victim)
+                end
+
+            end
+        end
+    end
+
+    parentSelf._battleField:playHitGuardAnimation(parentSelf._attackers.release_knight:getIdentity() == 1 and 2 or 1)
+end
+
+function AttackEventHandler.onAttackBulletHurtEventFunc(parentSelf,event,target)
+    -- 首先处理受击动作和连击数显示
+    local playInfo = parentSelf._playInfo
+    local victim = target:getVictim()
+    parentSelf._combo = parentSelf._combo or 0
+    parentSelf._combo = parentSelf._combo + 1
+    -- 连击数显示
+    if parentSelf._isSuperSkill and parentSelf._combo >= 2 then
+        if not parentSelf._comboEntry then
+            local ComboEntry = require "app.scenes.battle.entry.ComboEntry"
+            parentSelf._comboEntry = ComboEntry.create(parentSelf._combo, nil, parentSelf._battleField)
+            parentSelf._battleField:addEntryToNewQueue(parentSelf._comboEntry, parentSelf._comboEntry.updateEntry)
+            parentSelf._comboEntry:retainEntry()
+        else
+            parentSelf._comboEntry:addCombo(1)
+            parentSelf._comboEntry:initEntry()
+            if parentSelf._comboEntry:isDone() then
+                parentSelf._battleField:addEntryToNewQueue(parentSelf._comboEntry, parentSelf._comboEntry.updateEntry)
+            end
+        end
+    end
+
+    parentSelf._battleField:assertError(parentSelf._shoots and parentSelf._shoots[victim], "shoots could not be nil !")
+
+    parentSelf._hitAction = parentSelf._hitAction or {}
+
+    if not parentSelf._hitAction[victim] then
+
+        parentSelf._battleField:assertError(playInfo.defend_action_id, "The playInfo.defend_action_id could not be nil !")
+
+        local defend_action_id = "battle/action/"..playInfo.defend_action_id..".json"
+        if victim:getIdentity() == 2 then
+            if FileUtils:isFileExist(FileUtils:fullPathForFilename("battle/action/"..playInfo.defend_action_id.."_r.json")) then
+                defend_action_id = "battle/action/"..playInfo.defend_action_id.."_r.json"
+            end
+        end
+
+        local BossActionEntry = require "app.scenes.battle.entry.BossActionEntry"
+        local ActionEntryClass = victim.isBoss and BossActionEntry or ActionEntry
+
+        local isDodge = true
+        local isGuard = true
+        local victimInfos = target:getVictimDamageInfos()
+        if type(victimInfos) == "table" and #victimInfos > 0 then
+            for i=1, #victimInfos do
+                local victimInfo = victimInfos[i]
+                local damageParams = parentSelf:_getDamageParams(victimInfo,"bullet_hurt")
+                isDodge = isDodge and damageParams.isDodge
+                isGuard = isGuard and damageParams.isGuard
+            end
+        end
+
+        -- 受击动画
+        local hitEntry = ActionEntryClass.new(defend_action_id, victim, parentSelf._battleField, nil, {isDodge = isDodge, isGuard = isGuard})
+        parentSelf._shootEntrySet[victim]:addEntryToQueue(hitEntry, hitEntry.updateEntry, nil, victim)
+        if parentSelf._shoots[victim] > 1 then
+            hitEntry:retainEntry()
+        end
+
+        parentSelf._hitAction[victim] = hitEntry
+
+    else
+        -- 初始化引用动作
+        local isDone = parentSelf._hitAction[victim]:isDone()
+        parentSelf._hitAction[victim]:initEntry()
+
+        if isDone then
+            parentSelf._shootEntrySet[victim]:addEntryToQueue(parentSelf._hitAction[victim], parentSelf._hitAction[victim].updateEntry, nil, victim)
+        end
+
+        if parentSelf._shoots[victim] == 1 then
+            parentSelf._hitAction[victim]:releaseEntry()
+        end
+
+    end
+    -- boss有自己的受击动作
+    if victim.isBoss then
+        -- 检查用函数
+        local check = nil
+        -- 开始播放，添加进受击动作队列里
+        parentSelf._hitAction[victim]:addEntryToNewQueue(nil, function(_, frameIndex)
+            if not check then
+                -- 播放boss受击动作
+                check = victim:playHit()
+            end
+            return check(frameIndex)
+        end)
+    end
+    -- 扣除一个shoot
+    parentSelf._shoots[victim] = parentSelf._shoots[victim] - 1
+
+    if parentSelf._shoots[victim] == 0 then parentSelf._shoots[victim] = nil end
+
+    local shootEvent = target:getShootEvent()
+    -- 现在是只有shoot_s才触发伤血，有且只有一个shoot_s
+    if shootEvent == "shoot" then return end
+
+    --  接下来处理飘血飘字，之前只能有一段伤害，现在可以一个目标附加有多个伤害，同时飘字处理
+    local victimInfos = target:getVictimDamageInfos()
+    if type(victimInfos) == "table" and #victimInfos > 0 then
+        for idx = 1, #victimInfos do
+            local victimInfo = victimInfos[idx]
+            parentSelf:_handleVictimDamage(victimInfo, "bullet_hurt", 1, event)
+        end
+    end
+end
+
+function AttackEventHandler.onAttackShootBulletHurtEventFunc(parentSelf,target)
+	local playInfo = parentSelf._playInfo
+	local victim = target:getVictim()
+    local changeHp = target:getChangeHp()
+    --获取伤害飘字参数
+    local damageParams = target:getDamageParams()
+    parentSelf._combo = parentSelf._combo or 0
+    parentSelf._combo = parentSelf._combo + 1
+
+    parentSelf._hitAction = parentSelf._hitAction or {}
+
+    local function createHitAction()
+        parentSelf._battleField:assertError(playInfo.defend_action_id, "The playInfo.defend_action_id could not be nil !")
+
+        local BattleResLoadHelper = require("app.scenes.battle.BattleResLoadHelper")
+        local defend_action_id = BattleResLoadHelper.checkReversal(playInfo.defend_action_id,victim:getIdentity() == 1)
+        defend_action_id = G_Url:getBattle_action(defend_action_id)
+
+
+
+        local BossActionEntry = require "app.scenes.battle.entry.BossActionEntry"
+        local ActionEntryClass = victim.isBoss and BossActionEntry or ActionEntry
+
+        -- 受击动画
+        local hitEntry = ActionEntryClass.new(defend_action_id, victim, parentSelf._battleField, nil, {isDodge = damageParams.isDodge, isGuard = damageParams.isGuard})
+
+        return hitEntry
+
+    end
+
+    --因为每次动作可能不一样
+    if not parentSelf._hitAction[victim] then
+        local hitEntry = createHitAction()
+        parentSelf._shootEntrySet[victim]:addEntryToQueue(hitEntry, hitEntry.updateEntry, nil, victim)
+        hitEntry:retainEntry()
+        parentSelf._hitAction[victim] = hitEntry
+    else
+        local isDone = parentSelf._hitAction[victim]:isDone()
+        if isDone then
+            parentSelf._hitAction[victim]:releaseEntry()
+            local hitEntry = createHitAction()
+            parentSelf._shootEntrySet[victim]:addEntryToQueue(hitEntry, hitEntry.updateEntry, nil, victim)
+            hitEntry:retainEntry()
+            parentSelf._hitAction[victim] = hitEntry
+        end
+    end
+
+
+    -- boss有自己的受击动作，boss应该不会有造化效果
+    if victim.isBoss then
+        -- 检查用函数
+        local check = nil
+        -- 开始播放，添加进受击动作队列里
+        parentSelf._hitAction[victim]:addEntryToNewQueue(nil, function(_, frameIndex)
+            if not check then
+                -- 播放boss受击动作
+                check = victim:playHit()
+            end
+            return check(frameIndex)
+        end)
+    end
+
+    local shootEvent = target:getShootEvent()
+    if shootEvent == "shoot_bullet_s" then
+        -- dump(shootEvent)
+        local extraChangeHp = target:getExtraChangeHP()
+        if extraChangeHp ~= 0 then
+            local damageEntry = DamageEntry.create(extraChangeHp, victim, parentSelf._battleField,
+                {stype = extraChangeHp > 0 and 2 or 1})
+            parentSelf._battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+        end
+    end
+
+    local function createDamage()
+        -- 后端没发伤害值value字段不再飘血
+        if not damageParams.isShowDamage then
+            return
+        end
+        -- 冒血
+        local className = damageParams.isEnergyGuard and EnergyDamageEntry or DamageEntry
+        local tween = className.create(changeHp, victim, parentSelf._battleField, damageParams)
+
+        parentSelf._battleField:addEntryToNewQueue(tween, tween.updateEntry)
+    end
+
+    createDamage()
+    --展示魔法伤害
+    parentSelf:_showMagicDamage(damageParams.magicHurt,victim)
+    --展示真实伤害
+    parentSelf:_showRealDamage(damageParams.realHurt,victim)
+    --展示穿透伤害
+    parentSelf:_showHolyDamage(damageParams.holyHurt,victim)
+    --展示护盾条吸收伤害
+    parentSelf:_showShieldGuardDamage(damageParams,victim)
+
+    -- 致命一击和绝对防御有单独特效，和hurt一起触发
+    parentSelf:_addExtraKnightEffect(victim,{
+        isHolyCrit = damageParams.isHolyCrit,
+        isHolyDefendCrit = damageParams.isHolyDefendCrit
+    })
+    local memberStatus = target:getMemberStatus()--轮回
+    -- 轮回重置怒法血信息
+    if memberStatus then
+        parentSelf:_onBattleMemberStatusReset(memberStatus,victim)
+    end
+
+    -- 总伤害
+    -- 先计算总共的伤害值
+    -- 这里偷懒一下，如果有comboEntry则就显示总伤害
+    local magicValue = checknumber(damageParams.magicHurt)
+    local realValue  = checknumber(damageParams.realHurt)
+    local holyValue  = checknumber(damageParams.holyHurt)
+    local extraValue = magicValue + realValue + holyValue
+    if not damageParams.isEnergyGuard and (parentSelf:_isMagicOrRuneAttack() or AttackEntryHelper.isTotalDamageSkill(parentSelf._skillConfig)) then
+        if changeHp < 0 or extraValue > 0 then
+            --总伤害加上魔法伤害、真实伤害
+            local totalDamage = extraValue + math.abs(changeHp)
+            if not parentSelf._totalDamageEntry then
+                local TotalDamageEntry = require "app.scenes.battle.entry.TotalDamageEntry"
+                local totalDamageEntry = TotalDamageEntry.create(totalDamage, nil,  parentSelf._battleField)
+                parentSelf._battleField:addEntryToNewQueue(totalDamageEntry, totalDamageEntry.updateEntry)
+                totalDamageEntry:retainEntry()
+                parentSelf._totalDamageEntry = totalDamageEntry
+            else
+                parentSelf._totalDamageEntry:addDamage(totalDamage)
+            end
+        end
+    end
+
+    if victim.isBoss then
+
+        -- 血量低于下一个血线，则播放下一阶段动画和更换下一阶段皮肤
+        local cardConfig = victim:getCardConfig()
+        local curStageIndex = victim:getCurStageIndex()
+
+        local curHPAmount = victim:getHPAmount() + changeHp
+        local curHPPercent = (curHPAmount / victim:getTotalHPAmount())
+
+        if curHPPercent <= cardConfig["stage_4"] / 1000 then
+            curStageIndex = 4
+        elseif curHPPercent <= cardConfig["stage_3"] / 1000 then
+            curStageIndex = 3
+        elseif curHPPercent <= cardConfig["stage_2"] / 1000 then
+            curStageIndex = 2
+        end
+
+        victim:changeSkin(curStageIndex)
+
+    end
+
+    --添加额外的治疗（伤害转治疗）表现，只播放一次
+    local BattleHurtInfoHelper = require("app.scenes.battle.BattleHurtInfoHelper")
+    if BattleHurtInfoHelper.isHurtCureByDamageParams(damageParams) then
+        parentSelf._transferHitAction = parentSelf._transferHitAction or {}
+        if not parentSelf._transferHitAction[victim] then
+            local transfer_action_id = "action_attack_zhiliao_hit_1"  --固定，写死
+            local transfer_action_name = "battle/action/"..transfer_action_id..".json"
+            local transferEntry = ActionEntry.new(transfer_action_name, victim,  parentSelf._battleField)
+            parentSelf._shootEntrySet[victim]:addEntryToQueue(transferEntry, transferEntry.updateEntry, nil, victim)
+            transferEntry:retainEntry()
+            parentSelf._transferHitAction[victim] = transferEntry
+        end
+    end
+
+end
+
+function AttackEventHandler.onAttackBossHurtEventFunc(parentSelf,event,attacks)
+	local victims = parentSelf._otherVictims or {}
+	local knights = parentSelf._objects
+    parentSelf._otherVictims = victims
+    --伤害类型操作处理
+    if #victims == 0 then
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            -- 新加的类型，3不处理,dot类伤害不在这处理
+            local isShowDamage = not info.is_dot_buff and info.type and info.type > 0 and info.type ~= 3
+            isShowDamage = isShowDamage and info.defense_member.order ~= attacks.attack_pos.order
+            if isShowDamage then
+                victims[#victims+1] = info
+            end
+        end
+    end
+
+    -- 连击数
+    if #victims > 0 then
+        parentSelf._combo = parentSelf._combo or 0
+        parentSelf._combo = parentSelf._combo + 1
+
+        -- 连击数显示
+        if parentSelf._isSuperSkill and parentSelf._combo * #victims >= 2 then
+            if not parentSelf._comboEntry then
+                local ComboEntry = require "app.scenes.battle.entry.ComboEntry"
+                parentSelf._comboEntry = ComboEntry.create(parentSelf._combo * #victims, nil, parentSelf._battleField)
+                parentSelf._battleField:addEntryToNewQueue(parentSelf._comboEntry, parentSelf._comboEntry.updateEntry)
+                parentSelf._comboEntry:retainEntry()
+            else
+                parentSelf._comboEntry:addCombo(1 * #victims)
+                parentSelf._comboEntry:initEntry()
+                if parentSelf._comboEntry:isDone() then
+                    parentSelf._battleField:addEntryToNewQueue(parentSelf._comboEntry, parentSelf._comboEntry.updateEntry)
+                end
+            end
+        end
+    end
+
+    local hurts = tonumber(string.sub(event, 11)) or 1 -- 直接取事件的末尾数字，表示总伤害（冒血）次数，没有则就1次
+
+    -- 冒血
+    for i=1, #victims do
+
+        local info = victims[i]
+
+        parentSelf:_handleVictimDamage(info, "boss_hurt", hurts, event)
+    end
+
+    --非dot伤害操作处理3.0.6新加
+    --新加非dot伤害和攻击我方情况处理，目前包含金神符轮回，后面需要在attack_info处理的非伤害操作都在这数组处理
+    for i=1, #attacks.attack_infos do
+        local info = attacks.attack_infos[i]
+        -- 新加的类型，3不处理
+        if (not info.type or info.type == 0) and not info.is_dot_buff then
+            --轮回重置处理，以后新加的非伤害类操作都放在这里处理
+            local memberStatus = rawget(info,"status_reset")
+            local victim = knights[info.defense_member.order][tostring(info.defense_member.pos)]
+            parentSelf:_onBattleMemberStatusReset(memberStatus,victim)
+        end
+    end
+end
+
+-->>Function
+--    Destription:    hurt事件的飘血处理
+function AttackEventHandler.onAttackHurtEventFunc(parentSelf,event,attacks,target)
+	local playInfo = parentSelf._playInfo
+	local victims = {}
+    local mergeVictims = {}
+    local positions = parentSelf:_calcHitAndHurtCount(event, "hurt_%d", 6, playInfo.defend_list)
+
+    if positions and table.nums(positions) ~= 0 then
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            -- 新加的类型，3不处理,dot类伤害不在这处理
+            local isShowDamage = not info.is_dot_buff and info.type and info.type > 0 and info.type ~= 3
+            if isShowDamage then
+                local isMess = AttackEntryHelper.isMessAttackInfo(info, parentSelf._attackers.release_knight)
+                if positions[info.defense_member.pos] and (isMess or info.defense_member.order ~= attacks.attack_pos.order) then
+                    victims = {info}
+                    break
+                end
+            end
+        end
+    else
+        mergeVictims = parentSelf:_mergeVictimAttackInfos(attacks.attack_infos)
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            -- 新加的类型，3不处理,dot类伤害不在这处理
+            local isShowDamage = not info.is_dot_buff and info.type and info.type > 0 and info.type ~= 3
+            if isShowDamage then
+                local isMess = AttackEntryHelper.isMessAttackInfo(info, parentSelf._attackers.release_knight)
+                --有混乱的话要算入受击者列表
+                if isMess or info.defense_member.order ~= attacks.attack_pos.order then
+                    victims[#victims+1] = info
+                end
+            end
+        end
+    end
+
+    -- 连击数(去掉附加伤害的攻击数据)
+    local comboNums = #mergeVictims
+    if positions and table.nums(positions) ~= 0 then
+        comboNums = #victims
+    end
+
+    if comboNums > 0 then
+        parentSelf._combo = parentSelf._combo or 0
+        parentSelf._combo = parentSelf._combo + 1
+
+        -- 连击数显示
+        if parentSelf._isSuperSkill and parentSelf._combo * comboNums >= 2 then
+            if not parentSelf._comboEntry then
+                local ComboEntry = require "app.scenes.battle.entry.ComboEntry"
+                parentSelf._comboEntry = ComboEntry.create(parentSelf._combo * comboNums, nil, parentSelf._battleField)
+                parentSelf._battleField:addEntryToNewQueue(parentSelf._comboEntry, parentSelf._comboEntry.updateEntry)
+                parentSelf._comboEntry:retainEntry()
+            else
+                parentSelf._comboEntry:addCombo(1 * comboNums)
+                parentSelf._comboEntry:initEntry()
+                if parentSelf._comboEntry:isDone() then
+                    parentSelf._battleField:addEntryToNewQueue(parentSelf._comboEntry, parentSelf._comboEntry.updateEntry)
+                end
+            end
+        end
+    end
+
+    -- 统计一下有几次hurts
+    positions = parentSelf:_calcHitAndHurtCount(target:getData().events, "hurt_%d", 6, playInfo.defend_list)
+    local BattleHurtInfoHelper = require("app.scenes.battle.BattleHurtInfoHelper")
+    local attacker = parentSelf._attackers.release_knight
+
+    -- 冒血
+    for i=1, #victims do
+        -- hurt次数
+        local info = victims[i]
+        local hurts = positions and positions[info.defense_member.pos] or nil
+        if not hurts then hurts = parentSelf._hurtCount or 1 end
+
+        -- 屏蔽下对我方的效果，写死吧，老代码的机制不好大幅修改
+        if  not (info.defense_member.order == attacker:getIdentity() and BattleHurtInfoHelper.find( info,"isHurtToCure" )) then
+
+            local isSuperHurt = string.match(event, "super_hurt")
+            local isSuperTarget = AttackEntryHelper.isSuperTarget(info)
+
+            if isSuperTarget and isSuperHurt then
+                -- 针对主目标，如果有super_hurt事件则提前飘出来
+                parentSelf:_handleVictimDamage(info, "hurt", hurts, event)
+            elseif not isSuperTarget and not isSuperHurt then
+                parentSelf:_handleVictimDamage(info, "hurt", hurts, event)
+            end
+        end
+    end
+
+    local knights = parentSelf._objects
+    -- 新加非dot伤害和攻击我方情况处理，目前包含金神符轮回，后面需要在attack_info处理的非伤害操作都在这数组处理
+    for idx=1, #attacks.attack_infos do
+        local info = attacks.attack_infos[idx]
+        -- 新加的类型，3不处理
+        if (not info.type or info.type == 0) and not info.is_dot_buff then
+            --轮回重置处理，以后新加的非伤害类操作都放在这里处理
+            local memberStatus = rawget(info,"status_reset")
+            local victim = knights[info.defense_member.order][tostring(info.defense_member.pos)]
+            parentSelf:_onBattleMemberStatusReset(memberStatus,victim)
+        end
+    end
+end
+
+function AttackEventHandler.onAttackShootBulletEventFunc(parentSelf,event,attacks,target)
+    local attacker = parentSelf._attackers.release_knight
+    local knights = parentSelf._objects
+    local playInfo = parentSelf._playInfo
+    local eventIndexes = target:getData().eventIndexes
+
+    --获取受击者的批次，用于确定每次发射几个子弹
+    local batchIndex = tonumber(string.sub(event,13))
+
+    --最后一批子弹
+    if event == "shoot_bullet_s" then
+        batchIndex = eventIndexes and #eventIndexes or 1
+    end
+
+    local victimIndexes = eventIndexes and eventIndexes[batchIndex] or {}
+
+    --这里记录的是攻击序号
+    if #victimIndexes > 0 then
+        for i=1, #victimIndexes do
+            local victimIndex = victimIndexes[i]
+            local info = attacks.attack_infos[victimIndex]
+            local isMess = AttackEntryHelper.isMessAttackInfo(info, parentSelf._attackers.release_knight)
+
+            local memberStatus = rawget(info,"status_reset")--轮回重置
+
+            -- 新加的类型，3不处理,非dot类伤害才处理
+            local isShowDamage = not info.is_dot_buff and info.type and info.type > 0 and info.type ~= 3
+            isShowDamage = isShowDamage and (isMess or memberStatus or info.defense_member.order ~= attacks.attack_pos.order)
+            if isShowDamage then
+
+                local victim = knights[info.defense_member.order][tostring(info.defense_member.pos)]
+                parentSelf._battleField:assertError(victim, "Could not find the knight with order and pos: "..tostring(info.defense_member.order)..", "..tostring(info.defense_member.pos))
+
+                -- 建一个victimEntrySet用来保存所有victim entry
+                if not parentSelf._victimEntrySet then
+                    parentSelf._victimEntrySet = Entry.new()
+                    parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+                    parentSelf._victimEntrySet:retainEntry()
+                else
+                    if parentSelf._victimEntrySet:isDone() then
+                        parentSelf._victimEntrySet:initEntry()
+                        parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+                    end
+                end
+
+                -- 这里之所以要有shootEntrySet是因为有可能有连续的shoot出现
+                parentSelf._shootEntrySet = parentSelf._shootEntrySet or {}
+                if not parentSelf._shootEntrySet[victim] then
+                    parentSelf._shootEntrySet[victim] = Entry.new()
+                    parentSelf._victimEntrySet:addEntryToQueue(parentSelf._shootEntrySet[victim], parentSelf._shootEntrySet[victim].updateEntry, nil, parentSelf._shootEntrySet[victim])
+                    parentSelf._shootEntrySet[victim]:retainEntry()
+                else
+                    if parentSelf._shootEntrySet[victim]:isDone() then
+                        parentSelf._shootEntrySet[victim]:initEntry()
+                        parentSelf._victimEntrySet:addEntryToQueue(parentSelf._shootEntrySet[victim], parentSelf._shootEntrySet[victim].updateEntry, nil, parentSelf._shootEntrySet[victim])
+                    end
+                end
+
+                --紫金新增魔法伤害
+                local magicHurt = rawget(info,"value_witchcraft")
+                --真实伤害
+                local realHurt = rawget(info,"value_real")
+                --穿透伤害
+                local holyHurt = rawget(info,"value_holy")
+
+                --获取特殊子弹伤害飘字参数
+                local damageParams = parentSelf:_getDamageParams(info, "shoot_bullet_hurt")
+                local changeHp = damageParams.changeHp
+                --重置信息
+                damageParams.memberStatus = memberStatus
+                --魔法伤害
+                damageParams.magicHurt = magicHurt
+                damageParams.realHurt = realHurt
+                --穿透伤害
+                damageParams.holyHurt = holyHurt
+
+                local ShootBulletEntry = require "app.scenes.battle.entry.ShootBulletEntry"
+                local bulletEntry = ShootBulletEntry.new(
+                        playInfo.bullet_sp_id,
+                        attacker,
+                        victim,
+                        parentSelf._battleField,
+                        handler(parentSelf, AttackEventHandler.onAttackHandleFunc),
+                        changeHp,
+                        info.type,
+                        event,
+                        damageParams)
+
+                bulletEntry:addEntryToNewQueue(nil, function()
+                    local bulletSound = parentSelf._playInfo.bullet_sound ~= "0" and parentSelf._playInfo.bullet_sound or nil
+                    if bulletSound then
+                        G_AudioManager:playBattleSound(bulletSound)
+                    end
+                    return true
+                end)
+
+                parentSelf._shootEntrySet[victim]:addEntryToNewQueue(bulletEntry, bulletEntry.updateEntry)
+            end
+        end
+    end
+end
+
+--4.8.5 isSingle 是否是子弹单发
+function AttackEventHandler.onAttackShootEventFunc(parentSelf,event,attacks,isSingle)
+    -- 统计一下有几次shoot
+    local shoots = parentSelf._shootCount
+    local knights = parentSelf._objects
+    local playInfo = parentSelf._playInfo
+
+    -- 保存在至成员对象中，受击动作中需要使用
+    parentSelf._shoots = parentSelf._shoots or {}
+    local BulletEntry = require "app.scenes.battle.entry.BulletEntry"
+    local attacker = parentSelf._attackers.release_knight
+    local mergeAttackInfos = parentSelf:_mergeVictimAttackInfos(attacks.attack_infos)
+    local index = 0
+    if isSingle then
+        local splitList = string.split(event, "_")
+        index = splitList[#splitList]
+        index = tonumber(index)
+    end
+    for idx = 1, #mergeAttackInfos do
+        local attackData = mergeAttackInfos[idx]
+        --射击一个目标对应一颗子弹，victimInfo为同个defense_member受击者的伤害信息数组，只需要取数组第一个即可
+        local info = rawget(attackData,"isMerged") and attackData.victimInfo[1] or attackData
+
+        if info and (index == 0 or info.defense_member.pos == index) then
+            local victim = knights[info.defense_member.order][tostring(info.defense_member.pos)]
+            parentSelf._battleField:assertError(victim, "Could not find the knight with order and pos: "..tostring(info.defense_member.order)..", "..tostring(info.defense_member.pos))
+
+            -- 保存在至成员对象中，受击动作中需要使用
+            parentSelf._shoots[victim] = parentSelf._shoots[victim] or shoots
+
+            -- 建一个victimEntrySet用来保存所有victim entry
+            if not parentSelf._victimEntrySet then
+                parentSelf._victimEntrySet = Entry.new()
+                parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+                parentSelf._victimEntrySet:retainEntry()
+            else
+                if parentSelf._victimEntrySet:isDone() then
+                    parentSelf._victimEntrySet:initEntry()
+                    parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+                end
+            end
+
+            -- 这里之所以要有shootEntrySet是因为有可能有连续的shoot出现
+            parentSelf._shootEntrySet = parentSelf._shootEntrySet or {}
+            if not parentSelf._shootEntrySet[victim] then
+                parentSelf._shootEntrySet[victim] = Entry.new()
+                parentSelf._victimEntrySet:addEntryToQueue(parentSelf._shootEntrySet[victim], parentSelf._shootEntrySet[victim].updateEntry, nil, parentSelf._shootEntrySet[victim])
+                parentSelf._shootEntrySet[victim]:retainEntry()
+            else
+                if parentSelf._shootEntrySet[victim]:isDone() then
+                    parentSelf._shootEntrySet[victim]:initEntry()
+                    parentSelf._victimEntrySet:addEntryToQueue(parentSelf._shootEntrySet[victim], parentSelf._shootEntrySet[victim].updateEntry, nil, parentSelf._shootEntrySet[victim])
+                end
+            end
+
+            --普通子弹伤害飘字参数,目标伤害集合
+            local damageParams = { victimInfos = attackData.victimInfo }
+            local bulletEntry = BulletEntry.new(
+                    playInfo.bullet_sp_id,
+                    attacker,
+                    victim,
+                    parentSelf._battleField,
+                    handler(parentSelf, AttackEventHandler.onAttackHandleFunc),
+                    0,--机制改动后没用了,默认传0
+                    0,--机制改动后没用了，默认传0
+                    event,
+                    damageParams)--bullet_hurt新机制改用这个参数进行飘血处理，shoot_bullet_hurt还是以前机制不受影响
+
+            bulletEntry:addEntryToNewQueue(nil, function()
+                local bulletSound = parentSelf._playInfo.bullet_sound ~= "0" and parentSelf._playInfo.bullet_sound or nil
+                if bulletSound then
+                    G_AudioManager:playBattleSound(bulletSound)
+                end
+                return true
+            end)
+
+            parentSelf._shootEntrySet[victim]:addEntryToNewQueue(bulletEntry, bulletEntry.updateEntry)
+            --展示清除护盾
+            local shieldParams = {shieldGuard = rawget(info,"shieldValue")}
+            parentSelf:_showShieldGuardDamage(shieldParams,victim,true)
+        end
+    end
+end
+
+function AttackEventHandler.onAttackEvolutionEventFunc(parentSelf)
+    local wudaoType = parentSelf._attackers.release_knight:getWudaoType()
+    local bgId = parentSelf._playInfo.bg_id
+    --4.3.5修改，若悟道对应bg未配置则读取bg_id
+    --悟道成功
+    if wudaoType > 0 then
+        local wudaoBg = wudaoType == 1 and parentSelf._playInfo.bg_id1 or parentSelf._playInfo.bg_id2
+        bgId = wudaoBg ~= "" and wudaoBg or bgId
+    end
+    if bgId ~= "0" and bgId ~= "" then
+        -- 气氛背景
+        local EvolutionEntry = require "app.scenes.battle.entry.EvolutionEntry"
+        local evolution = EvolutionEntry.new(bgId, nil, parentSelf._battleField)
+        evolution:fadeIn()
+        parentSelf:addEntryToNewQueue(evolution, evolution.updateEntry)
+
+        parentSelf._evolutionEntry = evolution
+        parentSelf._evolutionEntry:retainEntry()
+
+        -- 气氛背景也要考虑是否有阴影
+        if string.find(bgId, "@noshadow") then
+            for i=1, #parentSelf._victims do
+                local victim = parentSelf._victims[i]
+                if victim:getIdentity() ~= parentSelf._attackers.release_knight:getIdentity() then
+                    victim:setShadowVisible(false)
+                end
+            end
+        end
+
+        -- 其他非本回合参与人员，可以隐藏
+        local cardNode = parentSelf._battleField:getCardNode()
+        local children = cardNode:getChildren()
+        for i=1, #children do
+            local child = children[i]
+            child:setVisible(false)
+            child:setTipVisible(false)
+        end
+
+        evolution:addEntryToNewQueue(nil, function()
+            -- 隐藏护盾（如果有）
+            --battleField:setGuardVisible(self._attackers.release_knight:getIdentity(), false)
+            parentSelf._battleField:setGuardVisible(1, false)
+            parentSelf._battleField:setGuardVisible(2, false)
+            return true
+        end)
+
+    end
+end
+
+function AttackEventHandler.onAttackHeiDiEventFunc(parentSelf,attacks)
+    if attacks.attack_pos.order == 1 then
+        local BackgroundEntry = require "app.scenes.battle.entry.BackgroundEntry"
+        local background = BackgroundEntry.new(nil, nil, parentSelf._battleField)
+        background:fadeIn()
+        parentSelf:addEntryToNewQueue(background, background.updateEntry)
+
+        parentSelf._backgroundEntry = background
+        parentSelf._backgroundEntry:retainEntry()
+    end
+end
+
+function AttackEventHandler.onAttackTweenEventFunc(parentSelf,attacks)
+    local function eventHandler(event)
+        if event == "skillname" then
+            local SkillNameEntry = require "app.scenes.battle.entry.SkillNameEntry"
+            local skillNameEntry = SkillNameEntry.create(attacks, parentSelf._attackers.release_knight, parentSelf._battleField, nil, parentSelf._playInfo, parentSelf._skillConfig)
+            parentSelf._battleField:addEntryToNewQueue(skillNameEntry, skillNameEntry.updateEntry)
+        elseif event == "voice" then
+            local skillSound = parentSelf._playInfo.battle_voice ~= "0" and parentSelf._playInfo.battle_voice or nil
+            if skillSound then
+                G_AudioManager:playBattleSound("audio/battle/skill/"..skillSound)
+            end
+        end
+    end
+
+    -- 拉幕动画要新起一个队列，并且镜头移动跟在拉幕动画之后
+    local SuperSkillEntry = require "app.scenes.battle.entry.SuperSkillEntry"
+    local superSkill = SuperSkillEntry.create(attacks, parentSelf._attackers.release_knight, parentSelf._battleField, eventHandler)
+    parentSelf:addEntryToQueue(superSkill, superSkill.updateEntry, nil, "focus")
+end
+
+function AttackEventHandler.onAttackSoundEventFunc(parentSelf,event)
+    local hitSound = parentSelf._playInfo.hit_sound ~= "0" and parentSelf._playInfo.hit_sound or nil
+    if event == "sound_s" then
+        hitSound = parentSelf._playInfo.hit_s_sound ~= "0" and parentSelf._playInfo.hit_s_sound or hitSound
+    end
+    if hitSound then
+        G_AudioManager:playBattleSound(hitSound)
+    end
+end
+
+function AttackEventHandler.onAttackTweenSkillEventFunc(parentSelf)
+    --一些技能的技能tween要区分是否有反转（_r）
+    local tweenName = parentSelf._playInfo.change_tween_id
+    if parentSelf._attackers.release_knight:getIdentity() == 2 and
+        FileUtils:isFileExist(FileUtils:fullPathForFilename("battle/tween/"..tweenName.."_r.json")) then
+        tweenName = tweenName.."_r"
+    end
+
+    -- 拉幕动画要新起一个队列，并且镜头移动跟在拉幕动画之后
+    local FabaoSkillEntry = require "app.scenes.battle.entry.FabaoSkillEntry"
+    local superSkill = FabaoSkillEntry.create(
+        tweenName,
+        parentSelf._attackers.release_knight:getCardConfig(),
+        parentSelf._attackers.release_knight,
+        parentSelf._battleField,
+        nil,{
+            isSpecial = true,
+        }
+    )
+    parentSelf:addEntryToNewQueue(superSkill, superSkill.updateEntry)
+end
+
+function AttackEventHandler.onAttackDebuffEventFunc(parentSelf,attacks)
+    local knights = parentSelf._objects
+    -- 给攻击方扣血
+    for i=1, #attacks.attack_infos do
+        local info = attacks.attack_infos[i]
+        if info.defense_member.order == attacks.attack_pos.order then
+            local victim = knights[info.defense_member.order][tostring(info.defense_member.pos)]
+
+            local changeHp = info.value
+
+            local hurtEntry = DamageEntry.create(changeHp, victim, parentSelf._battleField, {stype = 1})
+            parentSelf._battleField:addEntryToNewQueue(hurtEntry, hurtEntry.updateEntry)
+        end
+    end
+end
+
+function AttackEventHandler.onAttackEventFunc(parentSelf,event,attacks)
+    local knights = parentSelf._objects
+    local playInfo = parentSelf._playInfo
+    local battleField = parentSelf._battleField
+
+    --计算受害者列表
+    local victims = {}
+    victims = parentSelf._otherVictims or {}
+    parentSelf._otherVictims = victims
+    if #victims == 0 then
+        --随机多波如果有附加伤害表现，跟随主伤害一起飘血，但不表现动作，需要把附加伤害剔除
+        parentSelf._otherExtraVictims = {}
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            local isShowHit = not info.is_dot_buff and info.type and info.type > 0 and info.type ~= 3
+            if isShowHit then
+                local isMess = AttackEntryHelper.isMessAttackInfo(info, parentSelf._attackers.release_knight)
+                --有混乱的话要算入受击者列表，受击动作只表现一次，附加伤害要排除，单独缓存到附加受击数组
+                local isExtraHurt = AttackEntryHelper.isExtraAttackInfo(info)
+                if (isMess or info.defense_member.order ~= attacks.attack_pos.order) and not isExtraHurt then
+                    victims[#victims+1] = info
+                end
+
+                if isExtraHurt then
+                    parentSelf._otherExtraVictims[#parentSelf._otherExtraVictims + 1] = info
+                end
+            end
+        end
+    end
+
+    -- 受击动画现在需要放到单独的entry当中，因为会有后续动作排在受击动画都播放完成之后
+    if not parentSelf._victimEntrySet then
+        parentSelf._victimEntrySet = Entry.new()
+        parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+        parentSelf._victimEntrySet:retainEntry()
+    else
+        if parentSelf._victimEntrySet:isDone() then
+            parentSelf._victimEntrySet:initEntry()
+            parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+        end
+    end
+    --播放受击动画
+    --当前攻击的序号
+    local attackIndex = tonumber(string.sub(event,7))
+
+    local victimInfo = victims[attackIndex]
+    if victimInfo then
+        local victim = knights[victimInfo.defense_member.order][tostring(victimInfo.defense_member.pos)]
+
+        parentSelf._battleField:assertError(victim, string.format("Could not find the victim with order and pos: %s, %s", tostring(victimInfo.defense_member.order), tostring(victimInfo.defense_member.pos)))
+
+        victim:setBreathAniEnabled(false)
+
+        -- 受击action, 因为在一个受击action打击过程中如果又有一个打击，则需要重新开始受击动作
+        parentSelf._hitAction = parentSelf._hitAction or {}
+
+        -- 如果没有受击动作则创建新动作
+        if not parentSelf._hitAction[victim] then
+
+            parentSelf._battleField:assertError(playInfo.defend_action_id, "The playInfo.defend_action_id could not be nil !")
+
+            local defend_action_id = "battle/action/"..playInfo.defend_action_id..".json"
+            if victimInfo.defense_member.order == 1 then
+                if FileUtils:isFileExist(FileUtils:fullPathForFilename("battle/action/"..playInfo.defend_action_id.."_r.json")) then
+                    defend_action_id = "battle/action/"..playInfo.defend_action_id.."_r.json"
+                end
+            end
+
+            local isDodge = false       -- 是否有闪避
+            local isGuard = false       -- 是否有格挡
+
+            for i=1, #victimInfo.hurt_infos do
+                -- 1 闪避 3 格挡
+                isDodge = isDodge or victimInfo.hurt_infos[i].id == 1
+                isGuard = isGuard or victimInfo.hurt_infos[i].id == 3
+            end
+
+            local BossActionEntry = require "app.scenes.battle.entry.BossActionEntry"
+            local ActionEntryClass = victim.isBoss and BossActionEntry or ActionEntry
+
+            --添加受击表现
+            local hitEntry = ActionEntryClass.new(defend_action_id, victim, battleField, nil, {isDodge = isDodge, isGuard = isGuard})
+            parentSelf._victimEntrySet:addEntryToQueue(hitEntry, hitEntry.updateEntry, nil, victim)
+            hitEntry:retainEntry()
+
+            -- 清除先前的引用
+            if parentSelf._hitAction[victim] then
+                parentSelf._hitAction[victim]:releaseEntry()
+            end
+
+            parentSelf._hitAction[victim] = hitEntry
+
+        else
+            local isDone = parentSelf._hitAction[victim]:isDone()
+            parentSelf._hitAction[victim]:initEntry()
+            if isDone then
+                parentSelf._victimEntrySet:addEntryToQueue(parentSelf._hitAction[victim], parentSelf._hitAction[victim].updateEntry, nil, victim)
+            end
+        end
+    end
+    --播放护盾受击效果
+    battleField:playHitGuardAnimation(parentSelf._attackers.release_knight:getIdentity() == 1 and 2 or 1)
+end
+
+function AttackEventHandler.onAttackDamageEventFunc(parentSelf,event,attacks)
+    local battleField = parentSelf._battleField
+
+    local victims = parentSelf._otherVictims or {}
+    parentSelf._otherVictims = victims
+    if #victims == 0 then
+        --随机多波如果有附加伤害表现，跟随主伤害一起飘血，但不表现动作，需要把附加伤害剔除
+        parentSelf._otherExtraVictims = {}
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            -- 新加的类型，3不处理,dot类伤害不在这处理
+            local isShowDamage = not info.is_dot_buff and info.type and info.type > 0 and info.type ~= 3
+            if isShowDamage then
+                local isMess = AttackEntryHelper.isMessAttackInfo(info, parentSelf._attackers.release_knight)
+                --有混乱的话要算入受击者列表，受击动作只表现一次，附加伤害要排除，单独缓存到附加受击数组
+                local isExtraHurt = AttackEntryHelper.isExtraAttackInfo(info)
+                if (isMess or info.defense_member.order ~= attacks.attack_pos.order) and not isExtraHurt then
+                    victims[#victims+1] = info
+                end
+
+                if isExtraHurt then
+                    parentSelf._otherExtraVictims[#parentSelf._otherExtraVictims + 1] = info
+                end
+            end
+        end
+    end
+
+     --当前攻击的序号
+    local attackIndex = tonumber(string.sub(event,7))
+
+    local info = victims[attackIndex]
+    --处理主伤害
+    if info then
+        --连击数显示
+        parentSelf._combo = parentSelf._combo or 0
+        parentSelf._combo = parentSelf._combo + 1
+        -- 连击数显示
+        if parentSelf._combo >= 2 then
+            if not parentSelf._comboEntry then
+                local ComboEntry = require "app.scenes.battle.entry.ComboEntry"
+                parentSelf._comboEntry = ComboEntry.create(parentSelf._combo, nil, battleField)
+                parentSelf._battleField:addEntryToNewQueue(parentSelf._comboEntry, parentSelf._comboEntry.updateEntry)
+                parentSelf._comboEntry:retainEntry()
+            else
+                parentSelf._comboEntry:addCombo(1)
+                parentSelf._comboEntry:initEntry()
+                if parentSelf._comboEntry:isDone() then
+                    parentSelf._battleField:addEntryToNewQueue(parentSelf._comboEntry, parentSelf._comboEntry.updateEntry)
+                end
+            end
+        end
+
+        local hurts = 1
+        parentSelf:_handleVictimDamage(info, "multi_hurt", hurts, event)
+    end
+    --处理附加伤害，不显示连击数
+    local extraInfo = parentSelf._otherExtraVictims[attackIndex]
+    if extraInfo then
+        local hurts = 1
+        parentSelf:_handleVictimDamage(extraInfo, "multi_hurt", hurts, event)
+    end
+end
+
+function AttackEventHandler.onAttackMagicCircleEventFunc(parentSelf)
+    --法阵表现spid
+    local circleSpId = ""
+    local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+    if parentSelf._skillConfig then
+        local playSkillId =  parentSelf._skillConfig.play_info_id
+         --元始天尊法宝大招:八卦阵play_info_id=10823,10824为元始天尊法宝大招表现id
+        if playSkillId == 10823 or playSkillId == 10824 then
+            circleSpId = BattleFieldConst.sp.WUJI_CIRCLE
+        end
+    end
+
+    --播放法阵
+    if circleSpId ~= "" then
+        local LocationFactory = require "app.scenes.battle.Location"
+        local identity = parentSelf._attackers.release_knight:getIdentity()
+        local positionParam = identity == 1 and LocationFactory.ENEMY_MIDDLE or LocationFactory.MINE_MIDDLE
+        local position = LocationFactory.getPositionByHeight(positionParam, 2)
+        local scale = LocationFactory.getScaleByPosition(position)
+
+        local SpEntry = require "app.scenes.battle.entry.SpEntry"
+        local spEntry = SpEntry.new(
+            {
+                spId = circleSpId,
+                x = position[1],
+                y = position[2],
+                scaleX = scale,
+                scaleY = scale,
+            },
+            nil,
+            parentSelf._battleField
+        )
+
+        parentSelf._battleField:addToComboNode(spEntry:getObject(), -1)
+        parentSelf._battleField:addEntryToNewQueue(spEntry, spEntry.updateEntry)
+    end
+end
+
+function AttackEventHandler.onAttackFinishEventFunc(parentSelf,event,frameIndex,target,attacks)
+    -- 这里主要是攻击者的finish，表示攻击者动作做完，则表示不会再有下一次攻击动作了
+    --处理额外攻击
+    parentSelf:_handleExtraAttack(event, target, frameIndex)
+    --处理神将离场复活
+    parentSelf:_handleRebornKnight(parentSelf)
+    --战宠恢复
+    AttackEventHandler._handFinishEventInPet(parentSelf)
+    --神兽将处理
+    AttackEventHandler._handFinishEventInPetKnight(parentSelf)
+    --动作清理
+    AttackEventHandler._handFinishEventInClearAction(parentSelf)
+    --掩护处理
+    AttackEventHandler._handFinishEventInCover(parentSelf)
+    --背景处理
+    AttackEventHandler._handFinishEventInBackGround(parentSelf)
+    -- 攻击后增加非攻击方的buff（add_buffs）
+    parentSelf:_addKnightBuffs(2,attacks)
+    -- 攻击后删除非攻击方的buff（del_buff）
+    parentSelf:_deleteKnightBuffs(2,attacks)
+    -- 非攻击方的怒气值变化
+    if #attacks.angers > 0 then
+        parentSelf:_updateKnightAngers(2,attacks)
+    end
+    -- 非攻击方的法宝怒气值变化
+    if #attacks.energys > 0 then
+        parentSelf:_updateKnightEnergys(2, attacks)
+    end
+    --3金表现效果
+    parentSelf:_onModelFinish()
+    --4金护盾和观音不死表现效果，目前只有这2个效果在finish表现
+    parentSelf:_onSorceryFinish()
+    --紫金印记添加
+    parentSelf:_onGoldStampAction(false)
+    -- 3.4紫金2新加处理法宝特殊效果（目前：束缚效果）
+    parentSelf:_handleEnergyStatus()
+    --处理attackinfo
+    AttackEventHandler._handFinishEventInAttackInfos(parentSelf,attacks)
+    --处理法宝攻击
+    AttackEventHandler._handFinishEventInFaobao(parentSelf,attacks)
+    --反弹效果/吸血效果/混乱效果/额外加血、伤害效果
+    AttackEventHandler._handFinishEventInEffect(parentSelf,attacks)
+    --吸取和属性变化效果 新加 2金表现效果
+    AttackEventHandler._handFinishEventInSorbAndAttr(parentSelf,attacks)
+    --处理下镜头
+    AttackEventHandler._handFinishEventInCamera(parentSelf)
+    --清理天赋
+    AttackEventHandler._handFinishEventInTalent(parentSelf,attacks)
+    --特殊技能飘字表现
+    if parentSelf._playInfo and parentSelf._playInfo.txt_battle ~= "" then
+        parentSelf:_handleSpecialSkill(attacks,parentSelf._attackers)
+    end
+    parentSelf:addOnceEntryToQueue(parentSelf, parentSelf.updateBuff, nil,parentSelf._attackers.release_knight,attacks.buff_effects,true)
+
+    --  接下来处理飘血飘字，之前只能有一段伤害，现在可以一个目标附加有多个伤害，同时飘字处理
+    if target and target.getVictimDamageInfos then
+        local victimInfos = target:getVictimDamageInfos()
+        if type(victimInfos) == "table" and #victimInfos > 0 then
+            for idx = 1, #victimInfos do
+                local victimInfo = victimInfos[idx]
+                parentSelf:_handleVictimDamage(victimInfo, "bullet_hurt", 1, event)
+            end
+        end
+    end
+end
+
+--特殊处理-神兽将类型，在事件结束后显示卡牌
+function AttackEventHandler._handFinishEventInPetKnight(parentSelf)
+    --神兽显示
+    local releaseKnight = parentSelf._attackers.release_knight
+    if releaseKnight and releaseKnight.isPetKnight then
+        releaseKnight:setCardVisible(true)
+    end
+end
+
+function AttackEventHandler._handFinishEventInPet(parentSelf)
+    --战宠恢复
+    if parentSelf._attackers.release_knight and parentSelf._attackers.release_knight.isPet then
+        local petSkeleton = parentSelf._battleField:getPetSkeleton(parentSelf._attackers.release_knight:getIdentity())
+        if petSkeleton then
+            -- 这里要重新开始，因为之前播放out的时候结束了骨骼动画
+            petSkeleton:initEntry()
+            petSkeleton:jumpToEvent("appear")
+        end
+        -- 恢复神兽上的BUFF显示
+        parentSelf._attackers.release_knight:setBuffVisible(true)
+    end
+end
+
+function AttackEventHandler._handFinishEventInClearAction(parentSelf)
+    -- 受击动画现在需要放到单独的entry当中，因为会有后续动作排在受击动画都播放完成之后
+    if not parentSelf._victimEntrySet then
+        parentSelf._victimEntrySet = Entry.new()
+        parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+        parentSelf._victimEntrySet:retainEntry()
+    else
+        if parentSelf._victimEntrySet:isDone() then
+            parentSelf._victimEntrySet:initEntry()
+            parentSelf:addEntryToQueue(parentSelf._victimEntrySet, parentSelf._victimEntrySet.updateEntry, nil, "victimEntrySet")
+        end
+    end
+
+    -- 清理受击动作引用
+    if parentSelf._hitAction then
+        for victim in pairs(parentSelf._hitAction) do
+            parentSelf._victimEntrySet:addOnceEntryToQueue(nil, function()
+                if parentSelf._hitAction[victim] then
+                    parentSelf._hitAction[victim]:releaseEntry()
+                    parentSelf._hitAction[victim] = nil
+                end
+                return true
+            end, nil, parentSelf._shootEntrySet and parentSelf._shootEntrySet[victim] or victim)
+        end
+    end
+
+    -- 清理造化受击动作引用
+    if parentSelf._transferHitAction then
+        for victim in pairs(parentSelf._transferHitAction) do
+            parentSelf._victimEntrySet:addOnceEntryToQueue(nil, function()
+                if parentSelf._transferHitAction[victim] then
+                    parentSelf._transferHitAction[victim]:releaseEntry()
+                    parentSelf._transferHitAction[victim] = nil
+                end
+                return true
+            end, nil, parentSelf._shootEntrySet and parentSelf._shootEntrySet[victim] or victim)
+        end
+    end
+end
+
+function AttackEventHandler._handFinishEventInCover(parentSelf)
+    -- 如果有掩护者要撤回来，掩护者一定不会死
+    -- 这里单独放一个队列执行，只是触发的时间点依然按照主攻击者为主轴顺序执行
+    local attacker = parentSelf._attackers.release_knight
+    --5.4.5 处理多个被保护者同时回位
+    local moveList = {}--7.0.0找到有运动的对象，后面就不要去修改位置了，不然会出现位置偏移问题
+    if parentSelf._realDefense and #parentSelf._realDefense > 0 then
+        for i=1, #parentSelf._realDefense do
+            local realDef = parentSelf._realDefense[i]
+            local find = false
+            for j = 1,#moveList do
+                if moveList[j] == realDef then
+                    find = true
+                end
+            end
+            if not find then
+                moveList[#moveList+1] = realDef
+            end
+            -- 被掩护方回位，这里要延迟1帧
+            parentSelf._victimEntrySet:addOnceEntryToQueue(nil, function()
+                -- 回位动作
+                local action = nil
+                -- 新开队列执行
+                parentSelf._victimEntrySet:addEntryToNewQueue(nil, EntryWrapper.entryDelay(1, function()
+
+                    if not action then
+                        -- 解除掩护，并恢复信息显示
+                        realDef:setIsDefense(false)
+                        realDef:setKnightInfoVisible(true)
+                        realDef:resetCardInfoPosition(realDef:getIdentity(),realDef:getLocation())
+                        -- 然后做个回位的动作
+                        local LocationFactory = require("app.scenes.battle.Location")
+                        local location = cc.p(LocationFactory.getKnightPositionByIdentityAndIndex(realDef:getIdentity(),realDef:getLocation()))
+                        local ActionFactory = require "app.common.action.Action"
+                        action = ActionFactory.newMoveTo(2, location)
+                        action:startWithTarget(realDef)
+                        action:retain()
+                    end
+                    -- 更新
+                    action:step(1)
+                    if action:isDone() then
+                        action:release()
+                        return true
+                    end
+                    return false
+
+                end))
+
+                return true
+
+            end, nil, nil)
+        end
+    end
+    if parentSelf._defenses and #parentSelf._defenses > 0 then
+        for i=1, #parentSelf._defenses do
+
+            local defenser = parentSelf._defenses[i].defenser
+            local realDefenser = parentSelf._defenses[i].realDefenser
+            if attacker ~= realDefenser then
+                -- 处理掩护者
+                --7.0.0查找是否有运动，没有运动时才重置位置
+                local find = false
+                for j = 1,#moveList do
+                    if moveList[j] == defenser then
+                        find = true
+                    end
+                end
+                --not find and 加上这段代码后，基本上后面的不会被执行了、、、、先保留吧，以防万一
+                if not find and defenser:getIsDefenser() then
+                    defenser:setIsDefenser(false)
+                    -- 隐藏掩护方的信息
+                    parentSelf._victimEntrySet:addOnceEntryToQueue(nil, function()
+                        defenser:setKnightInfoVisible(false)
+                        defenser:setBreathAniEnabled(false)
+                        defenser:destroyTip()
+                        return true
+                    end, nil, defenser)
+
+                    -- 掩护方回位
+                    local movePosition = cc.pMul(parentSelf._defenses[i].position, -1)
+                    local moveEntry = MoveEntry.new(movePosition, defenser, parentSelf._battleField)
+                    parentSelf._victimEntrySet:addEntryToQueue(moveEntry, moveEntry.updateEntry, nil, defenser)
+
+                    parentSelf._victimEntrySet:addOnceEntryToQueue(nil, function()
+                        defenser:setKnightInfoVisible(true)
+                        defenser:setBreathAniEnabled(true)
+                        -- 重置位置，这里掩护的位置变了
+                        defenser:resetCardInfoPosition(defenser:getIdentity(), defenser:getLocation())
+                        defenser:focuseLocalZorder(false)
+                        return true
+                    end, nil, defenser)
+                end
+            end
+
+        end
+
+        parentSelf._defenses = nil
+
+    end
+end
+
+function AttackEventHandler._handFinishEventInBackGround(parentSelf)
+    -- 如果有背景则做渐隐的动画然后移除
+    if parentSelf._evolutionEntry then
+
+        parentSelf._evolutionEntry:fadeOut()
+        parentSelf._evolutionEntry:initEntry()
+        parentSelf:addEntryToNewQueue(parentSelf._evolutionEntry, parentSelf._evolutionEntry.updateEntry)
+
+        parentSelf._evolutionEntry:addEntryToNewQueue(nil, function()
+            -- 恢复护盾（如果有）
+            -- battleField:setGuardVisible(self._attackers.release_knight:getIdentity(), true)
+            parentSelf._battleField:setGuardVisible(1, true)
+            parentSelf._battleField:setGuardVisible(2, true)
+            return true
+        end)
+
+        parentSelf._evolutionEntry:releaseEntry()
+        parentSelf._evolutionEntry = nil
+
+        -- 恢复其他人员
+        local cardNode =  parentSelf._battleField:getCardNode()
+        local children = cardNode:getChildren()
+        for i=1, #children do
+            local child = children[i]
+            child:setVisible(true)
+            child:setTipVisible(true)
+        end
+
+    end
+
+    -- 气氛背景也要考虑是否有阴影
+    for i=1, #parentSelf._victims do
+        local victim = parentSelf._victims[i]
+        if victim.getIdentity and victim:getIdentity() ~= parentSelf._attackers.release_knight:getIdentity() then
+            if not victim:isShadowVisible() then
+                victim:setShadowVisible(true)
+            end
+        end
+    end
+
+    -- 如果有背景则做渐隐的动画然后移除
+    if parentSelf._backgroundEntry then
+        parentSelf._backgroundEntry:fadeOut()
+        parentSelf._backgroundEntry:initEntry()
+        parentSelf:addEntryToNewQueue(parentSelf._backgroundEntry, parentSelf._backgroundEntry.updateEntry)
+
+        parentSelf._backgroundEntry:releaseEntry()
+        parentSelf._backgroundEntry = nil
+    end
+end
+
+function AttackEventHandler._handFinishEventInAttackInfos(parentSelf,attacks)
+     --这里需要去重，有可能attacks.attack_infos包含重复受击对象
+    --否则可能执行多次
+    local knights = parentSelf._objects
+    local attackInfos = parentSelf:_removeDuplicateAttackInfos(attacks.attack_infos, knights)
+    -- 处理非攻击方的死亡处理
+    for i=1, #attackInfos do
+
+        local info = attackInfos[i]
+
+        if info.defense_member.order ~= attacks.attack_pos.order then
+
+            local victim = knights[info.defense_member.order][tostring(info.defense_member.pos)]
+            local key = parentSelf._shootEntrySet and parentSelf._shootEntrySet[victim] or victim
+
+            -- 死亡
+            if not info.is_live then
+
+                parentSelf._victimEntrySet:addOnceEntryToQueue(nil, function()
+                    -- 敌方挂了
+                    -- 先隐藏血条
+                    -- 再关闭呼吸动作
+                    -- 删除所有的buff
+                    victim:setIsDead()
+                    victim:setKnightInfoVisible(false)
+                    victim:setBreathAniEnabled(false)
+                    victim:setShadowVisible(false)
+                    victim:delAllBuffs()
+                    victim:destroyTip()
+                    victim:setTalentIconVisible(false)
+                    --神兽将类型，无渐变色处理，隐藏到解决死亡特效播放时，还显示spine
+                    if victim.isPetKnight then
+                        victim:setCardVisible(false)
+                    end
+                    return true
+
+                end, nil, key)
+
+                if not victim.isBoss then
+                    -- 再来是死亡动画
+                    local deadEntry = ActionEntry.new(victim:getCardConfig().dead_action, victim, parentSelf._battleField)
+
+                    -- 音效
+                    deadEntry:addEntryToNewQueue(nil, function()
+
+                        local deadSound = victim:getCardConfig().dead_sound ~= "0" and victim:getCardConfig().dead_sound or nil
+                        if deadSound then
+                            G_AudioManager:playBattleSound(deadSound)
+                        end
+                        return true
+                    end)
+
+                    parentSelf._victimEntrySet:addEntryToQueue(deadEntry, deadEntry.updateEntry, nil, key)
+                else
+                    local check = nil
+                    parentSelf._victimEntrySet:addEntryToQueue(nil, function(_, frameIndex)
+                        if not check then check = victim:playDead() end
+                        return check(frameIndex)
+                    end, nil, key)
+                end
+
+                -- 死亡通知
+                parentSelf._victimEntrySet:addOnceEntryToQueue(nil, function()
+                    -- 抛事件出去
+                    parentSelf._battleField:dispatchEvent(parentSelf._battleField.BATTLE_SOMEONE_DEAD, victim:getIdentity(), victim:getCardConfig().id, parentSelf._battleField)
+                    return true
+                end, nil, key)
+
+            else
+                -- 开启呼吸动画
+                parentSelf._victimEntrySet:addOnceEntryToQueue(nil, function()
+                    if victim and victim.setBreathAniEnabled then
+                        victim:setBreathAniEnabled(true)
+                    end
+                    return true
+                end, nil, key)
+            end
+
+            -- 掉落动画，现在掉落不区分是否是在死亡后，死亡后也有可能，未死亡也有可能（日常副本打的过程中会掉宝箱）
+            -- 先判断品质
+            local awardType = {}
+            info.awards = info.awards or {}
+
+            awardType = CommonDropHelper.classify(info.awards)
+
+            if #awardType > 0 then
+
+                local entrySet = Entry.new()
+                parentSelf._victimEntrySet:addEntryToQueue(entrySet, entrySet.updateEntry, nil, key)
+
+                for j=1, #awardType do
+
+                    local classify = awardType[j].cfg.classify
+
+                    local boxNode = nil
+                    if classify == 0 then boxNode = parentSelf._battleField:getItemBox()
+                    elseif classify == 1 then boxNode = parentSelf._battleField:getKnightBox()
+                    elseif classify == 2 then boxNode = parentSelf._battleField:getEquipBox()
+                    end
+
+                    if boxNode then
+
+                        -- 掉落动画
+                        parentSelf._awardEntry = parentSelf._awardEntry or {}
+
+                        local AwardEntry = require "app.scenes.battle.entry.AwardEntry"
+                        -- 单独建一个唯一的key，表示此掉落的唯一标识
+                        local victimKey = tostring(victim:getIdentity())..victim:getLocation()..j
+
+                        parentSelf._awardEntry[victimKey] = AwardEntry.create(classify, victim, parentSelf._battleField)
+                        parentSelf._awardEntry[victimKey]:addEntryToNewQueue(nil, function()
+                            G_AudioManager:playBattleSoundById(9054)
+                            return true
+                        end)
+
+                        entrySet:addEntryToQueue(parentSelf._awardEntry[victimKey], EntryWrapper.entryDelay((j-1) * 3, parentSelf._awardEntry[victimKey].updateEntry), nil, j)
+                        -- 这里调用的动画需要保存起来，因为所创建的对象后面还要使用
+                        parentSelf._awardEntry[victimKey]:retainEntry()
+
+                        local displayNode = nil
+                        local start = nil
+                        local distance = nil
+                        local scaleFactor = nil
+
+                        -- 掉落之后的移动
+                        entrySet:addEntryToQueue(nil, function(_, frameIndex)
+
+                            if not displayNode then
+                                displayNode = parentSelf._awardEntry[victimKey]:getObject()
+                                scaleFactor = boxNode:getScale()
+
+                                start = displayNode:convertToWorldSpaceAR(cc.p(0, 0))
+                                local boxPosition = boxNode:convertToWorldSpace(cc.p(boxNode:getContentSize().width/2, boxNode:getContentSize().height/2))
+                                distance = cc.pSub(boxPosition, start)
+                            end
+
+                            -- displayNode:setPosition(displayNode:getParent():convertToNodeSpace(cc.pAdd(start, cc.pMul(distance, frameIndex / 8))))
+                            displayNode:setPosition(displayNode:getParent():convertToNodeSpace(cc.p(start.x + distance.x * frameIndex/8, start.y + distance.y * frameIndex/8)))
+                            displayNode:setScale(scaleFactor - (scaleFactor - 0.3) * frameIndex / 8)
+
+                            if frameIndex == 8 then
+                                parentSelf._awardEntry[victimKey]:releaseEntry()
+                                parentSelf._awardEntry[victimKey] = nil
+
+                                local awardCountNode = nil
+                                if classify == 0 then awardCountNode = parentSelf._battleField:getItemBoxCount()
+                                elseif classify == 1 then awardCountNode = parentSelf._battleField:getKnightBoxCount()
+                                elseif classify == 2 then awardCountNode = parentSelf._battleField:getEquipBoxCount()
+                                end
+
+                                awardCountNode:setString(tostring(tonumber(awardCountNode:getString()) + 1))
+                                awardCountNode:setScale(1)
+                                awardCountNode:stopActionByTag(100)
+
+                                local action = cc.Sequence:create{
+                                    cc.ScaleBy:create(0.2, 2),
+                                    cc.DelayTime:create(0.1),
+                                    cc.ScaleBy:create(0.2, 0.5)
+                                }
+                                action:setTag(100)
+                                awardCountNode:runAction(action)
+
+                                return true
+                            end
+
+                            return false
+
+                        end, nil, j)
+                    end
+                end
+            end
+            -- 然后移除英雄（如果死亡的话）
+            if not info.is_live then
+                parentSelf._victimEntrySet:addOnceEntryToQueue(parentSelf._battleField, parentSelf._battleField._removeKnight, nil, key, victim)
+            end
+
+            if parentSelf._shootEntrySet and parentSelf._shootEntrySet[victim] then
+                parentSelf._victimEntrySet:addOnceEntryToQueue(nil, function()
+                    parentSelf._shootEntrySet[victim]:releaseEntry()
+                    parentSelf._shootEntrySet[victim] = nil
+                    return true
+                end, nil, parentSelf._shootEntrySet[victim])
+            end
+        end
+    end
+end
+
+function AttackEventHandler._handFinishEventInFaobao(parentSelf,attacks)
+    local knights = parentSelf._objects
+    -- 保存一下受击方的identity
+    local identity = 0
+    if AttackEntryHelper.isSummonAttack(attacks) then
+        local datalist = rawget(attacks, "energy") or {}
+        local attackIdentity = datalist[1] and datalist[1].member.order or 0
+        identity = attackIdentity == 1 and 2 or 1
+    else
+        identity = attacks.attack_pos.order == 1 and 2 or 1
+    end
+    -- 法宝合击状态变化
+    parentSelf:addOnceEntryToQueue(nil, function()
+
+        for k, victim in pairs(knights[identity]) do
+            local match = parentSelf._battleField:isKnightUniteSkillReady(victim)
+            if match and not victim:isCardBaseUpgrade() then
+                local check = victim:playBaseUpgrade()
+                if check then
+                    victim:upgradeCardBase(true)
+                    parentSelf:insertEntryToQueueAtTop(nil, function(_, frameIndex)
+                        return check(frameIndex)
+                    end, nil, victim)
+                end
+            elseif not match then
+                local check = victim:stopBaseUpgrade()
+                if check then
+                    victim:upgradeCardBase(false)
+                    parentSelf:insertEntryToQueueAtTop(nil, function(_, frameIndex)
+                        return check(frameIndex)
+                    end, nil, victim)
+                end
+            end
+        end
+        return true
+    end, nil, "victimEntrySet")
+end
+
+function AttackEventHandler._handFinishEventInEffect(parentSelf,attacks)
+    local battleField = parentSelf._battleField
+    local knights = parentSelf._objects
+    -- 反弹效果/吸血效果/混乱效果/额外加血、伤害效果
+    parentSelf:addOnceEntryToQueue(nil, function()
+        -- 受击方效果
+        local totalReboundHP = 0
+        local totalAbsortHP = 0
+        local isMess = false      --是否有混乱效果
+        local totalExtraHP = 0   --是否有额外加血
+        local totalReboundHurt = 0   --反弹给攻击者的伤害
+        local totalBiteHurt = 0 --金神兽反噬给攻击方伤害
+
+        local isFeatherGuard = false --孔雀翎减免反弹的伤害
+
+        local hasReboundHurt = false --是否有人族反弹的伤害
+        local hasBiteHurt = false --是否有金神兽反弹伤害
+
+        local isHurtType38 = false --是否是紫金神兽魅惑效果
+        --护盾条吸收伤害
+        local shieldGuard = 0
+        --临时护盾
+        local tempShieldGuard = 0
+
+        local immortalShield = 0
+
+        local muddyShield = 0
+
+        local fiveShield = 0
+
+        local absordHp = {}--齐天大圣吸血合并处理 ID = 22
+
+
+        for i=1, #attacks.attack_infos do
+            local info = attacks.attack_infos[i]
+            for j=1, #info.hurt_infos do
+                local hurtInfo = info.hurt_infos[j]
+                --受击者
+                local victim = knights[info.defense_member.order][tostring(info.defense_member.pos)]
+
+                local changeHp = checknumber(hurtInfo.value)
+
+                --反弹
+                if hurtInfo.id == 5 then
+                    -- 要判断被反弹的人是不是还在
+                    if victim then
+                        local damageEntry = DamageEntry.create(changeHp * -1, victim, battleField, {isRebound = true})
+                        battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+                    end
+                    totalReboundHP = totalReboundHP + changeHp
+                --吸血
+                elseif hurtInfo.id == 6 then
+                    totalAbsortHP = totalAbsortHP + changeHp
+                --混乱
+                elseif hurtInfo.id == 18 then
+                    isMess = true
+                --鸿钧突13效果，额外加血（给攻击者）
+                elseif hurtInfo.id == 16 then
+                    totalExtraHP = totalExtraHP + changeHp
+                --鸿钧突13效果，额外减血（给受击者）
+                elseif hurtInfo.id == 17 then
+                    --减0就不扣了
+                    if victim then
+                        local damageEntry = DamageEntry.create(changeHp * -1, victim, battleField, {stype = 1})
+                        battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+                    end
+                -- 金时装人族护盾吸收伤害，反弹给攻击者
+                elseif hurtInfo.id == 21 then
+                    totalReboundHurt = totalReboundHurt +  checknumber(info.value)
+                    hasReboundHurt = true
+                -- 齐天大圣神裂伤吸血
+                elseif hurtInfo.id == 22 then
+                    local targetPos = rawget(hurtInfo,"pos")
+                    if targetPos then
+                        local key = "pos_"..targetPos.indicate
+                        if absordHp[key] == nil then
+                            absordHp[key] = {
+                                member = targetPos,
+                                value = changeHp
+                            }
+                        else
+                            absordHp[key].value = absordHp[key].value + changeHp
+                        end
+                    end
+                --金神兽反噬给攻击方的伤害
+                elseif hurtInfo.id == 24 then
+                    totalBiteHurt = totalBiteHurt + changeHp
+                    hasBiteHurt = true
+                 --紫金神兽魅惑效果
+                elseif hurtInfo.id == 38 then
+                    isHurtType38 = true
+                end
+                --护盾条吸收值,这里计算的是
+                shieldGuard = shieldGuard + AttackEntryHelper.isSorceryGuardWork(hurtInfo,parentSelf._attackers.release_knight)
+                tempShieldGuard = tempShieldGuard + AttackEntryHelper.isSorceryWork(hurtInfo,parentSelf._attackers.release_knight,46)
+                isFeatherGuard = isFeatherGuard or AttackEntryHelper.isSorceryEffectWork(hurtInfo,parentSelf._attackers.release_knight,27)
+                immortalShield = immortalShield + AttackEntryHelper.isSorceryWork(hurtInfo,parentSelf._attackers.release_knight,87)
+                muddyShield = muddyShield + AttackEntryHelper.isSorceryWork(hurtInfo,parentSelf._attackers.release_knight,88)
+                fiveShield = fiveShield + AttackEntryHelper.isSorceryWork(hurtInfo,parentSelf._attackers.release_knight,113)
+            end
+
+        end
+
+        --齐天大圣吸血合并处理 ID = 22
+        for k, data in pairs(absordHp) do
+            local member = data.member
+            local order, pos = math.floor(member.indicate / 100), member.indicate % 100
+            local target = knights[order][tostring(pos)]
+
+            if target and not parentSelf:_isKnightDead(member) then
+                local damageEntry = DamageEntry.create(data.value, target, battleField, {stype = 2})
+                battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+            end
+        end
+
+        -- 攻击方效果
+
+        local attacker = parentSelf._attackers.release_knight
+
+        --反弹掉血
+        if totalReboundHP > 0 then
+            local damageEntry = DamageEntry.create(totalReboundHP * -1, attacker, battleField)
+            battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+        end
+
+        --金时装人族反弹
+        if totalReboundHurt > 0 or hasReboundHurt then
+            local damageEntry = DamageEntry.create(totalReboundHurt * -1, attacker, battleField, {isReboundHurt = true,isFeatherGuard = isFeatherGuard})
+            battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+        end
+
+        --吸血
+        if totalAbsortHP > 0 then
+            local damageEntry = DamageEntry.create(totalAbsortHP, attacker, battleField, {isAbsort = true, stype = 2})
+            battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+        end
+
+        --混乱
+        if isMess then
+            local damageEntry = DamageEntry.create(0, attacker, battleField, {isMess = true})
+            battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+        end
+
+        --额外加血
+        if totalExtraHP > 0 then
+            local damageEntry = DamageEntry.create(totalExtraHP, attacker, battleField, {stype = 2})
+            battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+        end
+
+        --金神兽反噬伤害,为吸收要表现飘字
+        if totalBiteHurt > 0 or hasBiteHurt then
+            local damageEntry = DamageEntry.create(totalBiteHurt * -1, attacker, battleField, {isBiteHurt = true,isFeatherGuard = isFeatherGuard})
+            battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+        end
+
+        --添加护盾吸收条飘字
+        local params = {
+            shieldGuard = shieldGuard,
+            tempShieldGuard = tempShieldGuard,
+            immortalShield = immortalShield,
+            muddyShield = muddyShield,
+            fiveShield = fiveShield,
+        }
+        --添加护盾吸收条飘字
+        parentSelf:_showShieldGuardDamage(params,attacker)
+
+        return true
+
+    -- 修改一下这个反弹和吸血逻辑处理的时序，由原来放在受击者集合的victimEntrySet放到主攻击者队列。这个victimEntrySet没有什么实际作用了
+    end, nil, --[["victimEntrySet"]] parentSelf._attackers.release_knight)
+end
+
+function AttackEventHandler._handFinishEventInSorbAndAttr(parentSelf,attacks)
+    local battleField = parentSelf._battleField
+    local knights = parentSelf._objects
+    --吸取和属性变化效果 新加 2金表现效果
+    parentSelf:addOnceEntryToQueue(nil, function()
+        --区分下吸取和属性变化效果（鸿钧突13效果）
+        if parentSelf._hasExtraVictim then return true end
+
+        local extractAttrs = {}
+        local changeAttrs = {}
+        --要显示的天赋效果效果
+        local talentShowList = {}
+        local isExtract = false
+
+        --是否天赋加在敌方者飘天赋名字
+        local isSubTalentShow = parentSelf._talentInfo and parentSelf._talentInfo.talent_trigger_type == 9 --or (self._talentInfo and parentSelf._talentInfo.id == 83111)
+        for i=1, #attacks.attack_attrs do
+            local info = attacks.attack_attrs[i]
+            local defensePos = rawget(info, "defense_pos")
+            --只有两个都存在时才是吸取属性效果
+            if defensePos then
+                if rawget(info, "attack_pos") then
+                    isExtract = true
+                end
+                -- 否则认为是防守者的单向减少
+                table.insert(extractAttrs, info)
+            --只有攻击者attack_pos信息，则认为是属性变化
+            elseif rawget(info, "attack_pos") then
+                table.insert(changeAttrs, info)
+            end
+            if isSubTalentShow and defensePos and not talentShowList["pos_"..defensePos.indicate] then
+                talentShowList["pos_"..defensePos.indicate] = defensePos
+            end
+        end
+
+        --吸取属性合并，单个对象只飘一次字
+        local extractAttackAttrs = {}
+        local extractDefenceAttrs = {}
+        for i=1, #extractAttrs do
+            local attr = extractAttrs[i]
+            if attr.attack_pos then
+                local key = attr.attack_pos.indicate.."_"..attr.type
+                --合并攻击者属性值
+                if extractAttackAttrs[key] then
+                    extractAttackAttrs[key].attack_value = extractAttackAttrs[key].attack_value + checknumber(attr.attack_value)
+                else
+                    extractAttackAttrs[key] = {}
+                    extractAttackAttrs[key].attack_pos = attr.attack_pos
+                    extractAttackAttrs[key].attack_value = checknumber(attr.attack_value)
+                    extractAttackAttrs[key].type = attr.type
+                end
+            end
+
+            if attr.defense_pos then
+                local key = attr.defense_pos.indicate.."_"..attr.type
+                --合并受击者属性
+                if extractDefenceAttrs[key] then
+                    extractDefenceAttrs[key].defense_value = extractDefenceAttrs[key].defense_value + checknumber(attr.defense_value)
+                else
+                    extractDefenceAttrs[key] = {}
+                    extractDefenceAttrs[key].defense_pos = attr.defense_pos
+                    extractDefenceAttrs[key].defense_value = checknumber(attr.defense_value)
+                    extractDefenceAttrs[key].type = attr.type
+                end
+            end
+        end
+
+        --攻击者吸取效果
+        if isExtract then
+            for key, info in pairs(extractAttackAttrs) do
+                local attackPos = info.attack_pos
+                local order, pos = math.floor(attackPos.indicate / 100), attackPos.indicate % 100
+                local attacker = knights[order][tostring(pos)]
+                local changeValue = info.attack_value --吸取值
+                local attrType = info.type --属性类型
+                if attacker then
+                    local damageEntry = DamageEntry.create(changeValue, attacker, battleField, {stype = 2, isExtract = true, attrType = attrType})
+                    battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+                end
+            end
+        end
+
+        --受击者吸取效果
+        for key, info in pairs(extractDefenceAttrs) do
+            local defensePos = info.defense_pos
+            local order, pos = math.floor(defensePos.indicate / 100), defensePos.indicate % 100
+            local victim = knights[order][tostring(pos)]
+            local changeValue = info.defense_value --被吸取值
+            local attrType = info.type --被吸取属性类型
+            if victim then
+                local damageEntry =  DamageEntry.create(changeValue * -1, victim, battleField, {isExtract = isExtract, attrType = attrType})
+                battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+            end
+        end
+
+        --属性变化合并
+        local changeAttackAttrs = {}
+        for i=1, #changeAttrs do
+            local attr = changeAttrs[i]
+            if attr.attack_pos then
+                local key = attr.attack_pos.indicate.."_"..attr.type
+                --合并攻击者属性值
+                if changeAttackAttrs[key] then
+                    changeAttackAttrs[key].attack_value = checknumber(changeAttackAttrs[key].attack_value) + checknumber(attr.attack_value)
+                end
+                changeAttackAttrs[key] = attr
+            end
+        end
+
+
+        --是否天赋属性收益者飘天赋名字
+        local isAddTalentShow = parentSelf._talentInfo and parentSelf._talentInfo.talent_trigger_type == 4
+        for key, info in pairs(changeAttackAttrs) do
+            local attackPos = info.attack_pos
+            local order, pos = math.floor(attackPos.indicate / 100), attackPos.indicate % 100
+            local attacker = knights[order][tostring(pos)]
+            local changeValue = info.attack_value --吸取值
+            local attrType = info.type --属性类型
+            if attacker then
+                local damageEntry = DamageEntry.create(changeValue, attacker, battleField, {stype = 2, attrType = attrType})
+                battleField:addEntryToNewQueue(damageEntry, damageEntry.updateEntry)
+            end
+            if isAddTalentShow and not talentShowList["pos_"..attackPos.indicate] then
+                talentShowList["pos_"..attackPos.indicate] = attackPos
+            end
+        end
+
+        local talentId = rawget(attacks,"talent_id")
+        for key, attackPos in pairs(talentShowList) do
+            local order, pos = math.floor(attackPos.indicate / 100), attackPos.indicate % 100
+            local attacker = knights[order][tostring(pos)]
+
+            local TalentDescEntry = require "app.scenes.battle.entry.TalentDescEntry"
+            local talentEntry = TalentDescEntry.new(talentId, attacker, battleField)
+            battleField:addEntryToNewQueue(talentEntry, talentEntry.updateEntry)
+        end
+
+        return true
+
+    end, nil, parentSelf._attackers.release_knight)
+end
+
+function AttackEventHandler._handFinishEventInCamera(parentSelf)
+    -- 如果有镜头拉动则拉回来
+    -- 如果受击方和攻击方不是同一个阵营的（至少有一个），那么说明起码有攻击效果
+    local reversed = false
+    parentSelf:addEntryToQueue(nil, function()
+        if not parentSelf._focusOn then return true, "next" end
+        if not reversed then
+            reversed = true
+            parentSelf._focusOn = parentSelf._focusOn:reverse()
+        end
+        if not parentSelf._focusOn:isRunning() then
+            parentSelf._focusOn:startWithTarget(parentSelf._battleField:getBattleField())
+        end
+        if not parentSelf._focusOn:isDone() then
+            parentSelf._focusOn:step(1)
+        end
+        if parentSelf._focusOn:isDone() then
+            parentSelf._focusOn = nil
+            return true
+        end
+        return false
+    end, nil, "victimEntrySet")
+end
+
+function AttackEventHandler._handFinishEventInTalent(parentSelf,attacks)
+    local knights = parentSelf._objects
+    -- 清除天赋
+    parentSelf:addOnceEntryToQueue(nil, function()
+        local talents = rawget(attacks, "del_talent") or {}
+        for i, talent in ipairs(talents) do
+            local indicate = talent.member.indicate
+            local talentId = talent.id
+            local order, pos = math.floor(indicate / 100), indicate % 100
+            local knight = knights[order][tostring(pos)]
+            if knight then
+                knight:delTalent(talentId)
+            end
+        end
+        return true
+    end, nil, "victimEntrySet")
+end
+
+--处理hit_m事件
+function AttackEventHandler.onAttackHitMEventFunc(parentSelf)
+   local entrySet = Entry.new()
+   parentSelf:_playUsDefendAction(entrySet)
+   parentSelf:addEntryToQueue(entrySet,entrySet.updateEntry, nil)
+end
+
+
+function AttackEventHandler.onAttackBgEffectEventFunc(parentSelf,event,attacks)
+    local effectId = parentSelf._playInfo.bg_effect
+    local SpEntry = require "app.scenes.battle.entry.SpEntry"
+    local spEntry = SpEntry.new({
+            spId = effectId,
+            x = display.cx,
+            y = display.cy,
+            scaleX = 1.1,
+            scaleY = 1.1,
+        },
+        nil,
+        parentSelf._battleField
+    )
+    local battleField = parentSelf._battleField
+    battleField:addToComboNode(spEntry:getObject(), -1)
+    parentSelf:addEntryToNewQueue(spEntry,spEntry.updateEntry, nil)
+end
+
+function AttackEventHandler.onMovieNodePlayEventFunc(parentSelf)
+    if cc.MovieNode ~= nil then
+        local battleField = parentSelf._battleField
+        battleField:pauseBattle()
+        local movieNode = cc.MovieNode:createWithFileName("battle/output.webp", function()
+            battleField:clearMovieNode()
+            battleField:resumeBattle()
+        end)
+        if movieNode ~= nil then
+            movieNode:center()
+            battleField:addToMovieNode(movieNode)
+            movieNode:play()
+        else
+            battleField:resumeBattle()
+        end
+    end
+end
+
+--处理法阵事件
+function AttackEventHandler.onAttackFaZhenEventFunc(parentSelf,event,attacks)
+    local identity = attacks.attack_pos.order or 1
+    --给敌方释放法阵，要反转
+    if string.match(event, "fazhen_difang") then
+        identity = identity == 1 and 2 or 1
+    end
+    local fazhenId = parentSelf._playInfo.fazhen
+    parentSelf._battleField:assertError(fazhenId ~= "0", parentSelf._playInfo.skill_id)
+    local LocationFactory = require "app.scenes.battle.Location"
+    local positionParam = identity == 1 and LocationFactory.MINE_MIDDLE or LocationFactory.ENEMY_MIDDLE
+    local position = LocationFactory.getPositionByHeight(positionParam, 2)
+    local scale = LocationFactory.getScaleByPosition(position)
+    local SpEntry = require "app.scenes.battle.entry.SpEntry"
+    local spEntry = SpEntry.new({
+            spId = identity == 1 and fazhenId or fazhenId.."_r",
+            x = position[1],
+            y = position[2],
+            scaleX = scale * 1.1,
+            scaleY = scale * 1.1,
+        },
+        nil,
+        parentSelf._battleField
+    )
+    local battleField = parentSelf._battleField
+    -- 判断下当前事件类型来决定法阵施加的层级
+    if string.match(event, "lamuup") then
+        battleField:addToComboNode(spEntry:getObject(),-1)
+    else
+        battleField:addToGuardNode(spEntry:getObject())
+    end
+    parentSelf:addEntryToNewQueue(spEntry,spEntry.updateEntry, nil)
+end
+
+-- -- 通过"我方全体增益"的关键帧播放全体增益效果
+-- function AttackEventHandler.onAllStartSpBuff(parentSelf)
+--     local spId = parentSelf._playInfo.attack_action_hit_id
+--     local SpEntry = require "app.scenes.battle.entry.SpEntry"
+--     if spId ~= "" and spId ~= "0"  then
+--         --然后在所有身上播放特效
+--         for i = 1,6 do
+--             local vic = parentSelf._objects[parentSelf._attackers.release_knight:getIdentity()][tostring(i)]
+--             if vic then
+--                 local buffspEntry = SpEntry.new({
+--                         spId = spId,
+--                         x = vic:getPositionX(),
+--                         y = vic:getPositionY()
+--                     },
+--                     vic,
+--                     parentSelf._battleField,
+--                     false,
+--                     true
+--                 )
+--                 parentSelf._battleField:addToNormalSpNode(buffspEntry:getObject())
+--                 parentSelf:addEntryToNewQueue(buffspEntry, buffspEntry.updateEntry, nil, vic)
+--             end
+--         end
+--     else
+--         logError("play_info cannot find attack_action_hit_id")
+--     end
+-- end
+
+-- 飘单个神将总计的伤害,这里只飘对面的
+
+function AttackEventHandler.onShowTotalHurts(parentSelf,attacks)
+    local attack_infos = attacks.attack_infos or {}
+    local attackOrder = parentSelf._attackers.release_knight:getIdentity()
+    -- 统计混沌伤害 伤害 真实伤害 额外伤害 穿透伤害
+    local totalHurt = {}
+    for _,info in ipairs(attack_infos) do
+        -- 这里实际上不是准确值，不管这个问题了，不然每次都要多维护一套代码
+        if info.defense_member.order ~= attackOrder then
+            local _pos = info.defense_member.pos
+            local sum = 0
+            sum = sum + checknumber(rawget(info,"value"))
+            sum = sum + checknumber(rawget(info,"value_witchcraft"))
+            sum = sum + checknumber(rawget(info,"value_real"))
+            sum = sum + checknumber(rawget(info,"value_holy"))
+            totalHurt[_pos] = checknumber(totalHurt[_pos]) + sum
+        end
+    end
+    local defenseOrder = attackOrder == 1 and 2 or 1
+
+    for i = 1,6 do
+        local victim = parentSelf._objects[defenseOrder][tostring(i)]
+        if victim and totalHurt[i] then
+            local damageSummaryEntry = DamageSummaryEntry.create(totalHurt[i], victim, parentSelf._battleField)
+            parentSelf._battleField:addEntryToNewQueue(damageSummaryEntry, damageSummaryEntry.updateEntry)
+        end
+    end
+end
+
+
+return AttackEventHandler

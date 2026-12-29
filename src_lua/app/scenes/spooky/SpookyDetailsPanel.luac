@@ -1,0 +1,603 @@
+--SpookyDetailsPanel.lua
+
+--[====================[
+
+    围剿群妖boss详情弹框
+    作者：kaka
+    
+]====================]
+
+local SpookyDetailsPanel = class("SpookyDetailsPanel",function()
+    return cc.Node:create()
+end)
+
+local devil_info = require("app.cfg.devil_info")
+-- local ShaderUtils = require("app.common.ShaderUtils")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local ItemConst = require "app.const.ItemConst"
+local TextHelper = require ("app.common.TextHelper")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+
+
+function SpookyDetailsPanel:ctor(bossUserId)
+
+    self._bossUserId = bossUserId or 0
+
+    self._schedule = nil
+
+    self._knightAni = nil
+
+    self._timeEvent1Bg = nil
+    self._timeEvent2Bg = nil
+
+    self:setNodeEventEnabled(true)
+
+end
+    
+
+function SpookyDetailsPanel:_initUI()
+ 
+
+    self._mainLayer = cc.CSLoader:createNode(G_Url:getCSB("SpookyBossDetailPanel","spooky"))
+    self:addChild(self._mainLayer)
+    self._mainLayer:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._mainLayer)
+    self:setPosition(display.cx, 0)
+
+    local bossPanel = self:getSubNodeByName("Panel_boss")
+    local panelSize = bossPanel:getContentSize()
+
+    local bossData = G_Me.spookyData:getBossById(self._bossUserId)
+    assert(bossData, "SpookyDetailsPanel: not found boss data useid="..self._bossUserId)
+
+    local devilInfo = devil_info.get(bossData.id)
+    assert(devilInfo, "SpookyDetailsPanel: not found devil data bossId="..bossData.id)
+ 
+    self._knightAni = require("app.common.KnightImg").new(devilInfo.res_id)
+    -- self._knightAni:setScale(1.2)
+    self._knightAni:showFabao(true, true)
+    self._knightAni:setAnchorPoint(cc.p(0.5, 0))
+    self._knightAni:setPosition(cc.p(panelSize.width*0.5,0))
+    bossPanel:addChild(self._knightAni,-1)
+
+
+    --背景图闪烁动画
+    local function playBlinkEffect( node )
+    -- body
+        local action1 = cc.FadeOut:create(0.6)
+        local action2 = cc.FadeIn:create(0.6)
+        local seq = cc.Sequence:create(action1,action2)
+        local rep = cc.RepeatForever:create(seq)
+        node:runAction(rep)
+    end
+
+    --时间背景1
+    self._timeEvent1Bg = self:getSubNodeByName("Image_time_bg1")
+    playBlinkEffect(self._timeEvent1Bg)
+    self._timeEvent1Bg:setVisible(false)
+    self._timeEvent2Bg = self:getSubNodeByName("Image_time_bg2")
+    playBlinkEffect(self._timeEvent2Bg)
+    self._timeEvent2Bg:setVisible(false)
+
+
+end
+
+
+function SpookyDetailsPanel:_updateView( ... )
+
+    --关闭
+    self:updateButton("btn_close", function(sender, event)
+        self:removeFromParent()
+        end)
+    --布阵
+    self:updateButton("Button_buzhen",function( ... )
+        G_Popup.newPopup(function()
+            return require("app.scenes.team.lineup.LineUpPop").new()
+        end)
+    end)
+
+    self:updateLabel("Text_buzhen_btn",{
+        text = G_lang.get("common_icon_formation"),
+        --color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        --fontSize = 24,
+        outlineSize = 2,
+    })
+
+
+    --战斗1
+    UpdateButtonHelper.updateBigButton(
+        self:getSubNodeByName("Button_attack1"),
+        {desc = G_lang.get("spooky_btn_normal"),
+        callback = function( ... )
+            self:_doAttack(1)
+        end,
+        state = UpdateButtonHelper.STATE_NORMAL })
+
+    --战斗2
+    UpdateButtonHelper.updateBigButton(
+        self:getSubNodeByName("Button_attack2"),
+        {desc = G_lang.get("spooky_btn_fatal"),
+        callback = function( ... )
+            self:_doAttack(2)
+        end,
+        state = UpdateButtonHelper.STATE_ATTENTION })
+
+    --购买
+    self:updateButton("Button_add",function( ... )
+        self:_showBuyPanel()
+    end)
+
+    self:_updateInfo()
+
+end
+
+
+function SpookyDetailsPanel:onEnter()
+
+    self:_initUI()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_ATTACK_BOSS, self._attackBossCallback, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_ATTACK_BOSS_FAIL, self._attackBossFailCallback, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_UPDATE_BOSS_STATUS, self._updateBossCallback, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVNET_USE_ITEM_SUCCESS, self._updateTokenInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO, self._updateTokenInfo, self)
+
+    self:_updateView()
+
+    if self._schedule == nil then
+        self._schedule = GlobalFunc.addTimer(1, handler(self, self._updateBossRunAwayCD))
+    end
+
+end
+
+
+--移除计时器
+function SpookyDetailsPanel:_removeTimer()
+    if self._schedule then
+        GlobalFunc.removeTimer(self._schedule)
+        self._schedule = nil
+    end
+end
+
+
+
+function SpookyDetailsPanel:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    
+    --display.getRunningScene():clearTextSummary()
+    
+    self:_removeTimer()
+
+    if self._mainLayer ~= nil then
+        self._mainLayer:removeFromParent(true)
+        self._mainLayer = nil
+    end
+end
+
+
+--好友伤害飘字
+function SpookyDetailsPanel:_playFriendHarmTip(data) 
+
+    if type(data) ~= "table" then return end
+
+    local summaryList = {}
+
+    local titleText = G_lang.get("spooky_txt_friend_harm_tip",{name = data.name, 
+        color = G_Colors.colorToNumber(G_Colors.getColor(data.quality)), 
+        harm = data.harm})
+
+    local hpLable = self._mainLayer:getSubNodeByName("Text_progress")
+    local dst = hpLable:convertToWorldSpace(cc.p(0.5,0.5))
+    local width = hpLable:getContentSize().width
+
+    table.insert(summaryList, {content = titleText, dstPosition = cc.p(dst.x+width/2, dst.y+20),
+        --startPosition = cc.p(0,120),
+        finishCallback = function()
+            local bossData = G_Me.spookyData:getBossById(self._bossUserId)
+
+            if not bossData or bossData.hp == 0 then 
+                return
+            end
+           
+            self:_updateBossInfo()
+            self:_playExpBlinkEffect()
+        end})
+
+    --飘字效果
+    G_Popup.textSummary(summaryList)
+
+end
+
+---播放经验条闪烁效果
+function SpookyDetailsPanel:_playExpBlinkEffect()
+
+    --进度条
+    local progressImageBg = self._mainLayer:getSubNodeByName("Image_barBg")
+    local parentSize = progressImageBg:getContentSize()
+    local effectNode = TeamUtils.playEffect("effect_qhzb_d",
+        {x=parentSize.width*0.48,y=parentSize.height*0.5}, progressImageBg,"finish")
+    effectNode:setScaleX(1.65)
+end
+
+
+--好友帮助攻打BOSS， 
+function SpookyDetailsPanel:_updateBossCallback(data)
+
+    --更新boss信息
+    local bossData = G_Me.spookyData:getBossById(self._bossUserId)
+
+    if not bossData or bossData.hp == 0 then 
+        return
+    end
+
+    self:_playFriendHarmTip(data)
+end
+
+--攻打BOSS成功回调
+function SpookyDetailsPanel:_attackBossCallback(battleData)
+
+    assert(type(battleData) == "table", "SpookyDetailsPanel:battleData error")
+
+    --更新boss信息
+    local bossData = G_Me.spookyData:getBossById(self._bossUserId)
+
+    if not bossData then 
+        --G_Popup.tip(G_lang.get("spooky_already_kill"))
+        return 
+    end
+
+    self:_updateBossInfo()
+
+    --没有分享过
+    if rawget(battleData,"public") and battleData.public and battleData.report.is_win == false then
+        G_Me.spookyData:setCanShareBoss(bossData.id)
+    end
+
+    --boss状态
+    local bossStatus = rawget(battleData, "status") and battleData.status or 0
+
+    --未击杀
+    if bossStatus == 0 then
+        G_Me.spookyData:setAttackingBoss(self._bossUserId)
+    else
+        G_Me.spookyData:setAttackingBoss(0)
+    end
+
+    local modeType = rawget(battleData, "mode") and battleData.mode or 1
+    local featRatio = 1   --功勋倍数
+    local needCostViagra = 1  --需消耗的降妖令
+
+    local inEvent2Time = G_Me.spookyData:checkInSpecialEventTime(2)
+    local inEvent1Time = G_Me.spookyData:checkInSpecialEventTime(1)
+
+    --needCostViagra 获得修为倍数
+    if modeType == 2 then
+        needCostViagra = 2   
+        if inEvent1Time then
+            needCostViagra = 1   --降妖令减半
+        end
+    end
+
+    --功勋翻倍
+    if inEvent2Time then
+        featRatio = 2
+    end
+
+    --进入战斗场景清掉可能的飘字
+    display.getRunningScene():clearTextSummary()
+
+    G_ModuleDirector:pushModuleWithAni(nil, function()
+
+        self:removeFromParent(true)     --关掉自己              
+
+        return require("app.scenes.spooky.SpookyAttackBossScene").new(battleData, featRatio, needCostViagra)
+  
+    end)
+
+end
+
+
+--攻打BOSS失败回调
+function SpookyDetailsPanel:_attackBossFailCallback(battleData)
+
+    assert(type(battleData) == "table", "SpookyDetailsPanel:_attackBossFailCallback error")
+
+    self:_updateBossInfo()
+
+end
+
+--是否需要直接关掉面板 有可能自己攻打boss瞬间收到好友攻打消息把boss打死 
+--这个时候从战斗回来需要直接关闭挑战弹框
+-- function SpookyDetailsPanel:_checkClose()
+
+--     local bossData = G_Me.spookyData:getBossById(self._bossUserId)
+
+    --boss被打死 直接关闭挑战弹框
+    -- if not bossData or bossData.hp == 0 then
+    --     self:setVisible(false)
+    --     display.getRunningScene():clearTextSummary()
+    --     uf_eventManager:removeListenerWithTarget(self)   --清除网络监听
+    --     self:performWithDelay(function( ... )
+    --         uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_NOTIFY_GET_RES,nil, false, {feat = self._oldFeatValue})
+    --         self:removeFromParent(true)                  
+    --     end, 0.1)
+    -- end
+
+-- end
+
+--调用通用购买弹框
+function SpookyDetailsPanel:_showBuyPanel()
+    G_Popup.buySingleConfirm(ItemConst.JIAO_YAO_LING_ID)
+end
+
+
+--执行攻击
+function SpookyDetailsPanel:_doAttack(mode)
+
+    local bossData = G_Me.spookyData:getBossById(self._bossUserId)
+
+    if not bossData or 1 == bossData.status then
+        display.getRunningScene():clearTextSummary()  --清掉可能是好友攻打造成的伤害飘字
+        G_Popup.tip(G_lang.get("spooky_already_kill"))
+        self:removeFromParent()
+    elseif 2 == bossData.status then
+        display.getRunningScene():clearTextSummary()
+        G_Popup.tip(G_lang.get("spooky_already_run_away"))
+        self:removeFromParent()
+    else
+
+        local inEvent1Time = G_Me.spookyData:checkInSpecialEventTime(1)
+        local needCostViagra = mode   --需消耗的降妖令
+
+        --处于12-14点
+        if mode == 2 and inEvent1Time then
+            needCostViagra = 1   --降妖令减半
+        end
+
+        if G_Me.userData.viagra < needCostViagra then
+            self:_showBuyPanel()
+        else
+            --攻击Boss 发送激活的Boss的玩家的ID
+            G_Me.spookyData:setLastFeatValue(G_Me.userData.medal)
+
+            G_HandlersManager.spookyHandler:sendAttackDevil(
+                {uid = bossData.user_id, mode = mode,attack_type = 0})
+        end
+    end       
+end    
+
+
+--获取最大的降妖令数目
+function SpookyDetailsPanel:_getMaxSpookyToken()
+    local count = require("app.cfg.basic_figure_info").get(3).time_limit
+    return count
+end
+
+
+--更新时间信息和降妖令信息
+function  SpookyDetailsPanel:_updateTokenInfo( ... )
+
+    -- local bossData = G_Me.spookyData:getBossById(self._bossUserId)
+
+    -- if not bossData then return end
+
+    local itemNum = G_Me.userData.viagra
+
+    self:updateLabel("Text_tokenNum",{
+        text =tostring(itemNum .. "/" .. self:_getMaxSpookyToken()),
+        color = G_Colors.COLOR_POPUP_DESC_NOTE,
+        --fontSize = 22
+    })
+
+    --更新消耗降妖令数目
+    self:updateLabel("Text_costNum1", {text = tostring(1), color = itemNum < 1 
+        and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_POPUP_DESC_NOTE})
+    self:updateLabel("Text_costNum2", {text = tostring(2), color = itemNum < 2 
+        and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_POPUP_DESC_NOTE})
+
+    -- local curServerTime = G_ServerTime:getDateObject(G_ServerTime:getTime())
+    -- local todayPassSecond =  curServerTime.hour*3600 + curServerTime.min*60
+
+    ---活动1 活动2 描述
+    for i=1, 2 do
+
+        local inEventTime, eventInfo = G_Me.spookyData:checkInSpecialEventTime(i)
+
+        if i==1 then
+            self._timeEvent1Bg:setVisible(inEventTime)
+            if not inEventTime then
+                self._timeEvent1Bg:stopAllActions() 
+            end
+        end
+
+        if i==2 then
+            self._timeEvent2Bg:setVisible(inEventTime)
+            if not inEventTime then
+                self._timeEvent2Bg:stopAllActions() 
+            end
+        end
+
+        local startHour, startMin = (eventInfo.open/3600), (eventInfo.open%3600)
+        startMin = (0 == startMin) and "00" or startMin
+
+        local endHour, endMin = (eventInfo.end_time/3600), (eventInfo.end_time%3600)
+        endMin = (0 == endMin) and "00" or endMin
+
+        local activityDesc = startHour..":"..startMin.." 一 "..endHour..":"..endMin
+
+        local dailyActivityTimeLb = self:getSubNodeByName("Text_time"..i)
+        --dailyActivityTimeLb:setString(activityDesc)
+        self:updateLabel("Text_time"..i, 
+            {text=activityDesc,
+             --fontSize = 24,
+             color = G_Colors.COLOR_POPUP_DESC_NORMAL
+            })
+
+        local dailyActivityDescLb = self:getSubNodeByName("Text_effect"..i)
+         self:updateLabel("Text_effect"..i, 
+            {text=eventInfo.directions,
+             --fontSize = 24,
+             color = G_Colors.COLOR_POPUP_DESC_NORMAL
+            })
+        --dailyActivityDescLb:setString(eventInfo.directions)
+
+        if inEventTime then
+            dailyActivityTimeLb:setColor(G_Colors.COLOR_POPUP_NOTE)
+            dailyActivityDescLb:setColor(G_Colors.COLOR_POPUP_NOTE)
+
+            --降妖令减半
+            if i == 1 then
+                self:updateLabel("Text_costNum2", {text = tostring(1), color = itemNum < 1
+                    and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_POPUP_DESC_NOTE})
+            end
+        end
+    end
+
+end
+
+
+function SpookyDetailsPanel:_updateInfo()
+
+    local bossData = G_Me.spookyData:getBossById(self._bossUserId)
+
+    if not bossData then 
+        return 
+    end
+
+    local devilInfo = devil_info.get(bossData.id)
+
+    if not devilInfo then 
+        return 
+    end
+
+    UpdateNodeHelper.updateQualityLabel(self:getSubNodeByName("Text_name"),
+        devilInfo.quality,devilInfo.name)
+
+    self:updateLabel("Text_level",{
+        text = G_lang.get("spooky_txt_level",{level=bossData.level}),
+        --color=G_Colors.COLOR_POPUP_DESC_NORMAL,
+    })
+
+    self:updateLabel("Text_dialog", {--text=G_lang.get("spooky_txt_tip_info"),
+        color = G_Colors.COLOR_POPUP_TITLE,
+        })
+
+    local BubbleInfo = require("app.cfg.bubble_info")
+    self:getSubNodeByName("Text_dialog"):startTalkEffect(BubbleInfo.get(devilInfo.bubble_id).content,  --G_lang.get("spooky_txt_tip_info"), 
+        12)
+
+    -- --降妖令
+    -- local itemParam = TypeConverter.convert({type = TypeConverter.TYPE_ITEM,
+    --     value = ItemConst.JIAO_YAO_LING_ID})
+
+    -- self:getSubNodeByName("Panel_addInfo"):updateImageView("Image_icon", itemParam.icon_mini)
+    -- self:getSubNodeByName("Panel_addInfo"):updateLabel("Text_iconTitle", itemParam.cfg.name)
+
+    self:_updateBossRunAwayCD()
+
+end
+
+
+--更新BOSS状态
+function SpookyDetailsPanel:_updateBossRunAwayCD()
+
+    local bossData = G_Me.spookyData:getBossById(self._bossUserId)
+
+    if not bossData then return end
+
+    local leftTime = G_ServerTime:getLeftSeconds(bossData.end_time)
+
+    if leftTime <=1 then
+
+        bossData.status = 2   --已逃跑状态
+        G_Me.spookyData:updateBossData(bossData.user_id, {status = 2})
+        self:_removeTimer()
+    end
+
+    self:_updateBossInfo()
+
+    self:_updateTokenInfo()
+end 
+
+--更新BOSS状态
+function SpookyDetailsPanel:_updateBossInfo()
+    
+    local bossData = G_Me.spookyData:getBossById(self._bossUserId)
+
+    if not bossData then return end
+
+    local bossStatus = bossData.status
+    local hp = bossData.hp
+
+    --已击杀
+    if bossStatus == 1 then
+        hp = 0
+    end
+
+    --更新怪物血条
+    local loadingBar = self:getSubNodeByName("LoadingBar_progress")
+    loadingBar:setPercent((hp / bossData.max_hp) * 100)
+    self:updateLabel("Text_progress", {text=tostring(TextHelper.getAmountText(hp))..
+        "/"..tostring(TextHelper.getAmountText(bossData.max_hp)),
+        color = G_Colors.COLOR_POPUP_PROG_NUM,
+        --outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+        --outlineSize=2, 
+        --fontSize=28
+    })
+
+    --self:updateLabel("Text_bossState",{visible = false})
+    self:updateLabel("Text_runaway", {visible = bossStatus==0,  
+        text=G_lang.get("spooky_txt_runaway")})
+    self:updateLabel("Text_runawayTime",{visible = bossStatus==0, 
+        text=tostring(G_ServerTime:getLeftSecondsString(bossData.end_time))})
+
+    --逃走或者被击杀
+    if bossStatus > 0 then
+        -- ShaderUtils.applyGrayFilter(self._knightAni)
+        self._knightAni:setAniTimeScale(0)
+
+        self:_removeTimer()
+
+        -- self:updateLabel("Text_bossState",{visible = true, 
+        --     text = bossStatus == 1 and G_lang.get("spooky_already_kill")
+        --         or G_lang.get("spooky_already_run_away")})
+    end
+   
+    --是否显示水印
+    self:updateImageView("Image_mark",{visible = bossStatus > 0, 
+        texture = bossStatus == 1 and G_Url:getText_signet("w_img1_signet14") or
+           G_Url:getText_signet("w_img1_signet15") })
+
+    local resItem = TypeConverter.convert({type=TypeConverter.TYPE_CONTRIBUTION, value=0})
+
+    local isDouble, factor = G_Me.activityData.custom:isDevilActive()
+    -- local dropRate, dropAward = G_Me.backServerData:getResDropRateByFuncId(G_FunctionConst.FUNC_SPOOKY)
+
+    local doubleDesc = ""
+    --大于1倍才显示
+    if factor > 1 then
+        doubleDesc = "("..G_lang.get("lang_battle_summary_activity_weal")..
+            G_lang.get("lang_battle_summary_award_weal",{name=resItem.cfg.name, rate=factor})..")"
+    end
+
+    -- if dropRate > 1 then
+    --     local dropItem = TypeConverter.convert(dropAward) --应该与resItem一致
+    --     doubleDesc = doubleDesc.." ("..G_lang.get("lang_battle_summary_return_weal")..
+    --         G_lang.get("lang_battle_summary_award_weal",{name=dropItem.cfg.name, rate=dropRate})..")"
+    -- end
+
+    --活动奖励翻倍
+    self:updateLabel("Text_activityDouble", {
+        text=doubleDesc,
+        visible = bossStatus == 0 and doubleDesc~="",
+        color = G_Colors.COLOR_POPUP_ADD_PROPERTY,
+        fontSize = 22,
+        --outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+        --outlineSize=2, 
+        })
+end   
+
+return SpookyDetailsPanel

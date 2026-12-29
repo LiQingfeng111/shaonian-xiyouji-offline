@@ -1,0 +1,532 @@
+--
+-- Author: Mol
+-- Date: 2019-05-28 16:03:25
+-- 3.9.0 星格洗炼
+
+local StarKnightPulseBaptizePop = class("StarKnightPulseBaptizePop", function (  )
+	return display.newNode("StarKnightPulseBaptizePop")
+end)
+
+local UpdateNodeHelper 		= require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper 	= require("app.common.UpdateButtonHelper")
+local Helper 				= require("app.scenes.starKnight.starPulse.StarKnightPulseHelper")
+local UpdateUIHelper 		= require("app.common.UpdateUIHelper")
+
+
+function StarKnightPulseBaptizePop:ctor(id,lastData)
+	self:setNodeEventEnabled(true)
+	self._id 				= id
+	self._csbNode 			= nil
+	self._curData 			= nil
+	self._preData 			= nil
+	self._btnFast 			= nil
+	self._listView 			= nil
+	self._curScore 			= 0
+	self._preScore 			= 0
+	self._isOnFast 			= false 	--快速洗炼中
+	self._openTip 			= false 	--洗炼前的保存提示
+	self._lockList 			= {}		--上锁的列表
+	self._lockCount			= 0			--上锁的数目
+	self._lastLockList 		= {}		--考虑到瞬间解锁的问题，播放特效需要缓存一份锁
+	self._costNormal 			= 0 		--单次洗炼消耗
+	self._costAdv 			= 0 		--单次高级洗炼消耗
+	self._saveEffect		= false		--特效回调保护
+	self._fixedListener 	= nil
+	self._typeSelect = 1
+
+	self:_initCurData()
+	self:_initPreData(lastData)
+end
+
+function StarKnightPulseBaptizePop:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_STAR_KNIGHT_PULSE_SAVE,		self._onPulseSave,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_STAR_KNIGHT_PULSE_USE_ITEM,	self._onBaptize,	self)
+
+	self:_initUI()
+end
+
+function StarKnightPulseBaptizePop:_initCurData(  )
+	self._curData = G_Me.starKnightData:getPusleInfo(self._id)
+	self._curScore = G_Me.starKnightData:getPusleScores(self._id)
+end
+
+function StarKnightPulseBaptizePop:_initPreData( lastData )
+	self._preData = G_Me.starKnightData:createDataByServerIntMap(self._id,lastData or {})
+	local scores = 0
+	for i = 1,#self._preData do
+		scores = scores + self._preData[i].score
+	end
+	self._preScore = scores
+end
+
+function StarKnightPulseBaptizePop:_initUI(  )
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("StarKnightPulseBaptizePop","starKnight/starPulse"))
+	self:addChild(self._csbNode)
+	self:center()
+	UpdateNodeHelper.updateCommonFullPop(self, G_lang.get("lang_starpulse_baptize"))
+
+	self._btnFast = self._csbNode:getSubNodeByName("ProjectNode_button_fast")
+	UpdateButtonHelper.updateNormalButton(self._btnFast,{
+		desc = G_lang.get("lang_starpulse_fastbaptize"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+	})
+
+	UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_button_change"),{
+		desc = G_lang.get("common_btn_change3"),
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		callback = handler(self, self._onSaveClick)
+	})
+
+	UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_button_baptize"),{
+		desc = G_lang.get("lang_starpulse_baptize"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = handler(self, self._onBaptizeClick)
+	})
+
+	local buttonSetting = self._csbNode:updateButton("Button_setting",handler(self,self._onSettingClick))
+
+	-- 首次流光
+	if G_Me.userBehaviorData:getCommonTipSetting("star_pulse_first_fast_setting_color_effect") == false then
+	   local effectNode = require("app.effect.EffectNode").new("effect_lingjiang_b")
+	   effectNode:play()
+	   effectNode:setPosition(32, 35)
+	   buttonSetting:addChild(effectNode)
+	end
+
+	self._csbNode:updateLabel("Text_title_cost",G_lang.get("lang_starpulse_baptize_cost_tip"))
+	self._csbNode:updateLabel("Text_lock_tip",G_lang.get("lang_starpulse_baptize_lock_tip"))
+	self._csbNode:updateLabel("Text_talent_tip",G_lang.get("lang_starpulse_baptize_talent_tip"))
+	self._csbNode:updateLabel("Text_title_cur",G_lang.get("common_text_cur_attr"))
+	self._csbNode:updateLabel("Text_title_pre",G_lang.get("common_text_pre_attr"))
+	self._csbNode:updateLabel("Text_title_score_cur",G_lang.get("common_text_score_title"))
+	self._csbNode:updateLabel("Text_title_score_pre",G_lang.get("common_text_score_title"))
+	self._csbNode:updateLabel("Text_setting",{
+		text = G_lang.get("common_btn_setting"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	self._fixedListener = self._btnFast:addClickWithFixedPriority(function()
+		self:_onFastBaptizeClick()
+	end)
+
+	self._csbNode:updateCheckBox("CheckBox_type1", {selected = false, callback = handler(self, self._onType1Click)})
+	self._csbNode:updateCheckBox("CheckBox_type2", {selected = false, callback = handler(self, self._onType2Click)})
+	self:_selectType(self._typeSelect)
+
+	self:_updateListView()
+	self:_updateCostRes()
+	self:_updateScores()
+	self:_updateArrowStatus()
+end
+
+function StarKnightPulseBaptizePop:_onType1Click( ... )
+	self:_selectType(1)
+end
+
+function StarKnightPulseBaptizePop:_onType2Click( ... )
+	self:_selectType(2)
+end
+
+function StarKnightPulseBaptizePop:_selectType( index )
+	if self._typeSelect ~= nil then
+		self._csbNode:updateCheckBox("CheckBox_type" .. self._typeSelect, {selected = false})
+	end
+	if index ~= nil then
+		self._csbNode:updateCheckBox("CheckBox_type" .. index, {selected = true})
+	end
+
+	self._typeSelect = index
+end
+
+-- 更新显示列表
+function StarKnightPulseBaptizePop:_updateListView()
+
+	local list = self._listView
+	if list == nil then
+		local panel = self._csbNode:getSubNodeByName("Panel_wlist")
+		local panelSize = panel:getContentSize()
+		list = require("app.ui.WListView").new(
+			panelSize.width,
+			panelSize.height,
+			542,
+			60
+		)
+		panel:addChild(list)
+		list:setCreateCell(function ( _,idx)
+			return require("app.scenes.starKnight.starPulse.StarKnightPulseBaptizeCell").new(
+				idx+1,handler(self, self._onDetailViewClick),handler(self, self._onLockClick)
+			)
+		end)
+		self._listView = list
+		list:setUpdateCell(function ( _, cell, idx )
+			cell:updataData(self._curData[idx + 1],self._preData[idx + 1],idx)
+		end)
+		list:setScrollEnabled(false)
+	end
+	list:setCellNums(#self._curData,false)
+end
+-->>Function
+--	@isCanChange 	是否可替换
+--	Destription:	更新按钮的排布和状态
+function StarKnightPulseBaptizePop:_updateButtonState(isCanChange)
+	local btnFast = self._btnFast
+	local btnChan = self._csbNode:getSubNodeByName("ProjectNode_button_change")
+	local btnBapt = self._csbNode:getSubNodeByName("ProjectNode_button_baptize")
+
+	if isCanChange then
+		btnChan:show()
+		btnFast:pos(0,-392)
+		btnBapt:pos(175,-392)
+	else
+		btnChan:hide()
+		btnFast:pos(-120,-392)
+		btnBapt:pos(120,-392)
+	end
+end
+
+-- 更新资源消耗
+function StarKnightPulseBaptizePop:_updateCostRes()
+	local ownNormal 	= G_Responder.getNumByTypeAndValue(require("app.common.TypeConverter").TYPE_ITEM,Helper.ITEM_ID_BAPTIZE)
+	local costNormal 	= Helper.PARAM["LOCAL_BAPTIZE_"..self._lockCount] or 1
+	UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("ProjectNode_res_1"), {
+		type 	= require("app.common.TypeConverter").TYPE_ITEM,
+		value 	= Helper.ITEM_ID_BAPTIZE,
+		size 	= ownNormal.."/"..costNormal,
+		amountColor = ownNormal < costNormal and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_POPUP_DESC_NOTE,
+	})
+	self._costNormal = costNormal
+
+	local ownAdv 	= G_Responder.getNumByTypeAndValue(require("app.common.TypeConverter").TYPE_ITEM,Helper.ITEM_ID_BAPTIZE_ADV)
+	local costAdv 	= Helper.PARAM["LOCAL_BAPTIZE_"..self._lockCount] or 1
+	UpdateNodeHelper.updateCommonResNode(self._csbNode:getSubNodeByName("ProjectNode_res_2"), {
+		type 	= require("app.common.TypeConverter").TYPE_ITEM,
+		value 	= Helper.ITEM_ID_BAPTIZE_ADV,
+		size 	= ownAdv.."/"..costAdv,
+		amountColor = ownAdv < costAdv and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_POPUP_DESC_NOTE,
+	})
+	self._costAdv = costAdv
+end
+
+-->>Function
+--	Destription:	洗炼上锁/解锁
+function StarKnightPulseBaptizePop:_onLockClick(index,onLock)
+	local info = self._curData[index]
+	local configInfo = Helper.getPulseDetailInfo(info.id,info.value)
+	if configInfo.color >= G_Colors.RED_GOLD_ID then
+		G_Popup.tip(G_lang.get("lang_starpulse_baptize_lock_color_tip"))
+		return
+	end
+	local state = checkbool(self._lockList[index])
+	local request = not state
+	if state == true then
+		onLock(request, configInfo.color)
+		self._lockList[index] = request
+		self._lockCount = self._lockCount - 1
+	else
+
+		if self._lockCount >= Helper.BAPTIZE_LOCK_LIMIT then
+			G_Popup.tip(G_lang.get("lang_starpulse_baptize_lock_limit_tip"))
+		else
+			onLock(request, configInfo.color)
+			self._lockList[index] = request
+			self._lockCount = self._lockCount + 1
+		end
+	end
+	self:_updateCostRes()
+end
+
+-->>Function
+--	Destription:	天赋详情
+function StarKnightPulseBaptizePop:_onDetailViewClick(data,pos,name)
+	local panel = self._csbNode:getSubNodeByName("Panel_wlist")
+	if panel:getChildByName(name) then
+		return
+	end
+	require("app.scenes.starKnight.StarKnightUIHelper").popBaptizeTipNode(panel,data,pos,name)
+end
+
+
+-->>Function
+--	Destription:	更新星格信息
+function StarKnightPulseBaptizePop:_updateScores()
+	local function updateScores( scores,nodeName )
+		self._csbNode:updateLabel(nodeName,require("app.common.TextHelper").getAmountText(scores))
+	end
+
+	updateScores(self._curScore,"Text_score_cur")
+	updateScores(self._preScore,"Text_score_pre")
+
+	self:_updateButtonState(checkbool(self._preScore > 0))
+end
+
+-- 更新箭头状态
+function StarKnightPulseBaptizePop:_updateArrowStatus()
+
+	local url 		= nil
+	local isAction 	= true
+	local imgArrow 	= self._csbNode:getSubNodeByName("Image_arrow")
+	imgArrow:setVisible(self._preScore > 0)
+	if self._curScore == self._preScore then
+		url = "img_com_btn_arrow04c"
+		isAction = false
+		imgArrow:stopAllActions()
+	elseif self._curScore > self._preScore then
+		url = "img_com_btn_arrow04b"
+	else
+		url = "img_com_btn_arrow04"
+	end
+	--快速洗炼中不因评分修改提示
+	self._openTip = self._curScore < self._preScore and not self._isOnFast
+	UpdateUIHelper.setAutoInterval(20,self._csbNode:getSubNodeByName("Text_score_pre"),imgArrow)
+	imgArrow:updateImageView("Image_arrow",G_Url:getUI_common(url))
+	if isAction then
+		require("app.scenes.team.TeamUtils").playBlinkEffect(imgArrow)
+	end
+end
+--设置
+function StarKnightPulseBaptizePop:_onSettingClick( )
+	G_Popup.newPopup(function (  )
+ 		return require("app.scenes.starKnight.starPulse.StarKnightPulseFastBaptizeSettingPop").new()
+	end)
+end
+
+-- 快速洗炼
+function StarKnightPulseBaptizePop:_onFastBaptizeClick()
+	self:_turnFast(not self._isOnFast)
+	if self._isOnFast then
+		self:_onBaptizeClick()
+	end
+end
+-- 替换
+function StarKnightPulseBaptizePop:_onSaveClick()
+	if self._saveEffect then
+		return
+	end
+	self._openTip = false
+	G_HandlersManager.starKnightHandler:sendStarKnightPulseSave(self._id)
+end
+-- 洗炼
+function StarKnightPulseBaptizePop:_onBaptizeClick()
+
+	local function goBaptize(  )
+		self._openTip = false
+		--给后端转一下格式
+		local lockReapet = {}
+		for index,bool in pairs(self._lockList) do
+		 	if bool then
+		 		lockReapet[#lockReapet + 1] = index
+		 	end
+		end
+		--是否全锁上了
+		local count = 0
+		local defaultLock = 0
+		for i = 1,#self._curData do
+			if self._curData[i].id > 0 then
+				count = count + 1
+			end
+			if checknumber(self._curData[i].id) > 0 then
+				local info = Helper.getPulseDetailInfo(self._curData[i].id, self._curData[i].value)
+				if info.color >= G_Colors.RED_GOLD_ID then
+					defaultLock = defaultLock + 1
+				end
+			end
+		end
+
+		if defaultLock + self._lockCount >= count then
+			G_Popup.tip(G_lang.get("lang_starpulse_baptize_lock_error_tip"))
+			if self._isOnFast then
+				self:_turnFast(false)
+			end
+			return
+		-- end
+
+		-- if self._lockCount == count then
+		-- 	G_Popup.tip(G_lang.get("lang_starpulse_baptize_lock_error_tip"))
+		-- 	if self._isOnFast then
+		-- 		self:_turnFast(false)
+		-- 	end
+		else
+			self._lastLockList = clone(self._lockList)
+			G_HandlersManager.starKnightHandler:sendStarPulseBaptize(self._id,lockReapet, self._typeSelect == 1 and Helper.ITEM_ID_BAPTIZE or Helper.ITEM_ID_BAPTIZE_ADV)
+		end
+	end
+
+	local isEnough = G_Responder.enoughGood({
+		type = require("app.common.TypeConverter").TYPE_ITEM,
+		value= self._typeSelect == 1 and Helper.ITEM_ID_BAPTIZE or Helper.ITEM_ID_BAPTIZE_ADV,
+		size = self._typeSelect == 1 and self._costNormal or self._costAdv,
+	},function (  )
+		if self._openTip then
+			require("app.common.ConfirmAlert").createConfirmWithCheckBoxByKey(
+				nil,
+				G_lang.get("lang_starpulse_baptize_notsave_tip"),
+				handler(nil, goBaptize),
+				function (  )
+					if self._isOnFast then
+						self:_turnFast(false)
+					end
+				end,
+				"starknight_pulse_baptize_not_save_tip"
+			)
+		else
+			goBaptize()
+		end
+	end)
+	if not isEnough and self._isOnFast then
+		self:_turnFast(false)
+	end
+end
+
+
+-->>Function
+--	Destription:	替换
+function StarKnightPulseBaptizePop:_onPulseSave()
+	local isWillPlay = true
+	self._saveEffect = true
+	--播放
+	if self._listView ~= nil then
+		local cells = self._listView:getCreatedCells()
+		for i,cell in pairs(cells) do
+			if self._preData[i].id > 0 and self._lastLockList[i] ~= true then
+				local info = Helper.getPulseDetailInfo(self._preData[i].id, self._preData[i].value)
+				if info.color < G_Colors.RED_GOLD_ID then
+					--考虑到瞬间解锁的问题，这里不能用锁来判断
+					local effect = require("app.effect.EffectNode").new("effect_starpulse_ym",function ( event )
+						if event == "finish" and isWillPlay then
+							isWillPlay = false
+							if self._saveEffect then
+								self:_initCurData( )
+								self:_initPreData( )
+								self:_updateScores()
+								self:_updateListView()
+								self:_updateCostRes()
+								--隐藏全部右侧数据
+								self._csbNode:getSubNodeByName("Image_arrow"):hide()
+								self._csbNode:updateLabel("Text_score_pre",0)
+							end
+						end
+					end)
+					effect:play()
+					local pos = cc.p(cell:getPosition())
+					self._listView:addChild(effect)
+					effect:rotation(180)
+					effect:setScale(0.9,1)
+					effect:setPosition(cc.pAdd(pos,{x = 425,y = 30}))
+					effect:setAutoRelease(true)
+				end
+			end
+		end
+	end
+end
+
+-->>Function
+--	Destription:	洗炼
+function StarKnightPulseBaptizePop:_onBaptize(decodeBuffer)
+	local sData = rawget(decodeBuffer, "pulse_slots") or {}
+
+	--这里数据也需要重置
+	if self._saveEffect then
+		self:_initCurData( )
+	end
+	self._saveEffect = false
+	self:_initPreData( sData )
+	self:_updateScores()
+	self:_updateCostRes()
+	self:_updateListView()
+	self:_updateArrowStatus()
+	self:_checkFastBaptize()
+	--特效播放
+	if self._listView ~= nil then
+		local cells = self._listView:getCreatedCells()
+		for i,cell in pairs(cells) do
+			if self._preData[i].id > 0 and self._lockList[i] ~= true then
+				local info = Helper.getPulseDetailInfo(self._preData[i].id, self._preData[i].value)
+				if info.color < G_Colors.RED_GOLD_ID then
+					local effect = require("app.effect.EffectNode").new("effect_starpulse_sl")
+					effect:play()
+					local pos = cc.p(cell:getPosition())
+					self._listView:addChild(effect)
+					effect:setPosition(cc.pAdd(pos,{x = 415,y = 30}))
+					effect:setAutoRelease(true)
+				end
+			end
+
+		end
+	end
+end
+
+function StarKnightPulseBaptizePop:_checkFastBaptize()
+	if not self._isOnFast then
+		return
+	end
+
+	--检查是否到达终止条件（仅检查设置中的）
+	local isReach 		= false
+	local conditions 	= G_Me.userBehaviorData.getStarKnightFastBaptizeSetting()
+	local curInfo 		= G_Me.starKnightData:getPusleInfo(self._id)
+	for condition,isCheck in pairs(conditions) do
+		if isCheck then
+			isReach = Helper["checkFastBaptizeCondition"..condition](curInfo,self._preData,self._lockList)
+			if isReach then
+				local str = string.lower(condition)
+				local chooseColor = Helper.getChooseHightQualityColor( )
+				G_Popup.tip(G_lang.get("lang_starpulse_fastbaptize_tip_"..str,{
+					color = G_lang.get("common_color_desc_"..chooseColor)
+				}))
+			end
+			if isReach then
+				break
+			end
+		end
+	end
+	self._openTip = isReach
+	if not isReach then
+		--没有达到条件
+		self:performWithDelay(function (  )
+			if self._isOnFast then
+				self:_onBaptizeClick()
+			end
+		end, 0.1)
+	else
+		self:_turnFast(false)
+	end
+end
+
+-->>Function
+--	Destription:	开关快速洗炼
+function StarKnightPulseBaptizePop:_turnFast( bool )
+	self._isOnFast = bool
+	UpdateButtonHelper.updateNormalButton(self._btnFast,{
+		desc = bool and G_lang.get("common_text_stop") or G_lang.get("lang_starpulse_fastbaptize")
+	})
+	UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_button_change"),{
+		state = bool and UpdateButtonHelper.STATE_GRAY or UpdateButtonHelper.STATE_ATTENTION,
+	})
+	UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_button_baptize"),{
+		state = bool and UpdateButtonHelper.STATE_GRAY or UpdateButtonHelper.STATE_NORMAL,
+	})
+end
+
+function StarKnightPulseBaptizePop:onExit(  )
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self._btnFast 	= nil
+	self._listView 	= nil
+	self._isOnFast 	= false 	--快速洗炼中
+	self._openTip 	= false 	--洗炼前的保存提示
+	self._lockList 	= {}		--上锁的列表
+	self._lockCount	= 0			--上锁的数目
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+	if self._fixedListener ~= nil then
+		local dispatcher = cc.Director:getInstance():getEventDispatcher()
+		dispatcher:removeEventListener(self._fixedListener)
+		self._fixedListener = nil
+	end
+end
+
+return StarKnightPulseBaptizePop

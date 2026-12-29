@@ -18,6 +18,9 @@
 | 11 | 抽奖结果 / 兑换商店 / 活动任务 / 日志弹窗的原版独立 CSB（部分仅在热更下发） | 各活动 `*.luac` 的 `G_Popup.newPopup(...Layer)` 与 `csb_json` 弹窗清单 | 原版 CSB 主场景与按钮 1:1 挂载，点击后按原版配置表与回调逻辑结算并弹出原版风格结果面板；弹窗背板非逐像素原版 CSB；入场动画已按 `PopupBase.luac:109-112` / `PopupAction.luac:19-33` 直译 | 否，明确标注 |
 | 12 | 原版 Lua 引用的 460 种 `EffectNode` 特效中，7 种在基础包与热更内无对应名（空名 / 变体名，如 `effect_`、`effect_title_show`） | `tools/extract_lua_dynamics.py` 全量扫描 7084 份明文 Lua；原版 `rea_work/extracted/effect/` 3192 个特效目录 | 已把原版 `effect/` 3192 个目录（含 2531 组完整 `.json/.plist/.png` 与递归子特效）全量同步至 `assets/effect/`，`data/effect-manifest.js` 3192/3192 可用，Lua 引用 453/460 可播；主城 `Effect_main_city` 按 `MainCityLayer.luac:528-554` / `CommonMutiBgNode.luac:55-70` 挂载原版 30FPS 帧动画；不以自绘特效顶替 | 否 |
 
+| 13 | 3 个原版入口映射引用的场景模块在基础包 + 官方热更解包内确实不存在 | `app/scenes/bargainShop/BargainShopScene.luac:18` 引用的 `FractureShopMainLayer`、`app.scenes.dailyrebateactivity.DailyRebateActivityScene`、`app.scenes.toTheWest.ToTheWestMainScene`（真实文件为 `app.scenes.toTheWest.westKnight.ToTheWestMainScene`） | 253 个原版场景构造探针 248 成功 + 2 个 Helper（无构造器的辅助类），这 3 项如实登记；不伪造业务 Lua 顶替 | 否 |
+| 14 | 离线玩家服务端数据未对齐真机基准（功能解锁遮罩、活动列表、公告弹窗） | 原版 `FunctionCheck.funcIsOpened` / `G_Me` 各 Data 类由服务端下发；真机 `18-maincity-full.png` 已解锁全部功能 | 原版 Lua 场景的封锁遮罩（`img_com_lock01.png`）与空活动列表真实生效，当前 P2 验收以原版代码正确执行为准；P4 将按真机基准注入离线存档/解锁数据后逐屏对齐 | 否 |
+
 ## 1:1 验收口径
 
 - 真机权威：`TODO/08-emulator-parity/baseline_api34/*.png`（32 张，Android 14 API34 AVD `emulator-5554`，原签原包 + 官方热更 CDN）。

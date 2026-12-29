@@ -1,0 +1,1039 @@
+--[[
+	步步为营游戏页面
+	li_j
+    ItemConst.ITEM_CELEBRATION_DICE/06/12
+    3.0.0
+]]
+
+local AnniversaryCelebrationGameLayer = class("AnniversaryCelebrationGameLayer",function()
+	return cc.Layer:create()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ConfigHelper = require("app.common.ConfigHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local AnniversaryCelebrationConst = require("app.const.AnniversaryCelebrationConst")
+local AnniversaryCelebrationHelper = require("app.scenes.anniversaryCelebration.AnniversaryCelebrationHelper")
+local ItemConst = require("app.const.ItemConst")
+local ResTypeConst = require("app.const.ResTypeConst")
+local ShaderUtils = require("app.common.ShaderUtils")
+
+local EVENTICON = {
+	"810003",--默认道具
+	"810004",--答题事件
+	"810005",--神秘商店
+	"810015",--百事通事件
+	"101231",--boss事件
+}
+
+-- local MENUBG = {
+-- 	TOP = 0,
+-- 	NORMAL = 1
+-- }
+function AnniversaryCelebrationGameLayer:ctor(resNode)
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	--播放骰子动画背景变暗，屏蔽点击用
+	self._layerColor = nil
+	self._effectBg = nil
+
+	self._gameMap = nil
+	self._mapId = 1
+	--默认起始位置为1号格子
+	self._curGridId = 1
+
+	self._eventFinishStep = {}--当前所在的事件完成的步数
+	--前进步数
+	self._steps = 0
+	--下一步位置
+	self._nextStepPos = nil
+	self._nextGridId = 0
+	self._needUpdateMap = false
+
+	self._isJumping = false
+	--游戏跳动主角
+	self._player = nil
+
+	self._mapInfo = {}
+
+	--事件商店的商品id列表
+	self._goodIds = {}
+	self._boughtGoodInfo = {}
+	--事件答题的题目和答案
+	self._questionId = 0
+	self._answerIds = {}
+	--积分成就完成信息
+	self._achievementData ={}
+	--积分成就领奖信息
+	self._achievementGetAwards = {}
+
+	--道具卡牌数据使用情况
+	self._useCardType = 0
+	self._cardBuff = 0
+	self._cardBuyInfo = {}
+	self._buyDiceCount = {}
+
+	self._scrollViewMap = nil
+	self._resNode = resNode
+
+	--self._menuBgState = MENUBG.NORMAL
+	--3.5.0
+	self._isHaveCouplet = false --是否可以对春联
+
+	self._bossGirdNode = nil
+	self._bossDieImage = nil
+end
+
+function AnniversaryCelebrationGameLayer:onEnter()
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CELEBRATE_GET_MAZE_INFO, self._onGetMazeInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CELEBRATE_THROW_DICE, self._onGetDiceInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CELEBRATE_GRID_EVENT, self._onGetEventInfo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CELEBRATE_MAP_REFRESH, self._onMapRefresh, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_AWARD, self._onGetTaskAward, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CELEBRATE_GET_ACHIEVEMENT_AWARD, self._onGetAchievementAward, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CELEBRATE_USE_CARD, self._onUseCard, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CELEBRATE_EVENT_CLOSE, self._onEventClosed, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CELEBRATE_GET_ITEM, self._onGetClick, self)
+
+	AnniversaryCelebrationHelper.checkActivityOpen(function ()
+		G_HandlersManager.anniversaryCelebrationHandler:sendCelebrateGetMazeInfo()
+	end,AnniversaryCelebrationConst.ACTIVITY_TYPE_2)
+end
+
+function AnniversaryCelebrationGameLayer:_addMaskLayer()
+    self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+    self._layerColor:setContentSize(display.width, display.height)
+    self._layerColor:setAnchorPoint(0.5,0.5)
+    self:addChild(self._layerColor)
+
+    self._layerColor:setTouchEnabled(false)
+    self._layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    self._layerColor:registerScriptTouchHandler(function(event)
+        return true
+    end)
+end
+
+function AnniversaryCelebrationGameLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("AnniversaryCelebrationGameLayer","anniversaryCelebration"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	local panelTop = self._csbNode:getSubNodeByName("Panel_menu")
+	panelTop:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	local anniSeasonType = tonumber(G_ConfigHelper.getParameterValue("anniversary_season_type"))
+	self._csbNode:updateLabel("Text_score_title",G_lang.get("lang_anniversary_celebration_score_title"))
+	self._csbNode:updateImageView("Image_map_bg",{
+		ignoreContentAdaptWithSize = false,
+		texture = G_Url:getUI_backgroundjpg(AnniversaryCelebrationConst.THEME_TYPE_INFO[anniSeasonType].bgName)
+	})
+	self._csbNode:updateImageView("Image_cellbg",{
+		ignoreContentAdaptWithSize = false,
+		texture = G_Url:getUI_activity(AnniversaryCelebrationConst.THEME_TYPE_INFO[anniSeasonType].gameBgName)
+	})
+
+	local btnPlay = self._csbNode:updateButton("Button_play",handler(self,self._onPlayClick),0.2)
+	local btnCard = self._csbNode:updateButton("Button_card",handler(self,self._onCardClick))
+	btnPlay:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	btnCard:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	self._effectBg = self._csbNode:getSubNodeByName("Image_effect_bg")
+	self._effectBg:setVisible(false)
+	--顶部一排按钮
+	self:_initTopMenus()
+
+	self:_initMapState()
+
+	self:_initGridNodeState()
+
+	self:_addMaskLayer()
+
+	self:_updateCoinRes()
+
+	self:_updateScore()
+
+	self:_updateDiceCountLabel()
+end
+
+--初始化地图状态
+function AnniversaryCelebrationGameLayer:_initMapState()
+	--初始地图滚动信息
+	self._scrollViewMap = self._csbNode:getSubNodeByName("ScrollView_map")
+	self._gameMap = self._csbNode:getSubNodeByName("ProjectNode_map")
+
+	local scrollMapSize = self._scrollViewMap:getContentSize()
+
+	local mapPanelCon = self._gameMap:getSubNodeByName("Panel_con")
+	local mapPanelSize = mapPanelCon:getContentSize()
+
+	self._gameMap:setContentSize(mapPanelSize)
+
+	local height = mapPanelSize.height > scrollMapSize.height and mapPanelSize.height or scrollMapSize.height
+
+	self._scrollViewMap:setInnerContainerSize(cc.size(scrollMapSize.width,height - 150))
+
+    --self._scrollViewMap:addEventListener(handler(self, self._onLadderScrolling))
+
+	--滑到初始位置
+	self._scrollViewMap:jumpToPercentVertical(100)
+end
+
+--初始化格子状态
+function AnniversaryCelebrationGameLayer:_initGridNodeState()
+	--节点数量描边
+	local gridNum = AnniversaryCelebrationConst.GAME_GRID_NUM
+	local CelebrateRichMapInfo = require("app.cfg.celebrate_rich_map_info")
+	for i=1, gridNum do
+		local gridNode = self._gameMap:getSubNodeByName("ProjectNode_"..i)
+		gridNode:updateLabel("Text_num",{
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2
+		})
+		--添加节点点击事件
+		local panelTouch = gridNode:getSubNodeByName("Panel_touch")
+		panelTouch:setSwallowTouches(false)
+		panelTouch:addTouchEventListenerEx(function(sender, eventType)
+			if(eventType == ccui.TouchEventType.ended)then
+                local moveOffsetX = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+                local moveOffsetY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+                if moveOffsetY < 20 then
+                    local gridMapInfo = nil
+					if self._mapInfo["grid_"..i] ~= nil then
+						local gridMapId = self._mapInfo["grid_"..i]
+						local finish = self._eventFinishStep["step_"..gridMapId] == 1
+						if not finish then
+							gridMapInfo = CelebrateRichMapInfo.get(self._mapInfo["grid_"..i])
+						end
+					end
+
+					if gridMapInfo then
+						if gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_ITEM then
+							local itemParam = {
+								itemType = gridMapInfo.award_type,
+								itemValue = gridMapInfo.award_value,
+								itemSize = gridMapInfo.award_size,
+								id = gridMapInfo.id
+							}
+							G_Popup.newPopup(function ()
+								return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationGameItemPop").new(itemParam)
+							end, false, nil, true)
+						elseif gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_ANSWER then
+							G_Popup.tip(G_lang.get("lang_anniversary_celebration_answer_event"))
+						elseif gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_SHOP then
+							G_Popup.tip(G_lang.get("lang_anniversary_celebration_shop_event"))
+						elseif gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_COUPLET then
+							G_Popup.tip(G_lang.get("lang_anniversary_celebration_couplet_event"))
+						elseif gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_BOSS then
+							G_Popup.newPopupWithTouchClose(function ()
+								return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationGameBossPop").new()
+							end, false, nil, true)
+						end
+					end
+                end
+            end
+		end)
+	end
+end
+
+--初始化顶部菜单
+function AnniversaryCelebrationGameLayer:_initTopMenus()
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._onRankClick),
+		text = G_lang.get("common_title_rank"),
+		redPoint = false,
+	})
+
+	local nodeAward = self._csbNode:getSubNodeByName("ProjectNode_award")
+	UpdateNodeHelper.updateUIBigButton(nodeAward,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_jiangli"),
+		callback = handler(self, self._onAwardClick),
+		text = G_lang.get("common_btn_award"),
+		redPoint = G_Me.anniversaryCelebrationData:hasRedPointerInScoreAward(),
+	})
+
+	local nodeTask = self._csbNode:getSubNodeByName("ProjectNode_task")
+	UpdateNodeHelper.updateUIBigButton(nodeTask,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_bangpaihuoyuek"),
+		callback = handler(self, self._onTaskClick),
+		text = G_lang.get("lang_anniversary_celebration_task"),
+		redPoint = G_Me.anniversaryCelebrationData:hasRedPointerInTask(),
+	})
+end
+
+--清除地图数据
+function AnniversaryCelebrationGameLayer:_clearData( ... )
+	self._mapInfo = {}
+end
+
+function AnniversaryCelebrationGameLayer:_onLadderScrolling(_, event)
+	-- body
+	-- if event == ccui.ScrollviewEventType.scrolling then
+	-- 	local posY = self._scrollViewMap:getInnerContainer():getPositionY()
+	-- 	local innerHeight = self._scrollViewMap:getInnerContainerSize().height
+	-- 	local height = self._scrollViewMap:getContentSize().height
+	-- 	local downHeight = innerHeight - height
+	-- 	local ImageBg = self._csbNode:getSubNodeByName("ProjectNode_map"):getSubNodeByName("Image_map_bg")
+	-- 	local bgContentSize = ImageBg:getContentSize()
+	-- 	local bgHeight = bgContentSize.height
+	-- 	local upHeight = bgHeight - display.height
+	-- 	if downHeight > 0 then
+	-- 		ImageBg:setPositionY(posY / downHeight * upHeight)
+	-- 	end
+	-- end
+end
+
+--初始地图数据
+function AnniversaryCelebrationGameLayer:_initMapData()
+	self:_clearData()
+
+	local CelebrateRichMapInfo = require("app.cfg.celebrate_rich_map_info")
+	local mapLen = CelebrateRichMapInfo.getLength()
+	for i=1, mapLen do
+		local mapInfo = CelebrateRichMapInfo.indexOf(i)
+		if mapInfo.map_id == self._mapId then
+			self._mapInfo["grid_"..mapInfo.grid_id] = mapInfo.id
+		end
+	end
+end
+
+--添加地图棋子
+function AnniversaryCelebrationGameLayer:_initMapPlayer()
+	if not self._player then
+		local anniSeasonType = tonumber(G_ConfigHelper.getParameterValue("anniversary_season_type"))
+		self._player = display.newSprite(G_Url:getUIUrl("activity",AnniversaryCelebrationConst.THEME_TYPE_INFO[anniSeasonType].chessName))
+		self._player:setScale(0.8)
+		self._player:setAnchorPoint(cc.p(0.5,0))
+		self._gameMap:addChild(self._player)
+	end
+
+	local startPos = cc.p(self._gameMap:getSubNodeByName("ProjectNode_"..self._curGridId):getPosition())
+	startPos.y = startPos.y - 22
+
+	self._player:setPosition(startPos)
+
+	self:_locatePlayerToMapCenter()
+end
+
+--更新菜单背景
+function AnniversaryCelebrationGameLayer:_updateMenuBg(isTop)
+	self._csbNode:getSubNodeByName("Image_menu_normal"):setVisible(not isTop)
+	self._csbNode:getSubNodeByName("Image_menu_top"):setVisible(isTop)
+end
+
+--更新地图信息
+function AnniversaryCelebrationGameLayer:_updateMapInfo(showEffect)
+	local CelebrateRichMapInfo = require("app.cfg.celebrate_rich_map_info")
+	local gridNum = AnniversaryCelebrationConst.GAME_GRID_NUM
+	for i=1, gridNum do
+		local gridData = nil
+		local gridNode = self._gameMap:getSubNodeByName("ProjectNode_"..i)
+
+		if self._mapInfo["grid_"..i] ~= nil then
+			local gridMapId = self._mapInfo["grid_"..i]
+			local finish = self._eventFinishStep["step_"..gridMapId] == 1
+			if not finish then
+				gridData = CelebrateRichMapInfo.get(self._mapInfo["grid_"..i])
+			end
+		end
+
+		if showEffect then
+			--起点播个特效
+			if i == 1 then
+				local openEffect = require("app.effect.EffectNode").new("effect_home_build")
+				openEffect:play()
+				openEffect:setScale(0.4)
+				openEffect:setPosition(cc.p(0,60))
+				openEffect:setAutoRelease(true)
+				gridNode:addChild(openEffect)
+				self:_updateCell(gridNode,gridData)
+			else
+				--其他播动作
+				local fadeOutAction = cc.FadeOut:create(0.2)
+				local scaleAction1 = cc.EaseBackIn:create(cc.ScaleTo:create(0.2, 0))
+				local actionSpawn1 = cc.Spawn:create(fadeOutAction,scaleAction1)
+
+				local fadeInAction = cc.FadeIn:create(0.2)
+				local scaleAction2 = cc.EaseBackIn:create(cc.ScaleTo:create(0.2, 1.4))
+				local actionSpawn2 = cc.Spawn:create(fadeInAction,scaleAction2)
+
+				local resetScaleAction = cc.EaseBackOut:create(cc.ScaleTo:create(0.2, 1))
+				local eventAction = cc.Sequence:create(actionSpawn1,actionSpawn2,resetScaleAction,cc.CallFunc:create(function()
+					self:_updateCell(gridNode,gridData)
+					if i == gridNum then
+						uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CELEBRATE_MAP_REFRESH, nil, false)
+					end
+				end))
+				gridNode:runAction(eventAction)
+			end
+		else
+			self:_updateCell(gridNode,gridData)
+		end
+	end
+end
+
+--更新地图格子信息
+function AnniversaryCelebrationGameLayer:_updateCell(gridNode, gridData)
+	if not gridNode then return end
+
+	if gridData and gridData.event_type ~= 0 then
+		local textureUrl
+		if gridData.event_type == AnniversaryCelebrationConst.EVENT_ITEM then
+			local itemParam = {
+				type = gridData.award_type,
+				value = gridData.award_value
+			}
+			local itemInfo = TypeConverter.convert(itemParam)
+			textureUrl = itemInfo.icon
+		-- elseif gridData.event_type == AnniversaryCelebrationConst.EVENT_COUPLET then
+		-- 	textureUrl = G_Url:getUI_icon(EVENTICON[gridData.event_type])
+		else
+			textureUrl = G_Url:getIcon_item(EVENTICON[gridData.event_type])
+		end
+		gridNode:updateImageView("Image_event",{
+			texture = textureUrl,
+			ignoreContentAdaptWithSize = true,
+			visible = true
+		})
+		gridNode:updateLabel("Text_num",{
+			text = G_lang.get("lang_anniversary_celebration_dice_count",{num = gridData.award_size}),
+			visible = gridData.event_type == AnniversaryCelebrationConst.EVENT_ITEM
+		})
+		gridNode:updateLabel("Text_name",{
+			text = G_ConfigHelper.getParameterValue("celebrate_monster_name"),
+			visible = gridData.event_type == AnniversaryCelebrationConst.EVENT_BOSS,
+			outlineColor =  G_Colors.COLOR_SCENE_OUTLINE,
+		})
+		gridNode:getSubNodeByName("Panel_touch"):setVisible(true)
+		gridNode:getSubNodeByName("Image_shadow"):setVisible(true)
+		gridNode:getSubNodeByName("Image_red_point"):setVisible(false)
+		if gridData.event_type == AnniversaryCelebrationConst.EVENT_BOSS then
+			self._bossGirdNode = gridNode
+			self:setBossImageGray()
+		end
+	else
+		gridNode:updateImageView("Image_event",{
+			visible = false
+		})
+		gridNode:getSubNodeByName("Text_num"):setVisible(false)
+		gridNode:getSubNodeByName("Text_name"):setVisible(false)
+		gridNode:getSubNodeByName("Panel_touch"):setVisible(false)
+		gridNode:getSubNodeByName("Image_shadow"):setVisible(false)
+		gridNode:getSubNodeByName("Image_red_point"):setVisible(false)
+	end
+end
+
+
+--第一张图跑完顺延下一张更新地图信息
+function AnniversaryCelebrationGameLayer:_updateMap(callback)
+	--清空事件完成标记
+	self._eventFinishStep = {}
+
+	self:_initMapData()
+	self:_updateMapInfo(true)
+	G_Me.anniversaryCelebrationData:initGameBossData(self._mapId)
+end
+
+function AnniversaryCelebrationGameLayer:_updateDiceCountLabel()
+	local diceCount = G_Me.anniversaryCelebrationData:getDiceCount()
+	local isOpen = G_Me.anniversaryCelebrationData:isActivityOpen(AnniversaryCelebrationConst.ACTIVITY_TYPE_2)
+	diceCount = isOpen and diceCount or 0
+	self._csbNode:updateLabel("Text_play_num",G_lang.get("lang_anniversary_celebration_dice_count",{num = diceCount}))
+end
+
+--更新周年币
+function AnniversaryCelebrationGameLayer:_updateCoinRes(isGetCoin)
+	local coinSize = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_NEW_RES,ResTypeConst.CELEBRATION_RES)
+	local coinParam = {
+		type = TypeConverter.TYPE_NEW_RES,
+		value = ResTypeConst.CELEBRATION_RES,
+		size = coinSize,
+		descColor = G_Colors.COLOR_SCENE_TIP,
+		amountColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		align = UpdateNodeHelper.ALIGN_LEFT,
+		outlineColor =  G_Colors.COLOR_SCENE_OUTLINE,
+		withNumAni = isGetCoin
+	}
+	UpdateNodeHelper.updateCommonFullResNode(self._resNode,coinParam)
+end
+
+--更新周年积分
+function AnniversaryCelebrationGameLayer:_updateScore(withAni)
+	local score = G_Me.anniversaryCelebrationData:getAchievementScore()
+	local scoreLabel = self._csbNode:getSubNodeByName("Text_score_value")
+	local lastScore = scoreLabel:getString()
+	local diffScore = score - tonumber(lastScore)
+	if diffScore > 0 and withAni then
+		scoreLabel:updateTxtValue(score)
+	else
+		scoreLabel:setString(score)
+	end
+end
+
+--骰子点击回调
+function AnniversaryCelebrationGameLayer:_onPlayClick()
+	--过期重置骰子次数
+	if G_Me.anniversaryCelebrationData:isExpired() then
+		G_Me.anniversaryCelebrationData:resetData()
+	end
+	--正在跳跃中不能摇骰子
+	if self._isJumping then
+		return
+	end
+
+	local diceCount = G_Me.anniversaryCelebrationData:getDiceCount()
+	if diceCount <= 0 then
+		--self:_showBuyDiceCount()
+		local diceInfo = {
+			type = TypeConverter.TYPE_ITEM,
+			value = ItemConst.ITEM_CELEBRATION_DICE
+		}
+		G_Popup.newPopup(function()
+            return require("app.scenes.common.guiderPop.ItemGuiderPop").new(diceInfo.type,diceInfo.value,false)
+        end)
+	else
+		AnniversaryCelebrationHelper.checkActivityOpen(function ()
+			G_HandlersManager.anniversaryCelebrationHandler:sendCelebrateThrowDice()
+		end, AnniversaryCelebrationConst.ACTIVITY_TYPE_2)
+	end
+end
+
+--道具卡点击回调
+function AnniversaryCelebrationGameLayer:_onCardClick()
+	AnniversaryCelebrationHelper.checkActivityOpen(function ()
+		G_Popup.newPopup(function ()
+			return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationGameCardPop").new(self._cardBuyInfo,self._useCardType)
+		end)
+	end, AnniversaryCelebrationConst.ACTIVITY_TYPE_2)
+end
+
+--播放特效后收到地图更新完毕消息，继续跳跃
+function AnniversaryCelebrationGameLayer:_onMapRefresh()
+	--播放一个效果更新地图后再跳图
+	self:_playerJumpToDest()
+end
+
+--跳到目的地检查是否需要播放更新地图效果
+function AnniversaryCelebrationGameLayer:_jumpToDest()
+	--设置正在跳跃
+	self._isJumping = true
+	if not self._needUpdateMap then
+		self:_playerJumpToDest()
+	else
+		self:_updateMap()
+	end
+end
+
+--下一步操作
+function AnniversaryCelebrationGameLayer:_playNextStep()
+	self._nextGridId,self._needUpdateMap = self:_getNextGridInfo()
+	self._nextStepPos = cc.p(self._gameMap:getSubNodeByName("ProjectNode_"..self._nextGridId):getPosition())
+	self._nextStepPos.y = self._nextStepPos.y - 22
+
+	self:_jumpToDest()
+end
+
+function AnniversaryCelebrationGameLayer:_playerJumpToDest()
+	local jumpAction = cc.JumpTo:create(0.3, self._nextStepPos, 40, 1)
+	local squenceAction = cc.Sequence:create(jumpAction,cc.CallFunc:create(function ()
+		self._curGridId = self._nextGridId
+		--跟随玩家位置
+		self:_locatePlayerToMapCenter()
+		--更新步数
+		self._steps = self._steps -  1
+		--未达到终点
+		if self._steps > 0 then
+
+			self:_playNextStep()
+			return
+		else
+			--已经达到终点，展示事件
+			self:_showGridEvent()
+		end
+	end))
+
+	self._player:runAction(squenceAction)
+end
+
+--保持主角在屏幕中心，在顶部或底部无法继续滑动时忽略
+function AnniversaryCelebrationGameLayer:_locatePlayerToMapCenter()
+	self._scrollViewMap = self._csbNode:getSubNodeByName("ScrollView_map")
+	local posY = self._player:getPositionY()
+	--地图和滚动层的尺寸
+	local gameMapSize = self._gameMap:getContentSize()
+	local scrollMapSize = self._scrollViewMap:getContentSize()
+	--地图超出滚动层的高度，也就是滚动区域外的高度
+	local diffHeight = gameMapSize.height - scrollMapSize.height
+	--主角在地图上剩余高度
+	local diffY = gameMapSize.height - posY
+	-- 剩余高度与滚动层高度的一半之差diffOffsetY，少于0则置为0，大于diffHeight则置为diffHeight
+	local diffOffsetY = diffY - scrollMapSize.height/2
+	diffOffsetY = diffOffsetY >= diffHeight and diffHeight or diffOffsetY
+	diffOffsetY = diffOffsetY <= 0 and 0 or diffOffsetY
+
+	local percent = math.floor(diffOffsetY / diffHeight * 100)
+
+	--logWarn(string.format( "_______diffOffsetY = %d percent = %.2f_____gameMapSize.height = %d__",diffOffsetY,percent,gameMapSize.height))
+
+	self._scrollViewMap:scrollToPercentVertical(percent,0.3,false)
+end
+
+--展示格子事件
+function AnniversaryCelebrationGameLayer:_showGridEvent()
+	G_Me.anniversaryCelebrationData:setCurGridId(self._curGridId)
+	local gridMapId = self._mapInfo["grid_"..self._curGridId]
+	local finish = self._eventFinishStep["step_"..gridMapId] ~= nil
+	local isShowEvent = G_Me.anniversaryCelebrationData:getEventShow()
+	--if true then return end
+	if gridMapId and not finish and not isShowEvent then
+		local gridMapInfo = ConfigHelper.get("celebrate_rich_map_info",gridMapId)
+		--标记打开弹窗
+		G_Me.anniversaryCelebrationData:setEventShow(true)
+		if gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_ITEM then
+			self:_showItemPop(gridMapInfo)
+		elseif gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_ANSWER then
+			self:_showAnswerPop()
+		elseif gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_SHOP then
+			self:_showShopPop()
+		elseif gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_COUPLET then
+			self._showCoupletPop()
+		elseif gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_BOSS then
+			local _,_,curBossHp = G_Me.anniversaryCelebrationData:getBossHp()
+			if curBossHp == 0 then
+				--boss死亡，为了事件完成，所以要发一条协议告诉后端事件完成
+				--不然玩家投不了色子
+				AnniversaryCelebrationHelper.checkActivityOpen(function ()
+					G_Popup.tip(G_lang.get("lang_anniversaryCelebration_boss_tip5"))
+					G_HandlersManager.anniversaryCelebrationHandler:sendCelebrateGridEvent(AnniversaryCelebrationConst.EVENT_BOSS)
+				end,AnniversaryCelebrationConst.ACTIVITY_TYPE_2)
+			else
+				self:_showBossPop()
+			end
+		else
+			--没有事件重置打开标记
+			G_Me.anniversaryCelebrationData:setEventShow(false)
+		end
+
+		self:performWithDelay(function ()
+			--重置正在跳跃状态
+			self._isJumping = false
+		end,0.2)
+	else
+		--重置正在跳跃状态
+		self._isJumping = false
+	end
+end
+
+--检测是否达到地图末尾，是否需要更新下一张地图
+function AnniversaryCelebrationGameLayer:_getNextGridInfo()
+	local nextGridId = self._curGridId
+	local needUpdateMap = false
+	if nextGridId == AnniversaryCelebrationConst.GAME_GRID_NUM then
+		--转一圈回到起点需更新地图，重置起点
+		nextGridId = 0
+		needUpdateMap = true
+	end
+
+	nextGridId = nextGridId + 1
+
+	return nextGridId, needUpdateMap
+end
+
+function AnniversaryCelebrationGameLayer:_onGetClick(itemId)
+    AnniversaryCelebrationHelper.checkActivityOpen(function ()
+		G_HandlersManager.anniversaryCelebrationHandler:sendCelebrateGridEvent(AnniversaryCelebrationConst.EVENT_ITEM,itemId)
+    end,AnniversaryCelebrationConst.ACTIVITY_TYPE_2)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CELEBRATE_EVENT_CLOSE, nil, false)
+end
+
+--获得物品弹窗
+function AnniversaryCelebrationGameLayer:_showItemPop(gridMapInfo,isPreview)
+	local itemParam = {
+		itemType = gridMapInfo.award_type,
+		itemValue = gridMapInfo.award_value,
+		itemSize = gridMapInfo.award_size,
+		id = gridMapInfo.id
+	}
+	G_Popup.newPopup(function ()
+		return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationGameItemShowPop").new(itemParam),function (event)
+			local PopupBase = require("app.popup.common.PopupBase")
+			if event == PopupBase.EVENT_POPUP_CLOSE then
+				uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CELEBRATE_GET_ITEM, nil, false,gridMapInfo.id)
+			end
+		end
+	end,false,nil,true)
+end
+
+--答题弹窗
+function AnniversaryCelebrationGameLayer:_showAnswerPop()
+	if self._questionId > 0 and #self._answerIds > 0 then
+		G_Popup.newPopup(function ()
+			return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationAnswerPop").new(self._questionId,self._answerIds)
+		end, true, 0)
+	end
+end
+
+--对春联弹窗
+function AnniversaryCelebrationGameLayer._showCoupletPop()
+	G_Popup.newPopup(function ()
+		return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationCoupletPop").new()
+	end)
+end
+
+--打boss弹窗
+function AnniversaryCelebrationGameLayer._showBossPop()
+	G_Popup.newPopupWithTouchClose(function()
+		return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationGameBossPop").new()
+	end)
+end
+
+--神秘商店列表
+function AnniversaryCelebrationGameLayer:_getShopEventList()
+	local shopList = {}
+	for i=1, #self._goodIds do
+		local goodId = self._goodIds[i]
+		local goodItem = {
+			id = goodId,
+			boughtCount = self._boughtGoodInfo[goodId] or 0,
+		}
+		shopList[#shopList+1] = goodItem
+	end
+
+	return shopList
+end
+
+--神秘商店弹窗
+function AnniversaryCelebrationGameLayer:_showShopPop()
+	local shopList = self:_getShopEventList()
+	G_Popup.newPopup(function ()
+		return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationShopPop").new(shopList)
+	end)
+end
+
+--打开排行榜
+function AnniversaryCelebrationGameLayer:_onRankClick()
+	G_Popup.newPopup(function ()
+		return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationRankPop").new()
+	end)
+end
+
+--打开积分奖励
+function AnniversaryCelebrationGameLayer:_onAwardClick()
+	-- G_Popup.langTip("lang_anniversary_celebration_error_tip")
+	AnniversaryCelebrationHelper.checkActivityView(function ( ... )
+		G_Popup.newPopup(function ()
+			return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationScoreAwardPop").new()
+		end)
+	end)
+end
+
+--打开每日活跃任务
+function AnniversaryCelebrationGameLayer:_onTaskClick()
+	AnniversaryCelebrationHelper.checkActivityOpen(function ( ... )
+		G_Popup.newPopup(function ()
+			return require("app.scenes.anniversaryCelebration.AnniversaryCelebrationDailyTaskPop").new()
+		end)
+	end,AnniversaryCelebrationConst.ACTIVITY_TYPE_2)
+end
+
+--播放骰子动画
+function AnniversaryCelebrationGameLayer:_playDiceEffect()
+	self._layerColor:setTouchEnabled(true)
+	self._effectBg:setVisible(true)
+
+	local panelEffect = self._csbNode:getSubNodeByName("Node_effect")
+
+	local EffectMovingNode = require("app.effect.EffectMovingNode")
+	local movingNode = EffectMovingNode.new("moving_anniversary_dice", function(effect)
+		if effect == "a" then
+			local dice = display.newSprite(G_Url:getUI_activity("activity_2year_touzi0"..self._steps))
+			return dice
+		elseif effect == "effect_anniversary_dice" then
+			---播放骰子音效。
+    		G_AudioManager:playSoundById(9167)
+    		local effectNodeLight = require("app.effect.EffectNode").new("effect_anniversary_dice")
+			effectNodeLight:play()
+			return effectNodeLight
+    	end
+
+	end, function(event,frameIndex,node)
+		if event == "finish" then
+			self._layerColor:setTouchEnabled(false)
+			self._effectBg:setVisible(false)
+
+			self:_playNextStep()
+		end
+	end)
+
+	movingNode:setAutoRelease(true)
+	movingNode:play()
+	panelEffect:addChild(movingNode)
+end
+
+--收到步步为营基础信息
+function AnniversaryCelebrationGameLayer:_onGetMazeInfo(data)
+	self._mapId = rawget(data,"maze_id") or 0
+	self._curGridId = rawget(data,"step") or 0
+
+	local eventFinishStep = rawget(data,"complete_event") or {}
+	self._eventFinishStep = {}
+	for i=1, #eventFinishStep do
+		local step = eventFinishStep[i]
+		self._eventFinishStep["step_"..step] = 1--非boss完成
+		if G_Me.anniversaryCelebrationData:getBossGirdId() == step then
+			self._eventFinishStep["step_"..step] = 2--boss已攻打
+		end
+	end
+	--当前商店事件信息
+	self._goodIds = rawget(data,"good_ids") or {}
+	local boughtGoodInfo = rawget(data,"bought_good") or {}
+	for i=1, #boughtGoodInfo do
+		local goodInfo = boughtGoodInfo[i]
+		self._boughtGoodInfo[goodInfo.Key] = goodInfo.Value
+	end
+
+	--当前卡牌生效情况
+	self._useCardType = rawget(data,"use_card_type") or 0
+	self._cardBuff = rawget(data,"card_buff") or 0
+
+	--骰子购买信息
+	self._buyDiceCount = rawget(data,"buy_dice_count") or {}
+	G_Me.anniversaryCelebrationData:updateDiceCount(self._buyDiceCount.left_count or 0)
+
+	--道具卡购买信息
+	local cardBuyInfo = rawget(data,"card_info") or {}
+	for i=1, #cardBuyInfo do
+		local info = cardBuyInfo[i]
+		self._cardBuyInfo[info.card_type] = info.buy_card_count
+	end
+
+	--积分成就奖励
+	self._achievementData = rawget(data,"achievement_data") or {}
+	self._achievementGetAwards = rawget(data,"get_achievement_ids") or {}
+
+	--答题事件
+	self._questionId = rawget(data,"question_id") or 0
+	self._answerIds = rawget(data,"answers") or {}
+
+
+
+	--初始地图物品信息和位置
+	self:_updateDiceCountLabel()
+
+	self:_initMapData()
+
+	self:_updateMapInfo()
+
+	self:_initMapPlayer()
+
+	self:_showGridEvent()
+
+	self:_updatePlayBtn()
+
+	self:_updateAwardRedPoint()
+end
+
+function AnniversaryCelebrationGameLayer:_updatePlayBtn()
+	--如果是减速卡，骰子需要变形象
+	local isCard1 =  self._useCardType == AnniversaryCelebrationConst.CARD_TYPE_1
+	local btnUrl = isCard1 and self._cardBuff > 0 and "icon_lv1_2year05" or "icon_lv1_2year02"
+	self._csbNode:updateButton("Button_play",{
+		normalTexture = G_Url:getUI_icon(btnUrl)
+	})
+end
+
+--摇骰子结果返回
+function AnniversaryCelebrationGameLayer:_onGetDiceInfo(data)
+	self._steps = rawget(data,"count") or 0
+	self._mapId = rawget(data,"maze_id") or 0
+	local eventType = rawget(data,"event_type") or 0
+
+	--答题事件
+	self._questionId = rawget(data,"question_id") or 0
+	self._answerIds = rawget(data,"question_answers") or {}
+
+	--当前商店事件信息
+	self._goodIds = rawget(data,"good_ids") or {}
+	--当前使用卡牌类型
+	self._useCardType = rawget(data,"use_card_type") or 0
+	self._cardBuff = rawget(data,"card_buff") or 0
+	--刷新商店，清空神秘商店购买信息
+	if eventType == AnniversaryCelebrationConst.EVENT_SHOP then
+		self._boughtGoodInfo = {}
+	end
+
+	--更新骰子数量
+	self:_updateDiceCountLabel()
+
+	self:_playDiceEffect()
+
+	self:_updatePlayBtn()
+end
+
+function AnniversaryCelebrationGameLayer:_updateResInfo(data)
+	--是否获得周年币
+	local awards = rawget(data,"awards") or {}
+
+	local isGetCoin = AnniversaryCelebrationHelper.checkGetCoin(awards)
+	self:_updateDiceCountLabel()
+
+	self:_updateCoinRes(isGetCoin)
+end
+
+--收到事件信息服务器返回
+function AnniversaryCelebrationGameLayer:_onGetEventInfo(data)
+	--商店事件更新购买信息
+	local eventType = rawget(data,"event_type")
+	if eventType == AnniversaryCelebrationConst.EVENT_SHOP then
+		local boughtCount = rawget(data,"buy_count")
+		local goodId = rawget(data,"event_value")
+		if goodId and boughtCount then
+			self._boughtGoodInfo[goodId] = boughtCount
+		end
+		local awards = rawget(data,"awards") or {}
+		if #awards > 0 then
+			G_Popup.awardTips(awards)
+		end
+	elseif eventType == AnniversaryCelebrationConst.EVENT_ITEM then
+		--检查是否有获得骰子
+		self:_updateResInfo(data)
+		local awards = rawget(data,"awards") or {}
+		if #awards > 0 then
+			G_Popup.awardTips(awards)
+		end
+	elseif eventType == AnniversaryCelebrationConst.EVENT_ANSWER or eventType == AnniversaryCelebrationConst.EVENT_COUPLET then
+		local isTrue = rawget(data,"true_answer")
+		local tipsParam = {}
+		if isTrue then
+			tipsParam.text = G_lang.get("lang_anniversary_celebration_answer_true")
+			tipsParam.color = G_Colors.COLOR_QUALITY[2]
+		else
+			tipsParam.text = G_lang.get("lang_anniversary_celebration_answer_false")
+			tipsParam.color = G_Colors.COLOR_QUALITY[6]
+		end
+		local awards = rawget(data,"awards") or {}
+		if #awards > 0 then
+			G_Popup.awardTips(awards, nil, tipsParam)
+		end
+	elseif eventType == AnniversaryCelebrationConst.EVENT_BOSS then
+			self:setBossImageGray()
+	end
+
+	--更新周年积分
+	local score = rawget(data,"score")
+	if score and score > 0 then
+		G_Me.anniversaryCelebrationData:updateAchievementScore(score)
+		self:_updateScore(true)
+		self:_updateAwardRedPoint()
+	end
+	self:_updateFinishNode(eventType)
+end
+
+function AnniversaryCelebrationGameLayer:_updateFinishNode(eventType)
+	--标记事件完成
+	local gridMapId = self._mapInfo["grid_"..self._curGridId]
+
+	if gridMapId then
+		self._eventFinishStep["step_"..gridMapId] = 1
+		if G_Me.anniversaryCelebrationData:getBossGirdId() == gridMapId then
+			self._eventFinishStep["step_"..gridMapId] = 2--boss已攻打
+		end
+	end
+
+	--boss不清空格子
+	if eventType ~= AnniversaryCelebrationConst.EVENT_BOSS then
+		--清空格子事件
+		local gridNode = self._gameMap:getSubNodeByName("ProjectNode_"..self._curGridId)
+		self:_updateCell(gridNode)
+	end
+end
+
+--更新积分成就红点状态
+function AnniversaryCelebrationGameLayer:_updateAwardRedPoint()
+	local nodeAward = self._csbNode:getSubNodeByName("ProjectNode_award")
+	UpdateNodeHelper.updateUIBigButton(nodeAward,
+	{
+		redPoint = G_Me.anniversaryCelebrationData:hasRedPointerInScoreAward(),
+	})
+
+	--boss成就红点
+	if self._bossGirdNode then
+		local achievementRed = G_Me.anniversaryCelebrationData:hasRedPointerInBossAward()
+		self._bossGirdNode:getSubNodeByName("Image_red_point"):setVisible(achievementRed)
+	end
+end
+
+function AnniversaryCelebrationGameLayer:_onGetAchievementAward(data)
+	self:_updateAwardRedPoint()
+
+	self:_updateResInfo(data)
+end
+
+--更新任务红点状态
+function AnniversaryCelebrationGameLayer:_onGetTaskAward(data)
+	local nodeTask = self._csbNode:getSubNodeByName("ProjectNode_task")
+	UpdateNodeHelper.updateUIBigButton(nodeTask,
+	{
+		redPoint = G_Me.anniversaryCelebrationData:hasRedPointerInTask(),
+	})
+
+	self:_updateResInfo(data)
+end
+
+function AnniversaryCelebrationGameLayer:_onUseCard(data)
+	if data.card_type and data.card_type > 0 then
+		self._useCardType = data.card_type
+		self._cardBuff = rawget(data,"card_value") or 0
+		self:_updatePlayBtn()
+		if data.card_type == AnniversaryCelebrationConst.CARD_TYPE_1 then
+			G_Popup.tip(G_lang.get("lang_anniversary_celebration_use_card_"..data.card_type))
+		elseif data.card_type == AnniversaryCelebrationConst.CARD_TYPE_2 then
+			--local cardValue = rawget(data,"card_value") or 0
+			--G_Popup.tip(G_lang.get("lang_anniversary_celebration_use_card_"..data.card_type,{num = cardValue}))
+			self:_onPlayClick()
+		end
+	end
+end
+
+function AnniversaryCelebrationGameLayer:_onEventClosed()
+	G_Me.anniversaryCelebrationData:setEventShow(false)
+	local gridMapId = self._mapInfo["grid_"..self._curGridId]
+	local gridMapInfo = ConfigHelper.get("celebrate_rich_map_info",gridMapId)
+	if gridMapInfo.event_type == AnniversaryCelebrationConst.EVENT_COUPLET then
+		self:_updateFinishNode(gridMapInfo.event_type)
+	end
+end
+
+function AnniversaryCelebrationGameLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._bossGirdNode = nil
+	self._bossDieImage = nil
+end
+
+function AnniversaryCelebrationGameLayer:setBossImageGray()
+	local _,_,curBossHp = G_Me.anniversaryCelebrationData:getBossHp()
+	if curBossHp <= 0 then
+		ShaderUtils.applyGrayFilter(self._bossGirdNode:getSubNodeByName("Image_event"))
+		if self._bossDieImage == nil then
+			self._bossDieImage = display.newSprite(G_Url:getText_signet("w_img1_signet14"))
+			self._bossDieImage:setScale(0.9)
+			self._bossDieImage:setPositionY(15)
+			self._bossGirdNode:addChild(self._bossDieImage)
+		end
+	else
+		ShaderUtils.removeFilter(self._bossGirdNode:getSubNodeByName("Image_event"))
+	end
+end
+
+return AnniversaryCelebrationGameLayer

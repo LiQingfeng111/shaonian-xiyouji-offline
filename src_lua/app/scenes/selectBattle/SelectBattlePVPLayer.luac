@@ -1,0 +1,534 @@
+local LayerBase = require("app.common.LayerBase")
+local SelectBattlePVPLayer = class("SelectBattlePVPLayer",LayerBase)
+
+local SelectBattleHelper = require("app.scenes.selectBattle.SelectBattleHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local EffectNode = require("app.effect.EffectNode")
+local ShopConst = require("app.const.ShopConst")
+local SelectBattleConst = require("app.const.SelectBattleConst")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+
+function SelectBattlePVPLayer:ctor(fightType)
+    self:setNodeEventEnabled(true)
+    self._fightType = fightType
+    self._csbNode = nil
+    self._outputResData = nil
+    self._resLastNum = -1 --上一次资源的数量(未赋值过为-1)
+    self._intervalTime = 0
+end
+
+function SelectBattlePVPLayer:onEnter()
+    self:_initData()
+    self:_initUI()
+
+    --进来判断段位是否通过战斗发生变化
+    if G_Me.selectBattleData:isFightGradeChange() then
+        G_Popup.newPopup(function ( ... )
+            local preGradeId,afterGradeId = G_Me.selectBattleData:getFightGradeIdState()
+            G_Me.selectBattleData:resetFightGradeIdState()
+            return require("app.scenes.selectBattle.SelectBattleBattleLevelNode").new(preGradeId, afterGradeId, self._fightType)
+        end)
+    end
+
+    G_HandlersManager.selectBattleHandler:sendGetSelectBattleInfo()
+    self:scheduleUpdateWithPriorityLua(handler(self,self._onUpdate), 0)
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_GET_ALL_INFO,self._updateView, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_SCORE_UPDATE,self._onGradeChange, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_GET_OUTPUT_AWARD,self._onOutputAwardGet, self) --产出奖励领取
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_LOOK_OUTPUT_AWARD,self._onLookOutputRet, self) --产出奖励查看
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_BUY_COUNT, self._onBuyRet, self)
+    --红点跟新
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SELECT_BATTLE_RED_POINT_UPDATE,self._onRedPointUpdate, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_AWARD,self._onRedPointUpdate, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_ALL_AWARD, self._onRedPointUpdate, self)
+end
+
+function SelectBattlePVPLayer:_onUpdate(dt)
+    if self._intervalTime > 1 then
+        self._intervalTime = 0
+        self:_updateTopNum()
+    end
+    self._intervalTime = self._intervalTime + dt
+end
+
+function SelectBattlePVPLayer:_onBuyRet()
+    self:_updateFightNum()
+end
+
+function SelectBattlePVPLayer:onExit()
+    self:unscheduleUpdate()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+end
+
+function SelectBattlePVPLayer:_initData()
+    self._outputResData = G_Me.selectBattleData:getOutputResData()
+end
+
+function SelectBattlePVPLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SelectBattlePVPLayer","selectBattle") )
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    self._csbNode:updateLabel("Text_challenge_title", {
+        text = G_lang.get("common_text_challenge_count",{num=""})
+    })
+
+    local themeType = G_Me.selectBattleData:getThemeType(self._fightType)
+    local themeRes = SelectBattleConst.THEME_TYPE_RES[themeType]
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl = themeRes.bgUrl, alignType = display.CENTER})
+    UpdateNodeHelper.addFuncImageTitle(self._csbNode,themeRes.textUrl,true,nil,nil,0.8)--5.8.0优化，使用代码创建-三清擂台界面
+    UpdateNodeHelper.addHelpAndBackNode(self._csbNode,handler(self,self._onHelpBtn))
+
+    self:_addSceneEffect()
+
+    self._csbNode:getSubNodeByName("Panel_info"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2, true)
+    self._csbNode:getSubNodeByName("Panel_middle"):setVisible(false)
+
+
+    self._csbNode:updateLabel("Text_is_join",{
+        text = G_lang.get("lang_select_battle_no_sure_level"),
+        visible = false
+    })
+
+    self._csbNode:updateLabel("Text_endInfo1",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = true,
+        text = G_lang.get("lang_select_battle_battle_over1"),
+        visible = false,
+    })
+
+    self._csbNode:updateLabel("Text_endInfo2",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = true,
+        text = G_lang.get("lang_select_battle_battle_over2"),
+        visible = false,
+    })
+
+    local panelCurrLevel = self._csbNode:getSubNodeByName("Panel_curr_level")
+    panelCurrLevel:addClickEventListenerEx(handler(self,self._onClickLevelInfo))
+    panelCurrLevel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2, true)
+    panelCurrLevel:updateLabel("Text_nextInfo",{
+        color = G_Colors.COLOR_SCENE_TIP,
+        text =  G_lang.get("lang_select_battle_pvp_next_stage_info"),
+    })
+
+    panelCurrLevel:updateLabel("Text_levelInfo",{
+        color = G_Colors.COLOR_SCENE_TIP,
+        text = G_lang.get("lang_select_battle_level_score"),
+    })
+    panelCurrLevel:updateLabel("Text_levelInfo_num",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+    })
+
+    panelCurrLevel:updateLabel("Text_nextInfo_num",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+    })
+
+    panelCurrLevel:updateLabel("Text_maxLevelInfo",{
+        color = G_Colors.COLOR_SCENE_NOTE,
+        text = G_lang.get("lang_select_battle_max_level"),
+    })
+
+    self:_initBtns()
+    self:_initTopInfo()
+end
+
+--场景特效
+function SelectBattlePVPLayer:_addSceneEffect()
+    UpdateNodeHelper.updateCommonSceneEffect(self._csbNode,{
+        effect = "effect_sqzd_ppjm"
+    })
+end
+
+--点击显示当前段位产出弹框
+function SelectBattlePVPLayer:_onClickLevelInfo(sender)
+    if not G_Me.selectBattleData:isInRewardTime() then --整个赛季领取时间结束
+        G_Popup.tip(G_lang.get("lang_select_battle_over_award_time_tip"))
+        return
+    end
+    local isJoin = G_Me.selectBattleData:isCurFightJoin(self._fightType)
+    if not isJoin then
+        G_Popup.tip(G_lang.get("lang_select_battle_not_join_tip"))
+        return
+    end
+    --当前最新的领奖时间是否大于擂台结束时间
+    local curGameInfo = G_Me.selectBattleData:getGameInfo(self._fightType)
+    local _,endTime = G_Me.selectBattleData:getTimeInfo(self._fightType)
+    if curGameInfo.awardTime > endTime then
+        G_Popup.tip(G_lang.get("lang_select_battle_not_have_out_put_tip"))
+        return
+    end
+    local themeType = G_Me.selectBattleData:getThemeType(self._fightType)
+    G_HandlersManager.selectBattleHandler:sendGetOutputAward(themeType,false)
+end
+
+function SelectBattlePVPLayer:_updateView()
+    self:_updateTopNum()
+    self:_updateCurGrade()
+    self:_onRedPointUpdate()
+    self:_updateBottom()
+end
+
+function SelectBattlePVPLayer:_updateBottom()
+    local fightNumCon = self._csbNode:getSubNodeByName("Image_fight_count")
+    local endInfo1 = self._csbNode:getSubNodeByName("Text_endInfo1")
+    local endInfo2 = self._csbNode:getSubNodeByName("Text_endInfo2")
+    fightNumCon:setVisible(false)
+    endInfo1:setVisible(false)
+    endInfo2:setVisible(false)
+    local btnPVP = self._csbNode:getSubNodeByName("Node_btn_PVP")
+    if G_Me.selectBattleData:isInTheGame(self._fightType) then
+        fightNumCon:setVisible(true)
+        self:_updateFightNum()
+        btnPVP:setVisible(true)
+    else
+        endInfo1:setVisible(true)
+        endInfo2:setVisible(true)
+        btnPVP:setVisible(false)
+    end
+end
+
+function SelectBattlePVPLayer:_updateFightNum()
+    local fightNum = G_Me.selectBattleData:getFightNum()
+    local challengeText = self._csbNode:getSubNodeByName("Text_challenge_num")
+    challengeText:setString(tostring(fightNum))
+end
+
+function SelectBattlePVPLayer:_onOutputAwardGet(decodeBuffer)
+    local awards = rawget(decodeBuffer,"awards") or {}
+    G_Popup.awardSummary(awards)
+    self:_updateView()
+end
+
+function SelectBattlePVPLayer:_onLookOutputRet(decodeBuffer)
+    G_Popup.newPopup(function ()
+        return require("app.scenes.selectBattle.SelectBattleGetOutputPopup").new(self._fightType,decodeBuffer)
+    end,nil,nil,true)
+end
+
+--初始化按钮
+function SelectBattlePVPLayer:_initBtns()
+    local nodeAreaRank = self._csbNode:getSubNodeByName("ProjectNode_area_rank")
+    UpdateNodeHelper.updateUIBigButton(nodeAreaRank,{
+        texture = G_Url:getUI_icon("icon_selectbattlerank"),
+        callback = handler(self, self._onBtnAreaRankPopup),
+        text = G_lang.get("lang_select_battle_rank_area"),
+    })
+
+    local nodeGradeAward = self._csbNode:getSubNodeByName("ProjectNode_grade_award")
+    UpdateNodeHelper.updateUIBigButton(nodeGradeAward,{
+        texture = G_Url:getUI_icon("icon_lv1_jiangli"),
+        callback = handler(self, self._onBtnGradeAward),
+        text = G_lang.get("lang_select_battle_grade_award"),
+    })
+
+    local shopBtn = self._csbNode:getSubNodeByName("ProjectNode_shop")
+    UpdateNodeHelper.updateUIBigButton(shopBtn,{
+        texture = G_Url:getUI_icon("icon_lv2_selectbattleshop"),
+        callback = handler(self, self._onBtnShop),
+        text = G_ConfigHelper.getShopNameById(ShopConst.SELECT_BATTLE_SHOP),
+        redPoint = G_Me.shopSeasonData:isRedPointShow(ShopConst.SELECT_BATTLE_SHOP)
+    })
+
+    local awardButton = self._csbNode:getSubNodeByName("ProjectNode_daily_reward")
+    UpdateNodeHelper.updateUIBigButton(awardButton,{
+        texture = G_Url:getUI_icon("icon_lv1_begoddaily"),
+        callback = handler(self, self._onDailyRewardClick),
+        text = G_lang.get("lang_select_battle_daily_reward"),
+        redPoint = G_Me.selectBattleData:isDailyRewardRed()
+    })
+
+    local defenseBuzhenBtn = self._csbNode:getSubNodeByName("ProjectNode_defense_buzhen")
+    UpdateNodeHelper.updateUISmallButton(defenseBuzhenBtn,{
+        texture = G_Url:getUI_icon("icon_lv2_buzhen"),
+        callback = handler(self, self._onBtnDefenseBuzhen),
+        text = G_lang.get("lang_select_battle_defense_buzhen"),
+        fontSize = 20,
+    })
+
+    local logBtn = self._csbNode:getSubNodeByName("ProjectNode_log")
+    UpdateNodeHelper.updateUISmallButton(logBtn,{
+        texture = G_Url:getUI_icon("icon_lv2c_01jj"),
+        callback = handler(self, self._onBtnLog),
+        text = G_lang.get("lang_select_battle_btn_log"),
+        fontSize = 20,
+    })
+
+    --帮助按钮
+    self._csbNode:updateButton("Button_buff_help", handler(self, self._onHelpClick))
+
+    --匹配按钮
+    UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_btn_PVP"), {
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("lang_select_battle_battle_match"),
+        callback = handler(self,self.onPVPMatchClick)
+    })
+
+    --购买挑战次数
+    self._csbNode:updateButton("Button_add",function()
+        self:_showBuyFightNum()
+    end)
+end
+
+--显示购买挑战次数
+function SelectBattlePVPLayer:_showBuyFightNum( )
+    SelectBattleHelper.buyFightNumHandle()
+end
+
+function SelectBattlePVPLayer:_onBtnAreaRankPopup()
+    G_Popup.newPopup(function ()
+        return require("app.scenes.selectBattle.SelectBattlePVPRankPopup").new()
+    end)
+end
+
+function SelectBattlePVPLayer:_onBtnGradeAward()
+    G_Popup.newPopup(function ()
+        return require("app.scenes.selectBattle.SelectBattlePVPGradeAwardPopup").new(self._fightType)
+    end)
+end
+
+function SelectBattlePVPLayer:_onBtnShop()
+    G_ModuleDirector:pushModule(nil,function (  )
+        return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.SELECT_BATTLE_SHOP)
+    end)
+end
+
+function SelectBattlePVPLayer:_onBtnDefenseBuzhen()
+    if G_Me.selectBattleData:isInTheGame(self._fightType) then
+        G_Popup.newPopup(function ()
+            return require("app.scenes.selectBattle.SelectBattleBuffSetPopup").new(self._fightType,SelectBattleConst.BUFF_SET_DEFENSE)
+        end)
+    else
+        G_Popup.langTip("lang_select_battle_battle_over1")
+    end
+end
+
+function SelectBattlePVPLayer:_onDailyRewardClick()
+    G_Popup.newPopup(function ()
+        return require("app.scenes.selectBattle.SelectBattleDailyReawrdPopup").new()
+    end)
+end
+
+function SelectBattlePVPLayer:_onBtnLog()
+    G_Popup.newPopup(function ()
+        return require("app.scenes.selectBattle.SelectBattlePVPLogPopup").new(self._fightType)
+    end)
+end
+
+function SelectBattlePVPLayer:_onHelpClick()
+    SelectBattleHelper.openBuffAddPop(self._fightType)
+end
+
+--初始化时间
+function SelectBattlePVPLayer:_initTopInfo()
+    local topInfoText = {}
+    topInfoText[1] = G_lang.get("lang_select_battle_fight_over_time")
+    topInfoText[2] = G_lang.get("lang_select_battle_battle_area_rank")
+    for i=1, 2 do
+        self._csbNode:updateLabel("Text_info"..i.."_num", {
+            color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            text = "",
+        })
+        self._csbNode:updateLabel("Text_info"..i, {
+            text =  topInfoText[i],
+            color = G_Colors.COLOR_SCENE_TIP,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        })
+    end
+    --热点胚子提示
+    local themeType = G_Me.selectBattleData:getThemeType(self._fightType)
+    local themeNameStr = G_lang.get("lang_select_buff_add_type"..tostring(themeType))
+    self._csbNode:updateLabel("Text_info_hot", {
+        text =  G_lang.get("lang_select_battle_hot_tip",{themeName = themeNameStr}),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+    --跟新热点buff
+    local paramsList = SelectBattleHelper.getHotParamsList(self._fightType)
+    local iconNode = nil
+    for i = 1, 3 do
+        iconNode = self._csbNode:getSubNodeByName("ProjectNode_buff"..i)
+        iconNode:setVisible(false)
+        if paramsList[i] then
+            UpdateNodeHelper.updateCommonIconNode(iconNode,
+                    paramsList[i],
+                    function (  )
+                        SelectBattleHelper.openBuffInfoPopup( themeType,paramsList[i].type,paramsList[i].value,iconNode )
+                    end
+            )
+            iconNode:setVisible(true)
+        end
+        iconNode:setScale(0.5)
+    end
+end
+
+--更新当前段位信息
+function SelectBattlePVPLayer:_updateCurGrade( )
+    local curGradeId = G_Me.selectBattleData:getPlayerStage(self._fightType)
+    local currScore = G_Me.selectBattleData:getScore(self._fightType)
+    local nextGradeId = G_Me.selectBattleData:getPlayerLevelInfoByStage(curGradeId+1)
+    local nextGradeInfo = SelectBattleHelper.getGradeInfoById(curGradeId+1)
+
+    self._csbNode:getSubNodeByName("Panel_middle"):setVisible(true)
+
+    local panelCurrLevel = self._csbNode:getSubNodeByName("Panel_curr_level")
+    if panelCurrLevel then
+        local projNodeIcon = panelCurrLevel:getSubNodeByName("ProjectNode_icon")
+        local projNodeName = panelCurrLevel:getSubNodeByName("ProjectNode_grade_name")
+        SelectBattleHelper.updateLevelIcon(projNodeIcon,curGradeId,self._fightType)
+        SelectBattleHelper.updateLevelText(projNodeName,curGradeId,self._fightType)
+        projNodeName:getSubNodeByName("Image_name_bg"):setVisible(false)
+
+        --未定级过滤显示
+        local isJoin = G_Me.selectBattleData:isCurFightJoin(self._fightType)
+        self._csbNode:updateLabel("Text_is_join",{
+            visible = not isJoin,
+        })
+        projNodeName:setVisible(isJoin)
+        local ShaderUtils = require("app.common.ShaderUtils")
+        if isJoin then
+            ShaderUtils.removeFilter(projNodeIcon)
+        else
+            ShaderUtils.applyGrayFilter(projNodeIcon)
+        end
+
+        panelCurrLevel:updateLabel("Text_levelInfo_num",{
+            text = currScore,
+        })
+        panelCurrLevel:updateLabel("Text_nextInfo_num",{
+            text = "",
+        })
+        if nextGradeId == nil then
+            panelCurrLevel:updateLabel("Text_maxLevelInfo",{
+                text = G_lang.get("lang_select_battle_max_level"),
+                visible = true,
+            })
+            panelCurrLevel:updateLabel("Text_nextInfo",{
+                visible = false
+            })
+        else
+            panelCurrLevel:updateLabel("Text_maxLevelInfo",{
+                visible = false
+            })
+            panelCurrLevel:updateLabel("Text_nextInfo_num",{
+                text = nextGradeInfo.min,
+            })
+        end
+    end
+end
+
+function SelectBattlePVPLayer:_updateTopNum()
+    local startTime,endTime = G_Me.selectBattleData:getTimeInfo(self._fightType)
+    local timeText = G_ServerTime:getLeftFormat(endTime)
+
+    local nowTime = G_ServerTime:getTime()
+    if nowTime >= endTime then
+        timeText = G_lang.get("activity_text_is_over")
+    end
+
+    local function getValueDesc(value)
+        if value == nil then
+            return G_lang.get("mission_not_borad")
+        end
+        if value > 0 then
+            return value
+        end
+        return G_lang.get("mission_not_borad")
+    end
+
+    local numList = {}
+    numList[1] = timeText
+    numList[2] = getValueDesc( G_Me.selectBattleData:getGroupRank() )
+
+    for i=1, 2 do
+        self._csbNode:updateLabel("Text_info"..i.."_num", {
+            text = tostring(numList[i]),
+        })
+    end
+end
+
+function SelectBattlePVPLayer:onPVPMatchClick( sender )
+    if G_Me.selectBattleData:isInTheGame(self._fightType) == false then
+        G_Popup.tip(G_lang.get("lang_select_battle_battle_over1"))
+        return
+    end
+    G_ModuleDirector:pushModule(nil,function()
+        return require("app.scenes.selectBattle.SelectBattlePVPMatchScene").new(self._fightType)
+    end)
+end
+
+-- 帮助按钮
+function SelectBattlePVPLayer:_onHelpBtn( ... )
+   SelectBattleHelper.openHelpPop()
+end
+
+---收到服务端的红点刷新消息
+function SelectBattlePVPLayer:_onRedPointUpdate()
+    self:_updateGradeAwardPoint()
+    self:_updateLogRedPoint()
+    self:_updateOutputRedPoint()
+    self:_updateDailyAwardPoint()
+end
+
+function SelectBattlePVPLayer:_updateGradeAwardPoint()
+    local nodeGradeAward = self._csbNode:getSubNodeByName("ProjectNode_grade_award")
+    nodeGradeAward:updateImageView("Image_red_dot",{visible = G_Me.selectBattleData:isGradeAwardRed(self._fightType)})
+end
+
+function SelectBattlePVPLayer:_updateLogRedPoint()
+    local logBtn = self._csbNode:getSubNodeByName("ProjectNode_log")
+    logBtn:updateImageView("Image_red_dot",{visible = G_Me.selectBattleData:isLogRed(self._fightType)})
+end
+
+function SelectBattlePVPLayer:_updateOutputRedPoint()
+    local panelCurrLevel = self._csbNode:getSubNodeByName("Panel_curr_level")
+    panelCurrLevel:updateImageView("Image_output_red",{visible = G_Me.selectBattleData:isOutputRed(self._fightType)})
+end
+
+function SelectBattlePVPLayer:_updateDailyAwardPoint()
+    local awardButton = self._csbNode:getSubNodeByName("ProjectNode_daily_reward")
+    UpdateNodeHelper.updateUIBigButton(awardButton,{
+        redPoint = G_Me.selectBattleData:isDailyRewardRed(),
+        visible = self:_isCurDailyAwardShow(),
+    })
+end
+
+function SelectBattlePVPLayer:_isCurDailyAwardShow()
+    local result = true
+    local fightType = SelectBattleConst.FIGHT_TYPE1
+    local _,endTime = G_Me.selectBattleData:getTimeInfo(SelectBattleConst.FIGHT_TYPE1)
+    if G_ServerTime:getTime() > endTime then
+        fightType = SelectBattleConst.FIGHT_TYPE2
+    end
+    if self._fightType ~= fightType then
+        result = false
+    end
+    return result
+end
+
+--段位发生变化播放特效
+function SelectBattlePVPLayer:_onGradeChange()
+    self:_updateTopNum()
+    self:_updateCurGrade()
+
+    local panelCurGrade = self._csbNode:getSubNodeByName("Panel_curr_level")
+    local nodeEffect =  panelCurGrade:getSubNodeByName("Node_effect")
+    local change = nodeEffect:getChildByName("effect_duanwei_change")
+    if change then
+        change:stopAllActions()
+        change:removeFromParent(true)
+    end
+
+    local effectPlay = EffectNode.new("effect_duanwei_change")
+    effectPlay:play()
+    effectPlay:setName("effect_duanwei_change")
+    nodeEffect:addChild(effectPlay)
+end
+
+return SelectBattlePVPLayer

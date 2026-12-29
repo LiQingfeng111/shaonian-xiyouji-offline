@@ -1,0 +1,831 @@
+--[[
+	Author:			shuihuo
+	Data:			2018.10.8
+	Description:	盘丝洞关卡主页面
+	Version:		3.3.0
+]]
+
+local SpiderCaveStageLayer = class("SpiderCaveStageLayer",function()
+	return display.newLayer()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local SpiderCaveHoleNode = require("app.scenes.spiderCave.SpiderCaveHoleNode")
+local SchedulerHelper = require("app.common.SchedulerHelper")
+local SpiderCaveConst = require("app.const.SpiderCaveConst")
+local TextHelper = require("app.common.TextHelper")
+local SpiderCaveHelper = require("app.scenes.spiderCave.SpiderCaveHelper")
+
+function SpiderCaveStageLayer:ctor(params)
+	-- body
+	self:setNodeEventEnabled(true)
+	self._datas = params or {}
+	self._stageId = self._datas.stageId  --章节id
+	self._csbNode = nil
+	self._handler = nil   --全局定时器
+	self._handlerLoop = nil --每批蜘蛛缩下去定时器
+	self._caveLists = {}  --蜘蛛洞列表1~CAVE_NUM
+
+
+	self._isStop = false  --是否暂停
+	self._recondTime = ufhelper:getTickCount()  --控制攻击ms时间戳
+	self._subAttrNum = 0 --控制属性上飘文字多条控制
+	self:_initData(self._datas) --初始化信息
+end
+
+--数据初始化
+function SpiderCaveStageLayer:_initData(datas)
+	self._loopTime = tonumber(G_ConfigHelper.getParameterValue("spider_cave_loop_time")) --批次循环时间s
+	self._caveAppearNum = tonumber(G_ConfigHelper.getParameterValue("spider_cave_left_monster")) --未死亡下次出现数量
+	self._interval = tonumber(G_ConfigHelper.getParameterValue("spider_cave_attack_interval"))--时间间隔控制ms
+	self._monsterTime = tonumber(G_ConfigHelper.getParameterValue("spider_cave_stay_time")) --蜘蛛存在时间ms
+	self._timeLoopEnd = (self._monsterTime)/1000 - self._loopTime + 1
+
+	self._monsterConsts = {}        --种类对应常数
+	self._monsterSocre = {}         --对应评价
+	self._spiderInfos = {}          --未打死的怪物池，记录血量和类型
+	self._monsterAppearNums = {}    --批次出现怪物数量
+	self._monsterInfo = {}          --怪物信息
+	self._monsterDamage = {}        --扣血最高伤害和最低伤害
+	self._eggAppearNums = {}
+	for i = 1,3 do
+		local score = G_ConfigHelper.getParameterValue("spider_cave_evaluate"..i)
+		self._monsterSocre[i] = tonumber(score) --万分比转百分比
+	end
+
+	local stageInfo = G_ConfigHelper.get("spider_cave_stage_info",self._stageId)
+	for i=1,SpiderCaveConst.MONSTER_TYPE do
+		local spiderCfg = G_ConfigHelper.get("spider_cave_spider_info",i)
+		local mcont = spiderCfg["para_m_"..stageInfo.stage_type]
+		self._monsterConsts[i] = tonumber(mcont)
+		local teamId = stageInfo["monster_team_id"..i]
+		local monsterInfo = {}
+		if teamId > 0 then
+			local monsterAttr = self:_getMonsterTeamAttr(teamId)
+			monsterInfo.hp = monsterAttr.hp
+		else
+			monsterInfo.hp = 0
+		end 
+		monsterInfo.id = teamId
+		monsterInfo.idx = i
+		monsterInfo.cfg = spiderCfg
+		self._monsterInfo[i] = monsterInfo
+	end
+	local idx = SpiderCaveConst.MONSTER_TYPE + 1
+	self._monsterInfo[idx] = {
+		id = 0,
+		hp = 1,--蜘蛛卵默认血量为1
+		idx = idx,
+		cfg = G_ConfigHelper.get("spider_cave_spider_info",idx)
+	}
+
+	table.sort(self._monsterSocre, function(a,b)
+		return a > b
+	end)
+	local monsterDamage = self._datas.monsterDamage
+	for i=1,#monsterDamage do
+		local damage = monsterDamage[i]
+		local damageInfo = {}
+		damageInfo.maxDamage = damage.max_damage
+		damageInfo.minDamage = damage.min_damage
+		self._monsterDamage[damage.monster_id] = damageInfo
+	end
+
+	local batchNums = require("app.cfg.spider_cave_batch_num")
+	local len = batchNums.getLength()
+    for i=1,len do
+        local batchInfo = batchNums.indexOf(i)
+        self._monsterAppearNums[batchInfo.id] = batchInfo.number
+        if stageInfo.stage_type ~= SpiderCaveConst.COMMON_TYPE then
+        	self._eggAppearNums[batchInfo.id] = batchInfo.number1
+        end
+    end
+
+    self:_initResetData()
+end
+
+--重置变动的数据
+function SpiderCaveStageLayer:_initResetData()
+	-- body
+	self._batch = 0  --蜘蛛出现批次
+	self._allTime = tonumber(G_ConfigHelper.getParameterValue("spider_cave_time"))  --总共时间s
+	self._bossAttrPercent = SpiderCaveConst.TEN_PERCENT  --万分比整数，用于显示boss万分比减少
+
+	--记录每一批蜘蛛信息
+	self._caveMonsterInfo = {}
+	self._spiderInfos = {}
+
+	--------monstinfo-----------
+	self._monsterNums = {}	        --种类对应数量
+	self._spiderCaveMonsterInfo = {}  --统计打死怪物信息
+	local stageInfo = G_ConfigHelper.get("spider_cave_stage_info",self._stageId)
+	for i=1,SpiderCaveConst.MONSTER_TYPE + 1 do
+		local cfg = self._monsterInfo[i].cfg
+		self._monsterNums[i] = cfg["num_"..stageInfo.stage_type]
+		local id = self._monsterInfo[i].id
+		self._spiderCaveMonsterInfo[i] = {monsterNum = 0,percent = 0,idx = i,color = cfg.color,id = id}
+	end
+	--------bossinfo-----------
+	self._bossAttr = self:_getMonsterTeamAttr(stageInfo.boss_team_id)
+end
+
+--获取攻防血属性
+function SpiderCaveStageLayer:_getMonsterTeamAttr(teamId)
+	-- 怪物阵容多6位，1是波数固定
+	local monsterTeam = G_ConfigHelper.get("monster_team",teamId,1)
+	local totalHp = 0
+	local totalAttack = 0
+	local totalDefense = 0
+	for i=1,6 do
+		local mid = monsterTeam["monster_"..i]
+		if mid > 0 then
+			local monsterInfo = nil
+			if monsterTeam.sheet == 1 then
+				monsterInfo = G_ConfigHelper.get("monster_info",mid)
+			else
+				monsterInfo = G_ConfigHelper.get("monster_info_new",mid)
+			end
+			totalHp = totalHp + monsterInfo.hp
+			totalAttack = totalAttack + monsterInfo.attack
+			totalDefense = totalDefense + monsterInfo.defense
+		end
+	end
+	return {hp=totalHp,attack=totalAttack,defense=totalDefense}
+end
+
+--怪物池里剩余数量
+function SpiderCaveStageLayer:_getMonsterLeftNum( ... )
+	-- body
+	local num = 0
+	for i=1,#self._monsterNums do
+		num = num + self._monsterNums[i]
+	end
+	return num
+end
+
+function SpiderCaveStageLayer:onEnter( ... )
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPIDER_CAVE_CHALLENGE_BOSS,self._onBossChallengeEnd,self)
+	self:_initUI()
+end
+
+function SpiderCaveStageLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("SpiderCaveStageLayer","spiderCave"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._caveLists = {}	
+	for i=1,SpiderCaveConst.CAVE_NUM do
+		local hole = SpiderCaveHoleNode.new(i,handler(self,self._clickCave))
+		self._csbNode:getSubNodeByName("cave_"..i):addChild(hole)
+		self._caveLists[i] = hole
+	end
+
+	self._nodeBoss = self._csbNode:getSubNodeByName("Node_boss")
+    local monster = require("app.effect.EffectNode").new("effect_act_bdpsd_ready04")
+	monster:play()
+	self._nodeBoss:addChild(monster)
+
+	self:_showGameSettingVisible(false)
+	self:_initButton()
+	self:_updateBossAttr(0)
+
+	self._csbNode:updateLabel("Text_boss_hp_info",G_lang.get("common_text_attr"))
+	self._csbNode:updateLabel("BitmapFontLabel_time",tostring(self._allTime))
+	self:_addSceneEffect()
+
+	--隐藏聊天界面
+	require("app.common.ChatFloatingHelper").setFloatingVisible(false)
+	self:_startGameCountDown()
+end
+
+function SpiderCaveStageLayer:_startGameCountDown()
+	local stageInfo = G_ConfigHelper.get("spider_cave_stage_info",self._stageId)
+	--倒计时开始
+	G_Popup.newPopup(function()
+		local countDownParams = {
+			time = SpiderCaveConst.TIME_SPIDER_CAVE,
+			descText = G_lang.get("lang_spider_cave_desc_battle"..stageInfo.stage_type),
+		}
+        return require("app.common.CommonCountDownNode").new(countDownParams,handler(self,self._gameStart))
+    end)
+end
+
+function SpiderCaveStageLayer:_initButton()
+	-- body
+	local nodeSet = self._csbNode:getSubNodeByName("ProjectNode_set")
+	UpdateNodeHelper.updateUIBigButton(nodeSet,{
+		texture = G_Url:getUI_icon("main_lv2_shezhi"),
+		callback = handler(self, self._showGameSetting),
+		text = G_lang.get("lang_user_setting"),
+	})
+	nodeSet:getSubNodeByName("Button_ui"):setEnabled(false)
+
+	UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_game"),{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_continue"),
+		callback = handler(self, self._showGameSetting)
+	})
+	UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_exit"),{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_quit"),
+		callback = handler(self, self._exitGame)
+	})
+	UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_regame"),{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_restart"),
+		callback = handler(self, self._restart)
+	})
+end
+
+--打蜘蛛正式开始
+function SpiderCaveStageLayer:_gameStart( ... )
+	-- body
+	self._batch = 1  
+	self:_refreshMonster()
+	local btnSet = self._csbNode:getSubNodeByName("ProjectNode_set")
+	btnSet:getSubNodeByName("Button_ui"):setEnabled(true)
+	self._handler = SchedulerHelper.newCountdown(self._allTime,1,handler(self,self._sepFun),handler(self,self._stepOverFun))
+end
+
+--更新boss属性百分比
+function SpiderCaveStageLayer:_updateBossAttr(subPercent,isAdd)
+	-- body
+	if subPercent == nil then return end
+
+	local oldPercent = self._bossAttrPercent / 100
+	self._bossAttrPercent = isAdd and (self._bossAttrPercent + subPercent) or (self._bossAttrPercent - subPercent)
+	local numPercent = self._bossAttrPercent/100
+	numPercent = numPercent < 100 and numPercent or 100
+	numPercent = numPercent > 0 and numPercent or 0
+	local percent = string.format("%.2f",numPercent).."%"
+	self._csbNode:getSubNodeByName("LoadingBar_boss_hp"):setPercent(numPercent)
+	local txtHp = self._csbNode:getSubNodeByName("Text_boss_hp")
+	txtHp:updateTxtValue(percent)
+
+	local delay = 0.25
+	if self._subAttrNum > 9 then
+    	delay = 0.1
+    end
+	if numPercent ~= oldPercent then
+		local hit = require("app.effect.EffectNode").new("effect_guildboss_hit")
+		hit:play()
+		hit:setScale(0.6)
+		hit:setAutoRelease(true)
+		hit:setPositionY(90)
+		self._nodeBoss:addChild(hit)
+
+		local subTime = self._subAttrNum*delay
+		local subHp = math.ceil(self._bossAttr.hp*subPercent/100) 
+		local subAttack = math.ceil(self._bossAttr.attack*subPercent/100) 
+		local subDefense = math.ceil(self._bossAttr.defense*subPercent/100)
+		local subList = {
+			{txt = G_lang.get("team_txt_attack"),damage = subAttack}, 
+			{txt = G_lang.get("team_txt_defense"),damage = subDefense}, 
+			{txt = G_lang.get("team_txt_life"),damage = subHp},
+		}
+		for i=1,#subList do
+			self._subAttrNum = math.min(self._subAttrNum+1,10)
+			txtHp:runAction(cc.Sequence:create(
+		    	cc.DelayTime:create((i-1)*delay+subTime),
+		    	cc.CallFunc:create(function()
+	                self:_showBossSubAttrs(subList[i].txt,subList[i].damage,isAdd)
+	                self._subAttrNum = math.max(self._subAttrNum-1,0)
+	            end)
+		    ))
+		end
+	end
+end
+
+--显示扣除多少属性值
+function SpiderCaveStageLayer:_showBossSubAttrs(txt,damage,isAdd)
+	-- body
+	local strDeamage = txt..(isAdd and "+ " or "-")..TextHelper.getAmountText(damage)
+	local textTTF = cc.Label:createWithTTF(strDeamage,G_Path.getNormalFont(),30)
+    local node = self._csbNode:getSubNodeByName("Text_boss_hp_info")
+    textTTF:setColor(isAdd and G_Colors.COLOR_POPUP_ADD_PROPERTY or G_Colors.getColor(6))  --红色品质色
+    textTTF:setPosition(cc.p(30,40))
+    textTTF:setAnchorPoint(cc.p(0.5,0.5))
+    textTTF:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+    node:addChild(textTTF)
+
+    local cTime = 0.8
+    textTTF:runAction(cc.Sequence:create(
+    	cc.Spawn:create(
+	    	cc.FadeOut:create(1),
+	    	cc.ScaleTo:create(2,0.6),
+	    	cc.MoveBy:create(cTime,cc.p(0,100))
+    	),
+    	cc.RemoveSelf:create()
+    ))
+end
+
+--每秒计时事件
+function SpiderCaveStageLayer:_sepFun()
+	-- body
+	self._allTime = self._allTime - 1
+	if self._allTime < 0 then
+		return
+	end
+
+	self._csbNode:updateLabel("BitmapFontLabel_time",tostring(self._allTime))
+	--该清理怪了,未死的放入池中,下一批中随机产生(目前每loopTime秒一循环，提前1s进行延长timeLoopEnd毫秒清算)
+	if self._allTime%self._loopTime == 1 then
+		if self._handlerLoop ~= nil then
+			SchedulerHelper.cancelCountdown(self._handlerLoop)
+			self._handlerLoop = nil
+		end
+		self:_monsterLoopTimeEndEX()
+		self._handlerLoop = SchedulerHelper.newCountdown(self._timeLoopEnd,self._timeLoopEnd,nil,handler(self,self._monsterLoopTimeEnd))
+	end
+	--该刷怪物了
+	if self._allTime%self._loopTime == 0 and self._allTime > 0 then
+		self._batch = self._batch + 1
+		self:_refreshMonster()
+	end
+end
+
+
+--计时器结束
+function SpiderCaveStageLayer:_stepOverFun()
+	-- body
+	self._handler = nil
+	self._csbNode:getSubNodeByName("ProjectNode_set"):getSubNodeByName("Button_ui"):setEnabled(false)
+	self:_showGameSettingVisible(false)
+	local score = SpiderCaveConst.TEN_PERCENT - self._bossAttrPercent
+	local index = #self._monsterSocre
+	for i=1,#self._monsterSocre do
+		if score >= self._monsterSocre[i] then
+			index = i
+			break
+		end
+	end
+	local scoreIcon = "w_img8a_signet0"..(6-index)
+	local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+	local result = {
+		winType = 1,
+		report = self._spiderCaveMonsterInfo,
+		scoreIcon = scoreIcon,
+		stageId = self._stageId,
+		magicKey = self._datas.magicKey,
+		callback = handler(self,self._sendBossChallenge)
+	}
+
+	--隐藏boss及属性
+	self._csbNode:getSubNodeByName("Image_progress_boss"):setVisible(false)
+	self._csbNode:getSubNodeByName("Node_boss"):setVisible(false)
+
+	--显示详细打掉boss信息
+    local resultPanel = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_SPIDER_CAVE,result,function()
+	end)
+    display.getRunningScene():addToPopupLayer(resultPanel)
+end
+
+--批次时间到
+function SpiderCaveStageLayer:_monsterLoopTimeEnd()
+	-- body
+	--self._spiderInfos = {}
+	for i=1,#self._caveLists do
+		local obj = self._caveLists[i]
+		if obj then
+			local monsterInfo = self._caveMonsterInfo[i]
+			if monsterInfo then
+				--计入未打死的蜘蛛,蜘蛛卵不计入
+				if monsterInfo.hp and monsterInfo.hp > 0 and monsterInfo.cfg.id ~= SpiderCaveConst.MONSTER_TYPE_EGG then
+					self._spiderInfos[#self._spiderInfos+1] = monsterInfo
+				end
+			end
+			obj:monsterHide()
+		end
+	end
+end
+
+
+function SpiderCaveStageLayer:_monsterLoopTimeEndEX()
+	for i=1,#self._caveLists do
+		local obj = self._caveLists[i]
+		if obj then
+			local monsterInfo = self._caveMonsterInfo[i]
+			if monsterInfo and SpiderCaveHelper.isFastSpider(monsterInfo.cfg) then
+				if monsterInfo.hp and monsterInfo.hp > 0 then
+					self._spiderInfos[#self._spiderInfos+1] = monsterInfo
+				end
+				obj:monsterHide()
+			end
+			
+		end
+	end
+end
+
+--刷新怪物
+function SpiderCaveStageLayer:_refreshMonster()
+	self._caveMonsterInfo = {}
+	local monsters = {}   --刷出的怪物信息
+	local monsterNum = self._monsterAppearNums[self._batch] or 0
+	for i=1,monsterNum do
+		self:_calculMonsterNum(monsters)
+	end
+
+	local eggNum = self._eggAppearNums[self._batch] or 0
+	--logWarn(eggNum)
+	for i = 1,eggNum do
+		monsters[#monsters+1] = clone(self._monsterInfo[SpiderCaveConst.MONSTER_TYPE + 1])
+	end
+	--随机出上一批未打死的蜘蛛
+	local caveNum = self._caveAppearNum
+	caveNum = math.min(caveNum,#self._spiderInfos)
+	local addNum = 0
+	while addNum < caveNum do
+		local r = math.random(1,#self._spiderInfos)
+		local info = self._spiderInfos[r]
+		monsters[#monsters+1] = clone(info)
+		table.remove(self._spiderInfos, r)
+		addNum = addNum + 1
+	end
+	self._spiderInfos = {}
+	
+	--随机洞出蜘蛛
+	local caveList = self:_calculRandCave(#monsters)
+	for i=1,#caveList do 
+		local cave = caveList[i]
+		local caveObj = self._caveLists[cave]
+		if caveObj then
+			caveObj:updateInfo(monsters[i])
+		end
+
+		self._caveMonsterInfo[cave] = {
+			id = monsters[i].id,
+			hp = monsters[i].hp,
+			hole = cave,
+			idx = monsters[i].idx,
+			attackNum = monsters[i].attackNum or 0,
+			initHp = monsters[i].initHp or monsters[i].hp,
+			cfg = monsters[i].cfg,
+		}
+	end
+end
+
+function SpiderCaveStageLayer:_updateSpiderCaveMonsterInfo(monsterInfo)
+	-- 统计数据，用于结算展示和发送服务端
+	if not monsterInfo then return end
+	local spiderInfo = self._spiderCaveMonsterInfo[monsterInfo.idx]
+	if spiderInfo then
+		spiderInfo.monsterNum = spiderInfo.monsterNum + 1
+		local deadInfo = spiderInfo[monsterInfo.attackNum]
+		if deadInfo then
+			deadInfo.monsterNum = deadInfo.monsterNum + 1
+		else
+			spiderInfo[monsterInfo.attackNum] = {monsterNum = 1}
+		end
+		
+		local effectAttackNum = SpiderCaveHelper.getEffectAttackNum(spiderInfo.idx,monsterInfo.attackNum)
+		local attrdecline = require("app.cfg.spider_cave_attrdecline_info")
+		local index = math.min(attrdecline.getLength(),effectAttackNum)
+		local cfg = G_ConfigHelper.get("spider_cave_attrdecline_info",index)
+		local decline = cfg["monster"..spiderInfo.idx]
+		self:_updateBossAttr(decline,SpiderCaveConst.MONSTER_TYPE_EGG == spiderInfo.idx)
+		spiderInfo.percent = spiderInfo.percent + decline
+	end
+end
+
+--生成不重复的随机洞
+function SpiderCaveStageLayer:_calculRandCave(caveNum)
+	-- body
+	local caveList = {}
+
+	local tempCaves = {}
+	for i=1,SpiderCaveConst.CAVE_NUM do
+		tempCaves[i] = i
+	end
+
+	local addNum = 0
+	while addNum < caveNum do
+		local r = math.random(1,#tempCaves)
+		local cave = tempCaves[r]
+		caveList[#caveList+1] = cave
+		table.remove(tempCaves, r)
+		addNum = addNum + 1
+	end
+	-- if caveNum == nil or caveNum > SpiderCaveConst.CAVE_NUM or caveNum < 1 then
+	-- 	return caveList
+	-- end
+
+	-- local temp = {}
+	-- for i=1,caveNum do 
+	-- 	local r = math.random(i,SpiderCaveConst.CAVE_NUM)
+	-- 	local cave = r
+	-- 	if temp[r] then
+	-- 		cave = temp[r]
+	-- 	end
+	-- 	caveList[#caveList+1] = cave
+	-- 	temp[r] = temp[i] or i
+	-- end
+	return caveList
+end
+
+function SpiderCaveStageLayer._isIncludeSpider(monsters,spiderType)
+	for i = 1,#monsters do
+		if monsters[i].idx == spiderType then
+			return true
+		end
+	end
+	return false
+end
+
+--计算出的怪物存储起来
+function SpiderCaveStageLayer:_calculMonsterNum(monsters)
+	-- body
+	--计算怪物对应概率
+	local probs = {}
+	for i=1,#self._monsterConsts do
+		if SpiderCaveHelper.isOnceSpider(i) and SpiderCaveStageLayer._isIncludeSpider(monsters,i) then
+			probs[i] = 0
+		else
+			local prob = self:_calculProbByMonster(i)
+			probs[i] = prob  --每个品种蜘蛛当前批次出现的概率，每个品质出现概率不一样
+		end
+	end
+
+	--计算相对概率
+	local allPro = 0
+	for i=1,#probs do
+		allPro = allPro + probs[i]  --三种蜘蛛概率总和
+	end
+	allPro = allPro == 0 and 1 or allPro  --确保分母不是0
+	--三种蜘蛛对应的相对概率，保证三个概率和是1，即mProbs[1]+mProbs[2]+mProbs[3]=1
+	local mProbs = {}   
+	for i=1,#probs do
+		mProbs[i] = probs[i] / allPro
+	end
+
+	--刷出怪物
+	local rand = math.random()
+	local minProb = 0  --品质怪物区间左
+	local maxProb = 0  --品质怪物区间右
+	for i=1,#mProbs do
+		--三种蜘蛛概率总和是1，即mProbs[1]+mProbs[2]+mProbs[3]=1
+		--对生成的随机数在[0,1)之间
+		--第一种蜘蛛范围是[0,mProbs[1])
+		--第二种蜘蛛范围是[0+mProbs[1],mProbs[1]+mProbs[2])之间
+		--第三种蜘蛛范围是[0+mProbs[1]+mProbs[2],1)之间
+		if i > 1 then
+			minProb = minProb + mProbs[i-1]  
+		end
+		maxProb = maxProb + mProbs[i]
+		if rand >= minProb and rand < maxProb then --找到类型怪物
+			self._monsterNums[i] = self._monsterNums[i] - 1
+			monsters[#monsters+1] = self._monsterInfo[i]
+			break
+		end
+	end
+end
+
+--计算所有怪物概率
+function SpiderCaveStageLayer:_calculProbByMonster(index)
+	--计算公式是，当前批次少于指定批次时，对应种类蜘蛛概率=种类数量/剩余所有蜘蛛总量*当前批次/蜘蛛种类常数
+	--当前批次大于等于指定批次时，对应种类蜘蛛概率=种类数量/剩余所有蜘蛛总量
+	local prob = 0
+	local allNum = self:_getMonsterLeftNum()
+	local mconst = self._monsterConsts[index]
+	if self._batch < mconst then
+		prob = self._monsterNums[index]/allNum*self._batch/mconst
+	else
+		prob = self._monsterNums[index]/allNum
+	end
+	return prob
+end
+
+--攻击怪物触发
+function SpiderCaveStageLayer:_clickCave(data)
+	if not data then return end
+	if data.id == nil or data.hp == 0 or data.hp == nil or self._isStop then return end
+
+	local curTime = ufhelper:getTickCount()
+	if curTime - self._recondTime < self._interval then
+		return
+	end
+
+	local damage = self._monsterDamage[data.id]
+	local hurt = 0
+	local caveInfo = self._caveMonsterInfo[data.hole]
+	if damage then
+		if damage.maxDamage == damage.minDamage then
+			hurt = damage.maxDamage
+		else
+			local diff = damage.maxDamage - damage.minDamage
+			local radio = math.random() --函数缺陷，ios不支持64位，参数范围勿传入浮点数
+			hurt = math.floor(damage.minDamage + (diff * radio))
+		end
+		if hurt > damage.maxDamage then
+			hurt = damage.maxDamage
+			--assert(nil,"hurt = "..tostring(hurt).." damage.maxDamage = "..tostring(damage.maxDamage))
+		elseif hurt < damage.minDamage then
+			hurt = damage.minDamage
+		end
+	elseif caveInfo and caveInfo.idx == SpiderCaveConst.MONSTER_TYPE_EGG then
+		hurt = caveInfo and caveInfo.hp or 0
+	end
+	
+	local isGuard = false
+	
+	if caveInfo then
+		if caveInfo.hp > 0 then
+			isGuard = SpiderCaveHelper.isGuard(caveInfo.attackNum,caveInfo.cfg) --盾可抵挡伤害
+			caveInfo.attackNum = caveInfo.attackNum + 1
+			if not isGuard then
+				if caveInfo.hp <= hurt then
+					caveInfo.hp = 0
+					self:_updateSpiderCaveMonsterInfo(caveInfo)
+				else
+					caveInfo.hp = caveInfo.hp - hurt
+				end
+			end
+		else
+			return
+		end
+	end
+
+	self._recondTime = ufhelper:getTickCount()
+	local EffectNode = require("app.effect.EffectNode")
+	local node = self._csbNode:getSubNodeByName("cave_"..data.hole)
+	G_AudioManager:playSoundById(9168)
+    local effectAttack = EffectNode.new("effect_act_bdpsd_bz", function (event)
+        if event == "hit" then
+        	local caveObj = self._caveLists[data.hole]
+			if caveObj then
+				caveObj:monsterHurt(hurt,isGuard)
+			end
+        end
+    end)
+    effectAttack:setScale(0.8)
+    effectAttack:setDouble(1.8)
+    effectAttack:setAutoRelease(true)
+    node:addChild(effectAttack)
+    effectAttack:play()
+
+    --到接受hit事件前可能刷新掉了，故需要提前发送被击准备
+    local caveObj = self._caveLists[data.hole]
+	if caveObj then
+		caveObj:monsterHitReady()
+	end
+end
+
+--场景特效
+function SpiderCaveStageLayer:_addSceneEffect()
+	if G_GameSetting:isEffectEnabled() then
+		local nodeBgEffect = self._csbNode:getSubNodeByName("Node_bg_effect")
+		local bgEffect = require("app.effect.EffectNode").new("effect_act_bdpsd_bg")
+		bgEffect:play()
+		bgEffect:setPositionX(display.cx)
+		nodeBgEffect:addChild(bgEffect)
+	end
+end
+
+--设置panel显示隐藏
+function SpiderCaveStageLayer:_showGameSettingVisible(visible)   
+	self._csbNode:getSubNodeByName("Panel_alpha"):setVisible(visible)
+	self._csbNode:getSubNodeByName("Image_setting"):setVisible(visible)
+end
+
+--展示设置信息
+function SpiderCaveStageLayer:_showGameSetting( ... )
+	--最后1s内计时器都停止拉去结算时不允许暂停
+	if self._allTime <= 1 then
+		return
+	end
+	local panelAlpha = self._csbNode:getSubNodeByName("Panel_alpha")
+	local visible = panelAlpha:isVisible()
+	if visible == false then
+		local imgSetting = self._csbNode:getSubNodeByName("Image_setting")
+		imgSetting:setScale(0)
+		local action = cc.ScaleTo:create(0.3,1)
+		action = cc.EaseBackOut:create(action)
+		local seq = cc.Sequence:create(action)
+		imgSetting:runAction(seq)
+	end
+	if visible then
+		self:_continue()
+	else
+		self:_stopGame()
+	end
+	self:_showGameSettingVisible(not visible)
+end
+
+--暂停
+function SpiderCaveStageLayer:_stopGame( ... )
+	self._isStop = true
+	self:_stopAllCountDown()
+	self:_pauseOrReusme(true)
+end
+
+--继续
+function SpiderCaveStageLayer:_continue( ... )
+	-- body
+	self._isStop = false
+	if self._handler == nil then
+		self._handler = SchedulerHelper.newCountdown(self._allTime,1,handler(self,self._sepFun),handler(self,self._stepOverFun))
+		if self._allTime%self._loopTime == 1 then
+			self:_monsterLoopTimeEndEX()
+			self._handlerLoop = SchedulerHelper.newCountdown(self._timeLoopEnd,self._timeLoopEnd,nil,handler(self,self._monsterLoopTimeEnd))
+		end
+	end
+	self:_pauseOrReusme(false)
+end
+
+--特效暂停或继续
+function SpiderCaveStageLayer:_pauseOrReusme(isPause)
+	-- body
+	for i=1,#self._caveLists do
+		local obj = self._caveLists[i]
+		if obj then
+			if isPause then
+				obj:monsterPause()
+			else
+				obj:monsterResume()
+			end
+		end
+	end
+	local children = self._nodeBoss:getChildren()
+    for i=1, #children do
+        local child = children[i]
+        if isPause then
+			child:pause()
+		else
+			child:resume()
+		end  
+    end
+end
+
+--重新开始
+function SpiderCaveStageLayer:_restart( ... )
+	-- body
+	if self._isStop then
+		self:_pauseOrReusme(false)
+	end
+	self._isStop = false
+	self:_showGameSettingVisible(false)
+	self:_stopAllCountDown()
+	self:_initResetData()
+
+	for i=1,#self._caveLists do
+		local obj = self._caveLists[i]
+		if obj then
+			obj:monsterHide()
+		end
+	end
+	self._csbNode:updateLabel("BitmapFontLabel_time",tostring(self._allTime))
+	self:_updateBossAttr(0)
+	self:_startGameCountDown()
+end
+
+function SpiderCaveStageLayer:_exitGame( ... )
+	-- body
+	G_ModuleDirector:popModule()
+end
+
+--	Destription:boss挑战发送
+function SpiderCaveStageLayer:_sendBossChallenge(stageId,data,key,stageValue)
+	if stageId and data and key and stageValue then
+		G_HandlersManager.spiderCaveHandler:sendSpiderCaveResult(stageId,data,key,stageValue)
+	end
+end
+
+--	Destription:boss挑战回调
+function SpiderCaveStageLayer:_onBossChallengeEnd( decodeBuffer )
+	if type(decodeBuffer) ~= "table" then 
+		return 
+	end
+    local battleReport = rawget(decodeBuffer, "battle_report") or nil
+    --有战报进入战斗
+    if battleReport then
+    	G_ModuleDirector:pushModuleWithAni(nil, function()
+            return require("app.scenes.spiderCave.SpiderCaveBossBattleScene").new(decodeBuffer)
+        end)
+    end
+    G_ModuleDirector:popModule()
+end
+
+function SpiderCaveStageLayer:_stopAllCountDown( ... )
+	-- body
+	if self._handler ~= nil then
+		SchedulerHelper.cancelCountdown(self._handler)
+		self._handler = nil
+	end
+	if self._handlerLoop ~= nil then
+		SchedulerHelper.cancelCountdown(self._handlerLoop)
+		self._handlerLoop = nil
+	end
+end
+
+function SpiderCaveStageLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self:_stopAllCountDown()
+	require("app.common.ChatFloatingHelper").setFloatingVisible(true)
+end
+
+return SpiderCaveStageLayer

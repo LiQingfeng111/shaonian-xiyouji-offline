@@ -1,0 +1,528 @@
+--
+-- Author: hedl
+-- Date: 2016-11-2 14:10:45
+--
+
+local LayerBase = require("app.common.LayerBase")
+local BeGodPVPLayer=class("BeGodPVPLayer",LayerBase)
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local BeGodPVPKnightNode = require("app.scenes.beGod.BeGodPVPKnightNode")
+local BeGodHelper = require("app.scenes.beGod.BeGodHelper")
+local EffectNode = require("app.effect.EffectNode")
+local TOP_BTN_INFO =
+{
+	[1] = {
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv1_begodskill"),
+		text = G_lang.get("lang_be_god_btn_skill"),
+	},
+	[2] = {
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv1_begoddaily"),
+		text = G_lang.get("lang_be_god_btn_activity"),
+	},
+
+	[3] = {
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv1_rank"),
+		text = G_lang.get("lang_be_god_btn_rank"),
+	},
+
+	[4] = {
+		img =  G_Url:getUIUrl("uiicon/icon","main_lv2_begodshop"),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").BE_GOD_SHOP),
+	},
+	[5] ={
+		img =  G_Url:getUIUrl("uiicon/icon","icon_lv1_begodjournal"),
+		text = G_lang.get("lang_be_god_btn_log"),
+	},
+}
+
+function BeGodPVPLayer:ctor()
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._pvpPlayerNode = nil -- 玩家显示节点
+	self._intervalTime = 0
+end
+
+------------------------------------------------------------------------------------------------------------------------------
+function BeGodPVPLayer:onEnter()
+    self:_initUI()
+
+	--是否是赛季刚开始
+	if G_Me.beGodData:isNewBeGodStart() then
+		local currLevel = G_Me.beGodData:getPlayerStage()
+		if currLevel > 1 then--初始段位必须大于1
+			G_Popup.newPopup(function ( ... )
+				return require("app.scenes.beGod.BeGodBattleLevelNode").new(1, currLevel, function() end)
+			end)
+		end
+	else
+		local isStageChanged, oldLevel, currLevel = G_Me.beGodData:isPlayerStageChanged()
+		currLevel = currLevel or 1
+		oldLevel = oldLevel or 1
+
+		if isStageChanged == true then
+			if currLevel ~= oldLevel then
+				G_Popup.newPopup(function ( ... )
+					return require("app.scenes.beGod.BeGodBattleLevelNode").new(oldLevel, currLevel, function() end)
+				end)
+			end
+		end
+	end
+
+	G_HandlersManager.beGodHandler:sendGetFightForKingInfo()
+	self:scheduleUpdateWithPriorityLua(handler(self,self._onUpdate), 0)
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BEGOD_RED_POINT_UPDATE,self._onRedPointUpdate , self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BEGOD_MATCH_INFO,self._onStageChange , self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BEGOD_UPDATE_FORMATION,self._onUpdateFormation , self)
+
+    --uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BAGUA_ACTIVITY_INFO,			self._onGetInfo,		self)
+end
+
+function BeGodPVPLayer:_onUpdate(dt)
+	if self._intervalTime > 1 then
+		self._intervalTime = 0
+		self:_updateTopNum()
+	end
+	self._intervalTime = self._intervalTime + dt
+end
+
+
+function BeGodPVPLayer:onExit()
+
+	self:unscheduleUpdate()
+	uf_eventManager:removeListenerWithTarget(self)
+
+	--清理csb文件
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._panelCurrLevel =nil
+	self._pvpPlayerNode = nil
+end
+------------------------------------------------------------------------------------------------------------------------------
+
+function BeGodPVPLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("BeGodPVPLayer","beGod") )
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	local BeGodConst = require("app.const.BeGodConst")
+	local battleType = G_Me.beGodData:getBattleType()
+	local imgUrl = battleType == BeGodConst.BATTLE_TYPE_2V2 and "bg_begod03" or "bg_begod02"
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl=imgUrl,alignType=display.CENTER})
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_begod01",false)--5.8.0优化，使用代码创建-封神之战
+	--self._csbNode:getSubNodeByName("Image_func_bg"):setVisible(false)
+    --返回按钮
+	local nodeBack = self._csbNode:getSubNodeByName("ProjectNode_back")
+	local btnBack = nodeBack:getSubNodeByName("Button_back")
+
+	btnBack:addClickEventListenerEx(function()
+		G_ModuleDirector:popModule()
+	end)
+
+	self._csbNode:getSubNodeByName("Text_endInfo1"):setVisible(false)
+	self._csbNode:getSubNodeByName("Text_endInfo2"):setVisible(false)
+
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_formation"),{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_update_formation"),
+		callback = handler(self,self._onClickUpdateFormation),
+		visible = G_Me.beGodData:getBattleType() == BeGodConst.BATTLE_TYPE_2V2
+	})
+
+
+	local btnHelp  = self._csbNode:getSubNodeByName("ProjectNode_help"):getSubNodeByName("Button_help")
+	btnHelp:addClickEventListenerEx(handler(self,self._onHelpBtn))
+
+	self._panelCurrLevel = self._csbNode:getSubNodeByName("Panel_curr_level")
+	self._panelCurrLevel:addClickEventListenerEx(handler(self,self._onClickLevelInfo))
+
+	local typeImgUrl = battleType == BeGodConst.BATTLE_TYPE_2V2 and "img_com_title13e" or "img_com_title13d"
+	self._csbNode:updateImageView("Image_type",G_Url:getUI_common(typeImgUrl))
+	self._csbNode:updateLabel("Text_type_name",{
+		text = G_lang.get("lang_be_god_battle_title"..battleType),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = true
+	})
+
+	self._panelPlayer = self._csbNode:getSubNodeByName("KnightNode_1")
+	-----------------------
+	self:_initBtns()
+	self:_initTopInfo()
+	self:_updateTopNum()
+	self:_updateCurrLevel()
+	self:_updatePVPPlayer()
+end
+
+function BeGodPVPLayer:_updatePVPPlayer( ... )
+	local knightNode = self._panelPlayer
+	knightNode:removeAllChildren(true)
+	local userData = G_Me.beGodData:getPlayerInfo()
+	local myPlayer = knightNode:getChildByName("MyPlayer")
+
+	if myPlayer == nil then
+		myPlayer = BeGodPVPKnightNode.new()
+		knightNode:addChild(myPlayer)
+		knightNode:setName("MyPlayer")
+	end
+	myPlayer:setInfo(userData,false,true)
+
+end
+--初始化按钮
+function BeGodPVPLayer:_initBtns()
+	--顶部按钮
+	for i = 1, 5 do
+		local imgPath = TOP_BTN_INFO[i].img
+		local button = self._csbNode:updateButton("Button_top"..i, {
+			normalTexture = imgPath,
+			callback = handler(self, self.onTopBtnClick)
+		})
+		local labelText = TOP_BTN_INFO[i].text
+
+		button:updateLabel("Text_button_title", {
+			text = labelText,
+			color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+		})
+	end
+
+	local btnBuZhen = self._csbNode:getSubNodeByName("Button_buzhen")
+
+	btnBuZhen:updateLabel("Text_button_title", {
+		text = G_lang.get("common_icon_formation"),
+		color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	local BeGodConst = require("app.const.BeGodConst")
+	btnBuZhen:addClickEventListenerEx(function()
+		if G_Me.beGodData:getBattleType() == BeGodConst.BATTLE_TYPE_2V2 then
+			G_ModuleDirector:pushModule(nil,function()
+				return require("app.scenes.beGod.BeGodLineUpScene").new()
+			end)
+		else
+			G_Popup.newPopup(function()
+				return require("app.scenes.team.lineup.LineUpPop").new()
+			end)
+		end
+	end)
+
+
+	--底部按钮
+	self._csbNode:getSubNodeByName("Node_btn_PVP"):setVisible(true)
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_btn_PVP"), {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_be_god_battle_match"),
+		callback = handler(self,self.onPVPMatchClick)
+
+	})
+
+	--赛季结束， 显示文字信息，隐藏按钮
+	if G_Me.beGodData:isInTheGame() == false then
+
+		self._csbNode:getSubNodeByName("Node_btn_PVP"):setVisible(false)
+
+		self._csbNode:updateLabel("Text_endInfo1",{
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			visible = true,
+			text = G_lang.get("lang_be_god_battle_over1"),
+		})
+		local currScore = G_Me.beGodData:getNextScore()
+		self._csbNode:updateLabel("Text_endInfo2",{
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			visible = true,
+			text = G_lang.get("lang_be_god_battle_over2",{score = currScore}),
+		})
+	end
+end
+
+
+--初始化时间
+function BeGodPVPLayer:_initTopInfo()
+	local topInfoText = {}
+	topInfoText[1] = G_lang.get("lang_be_god_battle_over_time")
+	topInfoText[2] = G_lang.get("lang_be_god_battle_server_rank")
+	topInfoText[3] = G_lang.get("lang_be_god_battle_area_rank")
+	topInfoText[4] = G_lang.get("lang_be_god_battle_all_rank")
+
+	for i=1, 4 do
+		self._csbNode:updateLabel("Text_info"..i.."_num", {
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			text = "",
+		})
+		self._csbNode:updateLabel("Text_info"..i, {
+			text =  topInfoText[i],
+			color = G_Colors.COLOR_SCENE_TIP,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2
+		})
+	end
+end
+
+--更新当前段位信息
+function BeGodPVPLayer:_updateCurrLevel( )
+	 --更新当前段位
+	local currLevel = G_Me.beGodData:getPlayerStage()
+	local stageName = BeGodHelper.convertStageToStr(currLevel)
+	local currScore = G_Me.beGodData:getScore()
+	local nextLevel = G_Me.beGodData:getPlayerLevelInfoByStage(currLevel+1)
+	local nextStageName = BeGodHelper.convertStageToStr(currLevel+1)
+
+	local panelCurrLevel = self._csbNode:getSubNodeByName("Panel_curr_level")
+	if panelCurrLevel then
+
+		local projNodeIcon = panelCurrLevel:getSubNodeByName("ProjectNode_icon")
+		local projNodeTxt = panelCurrLevel:getSubNodeByName("ProjectNode_txt")
+		BeGodHelper.updateLevelIcon(projNodeIcon,currLevel)
+		BeGodHelper.updateLevelText(projNodeTxt,currLevel)
+
+		panelCurrLevel:updateLabel("Text_levelInfo2",{
+			color = G_Colors.COLOR_SCENE_TIP,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			text = G_lang.get("lang_be_god_level_score"),
+		})
+		panelCurrLevel:updateLabel("Text_levelInfo2_num",{
+			color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2,
+			text = currScore,
+		})
+
+		if nextLevel == nil then
+			local nextInfo1 = panelCurrLevel:updateLabel("Text_maxLevelInfo",{
+				color = G_Colors.COLOR_SCENE_NOTE,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2,
+				text = G_lang.get("lang_be_god_max_level"),
+				visible = true,
+			})
+
+			panelCurrLevel:updateLabel("Text_nextInfo1",{
+				visible = false
+			})
+			panelCurrLevel:updateLabel("Text_nextInfo2",{
+				visible = false
+			})
+			panelCurrLevel:updateLabel("Text_nextInfo3",{
+				visible = false
+			})
+			nextInfo1:setPositionY(52)
+		else
+
+			panelCurrLevel:updateLabel("Text_maxLevelInfo",{
+				visible = false
+			})
+
+			local nextInfo1 = panelCurrLevel:updateLabel("Text_nextInfo1",{
+				color = G_Colors.COLOR_SCENE_NOTE,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2,
+				text =  G_lang.get("lang_be_god_pvp_next_stage_info1",{stageName = nextStageName}),
+			})
+			nextInfo1:setPositionY(62)
+			local nextInfo2 = panelCurrLevel:updateLabel("Text_nextInfo2",{
+				color = G_Colors.COLOR_SCENE_NOTE,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2,
+				text =  G_lang.get("lang_be_god_pvp_next_stage_info2",{score = nextLevel.score}),
+				visible = true,
+			})
+			nextInfo2:setPositionY(37)
+
+			local nextInfo3 = panelCurrLevel:updateLabel("Text_nextInfo3",{
+				color = G_Colors.COLOR_SCENE_NOTE,
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				outlineSize = 2,
+				visible = false,
+			})
+
+			local rank = nextLevel.order
+			if rank > 0 then
+				local rankText = G_lang.get("lang_be_god_pvp_next_stage_info3",{rank = rank})
+				nextInfo3:setVisible(true)
+				nextInfo3:setString(rankText)
+
+				nextInfo1:setPositionY(72)
+				nextInfo2:setPositionY(47)
+				nextInfo3:setPositionY(22)
+			end
+
+		end
+
+
+	end
+end
+
+--点击显示段位信息
+function BeGodPVPLayer:_onClickLevelInfo(sender)
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.beGod.BeGodPVPLevelPopup").new()
+	end)
+end
+
+function BeGodPVPLayer:_updateTopNum()
+	local timeText = BeGodHelper.getEndTimeDesc()
+
+	local function getValueDesc(value)
+		if value == nil then
+			return G_lang.get("mission_not_borad")
+		end
+		if value > 0 then
+			return value
+		end
+		return G_lang.get("mission_not_borad")
+	end
+
+	local numList = {}
+	numList[1] = timeText
+	numList[2] = getValueDesc( G_Me.beGodData:getServerRank() )
+	numList[3] = getValueDesc( G_Me.beGodData:getAreaRank() )
+	numList[4] = getValueDesc( G_Me.beGodData:getAllRank() )
+
+	for i=1, 4 do
+		self._csbNode:updateLabel("Text_info"..i.."_num", {
+			text = tostring(numList[i]),
+		})
+	end
+
+
+
+end
+
+
+function BeGodPVPLayer:onPVPMatchClick( sender )
+
+	if G_Me.beGodData:isInTheGame() == false then
+		G_Popup.tip(G_lang.get("lang_be_god_over"))
+		return
+	end
+
+	G_ModuleDirector:pushModule(nil,function()
+		return require("app.scenes.beGod.BeGodPVPMatchScene").new()
+	end)
+end
+
+
+function BeGodPVPLayer:onTopBtnClick(sender)
+	 if sender:getName() == "Button_top1" then
+	 	if G_Me.beGodData:isInTheGame() == false then
+		 	G_Popup.tip(G_lang.get("lang_be_god_over"))
+		 	return
+	    end
+		G_ModuleDirector:pushModule(nil,function()
+			return require("app.scenes.beGod.BeGodSkillScene").new()
+		end)
+	 end
+	 if sender:getName() == "Button_top2" then --奖励弹窗
+	 	if G_Me.beGodData:isInTheGame() == false then
+		 	G_Popup.tip(G_lang.get("lang_be_god_over"))
+		 	return
+	    end
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.beGod.BeGodPVPRewardPopup").new()
+		end)
+	 end
+
+	 if sender:getName() == "Button_top3" then
+	 	G_Popup.newPopup(function ( ... )
+			return require("app.scenes.beGod.BeGodPVPRankPopup").new()
+		end)
+	 end
+
+	 if sender:getName() == "Button_top4" then --商店界面
+	 	G_ModuleDirector:pushModule(nil,function()
+			return require("app.scenes.beGod.BeGodShopScene").new()
+		end)
+	 end
+	 if sender:getName() == "Button_top5" then --日志界面
+	 	G_Popup.newPopup(function ( ... )
+			return require("app.scenes.beGod.BeGodPVPLogPopup").new()
+		end)
+	 end
+end
+
+-- 帮助按钮
+function BeGodPVPLayer:_onHelpBtn( ... )
+
+	require("app.scenes.beGod.BeGodUIHelper").openHelpPop()
+end
+
+
+-- 红点更新
+function BeGodPVPLayer:_updateBtnRedPoint( btn, redShow )
+	btn:updateImageView("Image_red_dot", {visible = redShow})
+end
+
+-- 奖励按钮红点更新
+function BeGodPVPLayer:_updateRewardRedPoint( ... )
+	local btnTemp = self._csbNode:getSubNodeByName("Button_top2")
+	self:_updateBtnRedPoint(btnTemp, G_Me.beGodData:isRewardRed())
+end
+
+function BeGodPVPLayer:_updateLogRedPoint()
+	local btnTemp = self._csbNode:getSubNodeByName("Button_top5")
+	self:_updateBtnRedPoint(btnTemp, G_Me.beGodData:isLogRed())
+end
+
+function BeGodPVPLayer:_updateSkillRedPoint()
+	local btnTemp = self._csbNode:getSubNodeByName("Button_top1")
+	self:_updateBtnRedPoint(btnTemp, G_Me.beGodData:isSkillPointRed())
+end
+
+-- 商店按钮红点更新
+function BeGodPVPLayer:_updateShopRedPoint( ... )
+	local btnTemp = self._csbNode:getSubNodeByName("Button_top4")
+	self:_updateBtnRedPoint(btnTemp, G_Me.beGodData:isShopRed())
+end
+
+---收到服务端的红点刷新消息
+function BeGodPVPLayer:_onRedPointUpdate()
+    self:_updateLogRedPoint()
+	self:_updateRewardRedPoint()
+	self:_updateSkillRedPoint()
+	self:_updateShopRedPoint()
+end
+
+--段位发生变化播放特效
+function BeGodPVPLayer:_onStageChange()
+
+
+	self:_updateTopNum()
+	self:_updateCurrLevel()
+	self:_updatePVPPlayer()
+
+
+	local nodeEffect =  self._panelCurrLevel:getSubNodeByName("Node_effect")
+	local change = nodeEffect:getChildByName("effect_duanwei_change")
+	if change then
+		change:stopAllActions()
+		change:removeFromParent(true)
+	end
+
+
+	local effectPlay = EffectNode.new("effect_duanwei_change")
+	effectPlay:play()
+	effectPlay:setName("effect_duanwei_change")
+	nodeEffect:addChild(effectPlay)
+
+end
+
+
+--点击更新阵容
+function BeGodPVPLayer:_onClickUpdateFormation()
+	G_HandlersManager.beGodHandler:sendFightForKingUpdateFormation()
+end
+
+function BeGodPVPLayer:_onUpdateFormation()
+	G_Popup.langTip("lang_be_god_update_formation")
+end
+
+return BeGodPVPLayer

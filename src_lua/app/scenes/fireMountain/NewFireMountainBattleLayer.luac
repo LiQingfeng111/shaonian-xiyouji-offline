@@ -1,0 +1,1139 @@
+--[[
+	Author:			muzhou
+	Data:			2021年5月1日
+	Description:	火焰山新战斗
+	Version:		5.6.0
+]]
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local EffectNode = require("app.effect.EffectNode")
+local EffectMovingNode = require("app.effect.EffectMovingNode")
+local FireMountainFightKnightNode = require ("app.scenes.fireMountain.FireMountainFightKnightNode")
+
+local NewFireMountainBattleLayer = class("NewFireMountainBattleLayer", function()
+	return display.newLayer("NewFireMountainBattleLayer")
+end)
+
+local TOWNEFFECT_X = 70
+local TOWNEFFECT_Y = 35
+local KNIGHT_EFFECT_OFFECT_Y = 40				--角色身上特效的偏移y
+local REPORTTOPOS = {"Node_left_up_","Node_left_down_","Node_right_up_","Node_right_down_"}
+local ATTACKTYPES = {
+	[1] = "NORMAL_ATTACK",
+	[2] = "TOWER_ATTACK",
+	[3] = "STAGE_EFFECT",
+	[4] = "RESET_POS",
+	[5] = "TOWN_BE_ATTACK",
+	[6] = "BATTLE_END",
+	[7] = "TOWN_DESTORY",
+}
+NewFireMountainBattleLayer.TOWNBLOOD = 3		--火晶塔血量
+
+function NewFireMountainBattleLayer:ctor(data ,isPlayBack)
+	self:setNodeEventEnabled(true)
+	self._battleBg = nil
+	self._battleField = nil
+	self._moveSpeed = 250									--定值，一秒移动200像素
+	self._speed = 1
+
+	self._knightDataList = {}							--保存所有的人物信息
+	self._knights = {} 									--跳过战斗时记录信息
+	self._allBattleReports = {}							--组装好的战报信息
+	self._reportIndex = 0								--战报播放的起始index
+	self._allKnightBattleQueue	= {}					--玩家的战斗队列，播放第一轮后更新
+	self._defenLeftKnights = {}							--前两轮防守方剩余的人，指代自己方
+	self._attackLeftKnights = {}						--前两轮攻击方剩余的人，指代敌方
+
+	self._townBattleReport = {}							--水晶攻击战报
+	self._leftBattleReports = {}						--第一轮战报
+	self._rightBattleReports = {}						--第二轮
+	self._finallyBattleReports = {}						--第三轮（最多只有3轮）
+
+	self._attackTownEffect = nil
+	self._defendTownEffect = nil
+	self._attackTownIsLeft = true
+	self._defendTownIsLeft = true
+
+	self._attackTownNode = nil
+	self._attackTownDestoryNode = nil
+	self._defendTownNode = nil
+	self._defendTownDestoryNode = nil
+	self._defendTownProgress = nil
+	self._attackTownProgress = nil
+
+	self._isPlayback = isPlayBack
+	self._battleData = data
+end
+
+function NewFireMountainBattleLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NEW_FIREMOUNTAIN_BATTLE_NEXT,self._playNextReport,self)
+	self._speed = G_Me.userBehaviorData:getFireLionSpeed()
+	self:_initUI()
+	self:_initTownBallEffect()
+	self:_initBattleData()
+	self:_initAllPosList()
+	self:_dealWithAllBattleReports()
+end
+
+function NewFireMountainBattleLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("NewFireMountainBattleLayer", "fireMountain"))
+    self:addChild(self._csbNode)
+
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	local scrollHeight = 1400
+	local scrollBg = self._csbNode:getSubNodeByName("ScrollView_bg")
+	scrollBg:setInnerContainerSize(cc.size(display.width, scrollHeight))
+	if display.height > scrollHeight then
+		scrollBg:setScale(display.height/scrollHeight)
+	end
+
+	self._battleBg = self._csbNode:getSubNodeByName("battle_bg")
+	self._battleField = self._csbNode:getSubNodeByName("Panel_battlefield")
+	self._skipBtn = self._csbNode:getSubNodeByName("Button_skip")
+	self._csbNode:updateButton("Button_skip", handler(self, self._onSkipClick))
+	self._speedBtn = self._csbNode:updateButton("Button_speed", {
+		callback = handler(self, self._onClickSpeedButton)
+	})
+
+	self._attackTownNode = self._csbNode:getSubNodeByName("Image_town_me")
+	self._attackTownDestoryNode = self._csbNode:getSubNodeByName("Image_town_destory_me")
+	self._defendTownNode = self._csbNode:getSubNodeByName("Image_town_other")
+	self._defendTownDestoryNode = self._csbNode:getSubNodeByName("Image_town_destory_other")
+	self._defendTownProgress = self._csbNode:getSubNodeByName("Node_town_other_progress")
+	self._attackTownProgress = self._csbNode:getSubNodeByName("Node_town_me_progress")
+	self:_updateSpeedBtn()
+end
+
+--初始化塔的水晶球特效
+function NewFireMountainBattleLayer:_initTownBallEffect( ... )
+
+	local townMe = self._attackTownNode
+	local townOther = self._defendTownNode
+	local townMePosX,townMePosY = townMe:getPositionX(),townMe:getPositionY()
+	local townOtherPosX,townOtherPosY = townOther:getPositionX(),townOther:getPositionY()
+
+	local attckX = self._attackTownIsLeft and (townMePosX-TOWNEFFECT_X) or (townMePosX+TOWNEFFECT_X)
+	local defendX = self._defendTownIsLeft and (townOtherPosX+TOWNEFFECT_X) or (townMePosX-TOWNEFFECT_X)
+	self._attackTownEffect = EffectNode.new("effect_boss_huoqiu01_changjing_msys")
+    self._battleBg:addChild(self._attackTownEffect)
+    self._attackTownEffect:setPosition(attckX,townMePosY+TOWNEFFECT_Y)
+    self._attackTownEffect:play()
+    self._attackTownEffect:setScale(0.5)
+	self._attackTownEffect:setDouble(self._speed)
+
+	self._defendTownEffect = EffectNode.new("effect_boss_huoqiu01_changjing_msys")
+    self._battleBg:addChild(self._defendTownEffect)
+    self._defendTownEffect:setPosition(defendX,townOtherPosY+TOWNEFFECT_Y)
+    self._defendTownEffect:play()
+    self._defendTownEffect:setScale(0.5)
+	self._defendTownEffect:setDouble(self._speed)
+end
+
+function NewFireMountainBattleLayer:_initBattleData()
+	-- body
+	local battleReportInfo = rawget(self._battleData,"battle_new_report") or {}
+	local battleReports = rawget(battleReportInfo,"reports") or {}
+	self._leftBattleReports = battleReports[1] or {}
+	self._rightBattleReports = battleReports[2] or {}
+	self._finallyBattleReports = battleReports[3] or {}
+	self._townBattleReport = rawget(battleReportInfo,"crystal_report") or {}
+
+	local attackChange = rawget(self._townBattleReport,"attack_change")
+	local defenseChange = rawget(self._townBattleReport,"defense_change")
+	--初始化塔的防御火球方向
+	if attackChange and attackChange.pos <= 2 then
+		self._defendTownIsLeft = false
+	end
+	if defenseChange and defenseChange.pos > 2 then
+		self._attackTownIsLeft = false
+	end
+end
+
+--解析所有的战报信息
+function NewFireMountainBattleLayer:_dealWithAllBattleReports()
+	--顺序解析，顺序播放
+	--塔攻击
+	self:_dealWithTownBattleReports()
+	--前两轮角色攻击
+	self:_dealWithNormalBattleReports()
+	--死斗+结算
+	self:_dealWithFinallyBattleReports()
+	self:_playNextReport()
+end
+
+--将玩家加载在地图上
+function NewFireMountainBattleLayer:_initAllPosList()
+	--此时所有的玩家信息已初始化,1,2,3,4代表四个位置
+	local leftAttackRoles = self._leftBattleReports.attack_members
+	local leftDefenseRoles = self._leftBattleReports.defense_members
+	local rightAttackRoles = self._rightBattleReports.attack_members
+	local rightDefenseRoles = self._rightBattleReports.defense_members
+	self:_initPosData(1,leftDefenseRoles,false)
+	self:_initPosData(2,leftAttackRoles,true)
+	self:_initPosData(3,rightDefenseRoles,false)
+	self:_initPosData(4,rightAttackRoles,true)
+    self._skipBtn:setVisible(CONFIG_BATTLE_DEBUG ~= nil and checkbool(CONFIG_BATTLE_DEBUG) or checkbool(self._isPlayback))
+end
+
+--初始化初始位置信息
+function NewFireMountainBattleLayer:_initPosData(index,members,isMe)
+	local curRoleDatas = members or {}
+	local birthPos = REPORTTOPOS[index]
+	local startI = isMe and 1 or #curRoleDatas
+	local endI = isMe and #curRoleDatas or 1
+	local space = isMe and 1 or -1
+	for i = startI,endI,space do
+		local posList = {}
+		local knightId = self:_getKnightIDByData(curRoleDatas[i])
+		local curBirthPos = birthPos..i
+		local curNode = self._csbNode:getSubNodeByName(curBirthPos)
+		if knightId ~= "00" then
+			posList.isMe = isMe
+			posList.knightId = knightId
+			posList.rolePos = cc.p(curNode:getPositionX(),curNode:getPositionY())
+			posList.roleInfo = curRoleDatas[i]
+			posList.roleKnight = self:_initRoleSpine(posList.rolePos,posList.roleInfo,true,posList.isMe)
+		end
+		self._knightDataList[knightId] = posList
+	end
+end
+
+--更新spine，返回一个FireMountainFightKnightNode
+--pos 位置信息，第一次初始化的时候传
+--roledata 角色信息，第一次初始化，以后单独更新
+--iaAdd 是否添加进场景,也代表初始化
+function NewFireMountainBattleLayer:_initRoleSpine(pos,roleData,isAdd,isMe)
+	local curRoleInfo = roleData
+	local rolePos = pos or cc.p(0,0)
+	local knight = FireMountainFightKnightNode.new(curRoleInfo,not isMe)
+	knight:updateView()
+	knight:setScale(0.6)
+	if isAdd then
+		curRoleInfo.score = 0
+		curRoleInfo.hp = 100
+		curRoleInfo.maxHp = 100
+		self._battleBg:addChild(knight)
+		knight:setMaxHP(curRoleInfo.maxHp)
+		knight:setHP(curRoleInfo.hp)
+		knight:setPosition(rolePos)
+	end
+	return knight
+end
+
+function NewFireMountainBattleLayer:_getBattleSpine(roleData,isMe)
+	local curRoleInfo = clone(roleData)
+	local knight = FireMountainFightKnightNode.new(curRoleInfo,not isMe)
+	knight:setUIVisible(false)
+	knight:updateView()
+	return knight
+end
+
+--播放下一轮战报
+function NewFireMountainBattleLayer:_playNextReport()
+	self._reportIndex = self._reportIndex +1
+	local curBatterReport = self._allBattleReports[self._reportIndex]
+	if curBatterReport == nil then
+		return
+	end
+	if curBatterReport.attackType == "NORMAL_ATTACK" then
+		--普通攻击
+		self:_playNormalBattleReport(curBatterReport)
+	elseif curBatterReport.attackType == "TOWER_ATTACK" then
+		--开局的塔攻击
+		self:_playTownBattleReport(curBatterReport)
+	elseif curBatterReport.attackType == "STAGE_EFFECT" then
+		--转场阶段《全军突击》《死斗》
+		self:_playStageBattleReport(curBatterReport)
+	elseif curBatterReport.attackType == "RESET_POS" then
+		--死斗前重置位置
+		self:_resetLeftKnightPos(curBatterReport)
+	elseif curBatterReport.attackType == "TOWN_BE_ATTACK" then
+		--塔被角色攻击
+		self:_playTownBeAttackBattleReport(curBatterReport)
+	elseif curBatterReport.attackType == "TOWN_DESTORY" then
+		--塔被销毁
+		self:_playTownDestoryBattleReport(curBatterReport)
+	elseif curBatterReport.attackType == "BATTLE_END" then
+		--结算
+		self:_onBattleEnd(curBatterReport)
+	end
+end
+
+--处理水晶攻击战报
+function NewFireMountainBattleLayer:_dealWithTownBattleReports()
+	--战报前还需加入一个阶段入场特效
+	local stageBattleReport = {}
+	stageBattleReport.attackType = ATTACKTYPES[3]
+	stageBattleReport.stage = 1
+	self._allBattleReports[#self._allBattleReports + 1] = stageBattleReport
+
+	--水晶攻击战报
+	local townBattleReport = {}
+	townBattleReport.attackType = ATTACKTYPES[2]
+	townBattleReport.report = self._townBattleReport
+	self._allBattleReports[#self._allBattleReports + 1] = townBattleReport
+end
+
+function NewFireMountainBattleLayer:_getSingleReports(battleReports)
+	local reports = rawget(battleReports,"reports") or {}
+	return reports
+end
+
+--解析普通攻击战报并组装
+function NewFireMountainBattleLayer:_dealWithNormalBattleReports()
+	local leftReports = self:_getSingleReports(self._leftBattleReports)
+	local rightReports = self:_getSingleReports(self._rightBattleReports)
+	local leftReportLength = #leftReports
+	local rightReportLength = #rightReports
+	local leftReoprtIndex = 1
+	local rightReportIndex = 1
+	--判断取左还是取右
+	local ifLeftReport  = leftReoprtIndex <= leftReportLength
+	for i = 1,leftReportLength + rightReportLength do
+		if ifLeftReport then
+			local leftBattleReport = leftReports[leftReoprtIndex]
+			--战报类型1，左边战报
+			leftBattleReport.reportType = 1
+			leftBattleReport.attackType = ATTACKTYPES[1]
+			self._allBattleReports[#self._allBattleReports + 1] = leftBattleReport
+			leftReoprtIndex = leftReoprtIndex + 1
+			if rightReportIndex <= rightReportLength then
+				ifLeftReport = false
+			end
+		else
+			local rightBattleReport = rightReports[rightReportIndex]
+			--战报类型2，右边战报
+			rightBattleReport.reportType = 2
+			rightBattleReport.attackType = ATTACKTYPES[1]
+			self._allBattleReports[#self._allBattleReports + 1] = rightBattleReport
+			rightReportIndex = rightReportIndex + 1
+			if leftReoprtIndex <= leftReportLength then
+				ifLeftReport = true
+			end
+		end
+	end
+end
+
+--处理死斗的数据
+function NewFireMountainBattleLayer:_dealWithFinallyBattleReports( ... )
+	--处理前两轮剩余的人
+	self:_getNormalBattleLeftKnights()
+	local denfenLeftKnights = clone(self._defenLeftKnights)
+	local attackLeftKnights = clone(self._attackLeftKnights)
+	local denfendNum = #denfenLeftKnights
+	local attackNum = #attackLeftKnights
+
+	--添加人攻击塔
+	--取人数最多的一方
+	local maxKnightNum = math.max(denfendNum,attackNum)
+	local round = math.ceil(NewFireMountainBattleLayer.TOWNBLOOD/maxKnightNum)
+
+	--需要打几轮
+	for i =1,round do
+		local townBeAttackBattleReport = {}
+		townBeAttackBattleReport.attackType = ATTACKTYPES[5]
+		townBeAttackBattleReport.defendKnights = denfenLeftKnights
+		townBeAttackBattleReport.attackKnights = attackLeftKnights
+		self._allBattleReports[#self._allBattleReports + 1] = townBeAttackBattleReport
+	end
+
+	--塔倒塌特效
+	local defendKnightsNum = #denfenLeftKnights
+	local attackKnightsNum = #attackLeftKnights
+	local isDefendTownDestory = attackKnightsNum * round >= NewFireMountainBattleLayer.TOWNBLOOD
+	local isAttackTownDestory = defendKnightsNum * round >= NewFireMountainBattleLayer.TOWNBLOOD
+	local townDestoryBattleReport = {}
+	townDestoryBattleReport.attackType = ATTACKTYPES[7]
+	townDestoryBattleReport.isDefendTownDestory = isDefendTownDestory
+	townDestoryBattleReport.isAttackTownDestory = isAttackTownDestory
+	self._allBattleReports[#self._allBattleReports + 1] = townDestoryBattleReport
+
+	local finallyReports = self:_getSingleReports(self._finallyBattleReports)
+	--如果有死斗阶段，加入
+	if denfendNum == attackNum and #finallyReports>0 then
+		--加转场动画
+		local stageBattleReport = {}
+		stageBattleReport.attackType = ATTACKTYPES[3]
+		stageBattleReport.stage = 2
+		self._allBattleReports[#self._allBattleReports + 1] = stageBattleReport
+		--重置位置
+		local finallyBattleReport = {}
+		finallyBattleReport.attackType = ATTACKTYPES[4]
+		self._allBattleReports[#self._allBattleReports + 1] = finallyBattleReport
+
+		--再解析战斗
+		local battleReports = finallyReports
+		for i = 1,#battleReports do
+			local battleReport = battleReports[i]
+			--战报类型3，死斗战报
+			battleReport.reportType = 3
+			battleReport.attackType = ATTACKTYPES[1]
+			self._allBattleReports[#self._allBattleReports + 1] = battleReport
+		end
+	end
+
+	--添加结算界面
+	local endBattleReport = {}
+	endBattleReport.attackType = ATTACKTYPES[6]
+	self._allBattleReports[#self._allBattleReports + 1] = endBattleReport
+end
+
+--获取前两轮战斗后剩余的人
+function NewFireMountainBattleLayer:_getNormalBattleLeftKnights()
+	self._attackLeftKnights = {}
+	self._defenLeftKnights = {}
+	local function getFinallKnights(isMe,memberData)
+		local members = memberData or {}
+		for i=1,#members do
+			if isMe then
+				self._attackLeftKnights[#self._attackLeftKnights + 1] = members[i]
+			else
+				self._defenLeftKnights[#self._defenLeftKnights + 1] = members[i]
+			end
+		end
+	end
+	local leftReports = self:_getSingleReports(self._leftBattleReports)
+	local rightReports = self:_getSingleReports(self._rightBattleReports)
+
+	local leftLastReport = leftReports[#leftReports]
+	local rightLastReport = rightReports[#rightReports]
+	if leftLastReport == nil or rightLastReport == nil then return end
+	local leftAttackRoles = leftLastReport.attack_team_change
+	local leftDefenseRoles = leftLastReport.defense_team_change
+	local rightAttackRoles = rightLastReport.attack_team_change
+	local rightDefenseRoles = rightLastReport.defense_team_change
+	getFinallKnights(true,leftAttackRoles)
+	getFinallKnights(false,leftDefenseRoles)
+	getFinallKnights(true,rightAttackRoles)
+	getFinallKnights(false,rightDefenseRoles)
+
+end
+
+--通过knightId获取存储的武将数据
+function NewFireMountainBattleLayer:_getKnightDataByKnightId(knightId)
+	-- body
+	return self._knightDataList[knightId] or nil
+end
+
+--获取knightId
+function NewFireMountainBattleLayer:_getKnightIDByData(data)
+	local pos = rawget(data,"pos") or 0
+	local id = rawget(data,"user_id") or 0
+	return pos..id
+end
+
+--角色pk后更新血量和score，
+function NewFireMountainBattleLayer:_updateKnightData(data,isWin)
+	if data == nil then return end
+	local curHp = data.hp
+	local maxHp = data.max_hp
+	local knightId = self:_getKnightIDByData(data)
+	local roleKnightData = self:_getKnightDataByKnightId(knightId)
+	local roleKnightNode = roleKnightData.roleKnight
+	local knightData = roleKnightNode:getKnightData()
+	knightData.hp = curHp
+	knightData.maxHp = maxHp
+	if isWin then knightData.score = knightData.score + 1 end
+
+	roleKnightNode:setKnightData(knightData)
+end
+
+--更新血量的进度条
+function NewFireMountainBattleLayer:_updateKnightHp(roleData)
+	local roleKnightNode = roleData.roleKnight
+	local roleKnightData = roleKnightNode:getKnightData()
+	local curHp = roleKnightData.hp
+	local maxHp = roleKnightData.maxHp
+	roleKnightNode:setMaxHP(maxHp)
+	roleKnightNode:setHP(curHp)
+end
+
+--更新塔攻击后减少的百分比血量
+function NewFireMountainBattleLayer:_updateTownFireKnightHp(roleData,hpPer)
+	local roleKnightNode = roleData.roleKnight
+	local roleKnightData = roleKnightNode:getKnightData()
+	local curHp = roleKnightData.hp
+	local maxHp = roleKnightData.maxHp
+	roleKnightData.hp = curHp - hpPer*maxHp
+end
+
+---------------------------------解析战报数据----------------
+--情形4：角色打塔战报
+function NewFireMountainBattleLayer:_playTownBeAttackBattleReport(curBatterReport)
+	local defendKnights = curBatterReport.defendKnights
+	local attackKnights = curBatterReport.attackKnights
+	local allKnights =  attackKnights
+	for i = 1,#defendKnights do
+		allKnights[#allKnights + 1] = defendKnights[i]
+	end
+	for j = 1,#allKnights do
+		local knightId = self:_getKnightIDByData(allKnights[j])
+		local knightInfo = self:_getKnightDataByKnightId(knightId)
+		local isMe = knightInfo.isMe
+		self:_playKnightFireEffect(isMe,knightInfo,j==#allKnights)
+	end
+end
+
+--角色打塔特效
+function NewFireMountainBattleLayer:_playKnightFireEffect(isAttack,knightInfo,isDoNext)
+	local townNode = isAttack  and self._defendTownNode or self._attackTownNode
+	local townProgressNode = isAttack and self._defendTownProgress or self._attackTownProgress
+	local curTownProgress = townProgressNode:getSubNodeByName("LoadingBar_exp")
+
+
+	local startPos = cc.p(knightInfo.roleKnight:getPosition())
+	local endPos = cc.p(townNode:getPosition())
+	local effectNode = EffectNode.new("effect_huoqiu02_changjing_msys")
+    self._battleBg:addChild(effectNode)
+    effectNode:setScale(0.5)
+    effectNode:play()
+    effectNode:setPosition(startPos)
+    local moveTo = cc.MoveTo:create(0.5/self._speed,endPos)
+    local remove = cc.RemoveSelf:create()
+    local callFunc = cc.CallFunc:create(function()
+    	--更新塔的血量
+    	local curPercent = curTownProgress:getPercent()
+		local finallyPercent = math.max((curPercent - 33.5),0)
+    	curTownProgress:setPercent(finallyPercent)
+    	townProgressNode:setVisible(finallyPercent > 0)
+		if isDoNext then
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_NEW_FIREMOUNTAIN_BATTLE_NEXT, nil, false)
+		end
+    end)
+    effectNode:runAction(cc.Sequence:create(moveTo,remove,callFunc))
+end
+
+--塔被销毁
+function NewFireMountainBattleLayer:_playTownDestoryBattleReport(curBatterReport)
+	-- body
+	local isDefendTownDestory = curBatterReport.isDefendTownDestory
+	local isAttackTownDestory = curBatterReport.isAttackTownDestory
+	if isDefendTownDestory then
+		if isAttackTownDestory then
+			self:_playTownDestoryEffect(false,false)
+		else
+			self:_playTownDestoryEffect(false,true)
+		end
+	end
+	if isAttackTownDestory then
+		self:_playTownDestoryEffect(true,true)
+	end
+end
+
+--塔倒塌特效
+function NewFireMountainBattleLayer:_playTownDestoryEffect(isMeTown,isDoNext)
+	local curTownEffect = isMeTown and self._attackTownEffect or self._defendTownEffect
+	curTownEffect:setVisible(false)
+	local curTownNode = isMeTown and self._attackTownNode or self._defendTownNode
+	local curTownDestoryNode = isMeTown and self._attackTownDestoryNode or self._defendTownDestoryNode
+	local townNodePos = cc.p(curTownNode:getPositionX(),curTownNode:getPositionY())
+	curTownNode:setVisible(false)
+	local effectNode = EffectNode.new("effect_ta01_changjing_huoyanshan",
+	    function( eventName )
+	        if eventName == "finish" then
+	        	curTownDestoryNode:setVisible(true)
+	           	if isDoNext then
+					uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_NEW_FIREMOUNTAIN_BATTLE_NEXT, nil, false)
+				end
+	        end
+	    end
+    )
+    self._battleBg:addChild(effectNode)
+    effectNode:setPosition(townNodePos)
+    effectNode:play()
+    effectNode:setDouble(self._speed)
+    effectNode:setAutoRelease(true)
+end
+
+--情形3-1 代表死斗前先重置位置
+function NewFireMountainBattleLayer:_resetLeftKnightPos( ... )
+	local function resetPos(knightList,strPOs,isDoNext)
+		for i = 1,#knightList do
+			local knightId = self:_getKnightIDByData(knightList[i])
+			local knightInfo = self:_getKnightDataByKnightId(knightId)
+			local curPosNode = self._csbNode:getSubNodeByName(strPOs..i)
+			local pos = cc.p(curPosNode:getPositionX(),curPosNode:getPositionY())
+			knightInfo.roleKnight:stopAllActions()
+			knightInfo.roleKnight:setPosition(pos)
+			if isDoNext and i == #knightList then
+				uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_NEW_FIREMOUNTAIN_BATTLE_NEXT, nil, false)
+			end
+		end
+	end
+
+	local attackList = self._finallyBattleReports.attack_members
+	local defendList = self._finallyBattleReports.defense_members
+	if #attackList >0 and #defendList >0 then
+		resetPos(attackList,REPORTTOPOS[2])
+		resetPos(defendList,REPORTTOPOS[1],true)
+	end
+end
+
+
+--情形11：转场特效
+function NewFireMountainBattleLayer:_playStageBattleReport(curBatterReport)
+	local stage = curBatterReport.stage or 1
+	self:_playBattleStageTip(stage)
+end
+
+-- 播放战斗阶段信息提示
+function NewFireMountainBattleLayer:_playBattleStageTip(stage)
+	local effectName = stage == 1 and "effect_qjcj01_changjing_huoyanshan" or "effect_jzsk01_changjing_huoyanshan"
+	local effectNode = EffectNode.new(effectName,
+    function( eventName )
+        if eventName == "finish" then
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_NEW_FIREMOUNTAIN_BATTLE_NEXT, nil, false)
+        end
+    end
+    )
+    self._battleBg:addChild(effectNode)
+    effectNode:setPosition(display.cx,display.height-150)
+    effectNode:play()
+	effectNode:setDouble(self._speed)
+    effectNode:setAutoRelease(true)
+end
+
+--情形1：普通战斗
+function NewFireMountainBattleLayer:_playNormalBattleReport(curBatterReport)
+	if curBatterReport == nil then return end
+	--模拟战斗情况
+	local isWin = curBatterReport.is_win
+
+	--战斗数组目前有3种,分1为左列战斗，2右列战斗，3死斗环节
+	local reportType = curBatterReport.reportType
+
+	--更新两方队伍
+	local attackTeamList = curBatterReport.attack_team_change or {}
+	local defenseTeamList = curBatterReport.defense_team_change or {}
+	self:_updateArrData(reportType*2,attackTeamList)
+	self:_updateArrData(reportType*2-1,defenseTeamList)
+
+	--取更新后的队伍
+	--先取两个战斗的对象
+	local curOtherKnightId = self:_getKnightIDByData(curBatterReport.defense_member)
+	local curMeKnightId = self:_getKnightIDByData(curBatterReport.attack_member)
+	local curOtherInfo = self:_getKnightDataByKnightId(curOtherKnightId)
+	local curMeInfo = self:_getKnightDataByKnightId(curMeKnightId)
+	local winRoleList,loseRoleList = attackTeamList,defenseTeamList
+	if not isWin then
+		winRoleList,loseRoleList = defenseTeamList,attackTeamList
+	end
+	local deadKnight = isWin and curOtherInfo or curMeInfo
+	--遍历赢的一方，重新排列位置
+
+	local winRoleListLength = #winRoleList
+	--死斗阶段特殊处理
+	if winRoleListLength > 0 and #loseRoleList > 0  or reportType==3 then
+		--失败方还有人，占领失败方的位置
+		for i = winRoleListLength,1,-1 do
+			local moveKnightId = self:_getKnightIDByData(winRoleList[i])
+			local curKnightInfo = self:_getKnightDataByKnightId(moveKnightId)
+			local lastKnightInfo = nil
+			--倒序排列，取前一个人的位置，第一个取代死亡的角色位置
+			if i>1 then
+				local lastKnightId =  self:_getKnightIDByData(winRoleList[i-1])
+				lastKnightInfo = self:_getKnightDataByKnightId(lastKnightId)
+			else
+				lastKnightInfo = deadKnight
+			end
+			local lastRoleKnight = lastKnightInfo.roleKnight
+			local lastRolePos = cc.p(lastRoleKnight:getPosition())
+			curKnightInfo.rolePos = lastRolePos
+		end
+	else
+		--失败方没人，取位置信息
+		local loseListPos = isWin and reportType*2-1 or reportType*2
+		local loseListPosName = REPORTTOPOS[loseListPos]
+		local startPosIndex = 3
+		for i = 1,winRoleListLength do
+			local moveKnightId = self:_getKnightIDByData(winRoleList[i])
+			local curKnightInfo = self:_getKnightDataByKnightId(moveKnightId)
+			local curPosNode = self._csbNode:getSubNodeByName(loseListPosName..startPosIndex)
+			local curposNodePos = cc.p(curPosNode:getPosition())
+			curKnightInfo.rolePos = curposNodePos
+			startPosIndex = startPosIndex - 1
+		end
+	end
+	self:_playNomalBattleEffect(curMeInfo,curOtherInfo,isWin,winRoleList,curBatterReport)
+end
+
+--更新战斗的角色队列数据
+function NewFireMountainBattleLayer:_updateArrData(queueName,queueData)
+	self._allKnightBattleQueue[queueName] = {}
+	self._allKnightBattleQueue[queueName] = queueData
+end
+
+--隐藏knight，处理knightData里面的数据
+function NewFireMountainBattleLayer:_setknightState(knightData,isShow)
+	local knightNode = knightData.roleKnight
+	if knightNode then knightNode:setVisible(isShow) end
+end
+
+--播放战斗特效
+function NewFireMountainBattleLayer:_playNomalBattleEffect(meInfo,otherInfo,isWin,moveRoleList,curBatterReport)
+
+	local meImg = self:_getBattleSpine(meInfo.roleInfo,true)
+	local otherImg = self:_getBattleSpine(otherInfo.roleInfo,false)
+	--战斗前，需都隐藏，输的播死亡特效，活的显示
+	self:_setknightState(meInfo,false)
+	self:_setknightState(otherInfo,false)
+
+	local movingNode = EffectMovingNode.new("moving_bz_first_dzhys", function(effect)
+		if effect == "ren1" then
+			return meImg
+		-- 敌方
+		elseif effect == "ren2" then
+			return otherImg
+		elseif effect == "di1" or effect == "di2" then
+			return display.newNode()
+		elseif effect == "effect_bz_first_2_1"  then
+			local effectNode = EffectNode.new("effect_bz_first_2_1")
+			effectNode:play()
+			return effectNode
+		elseif effect == "effect_bz_first_1" then
+			local effectNode = EffectNode.new("effect_bz_first_1")
+			effectNode:play()
+			return effectNode
+		elseif effect == "effect_bz_first_1_2" then
+			local effectNode = EffectNode.new("effect_bz_first_1_2")
+			effectNode:play()
+			return effectNode
+		end
+	end,
+    function(event)
+		if event == "finish" then
+			self:_playDeathEffect(isWin and otherInfo or meInfo)
+			--更新一下武将数据
+				self:_updateKnightData(curBatterReport.attack_member,isWin)
+				self:_updateKnightData(curBatterReport.defense_member,not isWin)
+				self:_updateKnightHp(meInfo)
+				self:_updateKnightHp(otherInfo)
+			if isWin then
+				self:_setknightState(meInfo,true)
+			else
+				self:_setknightState(otherInfo,true)
+			end
+			self:_playNomalBattleTip(meInfo,otherInfo,isWin,moveRoleList)
+		end
+    end)
+    --设置位置
+    local meX,meY = meInfo.roleKnight:getPositionX(),meInfo.roleKnight:getPositionY()
+    local otherX,otherY = otherInfo.roleKnight:getPositionX(),otherInfo.roleKnight:getPositionY()
+    local effectPos = cc.p((meX + otherX)/2, (meY + otherY)/2)
+
+    self._battleBg:addChild(movingNode)
+    movingNode:setPosition(effectPos)
+    movingNode:setAutoRelease(true)
+	movingNode:setDouble(2*self._speed)
+    movingNode:play()
+    if movingNode:isDone() then
+        movingNode:removeFromParent()
+    end
+end
+
+-- 播放战报提示
+function NewFireMountainBattleLayer:_playNomalBattleTip( meInfo,otherInfo,isWin,moveRoleList)
+	local movingNode = nil
+	if not movingNode then
+		movingNode = EffectMovingNode.new("moving_dazhan_zi_2", function(effect)
+
+			if effect == "zimu" then
+				return self:_getBatterTipNode( meInfo,otherInfo,isWin)
+			end
+		end,
+		function(event)
+			if event == "finish" then
+				self:_playMoveToActionAll(moveRoleList)
+			end
+		end)
+
+		self._battleField:addChild(movingNode)
+		movingNode:setLocalZOrder(99)
+    	movingNode:setPosition(display.cx,display.cy)
+    	movingNode:setAutoRelease(true)
+		movingNode:setDouble(self._speed)
+    	movingNode:play()
+	end
+end
+
+--处理胜利一方的移动
+function NewFireMountainBattleLayer:_playMoveToActionAll(moveRoleList)
+	for i = 1,#moveRoleList do
+		local isDoNext = false
+		if i == #moveRoleList then isDoNext = true end
+		local moveKnightId = self:_getKnightIDByData(moveRoleList[i])
+		self:_playMoveToAction(moveKnightId ,isDoNext)
+	end
+	-- body
+end
+
+--最后一个移动完成，代表第一轮结束后，需要进行下一阶段播放
+function NewFireMountainBattleLayer:_playMoveToAction(knightId,isDoNext)
+	local curKnightInfo = self:_getKnightDataByKnightId(knightId)
+	local curknightNode = curKnightInfo.roleKnight
+	local moveToPos = curKnightInfo.rolePos
+	local spaceY = math.abs(moveToPos.y -curknightNode:getPositionY())
+	local sec = spaceY/self._moveSpeed
+	--处理一下，加快行进速度
+	if sec > 1 then sec = 0.5 *sec  end
+	local moveToAction = cc.MoveTo:create(sec/self._speed,moveToPos)
+	local seq = cc.Sequence:create(moveToAction,cc.CallFunc:create(function()
+			if isDoNext then
+				uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_NEW_FIREMOUNTAIN_BATTLE_NEXT, nil, false)
+			end
+		end)
+	)
+	curknightNode:runAction(seq)
+end
+
+--播放死亡特效
+function NewFireMountainBattleLayer:_playDeathEffect(roleInfo)
+	local curDeadRole = roleInfo.roleKnight
+	local effectNode = EffectNode.new("effect_dazhan_die_huaguoshan")
+    self._battleBg:addChild(effectNode)
+    effectNode:setPosition(curDeadRole:getPosition())
+    effectNode:play()
+    effectNode:setScale(0.6)
+	effectNode:setDouble(2*self._speed)
+    effectNode:setAutoRelease(true)
+end
+
+
+--得到谁击败谁和成就节点，retuern信息节点，需导入特效中
+function NewFireMountainBattleLayer:_getBatterTipNode(meInfo,otherInfo,isWin)
+	local winnerData,loserData = meInfo,otherInfo
+	if not isWin then
+		winnerData,loserData = otherInfo,meInfo
+	end
+
+	local winner = winnerData.roleKnight
+	local loser = loserData.roleKnight
+	local positions = {30, -30}
+
+	local rootNode = display.newNode()
+
+	local lableInfo = G_lang.get("lang_firemountain_battle_report_killer_title"..winner:getKnightData().score)
+
+	-- 一剑封侯
+	local text = ccui.Text:create( lableInfo or winner:getKnightData().score,G_Path.getNormalFont(),34)
+	text:setColor(G_Colors.getColor(6))
+	text:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	rootNode:addChild(text)
+	text:setPositionY(positions[1])
+
+	-- xxx斩杀了
+	local node = display.newNode()
+	rootNode:addChild(node)
+	node:setPositionY(positions[2])
+	local texts = {
+		winner:getKnightData().user.name,
+		G_lang.get("lang_firemountain_battle_report_tip1"),
+		loser:getKnightData().user.name
+	}
+
+	local textNodes = {}
+	for i=1, #texts do
+		local text = ccui.Text:create(texts[i],G_Path.getNormalFont(),26)
+		text:setColor(i == 2 and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_SPECIAL_NOTE)
+		text:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+		node:addChild(text)
+		textNodes[#textNodes + 1] = text
+	end
+	UpdateNodeHelper.updateNodeAlign(textNodes, UpdateNodeHelper.ALIGN_CENTER)
+
+	return rootNode
+end
+
+--情形2 水晶攻击
+function NewFireMountainBattleLayer:_playTownBattleReport(curBatterReport)
+	local report = curBatterReport.report
+	local attackKnightId = self:_getKnightIDByData(report.attack_change)
+	local denfendKnightId = self:_getKnightIDByData(report.defense_change)
+	local attackHpPre = report.attack_dec_percent
+	local defendHpPre = report.defense_dec_percent
+	--需要处理两座塔的攻击
+	local attackKnightData = self:_getKnightDataByKnightId(attackKnightId)
+	local defendKnightData = self:_getKnightDataByKnightId(denfendKnightId)
+	self:_updateTownFireKnightHp(attackKnightData,attackHpPre/1000)
+	self:_updateTownFireKnightHp(defendKnightData,defendHpPre/1000)
+	self:_playTownFireEffect1(false,attackKnightData)
+	self:_playTownFireEffect1(true,defendKnightData)
+end
+
+--塔蓄力特效：后接发射火球特效
+function NewFireMountainBattleLayer:_playTownFireEffect1(isMeTown,goalKnight)
+	local townBallNode = isMeTown and self._attackTownEffect or self._defendTownEffect
+	local townBallNodePos = cc.p(townBallNode:getPositionX(),townBallNode:getPositionY())
+	local effectNode = EffectNode.new("effect_baozha02_changjing_huoyanshan",
+	    function( eventName )
+	        if eventName == "finish" then
+	        	townBallNode:setVisible(false)
+	            self:runAction(cc.Sequence:create(
+		            cc.CallFunc:create(function()
+						self:_playTownFireEffect2(townBallNode,goalKnight,isMeTown)
+		            end)
+	            ))
+	        end
+	    end
+    )
+    self._battleBg:addChild(effectNode)
+    effectNode:setPosition(townBallNodePos)
+    effectNode:setScale(0.5)
+    effectNode:play()
+    effectNode:setDouble(self._speed)
+    effectNode:setAutoRelease(true)
+end
+
+--塔的子弹移动特效
+function NewFireMountainBattleLayer:_playTownFireEffect2(townBallNode,goalKnight,isMeTown)
+	local startPos = cc.p(townBallNode:getPosition())
+	--取上一点的位置
+	local endPos = cc.p(goalKnight.roleKnight:getPositionX(), goalKnight.roleKnight:getPositionY() + KNIGHT_EFFECT_OFFECT_Y)
+	local spackX = endPos.x - startPos.x
+	local spaceY = endPos.y - startPos.y
+	local r = math.atan2(spaceY,spackX) * 180 / math.pi
+	local effectNode = EffectNode.new("effect_feixing01_changjing_huoyanshan")
+    self._battleBg:addChild(effectNode)
+    effectNode:play()
+    --特效是垂直的，需处理一下
+    effectNode:setRotation(-r+90)
+    effectNode:setPosition(startPos)
+    local moveTo = cc.MoveTo:create(1/self._speed,endPos)
+    local remove = cc.RemoveSelf:create()
+    local callFunc = cc.CallFunc:create(function()
+    	self:_playTownFireEffect3(goalKnight,isMeTown)
+    end)
+    effectNode:runAction(cc.Sequence:create(moveTo,remove,callFunc))
+end
+
+--受击特效
+function NewFireMountainBattleLayer:_playTownFireEffect3(goalKnight,isMeTown)
+	local effectPos = cc.p(goalKnight.roleKnight:getPositionX(), goalKnight.roleKnight:getPositionY() + KNIGHT_EFFECT_OFFECT_Y)
+	local effectNode = EffectNode.new("effect_shouji01_changjing_msys",function(eventName)
+		if eventName == "finish" then
+			if isMeTown then
+				uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_NEW_FIREMOUNTAIN_BATTLE_NEXT, nil, false)
+			end
+		end
+	end)
+	--更新一下血量
+	self:_updateKnightHp(goalKnight)
+    self._battleBg:addChild(effectNode)
+    effectNode:setPosition(effectPos)
+    effectNode:play()
+    effectNode:setDouble(self._speed)
+	effectNode:setAutoRelease(true)
+end
+
+--点击跳过战斗
+function NewFireMountainBattleLayer:_onSkipClick()
+	--这时候所有knightNode已经初始化好了
+	--需清除武将数据的score数据
+	for k,v in pairs(self._knightDataList) do
+		local curKnightData = v.roleKnight:getKnightData()
+		curKnightData.score = 0
+	end
+	--重新计算一下得分
+	local function calculateScore(reports)
+		for i=1, #reports do
+			local curBatterReport = reports[i]
+			local curOtherKnightId = self:_getKnightIDByData(curBatterReport.defense_member)
+			local curMeKnightId = self:_getKnightIDByData(curBatterReport.attack_member)
+			local curOtherInfo = self:_getKnightDataByKnightId(curOtherKnightId)
+			local curMeInfo = self:_getKnightDataByKnightId(curMeKnightId)
+			local winnerKnight = curBatterReport.is_win and curMeInfo or curOtherInfo
+			local winnerKnightData = winnerKnight.roleKnight:getKnightData()
+			winnerKnightData.score = winnerKnightData.score + 1
+		end
+	end
+	local leftReports = self:_getSingleReports(self._leftBattleReports)
+	local rightReports = self:_getSingleReports(self._rightBattleReports)
+	local finallyReports = self:_getSingleReports(self._finallyBattleReports)
+
+	calculateScore(leftReports)
+	calculateScore(rightReports)
+	calculateScore(finallyReports)
+	self:_onBattleEnd()
+
+end
+
+--结算详情界面新增：获取塔剩余血量或者死斗剩余人数
+function NewFireMountainBattleLayer:_getTownBloodOrLeftNum( ... )
+	--处理前两轮剩余的人
+	self:_getNormalBattleLeftKnights()
+	local denfendNum = #self._defenLeftKnights
+	local attackNum = #self._attackLeftKnights
+	local maxKnightNum = math.max(denfendNum,attackNum)
+	local round = math.ceil(NewFireMountainBattleLayer.TOWNBLOOD/maxKnightNum)
+
+	--计算一下水晶剩余的血量
+	local defendTownBlood = math.max((NewFireMountainBattleLayer.TOWNBLOOD-round*attackNum),0)
+	local attackTownBlood = math.max((NewFireMountainBattleLayer.TOWNBLOOD-round*denfendNum),0)
+	local defendKnightnum = 0
+	local attackKnightnum = 0
+	local finallyReports = self:_getSingleReports(self._finallyBattleReports)
+	local finallyReport = finallyReports[#finallyReports]
+	if #finallyReports > 0 then
+		local attackMembers = finallyReport.attack_team_change or {}
+		local defendMembers = finallyReport.defense_team_change or {}
+		defendKnightnum = #defendMembers
+		attackKnightnum = #attackMembers
+	end
+
+	local attackData = {
+		num = attackKnightnum,
+		blood = attackTownBlood,
+	}
+	local defendData = {
+		num = defendKnightnum,
+		blood = defendTownBlood,
+	}
+	local dataType = 1
+	if defendTownBlood == attackTownBlood then dataType = 2 end
+	return {
+		dataType = dataType,
+		dataList = {
+			[1] = attackData,
+			[2] = defendData,
+		}
+	}
+end
+
+--处理一下展示给结算界面的数据
+function NewFireMountainBattleLayer:_dealWithDataToDeatil()
+	local meKnightData = {}
+	local otherKnightData = {}
+	local meKnightDataLength = 1
+	local otherKnightDataLength = 1
+	for k,v in pairs(self._knightDataList) do
+		local curKnightData = v.roleKnight:getKnightData()
+		local newData = {
+			user = curKnightData.user,
+			flame_title = curKnightData.flame_title,
+			score = curKnightData.score,
+		}
+		if v.isMe == true then
+			meKnightData[tostring(meKnightDataLength)] = newData
+			meKnightDataLength = meKnightDataLength + 1
+		else
+			otherKnightData[tostring(otherKnightDataLength)] = newData
+			otherKnightDataLength = otherKnightDataLength + 1
+		end
+	end
+
+	local knights = {
+		[1] = meKnightData,
+		[2] = otherKnightData,
+	}
+	return knights
+end
+
+function NewFireMountainBattleLayer:_onBattleEnd()
+	local allKnightsData = self:_dealWithDataToDeatil()
+	local newTypeData = self:_getTownBloodOrLeftNum()
+	self._reportIndex = #self._allBattleReports + 1
+	local function onBattleResult(event)
+		if event == G_Popup.EVENT_POPUP_TOUCH_ENDED then
+			-- 战斗结算
+			local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+
+			local params = {
+				baseScoreAward = self._battleData.add_score_award or 0,
+				extraScorePercent = self._battleData.add_coe or 0,
+				fireAward = self._battleData.add_fire_award or 0,
+				spiritAward = self._battleData.add_fire_soul_award or 0,
+				leftCount = G_Me.fireMountainData:getLeftCount(),
+				isWin = self._battleData.battle_new_report.is_win,
+				isTimeLimit = self._battleData.is_two or false,
+				dropAward = self._battleData.buddhism_book or {},		--掉落的修行道具,
+				report = self._battleData.battle_report,
+				isAwardDouble = self._battleData.is_award_doubled or false,
+				isNotShowDetail = true
+			}
+
+			local layer = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_FIRE_MOUNTAIN, params, function()
+				G_ModuleDirector:popModule()
+			end)
+
+			display.getRunningScene():addToPopupLayer(layer)
+
+			-- 屏蔽点击，同时计时，等动画完成后自动弹出，不考虑卡顿的情况
+			if self:_isAutoReady() then
+				local layer = cc.Layer:create()
+				layer:setTouchEnabled(true)
+	    		layer:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+	    		layer:registerScriptTouchHandler(function(event)
+	    			return true
+	    		end)
+	    		layer:performWithDelay(function()
+	    			G_ModuleDirector:popModule()
+	    		end, 1.2)
+	    		display.getRunningScene():addToPopupLayer(layer)
+	    	end
+		end
+	end
+
+	local function onBattleResultPlayback(event)
+		if event == G_Popup.EVENT_POPUP_TOUCH_ENDED then
+			G_ModuleDirector:popModule()
+		end
+	end
+	if self:_isAutoReady() then
+
+		G_Popup.newPopup(function()
+			local FireMountainBattleDetailPopup = require("app.scenes.fireMountain.FireMountainBattleDetailPopup")
+			local layer = FireMountainBattleDetailPopup.new(allKnightsData, self._battleData.battle_new_report.is_win, function(event, resultLayer)
+				if event == FireMountainBattleDetailPopup.EVENT_ACTION_FINISH then
+					resultLayer:removeFromParent()
+					onBattleResult(G_Popup.EVENT_POPUP_TOUCH_ENDED)
+				end
+			end,newTypeData)
+			return layer
+		end)
+
+	else
+
+		G_Popup.newPopupWithTouchEnd(function()
+			local FireMountainBattleDetailPopup = require("app.scenes.fireMountain.FireMountainBattleDetailPopup")
+			local layer = FireMountainBattleDetailPopup.new(allKnightsData, self._battleData.battle_new_report.is_win,nil,newTypeData)
+			return layer, not self._isPlayback and onBattleResult or onBattleResultPlayback
+		end)
+
+	end
+
+end
+
+function NewFireMountainBattleLayer:_isAutoReady()
+	-- 如果是回放就不是自动准备
+	if self._isPlayback then return false end
+	return not G_Me.fireMountainData:isCaptain() and G_Me.fireMountainData:isAutoReady()
+end
+
+function NewFireMountainBattleLayer:_updateSpeedBtn()
+	self._speedBtn = self._csbNode:updateButton("Button_speed", {
+		normalTexture = G_Url:getUI_battle("battle_acc0"..self._speed),
+	})
+end
+
+function NewFireMountainBattleLayer:_onClickSpeedButton()
+	self._speed = self._speed + 1
+	if self._speed > 3 then
+		self._speed = 1
+	end
+	G_Me.userBehaviorData:setFireLionSpeed(self._speed)
+	self:_updateSpeedBtn()
+end
+
+function NewFireMountainBattleLayer:onExit()
+	self._knightDataList = {}
+	self._battleBg = nil
+	self._battleField = nil
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+return NewFireMountainBattleLayer

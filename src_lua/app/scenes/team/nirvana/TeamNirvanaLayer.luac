@@ -1,0 +1,479 @@
+--[[
+    5.0.0 涅槃(主角升赤金)
+]]
+local TeamNirvanaLayer = class("TeamNirvanaLayer", function()
+    return display.newLayer()
+end)
+
+local TeamNirvanaConst = require("app.const.TeamNirvanaConst")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local UpdateUIHelper = require("app.common.UpdateUIHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TypeConverter = require("app.common.TypeConverter")
+
+
+function TeamNirvanaLayer:ctor(knightId)
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+    self._knightId = knightId
+    self._photoPageView = nil--相册任务显示
+    self._curPhotoPos = 1    --默认活动页面
+    self._photos = {}        --相册列表
+    self._lastPower = 0
+end
+
+function TeamNirvanaLayer:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEAM_NIRVANA_TASK_COMP, self._onTaskComp, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TEAM_NIRVANA_UP_EFF_OVER, self._onUpEffOver, self)
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TeamNirvanaLayer","team/nirvana"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    self:_initUI()
+
+    self:_refreshNirvanaPanel()
+    self:_canFinishCheck()
+end
+
+function TeamNirvanaLayer:_canFinishCheck()
+    --如果是常规条件任务自动发送完成任务请求
+    local isNormalTask = self._curTaskCfg.task_type ~= TeamNirvanaConst.TASK_TYPE_TRAIN and self._curTaskCfg.task_type ~= TeamNirvanaConst.TASK_TYPE_UP_QUALITY
+    if G_Me.teamNirvanaData:isCurCanFinish() and isNormalTask then
+        self._lastPower = G_Me.userData.power
+        G_HandlersManager.teamNirvanaHandler:sendNirvanaCompleteTask(self._curTaskId)
+    end
+end
+
+function TeamNirvanaLayer:_onUpEffOver()
+    self:_showTextSummary()
+    self:_refreshNirvanaPanel()
+    self:_canFinishCheck()
+end
+
+function TeamNirvanaLayer:_refreshNirvanaPanel()
+    self:_updateCurTask()
+    self:_setCurTaskPage()
+    self:_updateView()
+end
+
+function TeamNirvanaLayer:_setCurTaskPage()
+    local needPagePos = self._curTaskCfg.task_group
+    self:_updatePosStatus(needPagePos)
+end
+
+function TeamNirvanaLayer:_showTextSummary()
+    self:_playAddPowerEffect()
+    local params = {}
+    local nirvanaInfo = G_ConfigHelper.get("nirvana_task_info",self._curTaskId)
+    for i=1,TeamNirvanaConst.TASK_ATTR_NUM do
+        if nirvanaInfo["attr_type_"..i] ~= 0 then
+            local attrDesc, attrValue = GlobalFunc.getAttrDesc(nirvanaInfo["attr_type_"..i], nirvanaInfo["attr_size_"..i])
+            local isAllAttr = nirvanaInfo["all_"..i] == TeamNirvanaConst.ATTR_ALL
+            local descStr = isAllAttr and G_lang.get("lang_nirvana_all_attr",{desc = attrDesc}) or attrDesc
+            table.insert(params, {
+                        content = G_lang.get("team_knight_practice_attr_json" ,{attrName = descStr, attrValue = attrValue}),
+                        group = 1,
+                        dstPosition = self._csbNode:convertToWorldSpaceAR(cc.p(self._csbNode:getSubNodeByName("ProjectNode_attr"):getPosition())),
+                        finishCallback = (i==1) and handler(self, self._playAddAttrEffect) or nil
+                    })
+        end
+    end
+    G_Popup.textSummary(params)
+end
+
+function TeamNirvanaLayer:_playAddAttrEffect()
+    if self._csbNode then
+        local nodeSummary = self._csbNode:getSubNodeByName("ProjectNode_attr")
+        nodeSummary:setScale(1.5)
+        local actionScale= cc.ScaleTo:create(0.5,1)
+        actionScale = cc.EaseBackOut:create(actionScale)
+        nodeSummary:runAction(actionScale)
+    end
+end
+
+function TeamNirvanaLayer:_onTaskComp(debuffer)
+    local completeTaskId = rawget(debuffer,"task_id") or self._curTaskId
+    local taskCfg = G_ConfigHelper.get("nirvana_task_info",completeTaskId)
+    if taskCfg.task_type == TeamNirvanaConst.TASK_TYPE_TRAIN or taskCfg.task_type == TeamNirvanaConst.TASK_TYPE_UP_QUALITY then--完成养成任务
+        local colorType = taskCfg.main_quality or 0
+        local lastTaskId = completeTaskId - 1
+        local resultLayer = require("app.scenes.team.nirvana.TeamNirvanaUpEffLayer").new(self._knightId,lastTaskId,completeTaskId,colorType)
+        display.getRunningScene():addToTopLayer(resultLayer)
+    else--其他相册任务
+        local page = self._photos[self._curPhotoPos]
+        if page then
+            page:showFinishEff(debuffer.task_id,handler(self,self._afterPhotoShowEff))
+        end
+    end
+end
+
+function TeamNirvanaLayer:_afterPhotoShowEff()
+    self:_onUpEffOver()
+    self:_canFinishCheck()
+end
+
+function TeamNirvanaLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._photoPageView ~= nil then
+        self._photoPageView:removeAllPages()
+        self._photoPageView = nil
+    end
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+    self._photos = {}
+end
+
+function TeamNirvanaLayer:_initUI()
+    self._csbNode:updateLabel("Text_last_nirvana",G_lang.get("lang_nirvana_last_nirvana_tip"))
+    self._csbNode:getSubNodeByName("Panel_attr_task"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2,true)
+    self._csbNode:getSubNodeByName("Panel_attr_cost"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2,true)
+
+    --下阶未开启
+    self._csbNode:getSubNodeByName("Text_nextNotOpen"):setVisible(false)
+
+    self:_initButtons()
+    self:_initPageView()
+end
+
+function TeamNirvanaLayer:_initPageView()
+    self._photoPageView = self._csbNode:getSubNodeByName("PageView_photos")
+    self._photoPageView:setCustomScrollThreshold(100)
+    self._photoPageView:setUsingCustomScrollThreshold(true)
+    self._photoPageView:setClippingEnabled(false)
+    self._photoPageView:addEventListener(handler(self,self._onPhotoPageTouch))
+end
+
+function TeamNirvanaLayer:_updatePageViewSet()
+    local page = nil
+    for i = 1, self._curTaskCfg.task_group do
+        if nil == self._photoPageView:getPage(i - 1) then
+            page = ccui.Layout:create()
+            self._photoPageView:addPage(page)
+        end
+    end
+end
+
+function TeamNirvanaLayer:_onPhotoPageTouch(sender,eventType)
+    if eventType == ccui.PageViewEventType.turning then
+        local newPageIndex = self._photoPageView:getCurPageIndex()
+        local targetIndex = newPageIndex + 1
+        if self._curPhotoPos ~= targetIndex then
+            self:_updatePosStatus(targetIndex)
+        end
+    end
+end
+
+function TeamNirvanaLayer:_initButtons()
+    local goTaskBtn = self._csbNode:getSubNodeByName("ProjectNode_go_task")
+    UpdateButtonHelper.updateBigButton(goTaskBtn,{
+        desc = G_lang.get("common_btn_go_to"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = handler(self, self._onBtnGoTask)
+    })
+
+    local nirvanaBtn = self._csbNode:getSubNodeByName("ProjectNode_nirvana")
+    UpdateButtonHelper.updateBigButton(nirvanaBtn,{
+        desc = G_lang.get("lang_nirvana_title"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = handler(self, self._onNirvanaBtnClick)
+    })
+
+    local nodeAttr = self._csbNode:getSubNodeByName("ProjectNode_attr")
+    UpdateNodeHelper.updateUIBigButton(nodeAttr,{
+        texture = G_Url:getUI_icon("icon_lv1_shuxing"),
+        callback = handler(self, self._onAttrClick),
+        text = G_lang.get("lang_nirvana_all_attr_title")
+    })
+
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_uibutton_talent"),{
+        callback = self._onTalentClick,
+        texture = G_Url:getUI_icon("icon_lv1_teamniepan_tianfu"),
+        text = G_lang.get("lang_nirvana_talent"),
+        redPoint = false,
+    })
+end
+
+function TeamNirvanaLayer._onTalentClick()
+    G_Popup.newPopup(function()
+        return require("app.scenes.team.nirvana.TeamNirvanaTalentPop").new()
+    end)
+end
+
+function TeamNirvanaLayer:_onNirvanaBtnClick()
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_NIRVANA) then
+        return
+    end
+    local costParam = {type = self._curTaskCfg.cost_type1,value = self._curTaskCfg.cost_value1,size = self._curTaskCfg.cost_num1}
+    G_Responder.enoughGoods({costParam},function()
+        self._lastPower = G_Me.userData.power
+        G_HandlersManager.teamNirvanaHandler:sendNirvanaCompleteTask(self._curTaskId)
+    end)
+end
+
+function TeamNirvanaLayer:_onAttrClick()
+    G_Popup.newPopup(function()
+        return require("app.scenes.team.nirvana.TeamNirvanaAllAttrPop").new()
+    end,nil,nil,true)
+end
+
+function TeamNirvanaLayer:_onBtnGoTask()
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_NIRVANA) then
+        return
+    end
+    if G_Me.teamNirvanaData:getCurTaskProgress() < self._curTaskCfg.task_num then
+        G_ModuleEntranceHelper.enterEntranceByFuncId(tonumber(self._curTaskCfg.task_map),{isNirvana = true})
+        return
+    end
+    local costParam = {type = self._curTaskCfg.cost_type1,value = self._curTaskCfg.cost_value1,size = self._curTaskCfg.cost_num1}
+    G_Responder.enoughGoods({costParam})
+end
+
+function TeamNirvanaLayer:_updatePageBtn()
+    self._csbNode:getSubNodeByName("Button_left"):opacity(self._curPhotoPos > 1 and 255 or 128)
+    self._csbNode:getSubNodeByName("Button_right"):opacity(self._curPhotoPos < self._curTaskCfg.task_group and 255 or 128)
+end
+
+function TeamNirvanaLayer:_updatePosStatus( pos )
+    if type(pos) == "number" and pos > 0 and pos <= self._curTaskCfg.task_group then
+        self._curPhotoPos = pos > self._curTaskCfg.task_group and 1 or pos
+        self:_showPage(pos)
+        self:_updatePageBtn()
+    end
+end
+
+function TeamNirvanaLayer:_updateView()
+    self:_updatePhotoPage()
+    self:_updateBottom()
+    self:_updatePageBtn()
+end
+
+function TeamNirvanaLayer:_updatePhotoPage()
+    local photoLayer = self._photos[self._curPhotoPos]
+    if photoLayer then
+        photoLayer:updateView()
+    end
+end
+
+function TeamNirvanaLayer:_updateBottom()
+    local costNode = self._csbNode:getSubNodeByName("Panel_attr_cost")
+    local taskNode = self._csbNode:getSubNodeByName("Panel_attr_task")
+    local nirvanaBtn = self._csbNode:getSubNodeByName("ProjectNode_nirvana")
+    local goTaskBtn = self._csbNode:getSubNodeByName("ProjectNode_go_task")
+    goTaskBtn:setVisible(false)
+    nirvanaBtn:setVisible(false)
+    costNode:setVisible(false)
+    costNode:updateLabel("Text_last_nirvana",{visible = false})
+    taskNode:setVisible(false)
+    if self._curTaskCfg.task_type == TeamNirvanaConst.TASK_TYPE_UP_QUALITY then --升品任务
+        costNode:setVisible(true)
+        if G_Me.teamNirvanaData:curTaskFinish() then --当前已完成
+            nirvanaBtn:setVisible(false)
+            costNode:getSubNodeByName("Node_content"):setVisible(false)
+            --下阶未开启
+            --self._csbNode:getSubNodeByName("Text_nextNotOpen"):setVisible(true)
+            self._csbNode:updateLabel("Text_nextNotOpen",{
+                text=G_lang.get("common_text_next_not_open"),
+                outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+                color = G_Colors.COLOR_SCENE_TIP,
+                visible = true,
+            })
+        else --未完成
+            nirvanaBtn:setVisible(true)
+            costNode:updateLabel("Text_last_nirvana",{visible = true})
+            self:_updateCostAttr()
+            self:_updateCostRes("Image_nirvana_cost","Text_nirvana_num")
+        end
+        self:_updateLevelName(costNode)
+    elseif self._curTaskCfg.task_type == TeamNirvanaConst.TASK_TYPE_TRAIN then --养成任务
+        costNode:setVisible(true)
+        nirvanaBtn:setVisible(true)
+        self:_updateCostRes("Image_nirvana_cost","Text_nirvana_num")
+        self:_updateCostAttr()
+        self:_updateLevelName(costNode)
+    else --一般关卡任务
+        taskNode:setVisible(true)
+        UpdateButtonHelper.updateNormalButton(goTaskBtn,{ visible = self._curTaskCfg.task_map ~= 0})
+        self:_updateTaskProgress() --任务进度显示
+        self:_updateTaskAttr() --任务属性新增列表
+        self:_updateCostRes("Image_task_cost","Text_task_cost_num",true) --跟新任务所需道具
+        self:_updateLevelName(taskNode)
+    end
+
+    --幻金涅槃限制
+    local knightData = G_Me.teamData:getKnightDataByID(self._knightId)
+    if knightData.cfgData.color == G_Colors.RED_GOLD_ID and not G_Responder.funcIsOpened(G_FunctionConst.FUNC_ME_COLD_GOLD) then
+        costNode:getSubNodeByName("Node_content"):setVisible(false)
+        taskNode:setVisible(false)
+        nirvanaBtn:setVisible(false)
+        goTaskBtn:setVisible(false)
+        self._csbNode:updateLabel("Text_nextNotOpen",{
+            text=G_lang.get("common_text_role_open",{level = G_Responder.getFunctionLevel(G_FunctionConst.FUNC_ME_COLD_GOLD)}),
+            outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+            color = G_Colors.COLOR_SCENE_TIP,
+            visible = true,
+        })
+    end
+end
+
+--当前段位
+function TeamNirvanaLayer:_updateLevelName(nodeParent)
+    local isCurFinish = G_Me.teamNirvanaData:curTaskFinish()
+    local finishCfg = nil
+    if isCurFinish then--最后一关当前关完成
+        finishCfg = self._curTaskCfg
+    else--当前未完成，前一关为完成
+        finishCfg = G_Me.teamNirvanaData:getPreTaskCfg(self._curTaskId)
+    end
+    local levelName = finishCfg and finishCfg.task_name or G_lang.get("lang_nirvana_task_init_level")
+    nodeParent:updateLabel("Text_level",{text = levelName})
+end
+
+--战力飘字
+function TeamNirvanaLayer:_playAddPowerEffect()
+    local nowPower = G_Me.userData.power
+    local difPower = nowPower - self._lastPower
+    if difPower > 0 then
+        G_Popup.newPowerAddEffect(difPower,display.height*0.6)
+    end
+end
+
+function TeamNirvanaLayer:_updateTaskAttr()
+    local curAttrList = {}
+    for i = 1,TeamNirvanaConst.TASK_ATTR_NUM do
+        if self._curTaskCfg["attr_type_"..i] > 0 then
+            curAttrList[#curAttrList + 1] = {
+                type = self._curTaskCfg["attr_type_"..i],
+                size = self._curTaskCfg["attr_size_"..i],
+                isAll = self._curTaskCfg["all_"..i] == TeamNirvanaConst.ATTR_ALL,
+            }
+        end
+    end
+    local attrLen = #curAttrList
+    local attrNode = nil
+    local isAttrAll = false--是否全体加属性
+    for i = 1, TeamNirvanaConst.TASK_ATTR_NUM do
+        attrNode = self._csbNode:getSubNodeByName("NodeAttr"..i)
+        attrNode:setVisible(false)
+        if i <= attrLen then
+            attrNode:setVisible(true)
+            local desc,value = GlobalFunc.getAttrDesc(curAttrList[i].type,curAttrList[i].size)
+            if not isAttrAll then
+                isAttrAll = curAttrList[i].isAll
+            end
+            local attrDesc = curAttrList[i].isAll and G_lang.get("lang_nirvana_all_attr",{desc = desc}) or desc
+            local textDesc 	= attrNode:updateLabel("Text_attr_desc",attrDesc..":")
+            local textValue = attrNode:updateLabel("Text_attr_value","+"..tostring(value))
+            --设置自动间距
+            UpdateUIHelper.setAutoInterval(0,textDesc,textValue)
+        end
+    end
+    --添加属性标题
+    local attrTipStr = isAttrAll and G_lang.get("lang_nirvana_task_tip2") or G_lang.get("lang_nirvana_task_tip1")
+    self._csbNode:updateLabel("Text_task_title_tip",{
+        text = attrTipStr
+    })
+end
+
+function TeamNirvanaLayer:_updateTaskProgress()
+    --任务描述文本显示
+    local taskDesc = self._curTaskCfg.task_desc
+    self._csbNode:updateLabel("Text_task_desc",{text = taskDesc})
+    --任务进度文本显示
+    local taskProgress = G_Me.teamNirvanaData:getCurTaskProgress()
+    local isReached = taskProgress >= self._curTaskCfg.task_num
+    self._csbNode:updateLabel("Text_task_progress",{
+        text = G_lang.get("lang_nirvana_task_progress",{cur = taskProgress,total = self._curTaskCfg.task_num}),
+        color = isReached and G_Colors.COLOR_POPUP_ADD_PROPERTY or G_Colors.COLOR_POPUP_NOTE,
+    })
+    --任务进度文本位置
+    local textDesc = self._csbNode:getSubNodeByName("Text_task_desc")
+    local textProgress = self._csbNode:getSubNodeByName("Text_task_progress")
+    textProgress:setPositionX(textDesc:getPositionX() + textDesc:getVirtualRendererSize().width + 2)
+end
+
+function TeamNirvanaLayer:_updateCostRes(resIconName,resNumName,isTask)
+    if self._curTaskCfg.cost_type1 > 0 then
+        local costParam = TypeConverter.convert({type = self._curTaskCfg.cost_type1,value = self._curTaskCfg.cost_value1,size = self._curTaskCfg.cost_num1})
+        self._csbNode:updateImageView(resIconName,{texture = costParam.icon_mini,visible = true,ignoreContentAdaptWithSize = false})
+        local numNow = G_Responder.getNumByTypeAndValue(self._curTaskCfg.cost_type1,self._curTaskCfg.cost_value1)
+        local needCostStr = tostring(self._curTaskCfg.cost_num1)
+        if isTask == true then
+            needCostStr = tostring(numNow).."/"..tostring(self._curTaskCfg.cost_num1)
+        end
+        self._csbNode:updateLabel(resNumName,{
+            color = numNow < self._curTaskCfg.cost_num1 and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_POPUP_ADD_PROPERTY,
+            text = needCostStr,
+            visible = true,
+        })
+    else
+        self._csbNode:updateImageView(resIconName,{visible = false})
+        self._csbNode:updateLabel(resNumName,{ visible = false})
+    end
+end
+
+function TeamNirvanaLayer:_updateCostAttr()
+    local costNode = self._csbNode:getSubNodeByName("Panel_attr_cost")
+    local attrCurList = G_Me.teamNirvanaData:getAttrs(self._curTaskId)
+    local attrLen = #attrCurList
+    local attrNode = nil
+    for i = 1,TeamNirvanaConst.TASK_ATTR_NUM do
+        attrNode = costNode:getSubNodeByName("NodeAttr"..i)
+        attrNode:setVisible(false)
+        if i <= attrLen then
+            attrNode:setVisible(true)
+            local desc,value 	= GlobalFunc.getAttrDesc(attrCurList[i].type,attrCurList[i].size)
+            local textDesc 		= attrNode:updateLabel("Text_attr_desc",desc..":")
+            local _,addStyle    = GlobalFunc.getAttrDesc(attrCurList[i].type,attrCurList[i].add)
+            local addValue 		= attrNode:updateLabel("Text_value_add",addStyle)
+            local textValue 	= attrNode:updateLabel("Text_attr_value",value)
+            local imageArrow 	= attrNode:getSubNodeByName("Image_arrow")
+            imageArrow:stopAllActions()
+            if attrCurList[i].add > 0 then
+                --箭头效果
+                TeamUtils.playBlinkEffect(imageArrow)
+                addValue:show()
+                imageArrow:show()
+            else
+                addValue:hide()
+                imageArrow:hide()
+            end
+            --设置自动间距
+            UpdateUIHelper.setAutoInterval(0,textDesc,textValue,imageArrow,addValue)
+        end
+    end
+end
+
+function TeamNirvanaLayer:_updateCurTask()
+    self._curTaskId = G_Me.teamNirvanaData:getCurTaskId()
+    self._curTaskCfg = G_ConfigHelper.get("nirvana_task_info",self._curTaskId)
+    self:_updatePageViewSet()
+end
+
+--定位到page
+function TeamNirvanaLayer:_focusOnPage(pageIndex)
+    local page = self._photos[pageIndex + 1]
+    if page then
+        page:focusOnPage()
+    end
+end
+
+--改变Page最终会调用这个
+function TeamNirvanaLayer:_showPage(pagePos)
+    if not pagePos then return end
+    if self._photos[pagePos] == nil then
+        local pageNode = self._photoPageView:getPage(pagePos - 1)
+        local page = require("app.scenes.team.nirvana.TeamNirvanaPhotoLayer").new(pagePos)
+        self._photos[pagePos] = page
+        pageNode:addChild(page)
+    end
+    self._curPhotoPos = pagePos
+    self._photoPageView:goToPage(pagePos - 1)
+    self:_focusOnPage(pagePos - 1)
+end
+
+return TeamNirvanaLayer

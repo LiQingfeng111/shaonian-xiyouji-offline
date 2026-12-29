@@ -1,0 +1,896 @@
+--
+-- Author: Mol
+-- Date: 2020-05-29 14:52:45
+-- 4.9.0 三界逐鹿地图层，这是处于UI元素和底图之间的实际产生逻辑的地图层
+
+local ThreeGroupConst = require("app.const.ThreeGroupConst")
+
+local ThreeGroupRaceMapNode = class("ThreeGroupRaceMapNode",function()
+	return cc.Layer:create()
+end)
+--
+function ThreeGroupRaceMapNode:ctor(mapType,UINode)
+
+	self:setNodeEventEnabled(true)
+
+	self._mapType 			= mapType
+
+	self._isMoving 			= false 			-- 正在移动中
+	self._isCollecting		= false 			-- 正在采集中
+	self._scaleRatio 		= self:getScale()	-- 缩放比例
+	self._targetFlag 		= nil 				-- 自己的标识
+	self._UINode 			= UINode 			-- UI层级
+	self._playerPos 		= cc.p(-1,-1) 		-- 玩家位置，初始给一个不存在的点
+	self._moveQueue 		= {} 				-- 移动队列，每S去更新这个队列
+	self._cartQueue 		= {} 				-- 镖车队列，每S去更新这个队列
+	self._mapBuildAward 	= {}				-- 建筑物上面的奖励气泡
+	self._cells 			= {}
+	self._cellsRel 			= {}
+	self._rangeCells 		= {}
+	self._mapResGuiderPop 	= {} 				-- 缓存的当前指引节点
+	self._towerTip  		= nil
+	self._cartTip			= nil
+
+	self:_initUI()
+	self._timerHandler = GlobalFunc.addTimerInterval(handler(self,self._updateSec))
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_MAP_PLAYER_MOVE,	self._onPlayerMove, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_UPDATE_CART,	self._onCartMove, self)
+end
+
+function ThreeGroupRaceMapNode:_initUI()
+
+	-- 分层，便于批处理和隐藏
+	self._pathNode = display.newNode()
+	self:addChild(self._pathNode,ThreeGroupConst.ZORDER_PATH,"PATH_PARENT_NODE")
+
+	self._targetNode = display.newNode()
+	self:addChild(self._targetNode,ThreeGroupConst.ZORDER_TARGET,"TARGET_PARENT_NODE")
+
+	self._userNode = display.newNode()
+	self:addChild(self._userNode,ThreeGroupConst.ZORDER_USER,"USER_PARENT_NODE")
+
+	self._popNode = display.newNode()
+	self:addChild(self._popNode,ThreeGroupConst.ZORDER_POPUP,"POPUP_PARENT_NODE")
+
+	self._cartNode = display.newNode()
+	self:addChild(self._cartNode,ThreeGroupConst.ZORDER_CART,"CART_PARENT_NODE")
+
+	self._cartTargetNode = display.newNode()
+	self:addChild(self._cartTargetNode,ThreeGroupConst.ZORDER_CART_TARGET,"CART_TARGET_PARENT_NODE")
+
+	-- _UINode在父节点之上，最高的层级
+	self:_createNodes()
+	self:_addPlayerTarget()
+end
+
+-- 处理点击事件的核心方法
+function ThreeGroupRaceMapNode:handlerPointTouch( point )
+	local typeExcute = G_Me.threeGroupData:getIsCanExcuteInMap( self._mapType )
+
+	if typeExcute ~= ThreeGroupConst.EXCUTE_OK then
+		-- 地图上东西太多了就不提示了
+		--G_Popup.langTip("lang_3g_map_excute_error"..typeExcute)
+		return
+	end
+	local row = (point.x - ThreeGroupConst.CELL_STARTX * self._scaleRatio ) / (ThreeGroupConst.CELL_WIDTH * self._scaleRatio)
+	local rrow = math.round(row)
+	-- 防止边缘误触
+	local col = (point.y - ThreeGroupConst.CELL_STARTY * self._scaleRatio ) / (ThreeGroupConst.CELL_HEIGHT * self._scaleRatio)
+	if rrow % 2 == 1 then col = col - 0.5 end
+
+	local rcol = math.round(col)
+	local cell = self:getCell(rrow,rcol)
+	if cell then
+		self:_onCellClick( cell )
+	end
+end
+
+-->>Function
+--	Destription:找到了这个点击单元，只处理空白单元
+function ThreeGroupRaceMapNode:_onCellClick( cell )
+	if cell.type == ThreeGroupConst.CELL_TYPE.NONE then
+		buglyPrint("ThreeGroupRaceMapNodeClick : " .. tostring(cell.x).."_"..tostring(cell.y), 3, "ThreeGroup")
+		G_Popup.newPopup(function()
+			return require("app.scenes.threeGroup.ThreeGroupMapNonePop").new(cell,self._mapType,handler(self,self._posFunc))
+		end)
+	end
+end
+
+-->>Function
+--	Destription:	这里只绘制UI，实际的逻辑是直接用坐标点和后端数据计算的
+function ThreeGroupRaceMapNode:_createNodes(  )
+
+	self._cells = {}
+	local ThreeGroupRaceMapCellSpirte = require("app.scenes.threeGroup.ThreeGroupRaceMapCellSpirte")
+	-- 以左下角为0，0，左手坐标系
+	local cols,rows = self:_getMapParam()
+	for i = cols,0,-1 do
+		for j = rows,0,-1 do
+			local cell = ThreeGroupRaceMapCellSpirte.new(self._mapType,i,j,
+				handler(self,self._onNodeItemClick)
+			)
+			cell:initWithMapType(self._mapType)
+			cell:setAnchorPoint(cc.p(0.5,0.5))
+			self:setSell( i,j,cell )
+			self:addChild(cell)
+			if i % 2 == 0 then
+				cell:pos(ThreeGroupConst.CELL_STARTX + i * ThreeGroupConst.CELL_WIDTH,
+					ThreeGroupConst.CELL_STARTY + j * ThreeGroupConst.CELL_HEIGHT)
+			else
+				cell:pos(ThreeGroupConst.CELL_STARTX + i * ThreeGroupConst.CELL_WIDTH ,
+					ThreeGroupConst.CELL_STARTY + (j+0.5)* ThreeGroupConst.CELL_HEIGHT )
+			end
+		end
+	end
+end
+
+-->>Function
+--	Destription:	获取地图配置
+function ThreeGroupRaceMapNode:_getMapParam()
+
+ 	return ThreeGroupConst.race_build_map_rol,ThreeGroupConst.race_build_map_com
+end
+
+-->>Function
+--	Destription:	添加目标标识
+function ThreeGroupRaceMapNode:_addPlayerTarget()
+
+	if G_Me.threeGroupData:getIsCanExcuteInMap( self._mapType ) ~= ThreeGroupConst.EXCUTE_OK then
+		return
+	end
+
+	local target = cc.CSLoader:createNode(G_Url:getCSB("StarGodLegendTargetNode", "starGodLegend"))
+	self._UINode:addChild(target)
+	--提高当前任务的层级
+	target:updateLabel("Text_target",{
+		text = G_lang.get("lang_3g_map_player_target"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	self._targetFlag = target
+	self._targetFlag:hide()
+end
+
+-->>Function
+--	Destription:	显示目标
+function ThreeGroupRaceMapNode:checkPlayerPosTarget()
+
+	if not self._targetFlag then
+		return
+	end
+	local playerCell = self:getCell(self._playerPos.x, self._playerPos.y)
+	if not playerCell then
+		self._targetFlag:hide()
+		return
+	end
+	local worldPos = self:convertToWorldSpace(cc.p(playerCell:getPosition()))
+	worldPos.y = worldPos.y - 30
+
+	if worldPos.x > -20 and worldPos.x < display.width + 20
+		and worldPos.y >- 20 and worldPos.y < display.height + 20 then
+		self._targetFlag:hide()
+		return
+	end
+	local angle = math.calVectorAngle(cc.p(display.cx,display.cy),worldPos)
+
+	local x = math.min(math.max(worldPos.x ,80),display.width - 30)
+	local y = math.min(math.max(worldPos.y ,80),display.height - 30)
+	-- 转换坐标系
+	self._targetFlag:setPosition(x,y)
+	angle = (x == 30) and angle or (-angle)
+	self._targetFlag:getSubNodeByName("Image"):rotation(angle)
+	self._targetFlag:show()
+
+end
+
+-- 更新地图
+function ThreeGroupRaceMapNode:updateMap( decodeBuffer )
+
+	local updateType = rawget(decodeBuffer,"update_type")
+	local isReset = updateType == ThreeGroupConst.MAP_UPDATA_RESET
+
+	local user_paths = rawget(decodeBuffer, "user_paths") or {}
+
+	local isCartMap = self._mapType == ThreeGroupConst.MAP_TYPE_REN or
+		 	self._mapType == ThreeGroupConst.MAP_TYPE_YAO or
+			self._mapType == ThreeGroupConst.MAP_TYPE_XIAN
+
+	for k,paths in pairs(user_paths) do
+		self:drawPaths(paths)
+	end
+
+	--5.4.0运宝
+	if isCartMap then
+		local carts = rawget(decodeBuffer, "carts") or {}
+		for k, cart in pairs(carts) do
+			self:drawCarts(cart)
+		end
+	end
+
+	local monsters = rawget(decodeBuffer, "monsters")
+	if monsters then
+		-- 检索，删除丢失的怪物
+		local aliveList = {}
+		for k,monster in pairs(monsters) do
+			aliveList[monster.id] = true
+		end
+
+		if isReset then
+			self:deleteCellEvent(ThreeGroupConst.CELL_TYPE.MONSTER,aliveList)
+		end
+
+		for k,monster in pairs(monsters) do
+			self:drawMonster(monster)
+		end
+	end
+
+	local resources = rawget(decodeBuffer, "resources")
+	if resources then
+
+		-- 检索，删除丢失的
+		local aliveList = {}
+		for k,resource in pairs(resources) do
+			aliveList[resource.id] = true
+		end
+
+		if isReset then
+			self:deleteCellEvent(ThreeGroupConst.CELL_TYPE.RES,aliveList)
+		end
+
+		for k,resource in pairs(resources) do
+			self:drawResource(resource)
+		end
+	end
+
+	-- 只绘制自己领地的信息
+	local isCanExcute = G_Me.threeGroupData:getIsCanExcuteInMap( self._mapType )
+	if self._towerTip then
+		self._towerTip:hide()
+	end
+	if self._cartTip then
+		self._cartTip:hide()
+	end
+	if isCanExcute == ThreeGroupConst.EXCUTE_OK then
+		-- 这里绘制的是建筑物的外部奖励
+		local building_infos = rawget(decodeBuffer, "building_infos") or {}
+		for k,build in pairs(building_infos) do
+			self:drawBuildAwards(build)
+		end
+		self:drawTowerTip()
+		--镖车由于后端不推，所以前端判断
+		if isCartMap then
+			self:drawCartTipAndAwards()
+		end
+	end
+end
+
+--申请绘制怪物
+function ThreeGroupRaceMapNode:drawMonster( sData )
+
+	local pos = rawget(sData, "pos") or {}
+	local cell = self:getCell(pos.x,pos.y)
+	local id = sData.id
+	local baseId = sData.monster_team_id
+	assert(cell,string.format("Unkown pos when monster create id = %d",tostring(id)))
+	local monsterCfg = G_ConfigHelper.get("threegroup_monster_info",baseId)
+	cell:updateCell( ThreeGroupConst.CELL_TYPE.MONSTER,monsterCfg.level,sData )
+	self:setSell( cell.x,cell.y,cell )
+
+	-- 特效
+	local hasUserAtPos = checknumber(rawget(sData, "user_count")) > 0
+	if hasUserAtPos then
+		local effect = cell:getChildByName("effect_attacking")
+		if not effect then
+			effect = require("app.effect.EffectNode").new("effect_knife")
+			effect:setName("effect_attacking")
+			effect:pos(60,150)
+			effect:scale(0.5)
+			cell:addChild(effect)
+			effect:play()
+		end
+	else
+		local effect = cell:getChildByName("effect_attacking")
+		if effect then
+			effect:removeSelf()
+			effect = nil
+		end
+	end
+end
+
+--申请绘制资源
+function ThreeGroupRaceMapNode:drawResource( sData )
+
+	-- 帮后端屏蔽0的资源点
+	local leftCount = rawget(sData, "left_count")
+	if not leftCount or leftCount == 0 then
+		return
+	end
+
+	local pos = rawget(sData, "pos") or {}
+	local cell = self:getCell(pos.x,pos.y)
+	local id = sData.id
+	local type = rawget(sData, "type")
+	assert(cell,string.format("Unkown sData when create Resource id = %d",tostring(id)))
+
+	cell:updateCell( ThreeGroupConst.CELL_TYPE.RES,type,sData )
+	-- 绘制资源点的采集状态
+	local hasUserAtPos = checknumber(rawget(sData, "user_count")) > 0
+	if hasUserAtPos then
+		-- 采集特效
+		local effect = cell:getChildByName("effect_collecting")
+		if effect then
+			effect:removeSelf()
+			effect = nil
+		end
+		-- 这里在逻辑上是有漏洞的，如果当前是A特效下次后端推B特效采集会显示上一个特效，但是实际上不会有这个情况
+		if not effect then
+			effect = require("app.effect.EffectNode").new(type == 1 and"effect_sjsl_caiji" or "effect_sjsl_kaicai")
+			effect:setName("effect_collecting")
+			effect:pos(60,150)
+			cell:addChild(effect)
+			effect:play()
+		end
+	else
+		local effect = cell:getChildByName("effect_collecting")
+		if effect then
+			effect:removeSelf()
+			effect = nil
+		end
+	end
+	self:setSell( cell.x,cell.y,cell )
+end
+
+--申请绘制建筑奖励
+function ThreeGroupRaceMapNode:drawBuildAwards( build )
+
+    local left_award_times = checknumber(rawget(build,"left_award_times"))
+    if left_award_times > 0 then
+
+    	if self._mapBuildAward[build.id] then
+    		return
+    	end
+
+    	local spriteAward = display.newSprite(G_Url:getUI_common("img_com_dialogbox02"))
+		local btnAward = ccui.Button:create(G_Url:getUI_icon("icon_lv1_jiangli"))
+		btnAward:setScale(0.6)
+		btnAward:addClickEventListenerEx(function (  )
+			-- 领取每日奖励
+			if G_Me.threeGroupData:isShow() then
+				G_HandlersManager.threeGroupHandler:sendThreeGroupGetBuildingAward(build.id)
+			else
+				G_lang.langTip("lang_3g_over_1")
+			end
+		end,true)
+		btnAward:setAnchorPoint(cc.p(0.5,0.5))
+		btnAward:pos(57,53)
+    	spriteAward:addChild(btnAward)
+    	-- 找到建筑物的位置
+    	local cell = self:getCellRel(ThreeGroupConst.CELL_TYPE.BUILD, build.id)
+    	if not cell then
+    		-- 测试时后端也有不小心推送其他建筑物ID，或者建筑物信息和策划地图对不上
+    		return
+    	end
+    	spriteAward:setPosition(cc.pAdd(cc.p(cell:getPosition()),cc.p(70,30)))
+    	spriteAward:setAnchorPoint(cc.p(0,0))
+    	spriteAward:runAction(cca.repeatForever(cca.seq({
+    		cca.scaleTo(0.6, 0.9),
+    		cca.scaleTo(0.6, 1),
+    	})))
+
+    	self._mapBuildAward[build.id] = spriteAward
+    	self._popNode:addChild(spriteAward)
+    else
+    	if self._mapBuildAward[build.id] then
+	    	self._mapBuildAward[build.id]:removeSelf()
+	    	self._mapBuildAward[build.id] = nil
+	    end
+    end
+end
+
+function ThreeGroupRaceMapNode:drawTowerTip(  )
+	-- 秘窟要特殊处理
+	local spUrl = nil
+	if G_Me.threeGroupData:hasTowerRedPoint( ) then
+		spUrl = "w_img9_signet04"
+	elseif G_Me.threeGroupData:hasTowerAwardRed(  ) then
+		spUrl = "w_img9_signet15"
+	else
+		if self._towerTip then
+			self._towerTip:hide()
+			return
+		end
+	end
+	if spUrl then
+		if self._towerTip == nil then
+			self._towerTip = display.newSprite(G_Url:getText_signet(spUrl))
+			self._popNode:addChild(self._towerTip)
+			self._towerTip:setAnchorPoint(1,0)
+			require("app.scenes.team.TeamUtils").playSkewFloatEffect( self._towerTip )
+			local cfgInfo = G_ConfigHelper.getItemByMultiColumnValue("threegroup_node_type",{
+				"node_type",
+				"build_type",
+				"belong_race",
+			},{
+				ThreeGroupConst.CELL_TYPE.BUILD,
+				ThreeGroupConst.BUILD_TYPE.TOWER,
+				self._mapType
+			})
+			local cell = self:getCellRel(cfgInfo.node_type, cfgInfo.node_value)
+			self._towerTip:setPosition(cc.pSub(cc.p(cell:getPosition()),cc.p(50,-30)))
+		end
+		self._towerTip:setTexture(G_Url:getText_signet(spUrl))
+		self._towerTip:show()
+	end
+end
+
+function ThreeGroupRaceMapNode:drawCartTipAndAwards(  )
+	local cartInfo = G_Me.threeGroupData:getCartInfo()
+	local id = rawget(cartInfo, "id") or 0
+	local canGetAward = false
+	local commonCounts = G_Me.threeGroupData:getCartCount()
+	local remainCount = commonCounts and commonCounts.left_count or 0
+	if id == 0 and remainCount > 0 then
+		local spUrl = "w_img9_signet16"
+
+		if self._cartTip == nil then
+			self._cartTip = display.newSprite(G_Url:getText_signet(spUrl))
+			self._popNode:addChild(self._cartTip)
+			self._cartTip:setAnchorPoint(1,0)
+			require("app.scenes.team.TeamUtils").playSkewFloatEffect( self._cartTip )
+			local cfgInfo = G_ConfigHelper.getItemByMultiColumnValue("threegroup_node_type",{
+				"node_type",
+				"build_type",
+				"belong_race",
+			},{
+				ThreeGroupConst.CELL_TYPE.BUILD,
+				ThreeGroupConst.BUILD_TYPE.CART,
+				self._mapType
+			})
+			local cell = self:getCellRel(cfgInfo.node_type, cfgInfo.node_value)
+			self._cartTip:setPosition(cc.pSub(cc.p(cell:getPosition()),cc.p(50,-30)))
+		end
+		self._cartTip:setTexture(G_Url:getText_signet(spUrl))
+		self._cartTip:show()
+	else
+		if self._cartTip then
+			self._cartTip:hide()
+		end
+		local isOver = rawget(cartInfo, "is_over")
+		if isOver then
+			if self._mapBuildAward[ThreeGroupConst.BUILD_TYPE.CART] then
+				return
+			end
+			canGetAward = true
+			local spriteAward = display.newSprite(G_Url:getUI_common("img_com_dialogbox02"))
+			local btnAward = ccui.Button:create(G_Url:getUI_icon("icon_lv1_jiangli"))
+			btnAward:setScale(0.6)
+			btnAward:addClickEventListenerEx(function (  )
+				-- 领取每日奖励
+				if G_Me.threeGroupData:isShow() then
+					G_HandlersManager.threeGroupHandler:sendThreeGroupGetCartAward(id)
+				else
+					G_lang.langTip("lang_3g_over_1")
+				end
+			end,true)
+			btnAward:setAnchorPoint(cc.p(0.5,0.5))
+			btnAward:pos(57,53)
+			spriteAward:addChild(btnAward)
+			-- 找到建筑物的位置
+			local cell = self:getCellRel(ThreeGroupConst.CELL_TYPE.BUILD, G_Me.threeGroupData:getPlayerGroup() .. ThreeGroupConst.BUILD_TYPE.CART)
+			if not cell then
+				-- 测试时后端也有不小心推送其他建筑物ID，或者建筑物信息和策划地图对不上
+				return
+			end
+			spriteAward:setPosition(cc.pAdd(cc.p(cell:getPosition()),cc.p(70,30)))
+			spriteAward:setAnchorPoint(cc.p(0,0))
+			spriteAward:runAction(cca.repeatForever(cca.seq({
+				cca.scaleTo(0.6, 0.9),
+				cca.scaleTo(0.6, 1),
+			})))
+
+			self._mapBuildAward[ThreeGroupConst.BUILD_TYPE.CART] = spriteAward
+			self._popNode:addChild(spriteAward)
+		end
+	end
+
+	if not canGetAward then
+		if self._mapBuildAward[ThreeGroupConst.BUILD_TYPE.CART] then
+			self._mapBuildAward[ThreeGroupConst.BUILD_TYPE.CART]:removeSelf()
+			self._mapBuildAward[ThreeGroupConst.BUILD_TYPE.CART] = nil
+		end
+	end
+end
+
+-->>Function
+--	Destription:	删除所有后端事件点
+function ThreeGroupRaceMapNode:deleteCellEvent(eventType,aliveList)
+	-- 只从反表中查询，减少检索量
+	for k,cell in pairs(self._cellsRel) do
+		if cell.type == eventType and not aliveList[cell.sData.id] then
+			cell:updateCell( 0,0,nil )
+			self._cellsRel[k] = nil
+			-- 删除特效层
+			local effect = cell:getChildByName("effect_collecting")
+			if effect then
+				effect:removeSelf()
+				effect = nil
+			end
+
+			effect = cell:getChildByName("effect_attacking")
+			if effect then
+				effect:removeSelf()
+				effect = nil
+			end
+		end
+	end
+end
+
+
+--申请绘制路径
+function ThreeGroupRaceMapNode:drawPaths( userPath )
+	local user 	= GlobalFunc.parseSimpleUser( userPath.user.simple_user )
+	local queue = self:_getQueueFromPool(user.uid)
+	if queue == nil then
+		return
+	end
+
+	queue:reset(user,userPath)
+
+	local requestAdd = function ( requestParent,node )
+		-- 目的地，箭头可能都是不存在的
+		if not node then
+			return
+		end
+		if node:getParent() == requestParent then
+			return
+		end
+		-- 这里逻辑不太严谨，但是node一定不会被加到其他节点
+		requestParent:addChild(node)
+	end
+	-- 将队列绘制到地图上
+	requestAdd(self._userNode,queue.spineNode)
+	requestAdd(self._targetNode,queue.target)
+	for _,arrow in ipairs(queue.arrows) do
+		requestAdd(self._pathNode,arrow)
+	end
+
+	self._moveQueue[user.uid] = queue
+end
+
+-->>Function
+--	Destription:	从对象池中寻找一个队列
+function ThreeGroupRaceMapNode:_getQueueFromPool( key )
+
+	if key == 0 then
+		return nil
+	end
+
+	-- 前端已经有该玩家的移动数据了，前端自己执行完毕
+	local aliveQueue = self._moveQueue[key]
+	if aliveQueue then
+		-- 如果这个队列结束了就不控制了
+		if aliveQueue.isAlive == true then
+			return nil
+		else
+			return aliveQueue
+		end
+	end
+
+	-- 当超过X人时开始复用，低端机减半
+	local limitCount = ThreeGroupConst.threegroup_map_show_limit
+	if G_GameSetting:isLowQuality() then
+		limitCount = math.floor(limitCount/2)
+	end
+
+	if table.nums(self._moveQueue) >= limitCount then
+		local _queue = nil
+		local _uid = 0
+		for uid,queue in pairs(self._moveQueue) do
+
+			if queue.isMine == false and queue.isAlive == false then
+				_uid = uid
+				_queue = queue
+				break
+			end
+		end
+		-- 这里要清除掉旧的引用，这个对象已经指向了一个新的位置
+		if self._moveQueue[_uid] then
+			self._moveQueue[_uid] = nil
+		end
+		-- 超过阈值
+		return _queue
+	end
+
+	local newQueue = require("app.scenes.threeGroup.ThreeGroupRaceMapQueue").new(self,function ( pos )
+		local cell = self:getCell(pos.x,pos.y)
+		assert(cell,string.format("unkown cell at [%d,%d]",pos.x,pos.y))
+		return cc.p(cell:getPosition())
+	end, self._mapType)
+
+	return newQueue
+end
+
+function ThreeGroupRaceMapNode:drawCarts( cart )
+	local user 	= GlobalFunc.parseSimpleUser( cart.user )
+	if user.uid == G_Me.userData.id and
+	 G_Me.threeGroupData:getIsCanExcuteInMap(self._mapType) == ThreeGroupConst.EXCUTE_OTHER then
+		return
+	end
+	local queue = self:_getCartQueueFromPool(user.uid)
+	if queue == nil then
+		return
+	end
+
+	queue:reset(user,cart)
+
+	local requestAdd = function ( requestParent,node )
+		-- 目的地，箭头可能都是不存在的
+		if not node then
+			return
+		end
+		if node:getParent() == requestParent then
+			return
+		end
+		-- 这里逻辑不太严谨，但是node一定不会被加到其他节点
+		requestParent:addChild(node)
+	end
+	-- 将队列绘制到地图上
+	requestAdd(self._cartNode,queue.spineNode)
+	requestAdd(self._cartTargetNode,queue.target)
+	for _,arrow in ipairs(queue.arrows) do
+		requestAdd(self._pathNode,arrow)
+	end
+
+	self._cartQueue[user.uid] = queue
+end
+
+-->>Function
+--	Destription:	从对象池中寻找一个队列
+function ThreeGroupRaceMapNode:_getCartQueueFromPool( key )
+
+	if key == 0 then
+		return nil
+	end
+
+	-- 前端已经有该玩家的移动数据了，前端自己执行完毕
+	local aliveQueue = self._cartQueue[key]
+	if aliveQueue then
+		-- 如果这个队列结束了就不控制了
+		if aliveQueue.isAlive == true then
+			return nil
+		else
+			return aliveQueue
+		end
+	end
+
+	-- 当超过X人时开始复用，低端机减半
+	local limitCount = ThreeGroupConst.threegroup_map_show_limit
+	if G_GameSetting:isLowQuality() then
+		limitCount = math.floor(limitCount/2)
+	end
+
+	if table.nums(self._cartQueue) >= limitCount then
+		local _queue = nil
+		local _uid = 0
+		for uid,queue in pairs(self._cartQueue) do
+
+			if queue.isMine == false and queue.isAlive == false then
+				_uid = uid
+				_queue = queue
+				break
+			end
+		end
+		-- 这里要清除掉旧的引用，这个对象已经指向了一个新的位置
+		if self._cartQueue[_uid] then
+			self._cartQueue[_uid] = nil
+		end
+		-- 超过阈值
+		return _queue
+	end
+
+	local newQueue = require("app.scenes.threeGroup.ThreeGroupCartQueue").new(self,function ( pos )
+		local cell = self:getCell(pos.x,pos.y)
+		assert(cell,string.format("unkown cell at [%d,%d]",pos.x,pos.y))
+		return cc.p(cell:getPosition())
+	end, self._mapType)
+
+	return newQueue
+end
+
+-->>Function
+--	Destription:	调整缩放后更新显示
+function ThreeGroupRaceMapNode:updateScaleShow( isToDown,scaleRatio )
+	self._scaleRatio = scaleRatio
+	self:checkPlayerPosTarget()
+end
+
+function ThreeGroupRaceMapNode:getCell( x,y )
+	return self._cells[self._key(x,y)]
+end
+
+function ThreeGroupRaceMapNode:getCellRel( type,value )
+	return self._cellsRel[self._key(type,value)]
+end
+
+function ThreeGroupRaceMapNode:getRangeCellRel( type,value )
+	return self._rangeCells[self._key(type,value)]
+end
+
+function ThreeGroupRaceMapNode:setSell( x,y,cell )
+	self._cells[self._key(x,y)] = cell
+	--[=[反表，目前仅存
+		建筑物(type,value)
+		据点(type,value)
+		怪物(type,id)
+		资源(type,id)
+	]=]
+	if cell.type == ThreeGroupConst.CELL_TYPE.BUILD
+		or cell.type == ThreeGroupConst.CELL_TYPE.FORT
+		or cell.type == ThreeGroupConst.CELL_TYPE.REBORN
+	then
+		self._cellsRel[self._key(cell.type,cell.value)] = cell
+	elseif cell.type == ThreeGroupConst.CELL_TYPE.RES
+		or cell.type == ThreeGroupConst.CELL_TYPE.MONSTER
+	then
+
+		local id = cell.sData and rawget(cell.sData, "id") or nil
+		if id then
+			self._cellsRel[self._key(cell.type,id)] = cell
+		end
+	end
+
+	if cell.type == ThreeGroupConst.CELL_TYPE.RANGE
+		or cell.type == ThreeGroupConst.CELL_TYPE.REBORN then
+		-- 据点范围单独建一个索引减少遍历开销
+		self._rangeCells[self._key(x,y)] = cell
+	end
+end
+
+function ThreeGroupRaceMapNode._key( x,y )
+	return x.."_"..y
+end
+
+-->>Function
+--	Destription:	更新路径方法
+function ThreeGroupRaceMapNode:_updateSec(dt)
+	-- 当前正在移动/采集的路径
+
+	local speedFunc = self:_posFunc().getSpeed
+	for uid,queue in pairs(self._moveQueue) do
+		if queue.isAlive then
+			queue:updateQueue(dt,speedFunc)
+		else
+			queue:updateQueueTime(dt)
+		end
+	end
+	for uid,queue in pairs(self._cartQueue) do
+		if queue.isAlive then
+			queue:updateQueue(dt)
+		else
+			queue:updateQueueTime(dt)
+		end
+	end
+end
+
+-->>Function
+--	Destription:	点击地图元件的回调
+function ThreeGroupRaceMapNode:_onNodeItemClick( cell )
+	buglyPrint("ThreeGroupRaceMapNodeClick : " .. tostring(cell.x).."_"..tostring(cell.y), 3, "ThreeGroup")
+
+	local ThreeGroupUIHelper = require("app.scenes.threeGroup.ThreeGroupUIHelper")
+	-- 4.9.5新增需求，资源点在地图上额外表现下
+
+	if cell.type == ThreeGroupConst.CELL_TYPE.RES and checknumber(rawget(cell.sData,"user_count")) > 0 then
+		local guiderNode = self._mapResGuiderPop[cell]
+		if guiderNode == nil then
+			guiderNode = cc.CSLoader:createNode(G_Url:getCSB("ThreeGroupMapResGuilderNode","threeGroup"))
+			self:addChild(guiderNode, ThreeGroupConst.ZORDER_POPUP, "ThreeGroupMapResGuilderNode")
+			guiderNode:setPosition(cc.pAdd(cc.p(cell:getPosition()),cc.p(20,20)))
+			guiderNode:updateButton("Button_res",{
+				text = cell.name, -- 对一个点而言，刷出的资源其实是不变的，所以描述也不用更新
+				callback = function (  )
+					-- 哪怕点变化了，cell对象都不会改变，
+					ThreeGroupUIHelper.openDetailPop(cell,self._mapType,handler(self,self._posFunc))
+					guiderNode:hide()
+				end
+			})
+			guiderNode:updateButton("Button_user",function (  )
+				G_Popup.newPopup(function (  )
+					return require("app.scenes.threeGroup.ThreeGroupMapUserInfoPop").new(self._mapType,cell,handler(self,self._posFunc))
+				end)
+				guiderNode:hide()
+			end)
+			self._mapResGuiderPop[cell] = guiderNode
+		else
+			guiderNode:stopAllActions()
+			guiderNode:show()
+		end
+		guiderNode:runAction(cca.seq({cca.delay(3),cca.hide()}))
+	else
+		ThreeGroupUIHelper.openDetailPop(cell,self._mapType,handler(self,self._posFunc))
+	end
+end
+
+
+-->>Function
+--	Destription:	判断玩家逻辑的方法
+function ThreeGroupRaceMapNode:_posFunc(  )
+	local handler = {
+		isAtPos = function ( cell )
+			return self._playerPos.x == cell.x and self._playerPos.y == cell.y
+		end,
+		isMoving = function (  )
+			return self._isMoving
+		end,
+		isCollecting = function (  )
+			return self._isCollecting
+		end,
+		getSpeed = function (  )
+			return 1000 / ThreeGroupConst.single_node_move_time
+		end,
+	}
+	return handler
+end
+
+-->>Function
+--	Destription:	设置用户坐标
+function ThreeGroupRaceMapNode:getPlayerPos(  )
+	local playerCell = self:getCell(self._playerPos.x, self._playerPos.y)
+	if not playerCell then
+		return cc.p(display.cx,display.cy)
+	end
+	return cc.p(playerCell:getPosition())
+end
+
+-->>Function
+--	Destription:	设置用户坐标
+function ThreeGroupRaceMapNode:_onPlayerMove( info )
+	if info.pos ~= nil then
+		self._playerPos = info.pos
+	end
+	if info.isMoving ~= nil then
+		self._isMoving  = info.isMoving
+	end
+	if info.isCollecting ~= nil then
+		self._isCollecting  = info.isCollecting
+	end
+	self:checkPlayerPosTarget()
+end
+
+-->>Function
+--	Destription:	更新镖车
+function ThreeGroupRaceMapNode:_onCartMove( decodeBuffer )
+	local carts = rawget(decodeBuffer, "carts") or {}
+	for k, cart in pairs(carts) do
+		self:drawCarts(cart)
+	end
+end
+
+function ThreeGroupRaceMapNode:destroy()
+	if self._timerHandler then
+		GlobalFunc.removeTimer(self._timerHandler)
+		self._timerHandler = nil
+	end
+
+	self._mapType 			= nil
+	self._isMoving 			= false 		-- 正在移动中
+	self._isCollecting		= false 		-- 正在采集中
+	self._targetFlag 		= nil 			-- 自己的标识
+	self._UINode 			= nil 			-- UI层级
+	self._playerPos 		= nil 			-- 玩家位置，初始给一个不存在的点
+	self._moveQueue 		= nil 			-- 移动队列，每S去更新这个队列
+	self._cartQueue 		= nil 			-- 镖车队列，每S去更新这个队列
+	self._mapBuildAward 	= nil			-- 建筑物上面的奖励气泡
+	self._cells 			= nil
+	self._cellsRel 			= nil
+	self._rangeCells 		= nil
+
+end
+
+function ThreeGroupRaceMapNode:onCleanup()
+	buglyPrint("ThreeGroupRaceMapNode destroy" .. tostring(self._mapType), 3, "ThreeGroup")
+	uf_eventManager:removeListenerWithTarget(self)
+	self:destroy()
+end
+
+return ThreeGroupRaceMapNode

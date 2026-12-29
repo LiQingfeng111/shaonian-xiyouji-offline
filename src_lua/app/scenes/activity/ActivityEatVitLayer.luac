@@ -1,0 +1,614 @@
+--ActivityEatVitLayer.lua
+
+--[====================[
+
+	吃体力活动主界面
+    kaka
+
+]====================]
+
+local ActivityEatVitLayer = class("ActivityEatVitLayer",function()
+    return ccui.Layout:create()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+local ActivityConst = require("app.const.ActivityConst")
+
+local EatSoundId = 9102   --吃人参果音效
+local PopSoundId = 9103   --弹气泡框音效
+
+
+function ActivityEatVitLayer:ctor()
+
+    self:setNodeEventEnabled(true)
+
+    self._csbNode = nil
+    self._eatButton = nil
+    
+    self._eatPanel = {}
+
+    self._imageEffect = {}
+
+    self._bgEffect = nil
+
+    self._btnEffectNode = nil  --按钮特效
+
+    self._timer = nil
+
+    self._eatTimeIndex = 0
+end
+
+
+function ActivityEatVitLayer:onEnter()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ACTIVITY_EAT_VIT_SUCCESS, self._onSuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ACTIVITY_EAT_VIT_CAN_EAT, self._updateCanEat, self)
+
+    self._eatTimeIndex = 0
+
+    self:_initUI()
+
+end
+
+function ActivityEatVitLayer:onExit()
+
+    uf_eventManager:removeListenerWithTarget(self)
+
+    self:_removeTimer()
+
+    self:_clearEffect()
+
+    if self._bgEffect then
+    	self._bgEffect:removeFromParent(true)
+    	self._bgEffect = nil
+    end
+
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+
+end
+
+
+function ActivityEatVitLayer:_initUI()
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ActivityEatVitLayer","activity"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(self._csbNode)
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl = "bg_activity02", alignType=display.CENTER})
+    self._eatButton = self._csbNode:getSubNodeByName("Button_eat")
+
+    UpdateButtonHelper.updateBigButton(self._eatButton,
+        { 
+            desc = G_lang.get("activity_eatvit_btn"),
+            state = UpdateButtonHelper.STATE_NORMAL,
+            callback = handler(self, self._onEatVit)
+        }
+    )
+
+    for i=1, 3 do
+        self._eatPanel[i] = self:getSubNodeByName("Panel_eat" .. i)
+        self._eatPanel[i]:setTouchEnabled(true)
+        --self._eatPanel[i]:setSwallowTouches(false)
+        self._eatPanel[i]:getSubNodeByName("Node_bubble"):setVisible(false)
+        self._eatPanel[i]:addClickEventListenerEx(function ( ... )
+            if G_Me.activityData.eatVit:isCanReSign(i) then
+                self:_openReSignConfirmPop(i)
+            else
+                self:_showBubbleInfo(i)
+            end
+        end, true, PopSoundId)   
+    end
+
+    --添加背景特效
+    if G_GameSetting:isEffectEnabled() then
+    	self._bgEffect = require("app.effect.EffectNode").new("effect_BG_chipantao")
+	    self._bgEffect:play()
+	    self._bgEffect:setPosition(display.cx, display.cy)
+	    self._csbNode:getSubNodeByName("Image_bg"):addChild(self._bgEffect)
+    end
+end
+
+function ActivityEatVitLayer:_openReSignConfirmPop(eatId)
+    local title = G_lang.get("common_title_notice")
+    local drinkInfo = require("app.cfg.activity_drink_info").get(eatId)
+
+    local con = G_lang.get("activity_eatvit_resign_con",{
+        urlIcon = G_Url:getCommonResIcon("100011"),
+        cost = ActivityConst.EAT_VIT_RESIGH_COST_GOLD,
+        vit = drinkInfo.vit_reward
+    })
+
+    require("app.common.ConfirmAlert").createConfirmRichText(title,con,function()
+        --增加元宝消耗
+        G_Responder.enoughGold(ActivityConst.EAT_VIT_RESIGH_COST_GOLD, function()
+            self._eatTimeIndex = eatId
+            G_HandlersManager.activityHandler:sendEatVit(eatId)
+        end)
+    end)
+end
+
+--吃体力
+function ActivityEatVitLayer:_onEatVit()
+
+    --记录吃得是第几个
+    self._eatTimeIndex = 0
+    local eatTimeInfo = nil
+
+    for i=1, 3 do 
+        local inEatTime, timeInfo = self:_checkInEatTime(i)
+        if inEatTime then
+            self._eatTimeIndex = i
+            eatTimeInfo = timeInfo
+            break
+        end
+    end
+
+    if self._eatTimeIndex > 0 and eatTimeInfo ~= nil then
+
+        local basic_figure_info = require "app.cfg.basic_figure_info"
+        local figureInfo = basic_figure_info.get(1)
+        local vit_max_limit = figureInfo and figureInfo.max_limit or 500
+
+        --是否超过了允许的上限
+        if G_Me.userData.vit + eatTimeInfo.vit_reward > vit_max_limit then
+            require("app.common.ConfirmAlert").createConfirmText(nil, 
+                G_lang.get("activity_eatvit_exceed",{vit_max=vit_max_limit}),
+                function ()
+                    G_HandlersManager.activityHandler:sendEatVit(self._eatTimeIndex)          
+            end)
+
+            return
+        else
+            G_HandlersManager.activityHandler:sendEatVit(self._eatTimeIndex)          
+        end   
+
+    else
+        --过期了更新页面 正常应该不会进到这里
+        G_Popup.tip(G_lang.get("activity_eatvit_expire"))
+        self:_setCanNotEatVit()
+    end
+
+end
+
+--设置为不可吃
+function ActivityEatVitLayer:_setCanNotEatVit()
+
+    --print("------------------------can not eat")
+    G_Me.activityData.eatVit:setCanEat(false)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_ACTIVITY_UPDATED, nil, false)
+    self:updatePage()
+    self:focusOnPage()
+
+end
+
+--气泡弹出
+function ActivityEatVitLayer:_showBubbleInfo(index, words)
+
+    if type(index) ~= "number" or index < 1 or index > 3 then return end
+
+    local eatPanel = self._eatPanel[index]
+
+    --不可见
+    if not eatPanel:isVisible() or
+        eatPanel:getSubNodeByName("Image_eat"):isVisible() then 
+        return 
+    end
+
+    local bubbleNode = eatPanel:getSubNodeByName("Node_bubble")
+    
+    if bubbleNode:isVisible() == false then
+        local worldLable = bubbleNode:getSubNodeByName("Text_eat_text")
+
+        local showWords = words or nil
+
+        if not showWords then
+            if self:_checkInEatTime(index) then
+                showWords = G_lang.get("activity_eatvit_good")
+            else
+                showWords = G_lang.get("activity_eatvit_not_good")
+            end
+        end
+
+        worldLable:startTalkEffect(showWords, 20)
+        -- worldLable:setAnchorPoint(cc.p(0.5,0.5))
+        bubbleNode:stopAllActions()
+        
+        bubbleNode:setRotation(index==3 and -50 or 50)
+        bubbleNode:setScale(0)
+        bubbleNode:setVisible(true)
+        local scaleAction = cc.ScaleTo:create(0.3, index==1 and 1.1 or 0.9)
+        local rotationAction = cc.RotateTo:create(0.3,0)
+        local spawnAction = cc.Spawn:create(scaleAction,rotationAction)
+        spawnAction = cc.EaseBackOut:create(spawnAction)
+        local delayAction = cc.DelayTime:create(1.5)
+        local callbackAction = cc.CallFunc:create(function()
+            --隐藏表情
+            bubbleNode:updateImageView("Image_face", { visible = false})
+            bubbleNode:setVisible(false)
+        end)
+
+        --local delayAct = cc.DelayTime:create(0.3)
+        local seq = cc.Sequence:create(spawnAction, delayAction, callbackAction)
+        bubbleNode:runAction(seq)
+    end
+
+end
+
+
+function ActivityEatVitLayer:_createReSignNode()
+    ---[[local node = cc.CSLoader:createNode(G_Url:getCSB("ActivityEatVitReSignNode","activity"))
+    --[[node:updateImageView("Image_pop",G_Url:getUI_common(popImgName))
+    node:updateImageView("Text_gold",{
+        text = ActivityConst.EAT_VIT_RESIGH_COST_GOLD,
+        color = G_Colors.COLOR_POPUP_DESC_NOTE
+    })
+    node:updateImageView("Text_resign_text",{
+        text = G_lang.get("activity_eatvit_resign_tip"),
+        color = G_Colors.COLOR_POPUP_DESC_NORMAL
+    })]]
+
+    local resignEffectNode =  require("app.effect.EffectNode").new("effect_rsg_loading_1_r")
+    --resignEffectNode:addChild(node)
+    resignEffectNode:play()
+    --node:setPositionY(-50)
+    resignEffectNode:setPositionY(100)
+
+    return resignEffectNode
+end
+
+function ActivityEatVitLayer:_onSuccess(data)  
+
+    if rawget(data, "gold") and data.gold > 0 then
+        G_Popup.awardTips({{type=TypeConverter.TYPE_GOLD, value=0, size=data.gold}})
+    elseif self._eatTimeIndex > 0 then
+        local timeInfo = require("app.cfg.activity_drink_info").get(self._eatTimeIndex)
+        if timeInfo then
+           G_Popup.tip(G_lang.get("activity_eatvit_success",{num=timeInfo.vit_reward})) 
+        end
+    end
+
+    --吃掉音效
+    G_AudioManager:playSoundById(EatSoundId)
+
+    self:updatePage()
+    self:focusOnPage()
+
+    --:getChildByName("resign_node"):setVisible(false)
+    --local effectNode = self._eatPanel[self._eatTimeIndex]:getSubNodeByName("Node_effect")
+    local resignNode = self._eatPanel[self._eatTimeIndex]:getSubNodeByName("Node_effect"):getChildByName("resign_node")
+    if resignNode then
+        resignNode:setVisible(false)
+    end
+    self._eatPanel[self._eatTimeIndex]:getSubNodeByName("Node_bubble"):setVisible(false)
+
+    --添加吃掉特效
+    --self._eatPanel[self._eatTimeIndex]:setVisible(true)
+    --self._eatPanel[self._eatTimeIndex]:updateImageView("Image_eat", {visible = false})
+    self:_addEffect(self._eatTimeIndex, "effect_rsg_xiaoshi", "finish", function()
+       --self._eatPanel[self._eatTimeIndex]:setVisible(false)
+        local delay = 0.5
+        for i = 1, 3 do
+            if not G_Me.activityData.eatVit:isEatedById(i) then
+                delay = delay + 0.5
+                self:performWithDelay(function()
+                    --显示表情
+                    self._eatPanel[i]:updateImageView("Image_face", {
+                        visible = true,
+                        texture = G_Url:getFace(i == 3 and 12 or 11),
+                    })
+                    self:_showBubbleInfo(i, G_lang.get("activity_eatvit_eat_tip"..(i==3 and 2 or 1)))
+                end, delay)
+            end
+        end
+    end)
+end
+
+--添加人参果待机动画
+function ActivityEatVitLayer:_addEffect(panelIndex, effectName, eventName, callback)
+
+    if self._imageEffect[panelIndex] then
+        self._imageEffect[panelIndex]:removeFromParent()
+    end
+    
+    self._imageEffect[panelIndex] = require("app.effect.EffectNode").new(effectName, 
+        function(event,frameIndex,node)
+            if(event == eventName)then
+                if callback ~= nil then
+                    callback()
+                end
+            end
+        end)
+
+    self._imageEffect[panelIndex]:play()
+    self._imageEffect[panelIndex]:setScale(1)
+    self._imageEffect[panelIndex]:setPosition(0, 0)
+    self._eatPanel[panelIndex]:getSubNodeByName("Node_effect"):addChild(self._imageEffect[panelIndex])
+
+end
+
+function ActivityEatVitLayer:_clearEffect()
+
+    for i=1, 3 do
+        if self._imageEffect[i] ~= nil then
+            self._imageEffect[i]:removeFromParent(true)
+            self._imageEffect[i] = nil
+        end
+    end
+
+    self._imageEffect = {}
+
+end
+
+
+function ActivityEatVitLayer:focusOnPage()
+    if G_Me.activityData.eatVit:isExpired() then
+        G_Me.activityData.eatVit:resetData()
+    end
+
+    local currentSeconds =  G_ServerTime:getTime()
+
+    local eatTimeSeconds = G_Me.userData.last_drink_time
+
+    local endSeconds = 0   --最后一个时间段结束时间
+    local startSeconds = 0 --最后一个时间段开始时间
+
+    local canEat, nextEatTime = G_Me.activityData.eatVit:needShowTip()
+
+    local nowCanEatEndTime = 0  --当前可吃的截止时间
+
+    for i=1, 3 do
+
+        local inEatTime, timeInfo = self:_checkInEatTime(i)
+
+        startSeconds = G_ServerTime:getTimestampBySeconds(timeInfo.start_time)
+        endSeconds = G_ServerTime:getTimestampBySeconds(timeInfo.end_time)
+
+        local nowCanEat = (inEatTime and canEat)
+
+        --播放下语音
+        if nowCanEat then
+            nowCanEatEndTime = endSeconds
+            self:_showBubbleInfo(i)
+            G_AudioManager:playSoundById(PopSoundId)
+            break
+        end
+
+    end
+
+    self:_removeTimer()
+
+    local showNextTime = not canEat and currentSeconds < endSeconds and eatTimeSeconds < startSeconds
+
+    --没有超过最后一个可吃时间点
+    if showNextTime then
+        self:_addEatTimer(nextEatTime)
+    elseif nowCanEatEndTime > 0 then
+        self:_addEatEndTimer(nowCanEatEndTime)
+    end
+
+end
+
+function ActivityEatVitLayer:focusOutPage()
+    self:_removeTimer()
+end
+
+function ActivityEatVitLayer:_updateCanEat()
+    self:updatePage()
+    self:focusOnPage()
+end
+
+
+function ActivityEatVitLayer:updatePage()
+    
+    if not self._csbNode then return end
+
+    local currentSeconds =  G_ServerTime:getTime()
+
+    local eatTimeSeconds = G_Me.userData.last_drink_time
+
+    local endSeconds = 0   --最后一个时间段结束时间
+    local startSeconds = 0 --最后一个时间段开始时间
+
+    local canEat, nextEatTime = G_Me.activityData.eatVit:needShowTip()
+
+    local nowCanEatEndTime = 0  --当前可吃的截止时间
+
+    self:_clearEffect()
+
+    for i=1, 3 do
+
+        --当前是否在可吃时间段
+        local inEatTime, timeInfo = self:_checkInEatTime(i)
+
+        startSeconds = G_ServerTime:getTimestampBySeconds(timeInfo.start_time)
+        endSeconds = G_ServerTime:getTimestampBySeconds(timeInfo.end_time)
+
+        local timeLable = self._csbNode:getSubNodeByName("Text_time_text"..i)
+        
+        self:updateLabel("Text_time_text"..i, {
+            text = timeInfo.desc,
+            fontSize = 22,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize = 2,
+            color = inEatTime and G_Colors.COLOR_POPUP_SPECIAL_NOTE or G_Colors.COLOR_SCENE_DESC_NORMAL
+        })
+
+        --当前是否可吃
+        local nowCanEat = (inEatTime and canEat)
+
+        if not self._eatPanel[i] then break end
+        
+        local eatImage = self._eatPanel[i]:getSubNodeByName("Image_eat")
+
+        self._eatPanel[i]:setVisible(true) --currentSeconds < startSeconds or nowCanEat)
+
+        eatImage:setVisible(G_Me.activityData.eatVit:isEatedById(i))
+
+        if nowCanEat then
+           -- print(i.."-----currentSeconds = "..currentSeconds.."  endTime ="..endSeconds)
+            --eatImage:setVisible(false)
+            --self._eatPanel[i]:setVisible(true)
+
+            nowCanEatEndTime = endSeconds
+        end
+
+        --self._eatPanel[i]:updateImageView("Image_eat", {visible = (inEatTime and not canEat)})
+
+        local effectName = currentSeconds >=startSeconds and "effect_rsg_loading_r" or "effect_rsg_loading_green_r"
+
+        if self._eatPanel[i]:isVisible() and not eatImage:isVisible() then
+            --熟和生的果子动画不一样
+            self:_addEffect(i, effectName)
+            self._eatPanel[i]:setTouchEnabled(true)
+        else
+            self._eatPanel[i]:setTouchEnabled(false)
+        end
+
+
+        local isCanReSign = G_Me.activityData.eatVit:isCanReSign(i)
+        local resignNode = self._eatPanel[i]:getSubNodeByName("Node_effect"):getChildByName("resign_node")
+        if isCanReSign and resignNode == nil then
+            resignNode = self:_createReSignNode()
+            self._eatPanel[i]:getSubNodeByName("Node_effect"):addChild(resignNode,2)
+            resignNode:setName("resign_node")
+        elseif not isCanReSign and resignNode then
+            resignNode:removeFromParent()
+        end
+    end
+
+    local eatOver = (currentSeconds >= endSeconds or eatTimeSeconds > startSeconds) 
+
+    self:updateLabel("Text_time_tip", {
+            visible = not eatOver,
+            fontSize = 20,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize = 2,
+            color = G_Colors.COLOR_SCENE_DESC_NORMAL
+        })
+
+    self:updateLabel("Text_time_tip_0", {
+            visible = not eatOver,
+            fontSize = 20,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize = 2,
+            color = G_Colors.COLOR_SCENE_TIP
+        })
+
+    self:updateLabel("Text_time_tip_1", {
+            visible = eatOver,
+            fontSize = 20,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize = 2,
+            color = G_Colors.COLOR_SCENE_DESC_NORMAL
+        })
+
+    local showNextTime = not canEat and currentSeconds < endSeconds and eatTimeSeconds < startSeconds
+    
+    self:updateLabel("Text_next_eat_time", {
+        text = G_lang.get("activity_eatvit_next_time"),
+        fontSize = 24,
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+        visible = showNextTime
+    })
+
+    
+    self._eatButton:setVisible(canEat)
+    self:_playButtonAnimation(false)
+    self:_playButtonAnimation(canEat)
+
+    self:updateLabel("Text_next_time", {visible = false})
+
+end
+
+--可吃结束时间倒计时
+function ActivityEatVitLayer:_addEatEndTimer(eatEndTime)
+
+    if self._timer == nil then
+
+        self._timer = GlobalFunc.addTimer(1, function ( ... )
+            --print("----------------------end time left = "..G_ServerTime:getLeftSeconds(eatEndTime))
+            if G_ServerTime:getLeftSeconds(eatEndTime) <= 0 then
+                self:_setCanNotEatVit()
+            end
+        end)
+    end
+
+end
+
+-- 可吃时间计时器
+function ActivityEatVitLayer:_addEatTimer(nextEatTime)
+    
+    local function updateNextEatTime()
+
+        local nextEatHour = (nextEatTime-nextEatTime%3600)/3600
+        local nextEatMin = (nextEatTime-nextEatHour*3600 -nextEatTime%60)/60
+        local nextEatSec = nextEatTime%60 + 1
+
+        local leftTimeString =  G_ServerTime:getAwardLeftTime(nextEatHour, nextEatMin, nextEatSec)
+    
+        self:updateLabel("Text_next_time", {
+            text = leftTimeString,
+            fontSize = 24,
+            color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize = 2,
+            visible = leftTimeString ~= "_"
+
+        })
+    end
+
+    if self._timer == nil then
+        self._timer = GlobalFunc.addTimer(1, function ( ... )
+            updateNextEatTime()
+        end)
+        updateNextEatTime()
+    end
+
+end
+
+--移除计时器
+function ActivityEatVitLayer:_removeTimer()
+    if self._timer then
+        GlobalFunc.removeTimer(self._timer)
+        self._timer = nil
+    end
+end
+
+--是否处于活动时间段
+function ActivityEatVitLayer:_checkInEatTime(timeId)
+    
+    local hour, min, sec = G_ServerTime:getCurrentHHMMSS(G_ServerTime:getTime())
+    local currentSeconds =  hour*3600 + min*60 + sec
+
+    local timeInfo = require("app.cfg.activity_drink_info").get(timeId)
+
+    local inEatTime = false
+
+    if timeInfo.start_time < currentSeconds and timeInfo.end_time > currentSeconds then
+        inEatTime = true
+    end
+
+    return inEatTime, timeInfo
+end
+
+--吃体力按钮增加流光特效
+function ActivityEatVitLayer:_playButtonAnimation(isPlay)
+
+    if self._btnEffectNode == nil and isPlay then 
+        self._btnEffectNode = RoundEffectHelper.addBigBtnRoundEffect(self._eatButton)
+    elseif self._btnEffectNode and not isPlay then
+        self._btnEffectNode:removeFromParent(true)
+        self._btnEffectNode = nil
+    end
+end
+
+
+return ActivityEatVitLayer

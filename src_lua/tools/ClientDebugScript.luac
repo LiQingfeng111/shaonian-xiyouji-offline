@@ -1,0 +1,256 @@
+--
+-- Author: Mol
+-- Date: 2019.08.12
+-- 调试脚本
+local ClientDebugScript = {}
+
+
+-->>Function
+--    Destription:    String转bool
+local function stringToBool( string )
+    if string == "true" then
+        return true
+    elseif string == "false" then
+        return false
+    end
+    assert(nil,"unknown Boolean = "..tostring(string))
+    return nil
+end
+
+-->>Function
+--  Destription:    播放战报
+function ClientDebugScript.playBattleReport( msg,callback,speed )
+    --如果当前在播战报，退出当前战斗
+    if display.getRunningScene().__cname == "BattleScene" then
+         G_ModuleDirector:popModule()
+    end
+
+	local BattleLayer = require "app.scenes.battle.BattleLayer"
+    local function eventHandler(_, event)
+        if event == BattleLayer.BATTLE_FINISH then
+            G_ModuleDirector:popModule()
+            if callback then
+                fCall(callback)
+            end
+        end
+    end
+    -- 用好友Pk战斗场景播放测试战报
+    G_ModuleDirector:pushModule(nil, function()
+        -- 开场战斗
+        return require("app.scenes.battle.BattleScene").new({
+            msg = msg,
+            battleBg = "battle/background/sc020011@range_640x1136@noshadow.jpg",
+            showUI = CONFIG_BATTLE_DEBUG and CONFIG_BATTLE_DEBUG or false,
+        }, eventHandler)
+    end)
+end
+--[[
+    <<--Function-->>
+    test list
+    {
+        @_type           pve / pvp
+        @aid             uid
+        @did             uid / monsterTeamID
+        @count           战斗的次数
+    }
+]]
+--  Destription:       战斗压力测试
+
+function ClientDebugScript.BattleTest(list)
+
+    list = checktable(list)
+
+    -->>Function
+    --  Destription:    根据列表发送战斗请求
+    local function sendTestFunc( testInfo )
+
+        assert(type(testInfo) == "table","Test List Must Be a table")
+
+        local _type = testInfo._type
+
+        assert(testInfo.did,"did ==============  N U L L ")
+
+        local did  = testInfo.did
+        if _type == "pve" then
+            G_HandlersManager.chapterHandler:sendPveTest2(did)
+        else
+            if testInfo.aid == nil then
+                G_HandlersManager.chapterHandler:sendPvpTest(G_Me.userData.id,0,1,0,did)
+            else
+                G_HandlersManager.chapterHandler:sendPvpTest(0,0,1,testInfo.aid,did)
+            end
+        end
+    end
+
+    --构建协议处理的table
+    local target = {
+        _list = list,
+        _index = 1,         -- 当前发送到哪个队列
+        _count = 0,             -- 统计当前发送了多少次
+        _onEvent = function ( _target,decodeBuffer )
+
+            _target._count = _target._count + 1
+
+            local battleReport = rawget(decodeBuffer,"battle")
+
+            assert(battleReport,"The Server no battleReport !!!!!!!")
+
+            local function _nextSeq(  )
+                local testInfo = _target._list[_target._index]
+                if _target._count == testInfo.count then
+                    _target._index = _target._index + 1
+                    _target._count = 0
+                    testInfo = _target._list[_target._index]
+                end
+                if testInfo then
+                    sendTestFunc(testInfo)
+                else
+                    --移除监听
+                    uf_eventManager:removeListenerWithTarget(_target)
+                end
+            end
+
+            local function getTotalHurtByOrder(order)
+                order = order or 2
+                local totalHurt = 0
+                local battleHurtStatistics = rawget(battleReport, "hurt_statistics") or {}
+                for i = 1,#battleHurtStatistics do
+                    local battleHurtStatistic = battleHurtStatistics[i]
+                    local attack = battleHurtStatistic.attack or {}
+                    local curOrder = attack.order or 0
+                    local hurtValue = battleHurtStatistic.hurt_value or 0
+                    if curOrder == order then
+                        totalHurt 	= totalHurt + hurtValue
+                    end
+                end
+                return totalHurt
+            end
+
+            local BattleReportCheck = require("app.scenes.battle.BattleReportCheck")
+            local isPass,errMsg = BattleReportCheck.checkReport(battleReport)
+            local testInfo = _target._list[_target._index]
+            if testInfo.isAutoDefeat and #battleReport.rounds < 20 and BattleReportCheck.checkFinalKnightAlive(battleReport) then
+                dumpTableToFile("opening_battle_report.lua",nil,battleReport)
+                uf_eventManager:removeListenerWithTarget(_target)
+                G_Popup.langTip("lang_battle_error_stop")
+                return
+            end
+            if testInfo.isAutoHurt and checknumber(testInfo.hurtNum) > 0 then
+                if checknumber(testInfo.hurtNum) <= getTotalHurtByOrder(2) / 100000000 then
+                    dumpTableToFile("opening_battle_report.lua",nil,battleReport)
+                    uf_eventManager:removeListenerWithTarget(_target)
+                    G_Popup.langTip("lang_battle_hurt_error")
+                    return
+                end
+            end
+            if not isPass then
+                --检查后端战报，后端有问题前端就不播放了
+                dumpTableToFile(tostring(errMsg).."@"..tostring(_target._index).."@"..tostring(_target._count)..".lua",nil,battleReport)
+                if testInfo.isAutoStop then
+                    uf_eventManager:removeListenerWithTarget(_target)
+                    return
+                end
+                if checkbool(testInfo.stop) == false then
+                    _nextSeq()
+                end
+            else
+                if checkbool(testInfo.play) then
+                    ClientDebugScript.playBattleReport( battleReport,_nextSeq,0.01)
+                else
+                    _nextSeq()
+                end
+            end
+        end
+    }
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_REV_PVP_TEST, target._onEvent,target)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_REV_PVP_TEST2, target._onEvent,target)
+
+
+    --发送头部的第一个战斗请求
+    sendTestFunc(list[1])
+end
+--[[
+    <<--Function-->>
+    @list              二维数组
+    {                  参与压力测试的队列
+        [1] = {
+            _type = "pvp" or "pve"  默认是pvp
+            aid   = 攻击方uid，默认是自己
+            did   = 怪物组或目标id，后端目前不支持跨服
+            count = 该战斗组播放的次数，0代表无限大
+            play  = 是否播放
+            stop  = 遇到问题是否停止
+        }
+
+    }
+]]
+--  Destription:       前端压力测试
+
+function ClientDebugScript.battlePressureTest(list)
+    ClientDebugScript.BattleTest(list)
+end
+
+-->>Function
+--    Destription:    错误检查
+function ClientDebugScript.errorCheck()
+    require("tools.ErrorCheck").check()
+end
+
+-->>Function
+--    Destription:    设置客户端时间
+function ClientDebugScript.setDebugTime( time )
+    if DEBUG_TIME ~= nil then
+        DEBUG_TIME = 0
+    end
+    local sec = G_ServerTime:getTimeByStr(time)
+    local diff =  sec - G_ServerTime:getTime()
+    if DEBUG_TIME == nil then
+        cc.enable_global(function()
+           DEBUG_TIME = diff
+        end)
+    else
+        DEBUG_TIME = diff
+    end
+end
+
+-->>Function
+--  Destription:    开关新手引导
+function ClientDebugScript.setGuide( bool )
+    bool = stringToBool(bool)
+    if CONFIG_GUIDE_ENABLE == nil then
+        cc.enable_global(function()
+           CONFIG_GUIDE_ENABLE = bool
+        end)
+    else
+        CONFIG_GUIDE_ENABLE = bool
+    end
+    G_GuideManager:setGuideEnabled(bool)
+end
+
+-->>Function
+--  Destription:    开关DEBUG_FPS
+function ClientDebugScript.setDebugFps( bool )
+    bool = stringToBool(bool)
+    if DEBUG_FPS == nil then
+        cc.enable_global(function()
+           DEBUG_FPS = bool
+        end)
+    else
+        DEBUG_FPS = bool
+    end
+end
+
+-->>Function
+--  Destription:    开关BATTLE_CHECK
+function ClientDebugScript.setBattleCheck( bool )
+    bool = stringToBool(bool)
+    if BATTLE_CHECK == nil then
+        cc.enable_global(function()
+           BATTLE_CHECK = bool
+        end)
+    else
+        BATTLE_CHECK = bool
+    end
+end
+
+return ClientDebugScript

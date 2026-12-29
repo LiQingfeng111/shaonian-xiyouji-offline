@@ -1,0 +1,732 @@
+--[[
+	家园寻宝主界面
+	author：li_j
+	date:2019/2/13
+]]
+
+local HomeDigMapLayer = class("HomeDigMapLayer",function()
+	return display.newLayer()
+end)
+
+local HomelandConst = require("app.const.HomelandConst")
+local TypeConverter = require("app.common.TypeConverter")
+local EffectNode = require ("app.effect.EffectNode")
+local ChatFloatingHelper = require ("app.common.ChatFloatingHelper")
+
+--HomeDigMapLayer.HOR_SIDE = 1
+
+function HomeDigMapLayer:ctor(digLevel, buildingId, digNum)
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._mapNode = nil
+
+	self._scrollView = nil
+	self._scrollViewCon = nil
+    self._mapBg = nil
+
+    self._digLevel = digLevel or 1
+    self._buildingId = buildingId or HomelandConst.DIG_BUILDING_ID
+    self._digNum = digNum or 1  --家园寻宝次数
+
+	self._mapBgScale = 1/0.65
+
+    self._timer = nil
+    self._step = 0
+    self._countDownValue = 0
+
+    self._scoreIconList = {} --积分事件
+    self._itemNodeList = {} --道具事件
+
+    self._loadingEffect = nil
+
+	self:_initData()
+end
+
+function HomeDigMapLayer:_initData()
+    self._totalScore = 0
+    self._eventList = {} --地图上获得的事件列表
+end
+
+--根据游戏进入的阶段初始化倒计时
+function HomeDigMapLayer:_initCountDown()
+    self._countDownValue = 0
+    local homeDigInfo = G_ConfigHelper.get("home_dig_level",self._digLevel)
+    if self._step == HomelandConst.STAGE_PREVIEW then
+        self._countDownValue = homeDigInfo.dig_preview_time
+    elseif self._step == HomelandConst.STAGE_START then
+        self._countDownValue = homeDigInfo.dig_game_time
+    end
+end
+
+function HomeDigMapLayer:onEnter( ... )
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_HOME_DIG_SEND_RESULT, self._onGetResultInfo, self)
+
+    ChatFloatingHelper.setFloatingVisible(false)
+    
+    self:_initUI()
+    
+    if not G_Me.userBehaviorData:getCommonCheck("homgDigTip") then
+        G_Popup.newPopup(function()
+            return require("app.scenes.homeland.homedig.HomeDigTipPop").new(function ( ... )
+                self:_enterStep(HomelandConst.STAGE_PREVIEW)
+            end, "homgDigTip"), function (event)
+                local PopupBase = require("app.popup.common.PopupBase")
+                if event == PopupBase.EVENT_POPUP_CLOSE then
+                    self:_enterStep(HomelandConst.STAGE_PREVIEW)
+                end
+            end
+        end,false,nil,true)
+    else
+        self:_enterStep(HomelandConst.STAGE_PREVIEW)
+    end
+end
+
+function HomeDigMapLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("homedig/HomeDigMapLayer", "homeland"))
+	self._csbNode:setContentSize(display.width,display.height)
+	self:addChild(self._csbNode)
+	ccui.Helper:doLayout(self._csbNode)
+
+    self._csbNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+    self._csbNode:getSubNodeByName("Node_bottom"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+
+    self._csbNode:updateLabel("Text_title_award",G_lang.get("lang_home_dig_score_award_title"))
+    --添加可滚动地图
+	self._scrollView = self._csbNode:getSubNodeByName("ScrollView_map")
+	self._scrollView:setContentSize(display.width,display.height)
+
+	self._scrollViewCon = ccui.Layout:create()
+	self._scrollViewCon:setContentSize(display.width,display.height)
+	self._scrollViewCon:setAnchorPoint(cc.p(0,0))
+	self._scrollViewCon:setPosition(cc.p(0,0))
+	self._scrollViewCon:setTouchEnabled(true)
+    self._scrollView:addChild(self._scrollViewCon)
+    self._scrollView:setSwallowTouches(false)
+
+    self._csbNode:updateButton("Button_back",function ( ... )
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.homeland.homedig.HomeDigQuitPop").new(function ( ... )
+				G_ModuleDirector:popModule()
+			end)
+		end)
+    end)
+
+    self:_initItemView()
+    self:_initScoreView()
+    self:_addMapAndBg()
+    self:_addSceneEffect()
+    self:_updateTotalScore()
+end
+
+--初始化积分信息
+function HomeDigMapLayer:_initScoreView()
+    local nodeBottom = self._csbNode:getSubNodeByName("Node_bottom")
+    local homeDigInfo = G_ConfigHelper.get("home_dig_level", self._digLevel)
+    local scoreEventNum = 0
+    for i=1, HomelandConst.EVENT_NUM do
+        local eventId = homeDigInfo["event_id"..i]
+        if eventId > 0 then
+            local eventInfo = G_ConfigHelper.get("home_dig_event", eventId)
+            if eventInfo.event_type == HomelandConst.SCORE_EVENT then
+                scoreEventNum = scoreEventNum + 1
+                if scoreEventNum > HomelandConst.SCORE_EVENT_NUM then
+                    assert(false, string.format( "home_dig_level error score event num!! id = %d ", self._digLevel))
+                else
+                    local scoreIconNode = nodeBottom:getSubNodeByName("ProjectNode_score_"..scoreEventNum)
+                    self._scoreIconList["id_"..eventId] = {
+                        eventId = eventInfo.id,
+                        node = scoreIconNode,
+                        iconRes = G_Url:getUI_homeland(eventInfo.icon_res),
+                        num = 0,
+                    }
+                    self:_initScoreIcon(self._scoreIconList["id_"..eventId])
+                end
+            end
+        end
+    end
+    -- 其余的积分icon隐藏
+    scoreEventNum = scoreEventNum + 1
+    for i= scoreEventNum, HomelandConst.SCORE_EVENT_NUM do
+        local scoreIconNode = nodeBottom:getSubNodeByName("ProjectNode_score_"..i)
+        scoreIconNode:setVisible(false)
+    end
+end
+
+--初始化道具信息
+function HomeDigMapLayer:_initItemView()
+    local itemEventNum = 0
+    local homeDigInfo = G_ConfigHelper.get("home_dig_level", self._digLevel)
+    for i=1, HomelandConst.EVENT_NUM do
+        local eventId = homeDigInfo["event_id"..i]
+        if eventId > 0 then
+            local eventInfo = G_ConfigHelper.get("home_dig_event", eventId)
+            if eventInfo.event_type == HomelandConst.ITEM_EVENT then
+                itemEventNum = itemEventNum + 1
+                if itemEventNum <= HomelandConst.ITEM_EVENT_NUM then
+                    local itemNode = self._csbNode:getSubNodeByName("Node_item_"..itemEventNum)
+                    self._itemNodeList["id_"..eventId] = {
+                        node = itemNode,
+                        num = 0,
+                        award = {
+                            type = eventInfo.award_type,
+                            value = eventInfo.award_value
+                        }
+                    }
+                    self:_initItemNode(self._itemNodeList["id_"..eventId])
+                else
+                    assert(false, string.format( "home_dig_level error item event num!! id = %d ", self._digLevel))
+                end
+            end
+        end
+    end
+
+    --适配下道具背景高度
+    self:_updateItemBg()
+    -- 其余的道具事件隐藏
+    itemEventNum = itemEventNum + 1
+    for i= itemEventNum, HomelandConst.ITEM_EVENT_NUM do
+        local itemNode = self._csbNode:getSubNodeByName("Node_item_"..i)
+        itemNode:setVisible(false)
+    end
+end
+
+function HomeDigMapLayer:_updateItemBg( ... )
+    --需要显示的个数
+    local showNum = 0
+    for _, itemParam in pairs(self._itemNodeList) do
+        if itemParam.num > 0 then
+            showNum = showNum + 1
+        end
+    end
+    --动态调整背景高度
+    local bgSize = self._csbNode:getSubNodeByName("Image_info_bg"):getContentSize()
+    self._csbNode:getSubNodeByName("Image_info_bg"):setContentSize(cc.size(bgSize.width, 60 + showNum*35))
+end
+
+--初始化积分icon
+function HomeDigMapLayer:_initScoreIcon(params)
+    local iconNode = params.node
+    local resNum = params.num
+
+    local iconParams = {}
+    iconParams.icon_pattern = G_Url:getUI_frame("img_frame_05bg")
+    iconParams.icon_bg = G_Url:getUI_frame("img_frame_05")
+    iconParams.icon_bg_tex_type = ccui.TextureResType.localType
+
+    iconNode:getSubNodeByName("Image_icon_fragment"):setVisible(false)
+    iconNode:updateLabel("Text_item_num", {
+        text = "x"..resNum,
+        color = G_Colors.COLOR_SCENE_ICON_NUM,
+        outlineColor = G_Colors.COLOR_SCENE_ICON_NUM_OUTLINE,
+        outlineSize = 2,
+    })
+
+    -- icon的背景
+    iconNode:updateImageView("Image_icon_bg", {
+        ignoreContentAdaptWithSize = true,
+        texture = iconParams.icon_bg,
+        texType = iconParams.icon_bg_tex_type,
+    })
+
+    -- icon的背景图案
+    iconNode:updateImageView("Image_icon_pattern", {
+        ignoreContentAdaptWithSize = true,
+        texture = iconParams.icon_pattern,
+    })
+    -- icon
+    iconNode:updateImageView("Image_icon_icon", {
+        ignoreContentAdaptWithSize = true,
+        texture = params.iconRes,
+        --texType = param.icon_tex_type,
+        visible = true,
+    })
+end
+
+--初始化积分icon
+function HomeDigMapLayer:_initItemNode(params)
+    local itemNode = params.node
+    local resNum = params.num
+
+    local itemParams = {
+        type = params.award.type,
+        value = params.award.value,
+        size = resNum,
+    }
+    
+    local cParam = TypeConverter.convert(itemParams)
+    local textName = itemNode:updateLabel("Text_res_desc", {
+        text = cParam.cfg.name.."：",
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    local iconNode = itemNode:updateImageView("Image_res_icon", {
+        texture = cParam.icon_mini,
+        ignoreContentAdaptWithSize = false
+    })
+
+    local numNode = itemNode:updateLabel("Text_res_num", {
+        text = resNum,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    iconNode:setPositionX(textName:getPositionX()+textName:getContentSize().width)
+    numNode:setPositionX(iconNode:getPositionX()+iconNode:getContentSize().width)
+    -- 初始先不展示
+    if resNum <= 0 then itemNode:setVisible(false) end
+end
+
+--添加背景和地图
+function HomeDigMapLayer:_addMapAndBg()
+	--添加地图背景
+	local imgBgUrl = G_Url:getUI_backgroundjpg("bg_home_dig")
+	self._mapBg = ccui.ImageView:create(imgBgUrl)
+
+	self._mapBg:setAnchorPoint(cc.p(0,0))
+    self._mapBg:setPosition(cc.p(0,0))
+    self._mapBg:setTouchEnabled(true)
+    self._mapBg:addTouchEventListener(function (sender,state)
+        if(state == ccui.TouchEventType.ended)then
+            local moveOffsetX = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+            local moveOffsetY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+            -- 点击到地图外侧提示
+            if moveOffsetX < 5 and moveOffsetY < 5 then
+                local touchPos = sender:getTouchEndPosition()
+                local touchNodePos = sender:convertToNodeSpaceAR(touchPos)
+                local scale = sender:getScale()
+
+                local touchNodePosX, touchNodePosY = touchNodePos.x*scale, touchNodePos.y*scale
+
+                local mapPosX, mapPosY = self._mapNode:getPosition()
+                local mapSize = self._mapNode:getMapContentSize()
+
+                local isOutMapX = touchNodePosX < mapPosX - mapSize.width/2 or touchNodePosX > mapPosX + mapSize.width/2
+                local isOutMapY = touchNodePosY < mapPosY - mapSize.height/2 or touchNodePosY > mapPosY + mapSize.height/2
+
+                if (isOutMapX or isOutMapY) and self._step == HomelandConst.STAGE_START then    
+                    G_Popup.tip(G_lang.get("lang_home_dig_out_map_tip"))
+                end
+            end
+        end
+    end)
+
+	self._scrollViewCon:addChild(self._mapBg)
+
+	local bgSize = self._mapBg:getContentSize()
+
+	--添加格子地图
+	self._mapNode = require("app.scenes.homeland.homedig.HomeDigMapNode").new(self._digLevel, handler(self,self._handlerEventListener))
+
+	self._mapNode:setContentSize(self._mapNode:getMapContentSize())
+	self._mapNode:setAnchorPoint(cc.p(0.5, 0.5))
+
+    --local mapWidth 	= (HomelandConst.MAP_COLUMN + HomeDigMapLayer.HOR_SIDE * 2) * HomelandConst.CELL_SISE
+
+	local mapBgWidth = bgSize.width*self._mapBgScale
+	local mapBgHeight = bgSize.height*self._mapBgScale
+
+    local innerWidth = math.max(display.width, mapBgWidth)
+    local innerHeight = math.max(mapBgHeight, display.height)
+
+    self._mapNode:setPosition(cc.p(innerWidth/2, innerHeight/2))
+    self._mapBg:setScale(self._mapBgScale)
+
+	self._scrollView:setInnerContainerSize(cc.size(innerWidth, innerHeight))
+    self._scrollViewCon:setContentSize(cc.size(innerWidth, innerHeight))
+
+    self._scrollViewCon:addChild(self._mapNode)
+    local offsetY = innerHeight - display.height
+    if offsetY > 0 then
+        self._scrollView:getInnerContainer():setPositionY(-offsetY/2)
+    end
+
+    self._scrollView:jumpToPercentHorizontal(50)
+    
+    self._mapNode:handlerShowEvents(false)
+end
+
+--添加场景特效
+function HomeDigMapLayer:_addSceneEffect( ... )
+    if G_GameSetting:isEffectEnabled() then
+        local mapScale = self._mapBg:getScale()
+        local mapSize = self._mapBg:getContentSize()
+        local bgEffect = require("app.effect.EffectNode").new("effect_home_dig_bg")
+        bgEffect:setScale(0.65)
+		bgEffect:play()
+        bgEffect:setPosition(cc.p(mapSize.width/2, mapSize.height/2))
+		self._mapBg:addChild(bgEffect)
+	end
+end
+
+--更新总积分
+function HomeDigMapLayer:_updateTotalScore()
+    self._csbNode:updateLabel("Text_total_score",G_lang.get("lang_home_dig_score_award_total_title",{total = self._totalScore}))
+end
+
+--进入游戏某个阶段
+function HomeDigMapLayer:_enterStep(step)
+    self._step = step
+
+    self:_stopTimer()
+
+    if self._mapNode then
+        self._mapNode:setMapStep(self._step)
+    end
+
+    if step == HomelandConst.STAGE_PREVIEW then
+        self:_enterPreview()
+    elseif step == HomelandConst.STAGE_START then
+        self:_enterGame()
+    elseif step == HomelandConst.STAGE_END then
+        self:_handlerGameOver()
+        return
+    end
+
+    self:_updateTimeTitle()
+
+    self:_updateTimeInfo()
+
+    --G_Popup.tip("enter stage "..step)
+end
+
+--开启倒计时
+function HomeDigMapLayer:_startCountDown()
+    --倒计时开始
+    local runningScene = cc.Director:getInstance():getRunningScene()
+
+    local countDownParams = {
+        time = HomelandConst.COUNT_DOWN,
+        descText = G_lang.get("lang_home_dig_preview_tip"),
+        numAlpha = 0.3,
+        isAddMask = true
+    }
+    local countDownNode =  require("app.common.CommonCountDownNode").new(countDownParams, handler(self, self._nextStage))
+    runningScene:addChild(countDownNode)
+end
+
+--进入下个阶段
+function HomeDigMapLayer:_nextStage()
+    if self._step == HomelandConst.STAGE_PREVIEW then
+        self._step = HomelandConst.STAGE_START
+    elseif self._step == HomelandConst.STAGE_START then
+        self._step = HomelandConst.STAGE_END
+    end
+    
+    self:_enterStep(self._step)
+end
+
+--进入预览阶段
+function HomeDigMapLayer:_enterPreview( ... )
+    self._mapNode:handlerShowEvents(true)
+    self:_startTimer()
+end
+
+--进入游戏阶段
+function HomeDigMapLayer:_enterGame( ... )
+    local loading = require("app.scenes.common.LoadingCloud").new()
+    loading:showLoading(function ( ... )
+        if self._mapNode then
+		    self._mapNode:handlerShowEvents(false)
+            self:_startTimer()
+        end
+	end,
+	function ( ... )
+		loading:runAction(cc.RemoveSelf:create())
+	end)
+
+	cc.Director:getInstance():getNotificationNode():addChild(loading)
+end
+
+--倒计时更新检测
+function HomeDigMapLayer:_timerUpdate()
+    self._countDownValue = self._countDownValue - 1
+    self:_updateTimeInfo()
+    --倒计时为0处理
+    if self._step == HomelandConst.STAGE_PREVIEW then
+        if self._countDownValue == HomelandConst.COUNT_DOWN then
+            self:_startCountDown()
+        end
+    elseif self._step == HomelandConst.STAGE_START then
+        if self._countDownValue <= 0 then
+            self:_enterStep(HomelandConst.STAGE_END)
+        end
+    end
+end
+
+--开启计时器
+function HomeDigMapLayer:_startTimer()
+    self:_initCountDown()
+
+    self:_stopTimer()
+	self._timer = GlobalFunc.addTimer(1, handler(self, self._timerUpdate))
+end
+
+--停止计时器
+function HomeDigMapLayer:_stopTimer()
+    if self._timer then
+		GlobalFunc.removeTimer(self._timer)
+		self._timer = nil
+	end
+end
+
+--根据阶段更新时间信息
+function HomeDigMapLayer:_updateTimeTitle()
+    local titleStr = ""
+    if self._step == HomelandConst.STAGE_PREVIEW then
+        titleStr = G_lang.get("lang_home_dig_time_title_preview")
+    elseif self._step == HomelandConst.STAGE_START then
+        titleStr = G_lang.get("lang_home_dig_time_title_play")
+    end
+    
+    local textTitle = self._csbNode:updateLabel("Text_time_title", titleStr)
+    local textValue = self._csbNode:getSubNodeByName("Text_time_value")
+    textValue:setPositionX(textTitle:getPositionX()+textTitle:getContentSize().width)
+end
+
+--更新剩余时间显示
+function HomeDigMapLayer:_updateTimeInfo()
+    local timeStr = self:_getLeftTimeStr(self._countDownValue)
+    self._csbNode:updateLabel("Text_time_value", timeStr)
+end
+
+--获取剩余时间格式xx:xx
+function HomeDigMapLayer:_getLeftTimeStr(seconds)
+
+    local timeLeft = seconds
+    if timeLeft < 0 then
+        return ""
+    end
+
+    local minute = (timeLeft-timeLeft%60)/60
+    local second = timeLeft%60
+
+    local text = ""
+
+    if minute <10 then
+        text = text .. "0".. minute .. ":"
+    else
+        text = text .. minute .. ":"
+    end 
+    
+    if second <10 then
+        text = text .. "0".. second
+    else
+        text = text .. second
+    end
+
+    return text
+end
+
+--游戏结束处理
+function HomeDigMapLayer:_handlerGameOver()
+    local eventList = {}
+
+    for _, eventParam in pairs(self._eventList) do
+        eventList[#eventList+1] = clone(eventParam)
+    end
+    G_HandlersManager.homeDigHandler:sendHomeDigResult(self._totalScore, self._buildingId, eventList, self._digNum)
+end
+
+--服务器寻宝结果返回
+function HomeDigMapLayer:_onGetResultInfo(data)
+    
+    local homeDigData = rawget(data, "home_dig") or {}
+    local maxScore = rawget(homeDigData, "max_score") or 0
+    local lastScore = rawget(homeDigData, "last_score") or 0
+
+    local resultParams = {}
+    resultParams.maxScore = maxScore
+    resultParams.lastScore = lastScore
+    resultParams.num = rawget(data, "num") or 0
+
+    local awards = rawget(data, "awards") or {}
+    resultParams.awards = {}
+    for i=1, #awards do
+        local award = awards[i]
+        local awardItem = {
+            type = award.type,
+            value = award.value,
+            size = award.size
+        }
+        resultParams.awards[#resultParams.awards+1] = awardItem
+    end
+
+    resultParams.itemList = {}
+    for _, scoreItem in pairs(self._scoreIconList) do
+        local eventInfo = G_ConfigHelper.get("home_dig_event", scoreItem.eventId)
+        local item = {
+            score = eventInfo.score_num,
+            textureUrl = G_Url:getUI_homeland(eventInfo.icon_res),
+            value = scoreItem.num
+        }
+        resultParams.itemList[#resultParams.itemList+1] = item
+    end
+
+    table.sort( resultParams.itemList, function (a, b)
+        return a.score < b.score
+    end )
+
+    G_Popup.newPopupWithTouchEnd(function()
+        return require("app.scenes.homeland.homedig.HomeDigSummaryPop").new(resultParams),function(event)
+            if event == G_Popup.EVENT_POPUP_CLOSE then
+                G_ModuleDirector:popModule()
+            end
+        end
+    end)
+end
+
+--播放获取积分特效
+function HomeDigMapLayer:_playGetResEffect(starPos,endPos,callback)
+	local SceneEffectHelper = require("app.common.SceneEffectHelper")
+
+	if self._sceneEffectNode ~= nil then
+        self._sceneEffectNode:removeFromParent()
+        self._sceneEffectNode = nil
+    end
+    --UpdateNodeHelper.updateCommonSysResNode(self._commonSysResNode,TypeConverter.TYPE_EQUIP_CURRENCY,0,oldValue,true)
+    self._sceneEffectNode = SceneEffectHelper.addNewResEffectByPos(starPos,endPos, nil,function ()
+        if callback then
+        	callback()
+        end
+    end)
+end
+
+--播放获取积分特效
+function HomeDigMapLayer:_playGetScoreEffect(targetNode, startPos, awardRes)
+    local boxImg = display.newSprite(G_Url:getUI_homeland(awardRes))
+    boxImg:setPosition(cc.p(startPos.x+20, startPos.y))
+    boxImg:setScale(0.6)
+	self:addChild(boxImg,10000)
+
+	local endPos = cc.p(targetNode.node:getPosition())
+
+	local moveScaleAction = cc.Spawn:create(cc.ScaleTo:create(0.5,0),cc.MoveTo:create(0.5,endPos))
+
+	boxImg:runAction(cc.Sequence:create(cc.DelayTime:create(0.3),moveScaleAction,cc.RemoveSelf:create(),cc.CallFunc:create(function ()
+        targetNode.node:updateLabel("Text_item_num", {
+            text = "x"..targetNode.num,
+        })
+        self:_updateTotalScore()
+	end)))
+    --播放获取积分光点特效
+    -- local iconNode = targetNode.icon
+	-- local endPos = cc.p(iconNode:getPosition())
+	-- self:_playGetResEffect(startPos,endPos,function ( ... )
+	-- 	iconNode:updateLabel("Text_item_num", {
+    --         text = "x"..targetNode.num,
+    --     })
+    --     self:_updateTotalScore()
+	-- end)
+end
+
+--播放陷阱特效
+function HomeDigMapLayer:_playTrapEffect(startPos)
+    self._mapNode:showCharacter(false)
+    local effectNode = EffectNode.new("effect_home_dig_bomb",function(event)
+        if event == "finish" then
+            self:_enterStep(HomelandConst.STAGE_END)
+        end
+    end)
+    effectNode:play()
+    effectNode:setPosition(cc.p(startPos.x-HomelandConst.CELL_SISE/2, startPos.y-HomelandConst.CELL_SISE/2))
+    effectNode:setAutoRelease(true)
+    self._mapNode:addChild(effectNode)
+end
+
+--播放奖励道具飞到道具面板动画
+function HomeDigMapLayer:_addAwardAction(targetNode, startPos, awardRes)
+	local award = clone(targetNode.award)
+    local awardParam = TypeConverter.convert(award)
+	local boxImg = display.newSprite(awardParam.icon)
+    boxImg:setPosition(cc.p(startPos.x+20, startPos.y))
+    boxImg:setScale(0.5)
+	self:addChild(boxImg,10000)
+
+	local endPos = cc.p(targetNode.node:getPosition())
+
+	local moveScaleAction = cc.Spawn:create(cc.ScaleTo:create(0.5,0),cc.MoveTo:create(0.5,endPos))
+
+	boxImg:runAction(cc.Sequence:create(cc.DelayTime:create(0.3),moveScaleAction,cc.RemoveSelf:create(),cc.CallFunc:create(function ()
+        targetNode.node:setVisible(true)
+        local itemNumText = targetNode.node:getSubNodeByName("Text_res_num")
+        itemNumText:updateTxtValue(targetNode.num)
+        self:_updateItemBg()
+	end)))
+end
+
+--处理单元格事件处理监听
+function HomeDigMapLayer:_handlerEventListener(eventId, eventPos)
+
+    if self._step ~= HomelandConst.STAGE_START then return end
+
+    if not eventId or eventId <= 0 then
+        --G_Popup.tip("no event")
+    else
+        local eventInfo = G_ConfigHelper.get("home_dig_event", eventId)
+
+        --记录完成事件
+        if self._eventList["id_"..eventId] == nil then
+            self._eventList["id_"..eventId] = {
+                Key = eventId,
+                Value = 0
+            }
+        end
+        self._eventList["id_"..eventId].Value = self._eventList["id_"..eventId].Value + 1
+
+        if eventInfo.event_type == HomelandConst.ITEM_EVENT then
+            G_AudioManager:playSoundById(201)
+            local targetNode = self._itemNodeList["id_"..eventId]
+
+            if not targetNode then return end
+
+            targetNode.num = targetNode.num + eventInfo.award_size
+            self:_addAwardAction(targetNode, eventPos, eventInfo.icon_res)
+
+        elseif eventInfo.event_type == HomelandConst.SCORE_EVENT then
+            G_AudioManager:playSoundById(201)
+            local targetNode = self._scoreIconList["id_"..eventId]
+
+            if not targetNode then return end
+
+            targetNode.num = targetNode.num + 1
+            self._totalScore = self._totalScore + eventInfo.score_num
+
+            self:_playGetScoreEffect(targetNode,eventPos, eventInfo.icon_res)
+        elseif eventInfo.event_type == HomelandConst.TRAP_EVENT then
+            G_AudioManager:playSoundById(9171)
+            self:_stopTimer()
+            -- 提前设置状态，防止在播放陷阱动画时还能进行响应
+            self._step = HomelandConst.STAGE_END
+            if self._mapNode then
+                self._mapNode:setMapStep(self._step)
+            end
+            self:_playTrapEffect(eventPos)
+        end
+    end
+
+end
+
+function HomeDigMapLayer:onExit( ... )
+    uf_eventManager:removeListenerWithTarget(self)
+    
+    self:_stopTimer()
+
+	if self._mapNode then
+		self._mapNode:removeFromParent(true)
+	end
+	-- body
+	if self._csbNode then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+	if self._sceneEffectNode ~= nil then
+        self._sceneEffectNode:removeFromParent()
+        self._sceneEffectNode = nil
+    end
+
+    ChatFloatingHelper.setFloatingVisible(true)
+end
+
+return HomeDigMapLayer

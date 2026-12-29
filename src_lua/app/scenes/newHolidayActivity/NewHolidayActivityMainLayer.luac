@@ -1,0 +1,917 @@
+--[====================[
+    节日活动UI
+    kaka
+]====================]
+--[[
+    -----------------------Modification Instruction-------------------------
+    Author:         Mol
+    Version:        3.5.0 - 3.6.0
+    Data:           2019.01.28
+    Description:    不再从配表中读取数据，而是通过GM后台配置然后读取后端发的数据
+]]
+local NewHolidayActivityMainLayer = class("NewHolidayActivityMainLayer", function()
+    return display.newLayer()
+end)
+
+local TypeConverter = require("app.common.TypeConverter")
+--local ActivityUIHelper = require("app.scenes.activity.ActivityUIHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+NewHolidayActivityMainLayer.MAX_TABS = 4   --页签个数
+NewHolidayActivityMainLayer.MAX_KNIGHT_SPINE = 3   --神将立绘个数
+
+function NewHolidayActivityMainLayer:ctor(actId)
+
+    self:setNodeEventEnabled(true)
+
+    --UI widget
+    self._csbNode = nil
+    self._tabButtons = nil        --页签
+    self._actPageView = nil        --活动页面
+    self._listViewPanel = nil        --列表面板
+    self._listView = {}         --ui列表
+    self._npcPanel = nil        --npc面板
+    self._leftBtn = nil        --左按钮
+    self._rightBtn = nil        --右按钮
+    self._actTypes = {}         --活动类型
+    self._listViewData = {}         --任务数据列表
+    self._curTabIndex = 1         --当前页签
+    self._curActIndex = 0          --当前活动序号
+    self._curActId = actId or 0 --当前活动ID
+    self._rechargeSuccess = false      --充值成功
+    self._firstEnter = true
+    self._contentOffset = nil
+
+    self._knightSpineIds = nil --神将立绘展示
+
+end
+
+--初始化活动数据
+function NewHolidayActivityMainLayer:_initData()
+
+    --活动类型
+    self._actTypes = G_Me.newHolidayActivityData:getActivityTypes()
+
+    self._curActIndex = 0
+
+    --定位到默认活动页
+    if self._curActId > 0 then
+        for i = 1, #self._actTypes do
+            if self._actTypes[i].id == self._curActId then
+                self._curActIndex = i - 1
+                break
+            end
+        end
+    end
+
+    self._rechargeSuccess = false
+
+end
+
+--初始化列表数据
+function NewHolidayActivityMainLayer:_initListData(tabIndex)
+
+    tabIndex = tabIndex or self._curTabIndex
+
+    local activity = self._actTypes[self._curActIndex + 1]
+
+    if not activity then
+        return
+    end
+
+    self._listViewData[tabIndex] = {}
+
+    self._listViewData[tabIndex] = G_Me.newHolidayActivityData:getTaskDataList(activity.id, tabIndex)
+
+    --计算下欢庆绑定活动
+    local extraData = G_Me.activityData:getWithHolidayAct(activity.id)
+    if extraData then
+        local rechargeMap = require("app.const.ActivityConst").HOLIDAY_TASK_TYPE_SINGLE_RECHARGE
+        for k, customData in pairs(extraData) do
+
+            local rechargeType = rechargeMap[rawget(customData, "param1")]
+            if rechargeType then
+                for k, holidayData in pairs(self._listViewData[tabIndex]) do
+                    if holidayData.task_type == rechargeType then
+                        holidayData.custom = customData
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(self._listViewData[tabIndex], function(item1, item2)
+
+        --领过奖排后面
+        if item1.getAward ~= item2.getAward then
+            return not item1.getAward
+        end
+
+        local canGet1 = item1.isReach
+        local canGet2 = item2.isReach
+        local getMax1 = false  --兑换是否达到最大次数
+        local getMax2 = false
+
+        local isExchangeTask1 = G_Me.newHolidayActivityData:isExchangeTask(item1)
+        local isExchangeTask2 = G_Me.newHolidayActivityData:isExchangeTask(item2)
+
+        --兑换任务比较可兑换次数
+        if isExchangeTask1 then
+            local canExchange1 = true -- G_Me.newHolidayActivityData:checkExchangeCondition(cfgData1)
+            --有购买次数 并且兑换物品足够
+            canGet1 = item1.awardCount < item1.num and canExchange1
+            getMax1 = item1.awardCount >= item1.num
+        end
+
+        -- 排序规则调整 edit on 2017.4.24
+        if isExchangeTask2 then
+            local canExchange2 = true -- G_Me.newHolidayActivityData:checkExchangeCondition(cfgData2)
+            canGet2 = item2.awardCount < item2.num and canExchange2
+            getMax2 = item2.awardCount >= item2.num
+        end
+
+        if canGet1 ~= canGet2 then
+            return canGet1
+        elseif isExchangeTask1 ~= isExchangeTask2 then
+            return not isExchangeTask1
+        elseif isExchangeTask1 then
+            if getMax1 ~= getMax2 then
+                return not getMax1
+            else
+                return item1.order < item2.order
+            end
+        else
+            return item1.order < item2.order  -- 按照默认顺序显示
+        end
+    end)
+end
+
+--清楚列表数据和视图
+function NewHolidayActivityMainLayer:_clearListData()
+
+    if self._listViewPanel ~= nil then
+        self._listViewPanel:removeAllChildren()
+    end
+
+    for i = 1, NewHolidayActivityMainLayer.MAX_TABS do
+        self._listViewData[i] = nil
+    end
+
+    for i = 1, NewHolidayActivityMainLayer.MAX_TABS do
+        self._listView[i] = nil
+    end
+
+end
+
+--活动是否过期
+function NewHolidayActivityMainLayer:_checkIsExpired(...)
+    --过期了
+    if not G_Me.newHolidayActivityData:isShowAll() then
+        G_Popup.tip(G_lang.get("activity_text_is_expired"))
+        G_ModuleDirector:popModule()
+
+        return true
+    end
+
+    return false
+
+end
+
+function NewHolidayActivityMainLayer:onEnter()
+
+    self:_initData()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NEW_HOLIDAY_ACTIVITY_INFO, self._onGetActivityInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NEW_HOLIDAY_ACTIVITY_PUBLISH, self._onGetActivityInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NEW_HOLIDAY_ACTIVITY_GET_AWARD, self._getReward, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_NEW_HOLIDAY_ACTIVITY_UPDATE, self._updateListView, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CUSTOM_ACTIVITY_UPDATE_QUEST, self._updateCustomInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECHARGE_SUCCESS, self._setRechargeSuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CUSTOM_ACTIVITY_GET_AWARD, self._getCustomAward, self)
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("HolidayActivityMainLayer", "holidayActivity"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(self._csbNode)
+    local bgContainer = self._csbNode:getSubNodeByName("ProjectNode_bg_layer")
+    bgContainer:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(bgContainer)
+    -- bgLayer:setContentSize(display.width, display.height)
+    -- ccui.Helper:doLayout(bgLayer)
+
+    self._listViewPanel = self._csbNode:getSubNodeByName("Panel_listView")
+    self._npcPanel = self._csbNode:getSubNodeByName("Panel_npc")
+    self._npcPanel:setPositionX(230)
+
+    self:_initBtns()
+    self:_initTabBtns()
+    self:_initPageView()
+
+    self:_updateAll()
+
+    self._firstEnter = false
+
+    --停在主界面点活动按钮，活动结束马上退出
+    self:performWithDelay(function(...)
+        self:_checkIsExpired()
+    end, 0.1)
+
+end
+
+function NewHolidayActivityMainLayer:onExit()
+
+    uf_eventManager:removeListenerWithTarget(self)
+
+    self:_clearListData()
+
+    if (self._csbNode ~= nil) then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+
+end
+
+function NewHolidayActivityMainLayer:_onTabChange(tabIndex)
+
+    self._curTabIndex = tabIndex or 1
+
+    if not self._listView[self._curTabIndex] then
+        self:_initListData(self._curTabIndex)
+        self:_initListView(self._curTabIndex, true)
+    end
+
+    for i = 1, NewHolidayActivityMainLayer.MAX_TABS do
+        if self._listView[i] then
+
+            self._listView[i]:setVisible(i == tabIndex)
+        end
+    end
+end
+
+--初始化页签
+function NewHolidayActivityMainLayer:_initTabBtns()
+
+    local nodeTabButtons = self:getSubNodeByName("ProjectNode_tab_common")
+
+    --tab页签按钮数组
+    local tabs = {}
+
+    if self._actTypes[self._curActIndex + 1] then
+        for i = 1, NewHolidayActivityMainLayer.MAX_TABS do
+            tabs[i] = { text = self._actTypes[self._curActIndex + 1]["tabType" .. i] }
+        end
+    end
+
+    local params = {
+        tabs = tabs,
+        tabsOffsetX = 40,
+        spaceX = 50,
+    }
+
+    if #self._actTypes > 0 then
+        self._tabButtons = require("app.common.TabButtonsHelper").updateActivityTabButtons(
+                nodeTabButtons, params, handler(self, self._onTabChange))
+        self._tabButtons.setSelected(self._curTabIndex)
+    end
+
+end
+
+function NewHolidayActivityMainLayer:_onClickButton(index)
+
+    if index < 0 or index >= #self._actTypes then
+        return
+    end
+
+    if self._curActIndex ~= index then
+        self:_clearListData()
+        self._actPageView:scrollToPage(index)
+        self:_showPage(index)
+    end
+
+end
+
+function NewHolidayActivityMainLayer:_onClickHelp()
+    local index = self._curActIndex + 1
+    if index < 1 or index > #self._actTypes then
+        return
+    end
+    local actName = self._actTypes[index].actName
+    local itemName = self._actTypes[index].itemName
+    local moduleDesc = self._actTypes[index].moduleDesc
+
+    --活动描述
+    local actDesc = G_lang.get("holiday_activity_desc_new", {
+        actName = actName,
+        moduleDesc = moduleDesc,
+        itemName = itemName
+    })
+    G_Popup.newTipPopup(G_lang.get("holiday_activity_title"),actDesc,"",nil,{fontSize = 22,centerY = true})
+end
+
+--播放闪烁动画
+function NewHolidayActivityMainLayer:playBlinkEffect(node)
+    -- body
+    if not node then
+        return
+    end
+
+    local action1 = cc.FadeOut:create(0.75)
+    local action2 = cc.FadeIn:create(0.75)
+    local seq = cc.Sequence:create(action1, action2)
+    local rep = cc.RepeatForever:create(seq)
+    node:runAction(rep)
+
+    node:performWithDelay(function(...)
+        node:stopAllActions()
+    end, 6)
+
+end
+
+--注册按钮事件
+function NewHolidayActivityMainLayer:_initBtns()
+
+    self._leftBtn = self._csbNode:getSubNodeByName("Button_left")
+    self._rightBtn = self._csbNode:getSubNodeByName("Button_right")
+
+    if self._firstEnter then
+        self:playBlinkEffect(self._leftBtn)
+        self:playBlinkEffect(self._rightBtn)
+    end
+
+    self._csbNode:updateButton("Button_left", function()
+        self:_onClickButton(self._curActIndex - 1)
+    end)
+
+    self._csbNode:updateButton("Button_right", function()
+        self:_onClickButton(self._curActIndex + 1)
+    end)
+
+    self._csbNode:updateButton("Button_goto_pg", function()
+        G_ModuleEntranceHelper.enterEntranceByFuncId(G_FunctionConst.FUNC_PROVING_GROUND)
+    end)
+
+    self._csbNode:updateButton("Button_help", function()
+        self:_onClickHelp()
+    end)
+
+    --添加神将立绘按钮 5.7.6 幻金3上线
+    local lihuiButton = ccui.Button:create(G_Url:getUI_icon("icon_view01"))
+    self._csbNode:addChild(lihuiButton)
+    lihuiButton:setVisible(false)
+    lihuiButton:setScale(0.5)
+    lihuiButton:setPosition(420, display.height-320)
+    lihuiButton:addClickEventListenerEx(function(sender)
+        self:_openKnightSpine()
+    end)
+    self._lihuiButton = lihuiButton
+end
+
+--创建pageview
+function NewHolidayActivityMainLayer:_initPageView()
+
+    self._actPageView = self:getSubNodeByName("PageView_activity")
+    self._actPageView:addEventListener(handler(self, self._pageViewTruingEvent))
+
+    self._actPageView:setCustomScrollThreshold(100)
+    self._actPageView:setUsingCustomScrollThreshold(true)
+
+    self._actPageView:removeAllPages()
+
+    local panelTop = self._csbNode:getSubNodeByName("Panel_top")
+
+    local function addPage(pageIndex)
+
+        local onePage = ccui.Layout:create()
+        panelTop:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+        self._actPageView:addPage(onePage)
+    end
+
+    --创建所有page
+    for i = 1, #self._actTypes do
+        addPage(i)
+    end
+
+    self:_showPage(self._curActIndex)
+
+end
+
+--[[
+    <<--Function-->>
+    Destription:    获取活动货币的名称，图片资源，数量并且更新显示
+]]
+
+function NewHolidayActivityMainLayer:_updateCoin(pageIndex, sizeOnly)
+    if self._actTypes == nil or self._actTypes[pageIndex] == nil then
+        self._actTypes = G_Me.newHolidayActivityData:getActivityTypes()
+    end
+    --活动最多有两个兑换货币
+    local data = self._actTypes[pageIndex]
+    local panelTop = self._csbNode:getSubNodeByName("Panel_top")
+    for i = 1, 2 do
+        local value = data["coinValue" .. i]
+        local textName = panelTop:getSubNodeByName("txt_item_name_" .. i)
+        local textSize = panelTop:getSubNodeByName("txt_size_" .. i)
+        local image = panelTop:getSubNodeByName("img_item_" .. i)
+        local isShow = value ~= nil and value ~= 0
+        textName:setVisible(isShow)
+        textSize:setVisible(isShow)
+        image:setVisible(isShow)
+        if isShow then
+            if sizeOnly == true then
+                textSize:updateTxtValue(G_Me.propsData:getPropItemNum(value))
+            else
+                local coin = TypeConverter.convert({
+                    type = TypeConverter.TYPE_ITEM,
+                    value = value,
+                    size = G_Me.propsData:getPropItemNum(value),
+                })
+                if coin then
+                    textName:updateLabel("txt_item_name_" .. i, coin.cfg.name .. "：")
+                    textSize:updateLabel("txt_size_" .. i, coin.size)
+                    image:updateImageView("img_item_" .. i, {
+                        texture = coin.icon_mini,
+                        ignoreContentAdaptWithSize = false
+
+                    })
+                    image:setPositionX(textName:getPositionX() + textName:getContentSize().width + 19)
+                    textSize:setPositionX(image:getPositionX() + image:getContentSize().width - 22)
+                else
+                    textName:setVisible(false)
+                    textSize:setVisible(false)
+                    image:setVisible(false)
+                end
+            end
+        end
+    end
+end
+
+--pageview翻页handler
+function NewHolidayActivityMainLayer:_pageViewTruingEvent(sender, eventCode)
+
+    if eventCode == ccui.PageViewEventType.turning then
+
+        local curPageIndex = sender:getCurPageIndex()
+
+        if self._curActIndex ~= curPageIndex then
+            self:_clearListData()
+            self:_showPage(curPageIndex)
+        end
+    end
+end
+
+--改变Page最终会调用这个
+function NewHolidayActivityMainLayer:_showPage(pageIndex)
+
+    if #self._actTypes == 0 then
+        return
+    end
+
+    self._curActIndex = pageIndex
+
+    self._curActId = self._actTypes[self._curActIndex + 1].id
+    self._actPageView:goToPage(pageIndex)
+    self:_updateAll()
+end
+
+--创建列表
+function NewHolidayActivityMainLayer:_initListView(tabIndex, withAni)
+
+    tabIndex = tabIndex or self._curTabIndex
+
+    --没有创建过
+    if not self._listView[tabIndex] then
+
+        local size = self._listViewPanel:getContentSize()
+
+        self._listView[tabIndex] = require("app.ui.WListView").new(size.width, size.height, 604, 154)
+        self._listViewPanel:addChild(self._listView[tabIndex])
+        self._listView[tabIndex]:setFirstCellPaddigTop(0)
+
+        self._listView[tabIndex]:setCreateCell(function()
+            return require("app.scenes.newHolidayActivity.NewHolidayActivityListCell").new(self._curActIndex, handler(self, self._sendGetReward))
+        end)
+
+        self._listView[tabIndex]:setUpdateCell(function(_, cell, idx)
+            cell:updateData(self._listViewData[tabIndex][idx + 1], idx)
+        end)
+
+        self._listView[tabIndex]:setPositionX(3)
+    end
+
+    if self._listViewData[tabIndex] and self._listView[tabIndex] then
+        self._listView[tabIndex]:setCellNums(#self._listViewData[tabIndex], withAni or false)
+    end
+end
+
+
+--更新可配置活动的时候刷新数据
+function NewHolidayActivityMainLayer:_updateCustomInfo(decodeBuffer)
+    local userQuest = rawget(decodeBuffer, "user_quest") or {}
+    for k, v in pairs(userQuest) do
+        local custom = G_Me.activityData.custom:getActivityAllDataByActId(v.act_id)
+        if custom and custom.act then
+            local _holidayId = rawget(custom.act, "holiday_act_id")
+            if _holidayId == self._curActId then
+                self:_updateListView()
+                return
+            end
+        end
+    end
+end --更新UI和数据
+
+function NewHolidayActivityMainLayer:_updateListView()
+    --这个方法会更新红点和领奖状态
+    self:_updateTabRedPoints()
+
+    if self._rechargeSuccess then
+        --暂时简单处理 认为充值任务只配在第一个 不然要每个列表都去刷新
+        --当前不显示 避免重复刷新
+        if self._listView[1] and not self._listView[1]:isVisible() then
+            self:_initListData(1)
+            self._listView[1]:setCellNums(#self._listViewData[1], false)
+        end
+
+    end
+
+    --充值所在第一列，避免重复刷新
+
+    self:_initListData()
+    --每次调用列表位置有点偏差
+    if self._listView[self._curTabIndex] then
+        if self._rechargeSuccess and self._curTabIndex == 1 then
+            self._listView[1]:setCellNums(#self._listViewData[1], false)
+        else
+            self._listView[self._curTabIndex]:updateCellNums(#self._listViewData[self._curTabIndex])
+            self._listView[self._curTabIndex]:setContentOffset(self._contentOffset)
+        end
+    end
+
+    self._rechargeSuccess = false
+end
+
+
+-- --更新单个cell
+-- function NewHolidayActivityMainLayer:_updateListCell(id)
+
+--     local cells = self._listView[self._curTabIndex]:getCreatedCells()
+--     local count = #cells
+
+--     for j = 1, #cells do
+--         local cell = cells[j]
+--         local cellData, taskIndex = cell:getTaskData()
+--         if cellData and cellData.id == id then
+--             cell:updateData(self._listViewData[self._curTabIndex][taskIndex+1])
+--             break
+--         end
+--     end
+
+-- end
+
+--用于充值后需要及时更新页签列表和红点
+
+function NewHolidayActivityMainLayer:_setRechargeSuccess(data)
+
+    self._rechargeSuccess = true
+
+end
+
+--更新所有UI
+function NewHolidayActivityMainLayer:_updateAll()
+    --这里为了处理多个页迁同时支持充值这种极端情况需要预先更新一下数据
+    self:_updateView()
+    self:_initListData()
+    self:_initListView(self._curTabIndex, true)
+end
+
+function NewHolidayActivityMainLayer:_updateView()
+
+    self:_updateTopUI()
+    self:_updateTimeInfo()
+    self:_updateTabRedPoints()
+    self:_updateTabButtons()
+
+end
+
+--更新时间
+function NewHolidayActivityMainLayer:_updateTimeInfo()
+
+    local activity = self._actTypes[self._curActIndex + 1]
+
+    if not activity then
+        return
+    end
+
+    local isReward = G_Me.newHolidayActivityData:isActivityReward(activity.id)
+
+    --活动结束时间
+    self._csbNode:updateLabel("Text_actTimes", {
+        text = isReward and G_lang.get("activity_text_award_time") or G_lang.get("activity_text_open_time"),
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    local start_time, end_time, reward_time = G_Me.newHolidayActivityData:getActivityTimeInfo(activity.id)
+
+    local timeText = isReward and G_ServerTime:getDateMDHFormat(reward_time) .. " (" .. G_lang.get("activity_text_is_expired") .. ")"
+            or (G_ServerTime:getDateMDHFormat(start_time) .. "—" .. G_ServerTime:getDateMDHFormat(end_time))
+
+    self._csbNode:updateLabel("Text_activeTime", {
+        text = timeText,
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    local timeTitle = self._csbNode:getSubNodeByName("Text_actTimes")
+    local timeLable = self._csbNode:getSubNodeByName("Text_activeTime")
+    timeLable:setPositionX(timeTitle:getPositionX() + timeTitle:getContentSize().width + 4)
+end
+
+--更新顶部UI
+function NewHolidayActivityMainLayer:_updateTopUI()
+
+    local activity = self._actTypes[self._curActIndex + 1]
+
+    if not activity then
+        return
+    end
+    local specialShow = G_Me.newHolidayActivityData:isActivitySpecialUIShow()
+    --替换标题(特殊的需要去掉底部发光图片，位置偏下)
+    local imgTitleStr = "Image_title"
+    if specialShow then
+        self._csbNode:getSubNodeByName("Image_title_bg"):setVisible(false)
+        self._csbNode:getSubNodeByName("Image_title_1"):setVisible(true)
+        imgTitleStr = "Image_title_1"
+    end
+    self._csbNode:updateImageView(imgTitleStr, G_Url:getText_system(self._actTypes[self._curActIndex + 1].nameResId))
+    self:_updateNpcImage()
+
+
+    --左右按钮
+    self._leftBtn:setVisible(self._curActIndex > 0)
+    self._rightBtn:setVisible(self._curActIndex < #self._actTypes - 1)
+
+    self:_updateCoin(self._curActIndex + 1)
+
+end
+
+--更新左上角形象
+function NewHolidayActivityMainLayer:_updateNpcImage()
+
+    self._npcPanel:removeAllChildren()
+    local panelSize = self._npcPanel:getContentSize()
+
+    local spineType = self._actTypes[self._curActIndex + 1].spineType
+    local spineId = self._actTypes[self._curActIndex + 1].spineId
+
+    self._lihuiButton:setVisible(false)
+    self._knightSpineIds = nil
+    local spineIds = {}
+    if spineType == TypeConverter.TYPE_KNIGHT then
+        for i = 1, NewHolidayActivityMainLayer.MAX_KNIGHT_SPINE do
+            local id = self._actTypes[self._curActIndex + 1]["spineId" .. i]
+            if id > 0 then
+                spineIds[#spineIds + 1] = id
+            end
+        end
+    end
+    if #spineIds >= 2 then
+        self._knightSpineIds = spineIds
+        self._lihuiButton:setVisible(true)
+    end
+
+    local isKnightImage = spineType == TypeConverter.TYPE_KNIGHT or spineType == TypeConverter.TYPE_STAR_KNIGHT
+    UpdateNodeHelper.updateCommonSpineImg(self._npcPanel, {
+        spineType = spineType,
+        spineId = spineId,
+        posX = isKnightImage and panelSize.width * 0.27 or panelSize.width * 0.3,
+        posY = isKnightImage and 30 or nil
+    })
+
+    local isProvingGroundIng = G_Me.provingGroundData:isInProvingGround(spineType, spineId)
+    self._csbNode:getSubNodeByName("Button_goto_pg"):setVisible(isProvingGroundIng)
+end
+
+
+--更新页签
+function NewHolidayActivityMainLayer:_updateTabButtons()
+
+    if (self._tabButtons ~= nil) then
+        local tabs = {}
+
+        if self._actTypes[self._curActIndex + 1] then
+            for i = 1, NewHolidayActivityMainLayer.MAX_TABS do
+                tabs[i] = self._actTypes[self._curActIndex + 1]["tabType" .. i]
+            end
+        end
+
+        self._tabButtons.updateBtnText(tabs)
+    end
+
+end
+
+
+--更新页签红点
+function NewHolidayActivityMainLayer:_updateTabRedPoints()
+
+    local activity = self._actTypes[self._curActIndex + 1]
+
+    if not activity then
+        return
+    end
+
+    if self._tabButtons then
+        for i = 1, NewHolidayActivityMainLayer.MAX_TABS do
+            local showRed = G_Me.newHolidayActivityData:hasRedPointByTag(activity.id, i)
+            self._tabButtons.updateRedPoint(i, showRed)
+        end
+    end
+end
+
+--收到活动数据 --断网重连会收到flush数据
+function NewHolidayActivityMainLayer:_onGetActivityInfo(data)
+
+    if self:_checkIsExpired() then
+        return
+    end
+    self:_initData()
+    self:_initPageView()  --pageview重新创建
+    self:_updateAll()
+
+end
+
+--领奖返回
+function NewHolidayActivityMainLayer:_getReward(data)
+
+    if type(data) ~= "table" then
+        return
+    end
+    local awards = rawget(data, "awards") or {}
+    -- 5.1.5新增，领取额外奖励的结果
+    local customRet = rawget(data, "custom_ret")
+    if customRet == false then
+        G_Popup.langTip("holiday_activity_custom_send_error")
+    else
+        local actId = rawget(data, "custom_act_id")
+        local questId = rawget(data, "custom_quest_id")
+        local awardId = rawget(data, "custom_award_id")
+        local awardNum = rawget(data, "custom_award_num") or 1
+        --assert(actId and questId and awardId, string.format("unknown server awardInfo [actid = %s],[questId = %s].[awardId = %s]", tostring(actId), tostring(questId), tostring(awardId)))
+        if actId and questId then
+            local customAwards = G_Me.activityData.custom:getAwardById(actId, questId, awardId, awardNum)
+            for i, v in pairs(customAwards) do
+                awards[#awards + 1] = v
+            end
+        end
+    end
+    G_Popup.awardTips(awards)
+    self:_updateCoin(self._curActIndex + 1, true)
+end
+
+function NewHolidayActivityMainLayer:_getCustomAward(data)
+
+    if type(data) ~= "table" then
+        return
+    end
+
+    --领奖的时候，会收到更新消息 _refreshActQuest里面dispatch了该事件
+    local award_id = rawget(data, "award_id") or nil
+    local num = rawget(data, "award_num") or 0
+
+    local award = G_Me.activityData.custom:getAwardById(data.act_id, data.quest_id, award_id, num)
+    if not award or #award == 0 then
+        G_Popup.tip(G_lang.get("common_item_get_success"))
+    else
+        G_Popup.awardTips(award)
+    end
+
+end
+
+--领取奖励
+function NewHolidayActivityMainLayer:_sendGetReward(taskCfgData, taskData, isReach)
+
+    if type(taskCfgData) ~= "table" or type(taskData) ~= "table" then
+        return
+    end
+    --活动结束不能领奖
+    if not G_Me.newHolidayActivityData:isActivityShow(taskCfgData.actId) then
+        G_Popup.tip(G_lang.get("activity_text_is_expired"))
+        return
+    end
+
+    isReach = isReach or false
+
+    local awardId = taskCfgData.id
+
+    --去充值
+    if not isReach and G_Me.newHolidayActivityData:isSingleRechargeTask(taskCfgData) then
+        local functionId = G_FunctionConst.FUNC_RECHARGE
+        G_ModuleEntranceHelper.enterEntranceByFuncId(functionId)
+        return
+    end
+
+    --awardType: 1代表任务 2代表兑换
+    --buyNum:兑换次数
+    local function sendGetAward(id, buyNum, ...)
+        self._contentOffset = self._listView[self._curTabIndex]:getContentOffset()
+        G_HandlersManager.newHolidayActivityHandler:sendGetActivityAward(
+                id, buyNum, taskCfgData.actId, ...)
+    end
+
+    --兑换任务
+    if G_Me.newHolidayActivityData:isExchangeTask(taskCfgData) then
+
+        local totalCount = taskCfgData.num
+        local leftBuyNum = math.max(totalCount - taskData.awardCount, 0)
+
+        if leftBuyNum > 0 then
+
+            local reachCondition, itemName = G_Me.newHolidayActivityData:checkExchangeCondition(taskCfgData, true)
+            --条件未达成
+            if not reachCondition then
+                G_Popup.tip(itemName ~= nil and G_lang.get("activity_text_exchange_item_not_enough", { name = itemName })
+                        or G_lang.get("activity_text_exchange_not_enough"))
+                return
+            end
+
+            local goodList = taskCfgData.rewards--奖品
+            local cusumeList = taskCfgData.costs--消耗品
+
+            --暂时只支持批量兑换一种物品
+            if #goodList == 1 and leftBuyNum > 1 then
+
+                local consumeAmount = G_Responder.getNumByTypeAndValue(cusumeList[1].type, cusumeList[1].value)
+
+                local awardAmount = G_Responder.getNumByTypeAndValue(goodList[1].type, goodList[1].value)
+
+                local maxBuyNum = math.floor(consumeAmount / cusumeList[1].size)   --最多能兑换的次数
+
+                maxBuyNum = (maxBuyNum == 0) and leftBuyNum or maxBuyNum
+
+                maxBuyNum = math.min(maxBuyNum, leftBuyNum)
+
+                G_Popup.buyConfirm({
+                    type = goodList[1].type,
+                    value = goodList[1].value,
+                    price = cusumeList[1].size,
+                    maxBuyNum = maxBuyNum,
+                    nums = awardAmount,
+                    buySize = goodList[1].size
+
+                }, function(num)
+                    if num == 0 then
+                        return
+                    end
+                    sendGetAward(awardId, num)
+                end, cusumeList)
+
+            else
+                sendGetAward(awardId)
+            end
+
+        end
+
+        --领奖
+    else
+        --判断下可配置活动的奖励
+        local customData = taskCfgData.custom
+        if customData then
+            local isNeedChoose = rawget(customData, "award_select") == 1
+            local processData = G_Me.activityData.custom:getCurQuestByQuest(customData)
+            local totalNums = checknumber(rawget(customData, "param2"))
+            if processData.award_times < totalNums then
+                -- 一旦可配置活动有漏领的，直接单独领可配置活动
+                if (processData.progress > processData.award_times) and (not taskCfgData.isReach) then
+                    local selectId = isNeedChoose and G_Me.newHolidayActivityData:getCustomAwardUserSelect(customData) or 0
+                    if selectId == 0 then
+                        G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(customData.act_id, customData.quest_id)
+                    else
+                        G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(customData.act_id, customData.quest_id, selectId - 1)
+                    end
+
+                elseif isNeedChoose then
+                    -- 多选一
+                    local selectId = G_Me.newHolidayActivityData:getCustomAwardUserSelect(customData)
+                    if selectId ~= 0 then
+                        sendGetAward(awardId, nil, customData.act_id, customData.quest_id, selectId - 1, 1)
+                    else
+                        G_Popup.langTip("holiday_activity_custom_select_tip")
+                    end
+                else
+                    sendGetAward(awardId, nil, customData.act_id, customData.quest_id, nil, 1)
+                end
+            else
+                sendGetAward(awardId)
+            end
+        else
+            sendGetAward(awardId)
+        end
+    end
+end
+
+function NewHolidayActivityMainLayer:_openKnightSpine()
+    G_Popup.newPopup(function ()
+        return require("app.scenes.common.CommonKnightImagePop").new(self._knightSpineIds)
+    end)
+end
+
+return NewHolidayActivityMainLayer

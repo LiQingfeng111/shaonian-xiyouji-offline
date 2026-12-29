@@ -1,0 +1,797 @@
+--[[
+	Author:			Mol
+	Data:			2018.12.21
+	Description:	星君副本关卡主界面
+	Version:		3.5.0
+]]
+
+local StarGodLegendStageLayer = class("StarGodLegendStageLayer",function()
+	return display.newLayer("StarGodLegendStageLayer")
+end)
+
+
+local UpdateNodeHelper 		= require("app.common.UpdateNodeHelper")
+local ChatFloatingHelper 	= require("app.common.ChatFloatingHelper")
+local StarGodLegendHelper 	= require("app.scenes.starGodLegend.StarGodLegendHelper")
+local StarGodLegendConst 	= require("app.const.StarGodLegendConst")
+
+StarGodLegendStageLayer.HOR_SIDE = 3 --上下边缘
+StarGodLegendStageLayer.VER_SIDE = 2 --左右边缘
+
+function StarGodLegendStageLayer:ctor( cfgInfo,getBoxList )
+
+	self:setNodeEventEnabled(true)
+	self._csbNode 		= nil
+	self._mapNode 		= nil
+	self._scrollView 	= nil
+	self._scrollViewCon = nil
+	self._stagePack 	= {}	--关卡背包列表
+	self._stageBuff 	= {}	--属性buff列表
+	self._eventInfo 	= nil	--当前事件,这里目前就是用来处理敌军战斗后回调的问题
+	self._stageInfo 	= nil
+	self._taskStage 	= 0  	--任务阶段
+	self._stageName 	= nil
+	self._stageMapId 	= 0 	--关卡地图Id
+	self._mapRes 		= nil
+	self._playerRes 	= nil
+	self._relifeCount 	= 0 	--当前已经复活的次数，这个次数是相当于每个关卡的
+	self._isBattle 		= false --当前场景切换是由于进出战斗造成的
+	self._isMoveView	= false --用户正在移动视角
+	self._isAutoMoveView= true --关闭自动移动视角
+	self._targetFlag	= nil --目标标识
+	self._story			= nil --剧情
+	self:_initData(cfgInfo,getBoxList)
+end
+
+function StarGodLegendStageLayer:onEnter(  )
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_STAR_GOD_LEGEND_MOVE, 	self._onGetMoveInfo, 	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SC_STAR_GOD_LEGEND_OP, 		self._onGetOperate,	 	self)
+
+	ChatFloatingHelper.setFloatingVisible(false)
+
+    if self._isBattle then
+    	self:_checkBattleResult()
+    else
+		self:_initUI()
+		self:_start()
+	end
+end
+
+function StarGodLegendStageLayer:_initData( cfgInfo,getBoxList )
+
+	self._stageName 	= cfgInfo.name
+	self._stageMapId 	= cfgInfo.map_type
+	self._stageId 		= cfgInfo.id
+	self._mapRes 		= cfgInfo.back_res
+	if cfgInfo.figure == 0 then
+		--角色形象
+		local mainKnightData = G_Me.teamData:getKnightDataByPos(1)
+		local mainKnightResId = mainKnightData and mainKnightData.cfgRankData.res_id or nil
+		local isDress = G_Me.userData.dressId > 0
+		if isDress then
+			local dressInfo = require("app.common.DressResHelper").getMainDressRes()
+			if dressInfo then
+				mainKnightResId = dressInfo.resId
+			end
+		end
+		self._playerRes = {
+			res = mainKnightResId,
+			dress = isDress
+		}
+	else
+		self._playerRes = {
+			res = cfgInfo.figure,
+			dress = false
+		}
+	end
+
+	self._stageInfo = {
+		id 			= self._stageId,
+		row 		= cfgInfo.row,
+		playerRes 	= self._playerRes,
+		column 		= cfgInfo.column,
+		posX 		= cfgInfo.initial_x,
+		posY 		= cfgInfo.initial_y,
+		initial_res = cfgInfo.figure,
+		getBoxList 	= getBoxList,
+		moveViewFunc= handler(self,self._moveViewPoint),
+		showTarget 	= handler(self,self._showTarget),
+	}
+	local setting = G_Me.userBehaviorData:getStarGodLegendSetting()
+	self._isAutoMoveView = setting.auto_view
+end
+
+function StarGodLegendStageLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("StarGodLegendStageLayer", "starGodLegend"))
+	self._csbNode:setContentSize(display.width,display.height)
+	self:addChild(self._csbNode)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._csbNode:updateLabel("Text_stage_title",self._stageName)
+	--更新按钮
+	self._csbNode:updateButton("Button_back",handler(self,self._onBackClick))
+	self._csbNode:updateButton("Button_task",handler(self,self._openTaskPopup))
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_pack"),{
+		callback = handler(self,self._onPackClick),
+        text = G_lang.get("common_btn_pack"),
+	})
+	--设置描边
+	self._csbNode:updateLabel("Text_task_target",{outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_star_title",{outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	local nodeAttr = self._csbNode:getSubNodeByName("Node_attr")
+	nodeAttr:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	--属性隐藏
+	nodeAttr:hide()
+	for i = 1,2 do
+		nodeAttr:getSubNodeByName("Text_attr_"..i):hide()
+		nodeAttr:getSubNodeByName("Text_attr_value_"..i):hide()
+	end
+	local checkNode = self._csbNode:getSubNodeByName("ProjectNode_autoview")
+	checkNode:updateLabel("Text_desc",{
+		text = G_lang.get("lang_stargodlegend_stage_auto_view"),
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+	checkNode:updateCheckBox("CheckBox_tip",{
+		selected = self._isAutoMoveView,
+		callback = function ( _,state )
+			self._isAutoMoveView = state == 0
+		end
+	})
+
+	--快捷挑战
+	UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("node_skip_battle"),{
+		texture 	= G_Url:getUI_icon("icon_lv1_auto"),
+		callback 	= handler(self, self._onSkipBattle),
+		text 		= G_lang.get("common_challenge_setting"),
+		color 		= G_Colors.COLOR_SCENE_DESC_NORMAL,
+		visible		= G_Responder.funcIsVisible(G_FunctionConst.FUNC_PET_DUNGEON_SKIP)
+	})
+
+	self:_initMap()
+	self:_addTarget()
+end
+
+--快捷挑战
+function StarGodLegendStageLayer:_onSkipBattle()
+	local params = {
+		checkkey = "star_god_legend_skip_setting",
+		tips = G_lang.get("mission_skip_tips"),
+		content = G_lang.get("common_text_skip_content"),
+		title = G_lang.get("common_challenge_setting"),
+		callback = nil,
+	}
+	G_Popup.newPopup(function()
+		return require("app.scenes.common.CommonCheckConfirmPop").new(params)
+	end)
+end
+
+-->>Function
+--	Destription:	创建地图
+function StarGodLegendStageLayer:_initMap(  )
+	--添加可滚动地图
+	self._scrollView = self._csbNode:getSubNodeByName("ScrollView_map")
+	self._scrollView:setContentSize(display.width,display.height)
+	self._scrollViewCon = ccui.Layout:create()
+	self._scrollViewCon:setContentSize(display.width,display.height)
+	self._scrollViewCon:setAnchorPoint(cc.p(0,0))
+	self._scrollViewCon:setPosition(cc.p(0,0))
+	self._scrollViewCon:setTouchEnabled(false)
+	self._scrollView:addChild(self._scrollViewCon)
+	self._scrollView:addTouchEventListenerEx(function(_, eventType)
+        if eventType == ccui.TouchEventType.began then
+        	self._isMoveView = true
+        elseif eventType == ccui.TouchEventType.moved then
+        	self:_showTarget()
+        elseif eventType == ccui.TouchEventType.canceled or eventType == ccui.TouchEventType.ended then
+        	self._isMoveView = false
+        end
+    end)
+	self:_addMapAndBg(self._mapRes)
+end
+
+-->>Function
+--	Destription:	开始游戏
+function StarGodLegendStageLayer:_start(  )
+	self:_nextTask(1)
+	self:_openTaskPopup()
+end
+
+-->>Function
+--	Destription:	退出
+function StarGodLegendStageLayer:_onBackClick(  )
+	self:_pause()
+	G_Popup.newPopup(function ( )
+		return require("app.scenes.starGodLegend.StarGodLegendStageConfirmPopup").new(self._playerRes,self._stageId,
+		function()
+			G_ModuleDirector:popModule()
+		end,function()
+			self:_continue()
+		end,StarGodLegendConst.OP_GIVEUP,
+		G_lang.get("lang_stargodlegend_stage_quit_tip"))
+	end,true)
+end
+
+-->>Function
+--	Destription:	下一个任务阶段
+function StarGodLegendStageLayer:_nextTask(taskStage)
+	if taskStage > self._taskStage then
+		self._taskStage = taskStage
+	else
+		--这不能是一个过去的任务
+		return
+	end
+
+	local cfg 		= require("app.cfg.stargodlegend_stage_period")
+	local cfgInfo 	= cfg.get(self._stageMapId,taskStage)
+	if cfgInfo == nil then
+		G_HandlersManager.starGodLegendHandler:sendOpStage(StarGodLegendConst.OP_WIN,self._stageId)
+		self:_pause()
+	else
+		self._taskTarget = cfgInfo.target_des
+		if DEBUG_FPS then
+			self._taskTarget = self._taskTarget.."\n( Debug:Task "..tostring(self._taskStage).." )"
+		end
+		--更新左上角的任务目标
+		self._csbNode:updateLabel("Text_task_target",self._taskTarget)
+
+		--更新地图
+		if self._mapNode then
+			self._mapNode:nextTask(taskStage)
+			self:_showTarget()
+		end
+	end
+end
+
+-->>Function
+--	Destription:	打开剧情指引，也具有暂停的功能
+function StarGodLegendStageLayer:_openTaskPopup()
+
+	if self._story == nil then
+		self._story = G_ConfigHelper.get("stargodlegend_stage_period",self._stageMapId,0).target_des
+	end
+	self:_pause()
+	G_Popup.newPopupFromTarget(function ( )
+		return require("app.scenes.starGodLegend.StarGodLegendStageTipPopup").new(
+			self._taskTarget,self._story,handler(self,self._continue)
+		)
+	end,self._csbNode:getSubNodeByName("Button_task"))
+end
+
+-->>Function
+--	Destription:	暂停
+function StarGodLegendStageLayer:_pause()
+	if self._mapNode then
+		self._mapNode:pause()
+	end
+end
+-->>Function
+--	Destription:	继续
+function StarGodLegendStageLayer:_continue()
+	if self._mapNode then
+		self._mapNode:continue()
+	end
+end
+-->>Function
+--	Destription:	添加地图背景
+function StarGodLegendStageLayer:_addMapAndBg(bgResId)
+	local imgBgUrl = G_Url:getUI_backgroundjpg(bgResId)
+	local imgBg = ccui.ImageView:create(imgBgUrl)
+
+	imgBg:setAnchorPoint(cc.p(0,0))
+	imgBg:setPosition(cc.p(0,0))
+
+	self._scrollViewCon:addChild(imgBg)
+
+	local bgSize = imgBg:getContentSize()
+	local mapDetailInfo = StarGodLegendHelper.getMapDetailInfo(self._stageMapId)
+	--添加格子地图
+	self._mapNode = require("app.scenes.starGodLegend.StarGodLegendMapLayer").new(self._stageInfo,mapDetailInfo)
+	self._mapNode:setContentSize(self._mapNode:getMapContentSize())
+	self._mapNode:setAnchorPoint(cc.p(0.5, 0.5))
+
+	local mapBgWidth 	= (self._stageInfo.column + StarGodLegendStageLayer.VER_SIDE * 2) * StarGodLegendConst.CELL_SIDE
+	local mapBgHeight 	= (self._stageInfo.row + StarGodLegendStageLayer.HOR_SIDE * 2) * StarGodLegendConst.CELL_SIDE
+
+	self._mapNode:setPosition(mapBgWidth * 0.5, mapBgHeight * 0.5)
+
+	local scaleW = math.div(mapBgWidth,bgSize.width)
+	local scaleH = math.div(mapBgHeight,bgSize.height)
+
+	local scaleRatio = math.max(scaleW,scaleH)
+
+	imgBg:setScale(scaleRatio,scaleRatio)
+
+	self._scrollView:setInnerContainerSize(cc.size(mapBgWidth, mapBgHeight))
+	self._scrollViewCon:addChild(self._mapNode)
+	--获取玩家的大致方位
+	self:_setViewPoint(self._stageInfo.posX,self._stageInfo.posY)
+end
+
+-->>Function
+--	Destription:	定位视角
+function StarGodLegendStageLayer:_setViewPoint( posX,posY)
+
+	if self._isMoveView then
+		return
+	end
+	--人物居中换算实际处于的地图块,
+	--这里不用display来计算绝对精确的中心点，只是算一个大致的范围
+	local cellX = posX
+	if cellX == self._stageInfo.column * 0.5  then
+		cellX = cellX + StarGodLegendStageLayer.VER_SIDE
+	elseif cellX > self._stageInfo.column * 0.5 then
+		cellX = cellX +  StarGodLegendStageLayer.VER_SIDE * 2
+	end
+	local cellY = posY
+	if cellY == self._stageInfo.row * 0.5  then
+		cellY = cellY - StarGodLegendStageLayer.HOR_SIDE
+	elseif cellY > self._stageInfo.row * 0.5  then
+		cellY = cellY + StarGodLegendStageLayer.HOR_SIDE * 2
+	end
+
+	--转百分比
+	local perX = math.div(cellX,self._stageInfo.column + StarGodLegendStageLayer.VER_SIDE * 2) * 100
+	local perY = math.div(cellY,self._stageInfo.row + StarGodLegendStageLayer.HOR_SIDE * 2) * 100
+
+	self._scrollView:jumpToPercentBothDirection(cc.p(perX,perY))
+end
+
+-->>Function
+--	Destription:	移动视角
+function StarGodLegendStageLayer:_moveViewPoint( playerPos,speed,fromPosX )
+
+	if self._isMoveView or not self._isAutoMoveView then
+		return
+	end
+
+	local _EDGE = 2.5
+	local _PUSH = 25
+	--判断playerPos是否已经接近了地图边缘
+
+	local calPos = self._mapNode:convertToWorldSpace(playerPos)
+	local dir 	= playerPos.x - fromPosX
+	local edge 	= math.div(calPos.x,StarGodLegendConst.CELL_SIDE)
+	local limit = math.div(display.width,StarGodLegendConst.CELL_SIDE) - _EDGE
+	local push 	= 0
+
+	--推镜头的方向
+	if edge < _EDGE and dir <= 0 then push = -_PUSH
+		elseif edge > limit and dir >= 0 then push = _PUSH
+	end
+
+	local inner 	= self._scrollView:getInnerContainer()
+	local innerSize = self._scrollView:getInnerContainerSize()
+	local innerPos 	= cc.p(inner:getPosition())
+
+	local perLast 	= math.div(innerPos.x,display.width - innerSize.width)
+	local perX		= perLast * 100 + push
+
+	perX = math.max(1,perX)
+	perX = math.min(99,perX)
+
+	speed = speed > 0 and speed or 0.5
+	self._scrollView:scrollToPercentHorizontal(perX,speed,true)
+end
+-------------------------------------------------------------------------------
+
+--第二阶段，这里处理的是收到服务器结果以后的事件
+-->>Function
+--	Destription:	收到移动事件
+function StarGodLegendStageLayer:_onGetMoveInfo( decodeBuffer )
+	local eventId 	= rawget(decodeBuffer,"event_id") or 0
+	local ret 		= rawget(decodeBuffer,"ret") or 0
+	local cfgInfo 	= G_ConfigHelper.get("stargodlegend_map",self._stageMapId,eventId)
+
+	assert(self["_handleEvent"..cfgInfo.type],"Unknown map event, map_id = "..eventId.." stage_Id = "..21)
+	self["_handleEvent"..cfgInfo.type](self,cfgInfo,decodeBuffer)
+
+	if cfgInfo.stage_end > 0 and ret == G_NetMsgError.RET_OK then
+		if not self._isBattle then
+			--如果从战斗回来，战斗回来后才更新
+			self:_nextTask(cfgInfo.stage + 1)
+		end
+	end
+end
+
+-->>Function
+--	Destription:	处理墙
+function StarGodLegendStageLayer:_handleEvent1(cfgInfo)
+	assert(nil,"Error event at a Wall which id is "..tostring(cfgInfo.id))
+end
+
+-->>Function
+--	Destription:	处理草丛
+function StarGodLegendStageLayer:_handleEvent2(cfgInfo)
+	--No event
+	assert(nil,"Error event at a Grass which id is "..tostring(cfgInfo.id))
+end
+
+-->>Function
+--	Destription:	处理NPC事件
+function StarGodLegendStageLayer:_handleEvent3(cfgInfo)
+	if cfgInfo.subtype == StarGodLegendConst.NPC_CHANGE_PLAYER then
+		self._playerRes = {
+			res = cfgInfo.subtype_value,
+			dress = false
+		}
+		self._mapNode:changePlayerRes(cfgInfo.subtype_value)
+	end
+
+	if cfgInfo.reward_type > 0 then
+		--对于一个NPC，如果他拥有奖励就播放奖励动画，并且删除它
+		self:_removeEvent(cfgInfo,true)
+	end
+end
+
+-->>Function
+--	Destription:	处理敌军事件
+function StarGodLegendStageLayer:_handleEvent4(cfgInfo,decodeBuffer)
+	local battleReport 	= rawget(decodeBuffer, "battle") or nil
+	if battleReport == nil then
+		return
+	end
+	self._isBattle 	= true
+	self._eventInfo = {
+		serverData 	= clone(decodeBuffer),
+		cfgInfo 	= cfgInfo,
+	}
+	local isSkipBattle = G_Me.userBehaviorData:getLocalCommonCheck("star_god_legend_skip_setting")
+	if isSkipBattle then
+		G_Popup.newPopup(function()
+        	return self:_getNormalSummaryLayer(decodeBuffer),function(event)
+        		if G_Popup.EVENT_POPUP_CLOSE == event then
+    				self:_checkBattleResult()
+        		end
+        	end
+   		end,nil,0)
+	else
+	  	G_ModuleDirector:pushModuleWithAni(nil, function()
+	        return require("app.scenes.starGodLegend.StarGodLegendBattleScene").new(decodeBuffer)
+	    end)
+	end
+
+end
+
+function StarGodLegendStageLayer:_getNormalSummaryLayer(decodeBuffer)
+    local battleReport  = rawget(decodeBuffer,"battle") or {}
+	local BattleSummaryLayer 	= require "app.scenes.battle.summary.BattleSummaryLayer"
+	local battleResultLayer  = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_STARGODLEGEND_BATTLE,{
+        isWin      = rawget(battleReport,"is_win") or false,
+        awards     = rawget(decodeBuffer, "awards") or {},  --正常奖励,
+        desc       = {{content = G_lang.get("lang_stargodlegend_battle_tip_win")}},
+        tips       = {G_lang.get("lang_stargodlegend_battle_tip_lose")},
+        report     = battleReport
+    })
+    return battleResultLayer
+end
+
+-->>Function
+--	Destription:	处理地图道具
+function StarGodLegendStageLayer:_handleEvent5(cfgInfo)
+	--No event
+	assert(nil,"Error event at a Grass which id is "..tostring(cfgInfo.id))
+end
+
+-->>Function
+--	Destription:	处理陷阱事件
+function StarGodLegendStageLayer:_handleEvent6(cfgInfo,decodeBuffer)
+	if cfgInfo.subtype == StarGodLegendConst.TRAP_HIDE then
+		self:_removeEvent(cfgInfo)
+	end
+	self:_checkDead(decodeBuffer,cfgInfo)
+end
+
+-->>Function
+--	Destription:	处理奖励道具
+function StarGodLegendStageLayer:_handleEvent7(cfgInfo,decodeBuffer)
+	if cfgInfo.subtype == StarGodLegendConst.ITEM_AWARD
+		or cfgInfo.subtype == StarGodLegendConst.ITEM_BOX
+		or cfgInfo.subtype == StarGodLegendConst.ITEM_ONCEBOX then
+
+		local awards = rawget(decodeBuffer,"awards") or {}
+		if cfgInfo.subtype == StarGodLegendConst.ITEM_ONCEBOX then
+			G_Popup.awardSummary(awards,nil,G_lang.get("lang_stargodlegend_awards_tip"))
+		else
+			G_Popup.awardTips(awards)
+		end
+		for _,award in pairs(awards) do
+			self._stagePack[#self._stagePack + 1] = award
+		end
+	end
+	if cfgInfo.subtype == StarGodLegendConst.ITEM_AWARD
+		or cfgInfo.subtype == StarGodLegendConst.ITEM_BOX
+		or cfgInfo.subtype == StarGodLegendConst.ITEM_ONCEBOX then
+
+		self:_removeEvent(cfgInfo,true)
+	else
+		self:_removeEvent(cfgInfo)
+	end
+end
+-->>Function
+--	Destription:	处理Buff事件
+function StarGodLegendStageLayer:_handleEvent8(cfgInfo)
+
+	local buffId = 1
+	local buffInfo = G_ConfigHelper.get("stargodlegend_buff",buffId)
+	if self._stageBuff["buff_"..buffId] == nil then
+		self._stageBuff["buff_"..buffId] = {buffType = buffInfo.type,value = 0}
+	end
+	self._stageBuff["buff_"..buffId].value = self._stageBuff["buff_"..buffId].value + buffInfo.value
+
+	self:_pause()
+	G_Popup.newPopup(function()
+		return require("app.scenes.starGodLegend.StarGodLegendAwardPop").new(self._playerRes,buffId,function ()
+			self:_updateAttrPanel()
+			self:_removeEvent(cfgInfo)
+			self:_continue()
+		end)
+	end)
+
+end
+
+-->>Function
+--	Destription:	打开背包
+function StarGodLegendStageLayer:_onPackClick()
+
+	G_Popup.newPopup(function (  )
+		return require("app.scenes.starGodLegend.StarGodLegendStagePackPopup").new(self._stagePack)
+	end)
+end
+
+-->>Function
+--	Destription:	从战斗返回后的检查
+function StarGodLegendStageLayer:_checkBattleResult()
+	local cfgInfo = self._eventInfo.cfgInfo
+	local isDead = self:_checkDead(self._eventInfo.serverData,cfgInfo)
+	if not isDead then
+		--判断有没有奖励
+
+		if cfgInfo.reward_type > 0 then
+			self:_removeEvent(cfgInfo,true)
+			local award = {
+				type 	= cfgInfo.reward_type,
+				value 	= cfgInfo.reward_value,
+				size 	= cfgInfo.reward_size,
+			}
+			self._stagePack[#self._stagePack + 1] = award
+		else
+			self:_removeEvent(cfgInfo)
+			self:_continue()
+		end
+		if cfgInfo.stage_end > 0 then
+			self:_nextTask(cfgInfo.stage + 1)
+		end
+	end
+	--清空BUFF
+	self._stageBuff = {}
+	self:_updateAttrPanel()
+    self._isBattle = false
+	self._eventInfo = nil
+	--在map中播放掉落动画结束继续游戏
+end
+
+
+-->>Function
+--	Destription:	死亡检查
+function StarGodLegendStageLayer:_checkDead(decodeBuffer,cfgInfo)
+	local hp = rawget(decodeBuffer,"hp_percent") or nil
+	if hp then
+		self._mapNode:updateCharacterBlood(hp)
+	end
+
+	local result = rawget(decodeBuffer,"state") or 0
+	local isDead = result == StarGodLegendConst.MOVE_FAILED
+	if isDead then
+		self:_checkAndPopRelifeConfirm()
+		--还原这个单位的碰撞检测
+		if self._mapNode then
+			self._mapNode:setNodeCollision(cfgInfo)
+		end
+	end
+	return isDead
+end
+
+-->>Function
+--	Destription:	判断能否复活并弹出复活确认弹框
+function StarGodLegendStageLayer:_checkAndPopRelifeConfirm(  )
+	self:_pause()
+	local cfg = require("app.cfg.stargodlegend_revival")
+	--查询剩余复活次数
+	local cfgInfo = cfg.get(self._relifeCount + 1)
+	if cfgInfo == nil then
+		G_HandlersManager.starGodLegendHandler:sendOpStage(StarGodLegendConst.OP_LOSE,self._stageId)
+	else
+		local cost = cfgInfo.type
+			G_Popup.newPopup(function ( )
+				return require("app.scenes.starGodLegend.StarGodLegendStageConfirmPopup").new(self._playerRes,self._stageId,
+				function()
+					--发送复活请求
+					G_Responder.enoughGold(cost,function (  )
+						G_HandlersManager.starGodLegendHandler:sendOpStage(StarGodLegendConst.OP_RELIFE,self._stageId)
+					end)
+				end,function()
+					--发送失败结算
+					G_HandlersManager.starGodLegendHandler:sendOpStage(StarGodLegendConst.OP_LOSE,self._stageId)
+				end,0,
+				G_lang.get("lang_stargodlegend_stage_relife_tip",{cost = cost}))
+		end)
+	end
+end
+
+-->>Function
+--	Destription:	移除地图事件
+function StarGodLegendStageLayer:_removeEvent(cfgInfo,isAction)
+	if self._mapNode then
+		if isAction then
+			local packNode = self._csbNode:getSubNodeByName("ProjectNode_pack")
+			self._mapNode:addAwardAction(cfgInfo,packNode)
+		else
+			self._mapNode:removeEventNode(cfgInfo)
+		end
+	end
+end
+
+-->>Function
+--	Destription:	更新Buff显示
+function StarGodLegendStageLayer:_updateAttrPanel()
+	for i = 1,2 do
+		self._csbNode:updateLabel("Text_attr_"..i,{visible = false})
+		self._csbNode:updateLabel("Text_attr_value_"..i,{visible = false})
+	end
+
+	local buffNum = 0
+	for _,buffInfo in pairs(self._stageBuff) do
+		buffNum = buffNum + 1
+		local buffName, buffValue = GlobalFunc.getAttrDesc(buffInfo.buffType,buffInfo.value)
+		self._csbNode:updateLabel("Text_attr_"..buffNum,{
+			text = buffName.."：",
+			visible = true
+		})
+		self._csbNode:updateLabel("Text_attr_value_"..buffNum,{
+			text = "+"..buffValue,
+			visible = true
+		})
+	end
+	self._csbNode:getSubNodeByName("Node_attr"):setVisible(table.nums(self._stageBuff) > 0)
+end
+
+
+-->>Function
+--	Destription:	关卡操作回调
+function StarGodLegendStageLayer:_onGetOperate(decodeBuffer)
+	local op 		= rawget(decodeBuffer,"op") or 0
+	local ret 		= rawget(decodeBuffer,"ret") or 0
+	local awards 	= rawget(decodeBuffer,"awards") or {}
+	if ret ~= G_NetMsgError.RET_OK then
+		return
+	end
+	if op == StarGodLegendConst.OP_LOSE then
+		self._addSummaryLayer(false)
+	elseif op == StarGodLegendConst.OP_RELIFE then
+		self:_resetPlayer()
+	elseif op == StarGodLegendConst.OP_WIN then
+		self._addSummaryLayer(true,awards)
+		--4.0.0胜利后开始写数据
+		G_Me.starGodLegendData:setLastSelectStage(self._stageId)
+	end
+end
+
+-->>Function
+--	Destription:	复活地图上的玩家
+function StarGodLegendStageLayer:_resetPlayer()
+
+	if self._mapNode then
+		self._mapNode:resetPlayer()
+	end
+	self:_continue()
+	self._relifeCount = self._relifeCount + 1
+	G_Popup.tip(G_lang.get("lang_stargodlegend_relife_tip",{
+		count = require("app.cfg.stargodlegend_revival").getLength() - self._relifeCount
+	}))
+end
+
+
+-->>Function
+--	Destription:	显示目标
+function StarGodLegendStageLayer:_showTarget()
+	if not self._targetFlag then
+		return
+	end
+
+	if self._mapNode then
+		local target,isShow = self._mapNode:getCurTarget()
+		if target and isShow then
+			local worldPos = self._mapNode:convertToWorldSpace(cc.p(target:getPosition()))
+			worldPos.y = worldPos.y - 10
+			if worldPos.x > 0 and worldPos.x < display.width and worldPos.y > 0 and worldPos.y < display.height then
+				self._targetFlag:hide()
+				return
+			end
+			local angle = math.calVectorAngle(cc.p(display.cx,display.cy),worldPos)
+
+			local x = math.min(math.max(worldPos.x ,30),display.width - 30)
+			local y = math.min(math.max(worldPos.y ,30),display.height - 30)
+
+			self._targetFlag:setPosition(x,y)
+			angle = (x == 30) and angle or (-angle)
+			self._targetFlag:getSubNodeByName("Image"):rotation(angle)
+			self._targetFlag:show()
+		else
+			self._targetFlag:hide()
+		end
+	end
+end
+
+-->>Function
+--	Destription:	添加目标标识
+function StarGodLegendStageLayer:_addTarget()
+	local target = cc.CSLoader:createNode(G_Url:getCSB("StarGodLegendTargetNode", "starGodLegend"))
+	self._csbNode:addChild(target)
+	--提高当前任务的层级
+	target:updateLabel("Text_target",{
+		text = G_lang.get("lang_stargodlegend_target"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	self._targetFlag = target
+	self._targetFlag:hide()
+end
+
+-->>Function
+--	Destription:
+function StarGodLegendStageLayer._addSummaryLayer( isWin,awards )
+	local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+	local dropRate, dropAward = G_Me.backServerData:getResDropRateByFuncId(G_FunctionConst.FUNC_STAR_GOD_LEGEND)
+   	local stageClearAwards = {}
+    if dropRate > 1 then
+        stageClearAwards[#stageClearAwards + 1] ={
+            dropRate = dropRate,
+            dropAward = dropAward,
+            wealDesc = G_lang.get("lang_battle_summary_return_weal")
+        }
+    end
+	local result = {
+		isWin 	= isWin,
+		desc 	= {{content = G_lang.get("lang_stargodlegend_summary_tip_win")}},
+		tips 	= {G_lang.get("lang_stargodlegend_summary_tip_lose")},
+		awards 	= awards,
+		baseAwards = stageClearAwards,
+		isNotShowDetail = true,
+	}
+
+	--显示结算信息
+    local resultPanel = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_STARGODLEGEND,result,function()
+		G_ModuleDirector:popModule()
+	end)
+    display.getRunningScene():addToPopupLayer(resultPanel)
+end
+
+
+-->>Function
+--	Destription:	保存设置
+function StarGodLegendStageLayer:_saveSetting( )
+	local storageData 		= G_Me.userBehaviorData:getStarGodLegendSetting()
+	storageData.auto_view 	= self._isAutoMoveView
+	G_Me.userBehaviorData:setStarGodLegendSetting(storageData)
+end
+
+function StarGodLegendStageLayer:onExit( )
+	uf_eventManager:removeListenerWithTarget(self)
+	self._isMoveView = false
+	if self._isBattle then
+    	--self:_pause()
+    else
+    	if self._mapNode then
+			self._mapNode:removeHandler()
+			self._mapNode = nil
+		end
+		if self._csbNode then
+			self._csbNode:removeFromParent(true)
+			self._csbNode = nil
+		end
+		ChatFloatingHelper.setFloatingVisible(true)
+		self:_saveSetting()
+	end
+end
+
+return StarGodLegendStageLayer

@@ -1,0 +1,817 @@
+--[[
+	圣境迷途地图格子
+	date:2022-05-18
+	ver:6.2.0
+]]
+
+local SanctuaryConst = require("app.const.SanctuaryConst")
+local SanctuaryDebugProxy = require("app.scenes.sanctuary.edit.SanctuaryDebugProxy")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateUIHelper = require("app.common.UpdateUIHelper")
+local SanctuaryMapCellSpirte = class("SanctuaryMapCellSpirte",function()
+	return cc.Sprite:create(G_Url:getUI_sanctuary("sanctuary_cell_01"))
+end)
+
+function SanctuaryMapCellSpirte:ctor( x, y, nodeItemClick )
+	self._x = x
+	self._y = y
+	self._onNodeItemClick = nodeItemClick
+	self._nodeScale 		= 1000
+	self._occupyStatus = true
+	self._inited = false
+	self._status = 0--0:原始状态  1：未解锁 2：已解锁
+	self._nodeCfg = {}
+	self._blockId = 0
+	self._type = 0
+	self._posId = -1--位置的唯一id，怪物信息需要用这个值来进行处理
+	self._startTime = 0--据点占据需要用到的时间
+	self._level = 1
+    self._totalDt = 0
+	self._timerHandler = nil
+	self._strongholdProduction = nil
+	self._buildProgress = nil
+	self._commandBlock = 0
+	self._right = 0
+	self._addBottomPlateNum = 0
+end
+
+function SanctuaryMapCellSpirte:initCell( ... )
+	local cfgInfo = G_ConfigHelper.tryGet("sanctuary_map", self._x, self._y)
+	self._nodeCfg = cfgInfo or {}
+	if cfgInfo ~= nil then
+		self._posId = cfgInfo.pos_id
+		self._commandBlock = cfgInfo.command_block
+		self._right = cfgInfo.right
+	end
+	self:setLocalZOrder(1)
+	if self._nodeCfg.block_id == SanctuaryConst.CELL_TYPE.SPACE then
+		self:setLocalZOrder(0)
+	end
+	self:updateCell(self._nodeCfg.block_id,false)
+	self._inited = true
+end
+
+function SanctuaryMapCellSpirte:getCellX()
+	return self._x
+end
+
+function SanctuaryMapCellSpirte:getCellY()
+	return self._y
+end
+
+function SanctuaryMapCellSpirte:getCellStatus()
+	return self._status
+end
+
+function SanctuaryMapCellSpirte:getCellBlockId()
+	return self._blockId
+end
+
+function SanctuaryMapCellSpirte:setCellBlockId(id)
+	self._blockId = id
+end
+
+function SanctuaryMapCellSpirte:getCellType()
+	return self._type
+end
+
+function SanctuaryMapCellSpirte:setCellType(type)
+	self._type = type
+end
+
+function SanctuaryMapCellSpirte:getCellPosId()
+	return self._posId
+end
+--原本用来剔除附属格子的函数
+function SanctuaryMapCellSpirte:checkCellShow()
+	local cfgInfo = G_ConfigHelper.tryGet("sanctuary_map", self._x, self._y)
+	if cfgInfo then
+		if cfgInfo.command_block > 0 or tonumber(cfgInfo.command_block) > 0 then
+			return false
+		else
+			return true
+		end
+	end
+	return false
+end
+
+--所有的元素都在这里进行处理，根据类型做一些各自的表现就行了
+function SanctuaryMapCellSpirte:updateCell( blockId, hp, updateRes, isReachable, isUnlock )
+	isReachable = isReachable ~= false
+	self._blockId = blockId or 0
+	if not self._blockId or self._blockId == 0 then
+		self:onCleanUp( )
+		return
+	end
+	
+	local blockCfg = G_ConfigHelper.tryGet("sanctuary_block", self._blockId)
+	self._type = blockCfg.type
+
+	--设置格子的状态
+	self._status = 0
+	
+	if self._blockId == SanctuaryConst.CELL_TYPE.SPACE then
+		local canMoveBlocks = G_Me.sanctuaryData:getCanMoveBlocksInfo()
+		for i = 1,#canMoveBlocks do
+			if canMoveBlocks[i].x == self._x and canMoveBlocks[i].y == self._y then
+				self._status = 2
+			end
+		end
+		local blocksInfo = G_Me.sanctuaryData:getBlocksInfo()
+		for i = 1,#blocksInfo do
+			if blocksInfo[i].pos.x == self._x and blocksInfo[i].pos.y == self._y then
+				self._status = blocksInfo[i].status
+			end
+		end
+	end
+
+	--设置据点的状态
+	if self._blockId == SanctuaryConst.CELL_TYPE.FORT then
+		local strongholds = G_Me.sanctuaryData:getStrongholdsInfo()
+		for i = 1,#strongholds do
+			if strongholds[i].pos.x == self._x and strongholds[i].pos.y == self._y then
+				self._status = strongholds[i].status
+				self._startTime = strongholds[i].start_time
+				self._level = strongholds[i].level
+			end
+		end
+	end
+	if self._commandBlock == 0 then
+		if self._type == SanctuaryConst.CELL_TYPE.SPACE then
+			self:setTexture(G_Url:getUI_sanctuary("sanctuary_cell_04"))
+		elseif self._blockId == SanctuaryConst.CELL_TYPE.WALL then
+			if self._posId % 2 == 1 then
+				blockCfg.image = "sanctuary_lz02"
+			end
+			self:setTexture(G_Url:getUI_sanctuary("sanctuary_cell_01"))
+		elseif self._blockId == SanctuaryConst.CELL_TYPE.FMONSTER or 
+		blockCfg.type == SanctuaryConst.CELL_TYPE.EMONSTER or 
+		blockCfg.type == SanctuaryConst.CELL_TYPE.BMONSTER then
+			if G_Me.sanctuaryData:checkBlocksIsOpearte({x = self._x,y = self._y}) then
+				self:setTexture(G_Url:getUI_sanctuary("sanctuary_cell_03"))
+			else
+				self:setTexture(G_Url:getUI_sanctuary("sanctuary_cell_01"))
+			end
+		else
+			self:setTexture(G_Url:getUI_sanctuary("sanctuary_cell_01"))
+		end
+
+		if not updateRes then
+			self:_createCellRes(blockCfg, updateRes)
+		else
+			if blockCfg.type == SanctuaryConst.CELL_TYPE.FMONSTER or 
+			blockCfg.type == SanctuaryConst.CELL_TYPE.EMONSTER or 
+			blockCfg.type == SanctuaryConst.CELL_TYPE.BMONSTER then
+				self:_updateMasterCellRes(blockCfg)
+			else
+				self:_createCellRes(blockCfg, updateRes)
+			end
+		end
+	end
+
+	if self._type == SanctuaryConst.CELL_TYPE.FORT then
+		local offestx,offesty = -15,35
+		self:_createNameTitle({x = offestx,y = offesty},50,70,G_Colors.COLOR_SCENE_DESC_NORMAL)
+		self:_createStrongholdProduction()
+	elseif self._type == SanctuaryConst.CELL_TYPE.BUILDING then
+		self:_createNameTitle({x = -80,y = 60},28,80,G_Colors.COLOR_BUTTON_BIG)
+		self:_updateBuildProgress()
+	elseif self._type == SanctuaryConst.CELL_TYPE.BMONSTER then
+		self:_updateBossEffect()
+	end
+end
+
+--设置据点的表现
+function SanctuaryMapCellSpirte:_createStrongholdProduction( )
+	-- local flagRes, pos = require("app.scenes.guildGve.GuildGveUIHelper").getFlagRes( blockCfg, hp )
+	
+	if self._status == 2 then
+		if self._strongholdProduction == nil then
+			self._strongholdProduction = cc.CSLoader:createNode(G_Url:getCSB("SanctuaryStrongholdProduction", "sanctuary"))
+			self._strongholdProduction:setPosition(80,0)
+			self._strongholdProduction:setName("StrongholdProduction")
+			self:addChild(self._strongholdProduction)
+			self._strongholdProduction:setLocalZOrder(1)
+			self._strongholdProduction:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+			--设置数据
+			
+			local strongHoldCfg = G_ConfigHelper.tryGet("sanctuary_stronghold",self._level )
+			local time = G_Me.sanctuaryData:getStrongholdCanGetAward({x = self._x,y = self._y})
+			local showNum = 0
+			for i = 1,2 do
+				local awardNode = self._strongholdProduction:getSubNodeByName("ProjectNode_award_"..i)
+				if strongHoldCfg["hangup_size"..i] * time > 0 then
+					awardNode:setVisible(true)
+					UpdateNodeHelper.updateCommonResNode(awardNode,{
+						type 			= strongHoldCfg["hangup_type"..i],
+						value 			= strongHoldCfg["hangup_value"..i],
+						size 			= strongHoldCfg["hangup_size"..i] * time,
+						amountSize 		= 20/0.8,
+						outlineColor	= G_Colors.COLOR_SCENE_OUTLINE,
+						amountColor 	= G_Colors.COLOR_POPUP_DESC_NORMAL,
+					})
+					showNum = showNum + 1
+				else
+					awardNode:setVisible(false)
+				end
+			end
+			if showNum == 0 then
+				self._strongholdProduction:getSubNodeByName("Image1"):setVisible(false)
+			elseif showNum == 1 then
+				self._strongholdProduction:getSubNodeByName("ProjectNode_award_1"):setPositionX(-20)
+				self._strongholdProduction:getSubNodeByName("Image1"):setVisible(true)
+			else
+				self._strongholdProduction:getSubNodeByName("ProjectNode_award_1"):setPositionX(-65)
+				self._strongholdProduction:getSubNodeByName("Image1"):setVisible(true)
+			end
+			local timelbl = self._strongholdProduction:getSubNodeByName("Text_path_time")
+			local t = G_ServerTime:getTime() - self._startTime
+			local hour = math.floor((t-t%3600)/3600)
+			if hour >= SanctuaryConst.PROFIT_CAP then
+				timelbl:setString("24:00:00")
+			else
+				timelbl:setString(G_ServerTime:secondToString(G_ServerTime:getTime() - self._startTime))
+			end
+			self._timerHandler = GlobalFunc.addTimerInterval(handler(self,self.updateQueue))
+		end
+		self._strongholdProduction:setVisible(true)
+	elseif self._strongholdProduction ~= nil then
+		self._strongholdProduction:setVisible(false)
+		-- self:onCloseTimeHandler()
+	end
+end
+
+
+-->>Function
+--	Destription:	更新时间用
+function SanctuaryMapCellSpirte:updateQueue( dt )
+	-- 倒计时更新
+	if not self._totalDt then
+		if self._timerHandler then
+			GlobalFunc.removeTimer(self._timerHandler)
+			self._timerHandler = nil
+		end
+		return false
+	end
+	if self._totalDt == 0 then
+		local strongHoldCfg = G_ConfigHelper.tryGet("sanctuary_stronghold",self._level )
+		local time = G_Me.sanctuaryData:getStrongholdCanGetAward({x = self._x,y = self._y})
+		local showNum = 0
+		for i = 1,2 do
+			local awardNode = self._strongholdProduction:getSubNodeByName("ProjectNode_award_"..i)
+			if strongHoldCfg["hangup_size"..i] * time > 0 then
+				awardNode:setVisible(true)
+				UpdateNodeHelper.updateCommonResNode(awardNode,{
+					type 			= strongHoldCfg["hangup_type"..i],
+					value 			= strongHoldCfg["hangup_value"..i],
+					size 			= strongHoldCfg["hangup_size"..i] * time,
+					amountSize 		= 20/0.8,
+					outlineColor	= G_Colors.COLOR_SCENE_OUTLINE,
+					amountColor 	= G_Colors.COLOR_SCENE_DESC_NORMAL,
+				})
+				showNum = showNum + 1
+			else
+				awardNode:setVisible(false)
+			end
+		end
+		if showNum == 0 then
+			self._strongholdProduction:getSubNodeByName("Image1"):setVisible(false)
+		elseif showNum == 1 then
+			self._strongholdProduction:getSubNodeByName("ProjectNode_award_1"):setPositionX(-20)
+			self._strongholdProduction:getSubNodeByName("Image1"):setVisible(true)
+		else
+			self._strongholdProduction:getSubNodeByName("ProjectNode_award_1"):setPositionX(-65)
+			self._strongholdProduction:getSubNodeByName("Image1"):setVisible(true)
+		end
+		if time >= 1 and not G_Me.sanctuaryData:getShowGetAllInfo() then
+			G_Me.sanctuaryData:setShowGetAllInfo(true)
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SANCTUARY_SHOW_TRIBUTE_NODE, nil, false, nil)
+		end
+		local timelbl = self:getChildByName("StrongholdProduction"):getSubNodeByName("Text_path_time")
+		local t = G_ServerTime:getTime() - self._startTime
+		local hour = math.floor((t-t%3600)/3600)
+		if hour >= SanctuaryConst.PROFIT_CAP then
+			timelbl:setString("24:00:00")
+		else
+			timelbl:setString(G_ServerTime:secondToString(G_ServerTime:getTime() - self._startTime))
+		end
+	end
+	-- 统计下秒数，尽可能减少更新频次
+	self._totalDt = self._totalDt + dt
+	if self._totalDt > 1 then
+		self._totalDt = 0
+	end
+
+	return true
+end
+
+--创建更新格子
+function SanctuaryMapCellSpirte:_createCellRes( blockCfg, updateRes)
+	if not blockCfg then
+		return
+	end
+
+	if updateRes and self._resNode then
+		self._resNode:removeFromParent()
+		self._resNode = nil
+	end
+	local resNode = self._resNode
+	local useEffect = blockCfg.effect ~= ""
+	local buildRes = useEffect and blockCfg.effect or blockCfg.image
+	if buildRes == "" then
+		if resNode then
+			resNode:hide()
+		end
+		return
+	end
+
+	if blockCfg.effect == "" then
+		if self._type == SanctuaryConst.CELL_TYPE.SPACE then
+			if self._status == 1 then
+				buildRes = SanctuaryConst.MONSTER_PASS_RES
+			elseif self._status == 2 then
+				buildRes = SanctuaryConst.CELL_RES
+			else
+				buildRes = blockCfg.image
+			end
+		end
+		resNode = self:_createResButton(resNode, buildRes)
+	else
+		if blockCfg.type == SanctuaryConst.CELL_TYPE.FMONSTER or 
+		blockCfg.type == SanctuaryConst.CELL_TYPE.EMONSTER then
+			if G_Me.sanctuaryData:getCellCanOperableByPos({x = self._x,y = self._y}) then
+				if self._resNode then
+					self._resNode:hide()
+					self._resNode:removeFromParent()
+					self._resNode = nil
+				end
+				resNode = self:_createResEffect(nil, buildRes)
+			end
+		elseif blockCfg.type == SanctuaryConst.CELL_TYPE.BMONSTER then
+			if self._resNode then
+				self._resNode:hide()
+				self._resNode:removeFromParent()
+				self._resNode = nil
+			end
+			resNode = self:_createResEffect(nil, buildRes)
+		else
+			resNode = self:_createResEffect(resNode, buildRes)
+		end
+	end
+	if resNode == nil then
+		return nil
+	end
+	self._resNode = resNode
+
+	resNode:show()
+	-- 设置偏移、缩放、旋转
+	if self._nodeCfg then
+		self._nodeScale = self._nodeCfg.scale == 0 and 1000 or self._nodeCfg.scale
+		local x,y = 60,60
+		if self._type == SanctuaryConst.CELL_TYPE.SPACE then
+			if self._status == 1 then
+				self._nodeScale = 900
+			elseif self._status == 2 then
+				self._nodeScale = 900
+			else
+				self._nodeScale = 1000
+			end
+		elseif self._type == SanctuaryConst.CELL_TYPE.WALL then
+			self._nodeScale = 900
+		elseif self._type == SanctuaryConst.CELL_TYPE.BMONSTER then
+			self._nodeScale = 900
+			y = 40
+		elseif self._type == SanctuaryConst.CELL_TYPE.FMONSTER then
+			y = 71
+			x = 51
+			self._nodeScale = 900
+		elseif self._type == SanctuaryConst.CELL_TYPE.EMONSTER then
+			y = 70
+			x = 60
+			self._nodeScale = 900
+		end
+		resNode:center(self,cc.p(self._nodeCfg.offest_x,self._nodeCfg.offest_y))
+		resNode:setAnchorPoint(cc.p(0.5,0.5))
+		resNode:pos(x,y)
+		resNode:setScale(self._nodeScale / 1000)
+		resNode:rotation(self._nodeCfg.rotate)
+	else
+		resNode:center(self)
+		self._nodeScale = 1000
+		resNode:setScale(self._nodeScale / 1000)
+		resNode:rotation(0)
+	end
+end
+
+--更新怪物的格子
+function SanctuaryMapCellSpirte:_updateMasterCellRes( blockCfg, updateRes)
+	local resNode = nil
+	if G_Me.sanctuaryData:getCellCanOperableByPos({x = self._x,y = self._y}) or blockCfg.type == SanctuaryConst.CELL_TYPE.BMONSTER then
+		self:_createCellRes( blockCfg, updateRes)
+	else
+		if self._resNode then
+			self._resNode:setVisible(false)
+			self._resNode:removeFromParent()
+			self._resNode = nil
+		end
+		resNode = ccui.Button:create(G_Url:getUI_sanctuary(blockCfg.image))
+		resNode:addClickEventListenerEx(handler(self,self._onNodeItemClick),true)
+		resNode:setAnchorPoint(cc.p(0.5,0.5))
+		self:addChild(resNode)
+	end
+	if resNode then
+		self._resNode = resNode
+		resNode:show()
+		-- 设置偏移、缩放、旋转
+		if self._nodeCfg then
+			resNode:center(self,cc.p(self._nodeCfg.offest_x,self._nodeCfg.offest_y))
+			self._nodeScale = self._nodeCfg.scale == 0 and 1000 or self._nodeCfg.scale
+			if blockCfg.type == SanctuaryConst.CELL_TYPE.FMONSTER then
+				resNode:setAnchorPoint(cc.p(0.6,0.4))
+			elseif blockCfg.type == SanctuaryConst.CELL_TYPE.EMONSTER then
+				resNode:setAnchorPoint(cc.p(0.5,0.4))
+			end
+			self._nodeScale = 900
+			resNode:setScale(self._nodeScale / 1000)
+			resNode:rotation(self._nodeCfg.rotate)
+		else
+			resNode:center(self)
+			self._nodeScale = 1000
+			resNode:setScale(self._nodeScale / 1000)
+			resNode:rotation(0)
+		end
+	end
+end
+
+--创建图片上的按钮
+function SanctuaryMapCellSpirte:_createResButton( resNode, buildRes )
+	if resNode == nil then
+		resNode = cc.Sprite:create(G_Url:getUI_sanctuary(buildRes))
+		resNode:setAnchorPoint(cc.p(0.5,0.5))
+		self:addChild(resNode)
+		if self._commandBlock == 0 then
+			-- 创建一个触摸区域
+			local layout = ccui.Layout:create()
+			layout:setTouchEnabled(true)
+			local width,height = 80,95
+			layout:setAnchorPoint(cc.p(0.5,0.5))
+			layout:pos(60,60)
+			layout:setContentSize(cc.size(width,height))
+			layout:addTouchEventListenerEx(function(sender, eventType)
+				if eventType == ccui.TouchEventType.ended then
+					local moveOffsetX = math.abs(sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x)
+					local moveOffsetY = math.abs(sender:getTouchEndPosition().y - sender:getTouchBeganPosition().y)
+					if moveOffsetY >10 or moveOffsetX >10 then
+						return
+					else
+						self._onNodeItemClick(self)
+					end
+				end
+			end)
+			local cfgInfo = G_ConfigHelper.tryGet("sanctuary_map", self._x, self._y)
+			if cfgInfo ~= nil then
+				--区分是否是附属格子
+				if cfgInfo.block_id == 1 and cfgInfo.command_block == 0 then
+					--空格的设置
+					layout:setSwallowTouches(false)
+				else
+					--这里主要是墙的设置
+					layout:setTouchEnabled(true)
+				end
+			end
+			resNode:addChild(layout)
+		end
+	else
+		resNode:setTexture(G_Url:getUI_sanctuary(buildRes))
+	end
+	return resNode
+end
+
+--创建特效的点击事件和添加特效
+function SanctuaryMapCellSpirte:_createResEffect( resNode, buildRes )
+
+	if resNode == nil then
+		resNode = display.newNode("SanctuaryMapCellSpirteResNode")
+		if self._type == SanctuaryConst.CELL_TYPE.FORT then
+			if self._addBottomPlateNum == 0 then
+				local bottomPlate = cc.Sprite:create(G_Url:getUI_sanctuary("sanctuary_cell_01"))
+				local offestx,offesty = 0,-65
+				if self._right == 1 then
+					offestx = -45
+				else
+					offestx = 45
+				end
+				bottomPlate:setAnchorPoint(cc.p(0,0))
+				bottomPlate:pos(offestx,offesty)
+				self:addChild(bottomPlate)
+				self._addBottomPlateNum = 1
+			end
+		end
+		self:addChild(resNode)
+	else
+		return resNode
+	end
+
+	resNode.effectName = buildRes
+
+	local effectNode = require("app.effect.EffectNode").new(buildRes)
+	if not G_GameSetting:isLowQuality() then
+		effectNode:play()
+	end
+	effectNode:setName("effect_build")
+	resNode:addChild(effectNode)
+	-- 创建一个触摸区域
+	local layout = ccui.Layout:create()
+	layout:setTouchEnabled(true)
+	local width,height = 200,250
+	if self._blockId == SanctuaryConst.CELL_TYPE.FMONSTER then
+		width = 66
+		height = 83
+		layout:setAnchorPoint(cc.p(0.4, 0.6))
+	elseif self._blockId == SanctuaryConst.CELL_TYPE.EMONSTER then
+		width = 66
+		height = 83
+		layout:setAnchorPoint(cc.p(0.5, 0.6))
+	elseif self._blockId == SanctuaryConst.CELL_TYPE.FORT then
+		width = 130
+		height = 170
+		layout:setAnchorPoint(cc.p(0.5, 0.6))
+	else
+		layout:setAnchorPoint(cc.p(0.5, 0.5))
+	end
+	layout:setContentSize(cc.size(width,height))
+	layout:addTouchEventListenerEx(function(sender, eventType)
+		if eventType == ccui.TouchEventType.ended then
+			local moveOffsetX = math.abs(sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x)
+			local moveOffsetY = math.abs(sender:getTouchEndPosition().y - sender:getTouchBeganPosition().y)
+			if moveOffsetY >10 or moveOffsetX >10 then
+				return
+			else
+				self._onNodeItemClick(self)
+			end
+		end
+	end)
+	resNode:addChild(layout)
+	layout:setSwallowTouches(true)
+	return resNode
+end
+
+--设置更新世界Boss的特效
+function SanctuaryMapCellSpirte:_updateBossEffect()
+	local monsterTeamInfo = G_ConfigHelper.tryGet("monster_team",2001,1)
+    if monsterTeamInfo then
+        local firstMonstId = monsterTeamInfo.monster_5
+        local monsterData = G_ConfigHelper.tryGet("monster_info",firstMonstId) or {}
+        local resId = monsterData.res_id or 59003
+        local creatBossEffect = function ()
+			local parent = display.newNode()
+			parent:pos(65,-30)
+			self:addChild(parent,10)
+			local TypeConverter = require("app.common.TypeConverter")
+			local param = {spineId = resId, spineType = TypeConverter.TYPE_KNIGHT}
+			local bossNode = UpdateNodeHelper.updateCommonSpineImg(parent, param)
+			bossNode:setScale(1.2)
+			self._effect = bossNode
+		end
+		if self._effect == nil then
+			creatBossEffect()
+		end
+		self._effect:setScale(0.9)
+    end
+end
+
+--更新主建筑物的进度
+function SanctuaryMapCellSpirte:_updateBuildProgress()
+	local setProgress = function ()
+		if G_Me.sanctuaryData:getPlayerInfo() then
+			if G_Me.sanctuaryData:getPlayerInfo().builder_level < SanctuaryConst.BUILDHIGHTLEVEL then
+				self._buildProgress:setVisible(true)
+				local curExp = G_Me.sanctuaryData:getPlayerInfoPrestige()
+				local mainHallCfg = G_ConfigHelper.tryGet("sanctuary_mainhall",G_Me.sanctuaryData:getPlayerInfo().builder_level + 1 )
+				local needExp = mainHallCfg.point
+				self._buildProgress:getSubNodeByName("Image_progress_bg"):updateLabel("Text_progress_exp", {text = curExp.." / "..needExp,
+			outlineColor = G_Colors.COLOR_SCENE_DESC_NORMAL})
+				local percent = math.min(100,curExp/needExp * 100)
+				self._buildProgress:getSubNodeByName("Image_progress_bg"):getSubNodeByName("LoadingBar_exp"):setPercent(percent)
+			else
+				self._buildProgress:setVisible(false)
+			end
+		end
+	end
+	if self._buildProgress == nil then
+		self._buildProgress = cc.CSLoader:createNode(G_Url:getCSB("SanctuaryBuildProgress", "sanctuary"))
+		self._buildProgress:setPosition(80,0)
+		self._buildProgress:setName("buildProgress")
+		self:addChild(self._buildProgress)
+		self._buildProgress:setLocalZOrder(1)
+
+		setProgress()
+	else
+		setProgress()
+	end
+end
+
+--创建标题名字，有部分建筑物能用到
+function SanctuaryMapCellSpirte:_createNameTitle(pos,w,h,color)
+	local nameTitle = self:getChildByName("nameTitle")
+	if nameTitle == nil then
+		local url = "img_com_title07g"
+		if self._type == SanctuaryConst.CELL_TYPE.BUILDING then
+			url = "img_com_title04"
+		end
+		nameTitle = ccui.ImageView:create((G_Url:getUI_common(url)))--cc.Sprite:create(G_Url:getUI_common("img_com_title07g"))
+		nameTitle:setScaleX(0.8)
+		nameTitle:setScaleY(0.6)
+		nameTitle:setContentSize(w,h)
+		nameTitle:setPosition(pos.x, pos.y)
+		nameTitle:setName("nameTitle")
+		self:addChild(nameTitle)
+		nameTitle:setLocalZOrder(1)
+		--添加竖向建筑名
+		local blockCfg = G_ConfigHelper.tryGet("sanctuary_block", self._blockId)
+		local level = G_Me.sanctuaryData:getStrongholdsInfoByPos({x = self._x, y = self._y})
+		local str = "1" .. G_lang.get("team_txt_level_simple")
+		
+		if self._type == SanctuaryConst.CELL_TYPE.FORT then
+			str = level .. G_lang.get("team_txt_level_simple")
+		end
+		local blockName = str
+		local params = {
+			text = blockName,
+			font = 22,
+			space = 4,
+			color = color,
+			autoLine = true,
+			anchorPoint = cc.p(0.5, 0.5)
+		}
+		local nameNode = require("app.common.UpdateUIHelper").addVerticalLabel(params)
+		self:addChild(nameNode)
+		nameNode:setLocalZOrder(2)
+		nameNode:setName("titleName")
+		nameNode:setPosition(pos.x - 1, pos.y + 5)
+	else 
+		if self._type == SanctuaryConst.CELL_TYPE.BUILDING then
+			local playerInfo = G_Me.sanctuaryData:getPlayerInfo()
+			if playerInfo then
+				local params = {
+					text = playerInfo.builder_level .. G_lang.get("team_txt_level_simple"),
+					font = 22,
+					space = 4,
+					color = color,
+					autoLine = true,
+					outlineColor = G_Colors.COLOR_SCENE_DESC_NORMAL,
+					anchorPoint = cc.p(0.5, 0.5)
+				}
+				local prelbl = self:getChildByName("titleName")
+				if prelbl then
+					self:updateVerticalLabel(prelbl,params)
+					prelbl:setPosition(pos.x + 12, pos.y + 25)
+				else
+					local nameNode = require("app.common.UpdateUIHelper").addVerticalLabel(params)
+					self:addChild(nameNode)
+					nameNode:setName("titleName")
+					nameNode:setLocalZOrder(2)
+					nameNode:setPosition(pos.x + 12, pos.y + 25)
+				end
+			end
+		elseif self._type == SanctuaryConst.CELL_TYPE.FORT then
+			local prelbl = self:getChildByName("titleName")
+			local params = {
+				text = G_Me.sanctuaryData:getStrongholdsInfoByPos({x = self._x, y = self._y}) .. G_lang.get("team_txt_level_simple"),
+				font = 22,
+				space = 4,
+				color = color,
+				autoLine = true,
+				anchorPoint = cc.p(0.5, 0.5)
+			}
+			if prelbl then
+				self:updateVerticalLabel(prelbl,params)
+				prelbl:setPosition(pos.x - 7, pos.y + 30)
+			else
+				local nameNode = require("app.common.UpdateUIHelper").addVerticalLabel(params)
+				self:addChild(nameNode)
+				nameNode:setLocalZOrder(2)
+				nameNode:setPosition(pos.x - 7, pos.y + 30)
+			end
+		end
+	end
+end
+
+--更新建筑物上面的字体，原本的是每次都创建，更新应该会更好些
+function SanctuaryMapCellSpirte:updateVerticalLabel( verticalNode, params )
+	local posY = 0
+	local fontSize = params.font or 20
+	local str = params.text or ""
+	local autoLine = params.autoLine
+	local space = params.space or 2
+	local color = params.color or G_Colors.COLOR_SCENE_DESC_NOTE
+	local outlineColor = params.outlineColor or false
+	local outlineSize = params.outlineSize or 2
+
+	local anchorPoint = params.anchorPoint or cc.p(0, 1)
+	if autoLine then
+		str = ""
+		local startPos = 1
+		for i = 1, string.len(params.text) do
+			local textUse = string.sub(params.text, startPos)
+			local text, addPos, isMax = UpdateUIHelper.splitCnAndEn(textUse, 3, string.len(textUse))
+			str = str .. text .. "\n"
+			startPos = startPos + addPos
+			if isMax then
+				break
+			end
+		end
+	end
+	local lineStrs = string.split(str, "\n")
+	for i = 1, #lineStrs do
+		local text = verticalNode:getSubNodeByName("vertical_label_" .. i)
+		local find = true
+		if text == nil then
+			find = false
+			text = cc.Label:createWithTTF(lineStrs[i], G_Path.getNormalFont(), fontSize)
+		end
+		text:setName("vertical_label_" .. i)
+		text:setAnchorPoint(anchorPoint.x, 1)
+		text:setPositionY(posY)
+		text:setColor(color)
+
+		--描边
+		if type(outlineColor) == "boolean" then
+			if outlineColor then
+				--默认用场景文字描边
+				text:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, outlineSize)
+			end
+		else
+			text:enableOutline(params.outlineColor, outlineSize)
+		end
+
+		posY = posY - fontSize - space
+		if not find then
+			verticalNode:addChild(text)
+		end
+		--params只能是一维数组
+		local lineParam = params
+		lineParam.text = lineStrs[i]
+		verticalNode:updateLabel("vertical_label_" .. i, lineParam)
+	end
+	--设置透明度方法
+	verticalNode.setOpacity = function ( self , opacity )
+		local labels = verticalNode:getChildren()
+		for i = 1, #labels do
+			labels[i]:setOpacity(opacity)
+		end
+	end
+
+	local totalHeight = (#lineStrs - 1) * (fontSize + space) - space
+	local children = verticalNode:getChildren()
+	for i = 1, #children do
+		local text = children[i]
+		local originY = text:getPositionY()
+		text:setPositionY(originY + math.max(0, 1 - anchorPoint.y) * totalHeight)
+	end
+end
+
+--地图编辑器相关
+function SanctuaryMapCellSpirte:showCoordinate( )
+	SanctuaryDebugProxy.showCoordinate(self)
+end
+
+function SanctuaryMapCellSpirte:hideCoordinate( )
+	SanctuaryDebugProxy.hideCoordinate(self)
+end
+
+function SanctuaryMapCellSpirte:showEditTools( )
+	SanctuaryDebugProxy.showEditTools(self)
+end
+
+function SanctuaryMapCellSpirte:getDesc(  )
+	return SanctuaryDebugProxy.getDesc(self)
+end
+
+function SanctuaryMapCellSpirte:hideEditTools( )
+	SanctuaryDebugProxy.hideEditTools(self)
+end
+
+function SanctuaryMapCellSpirte:onCleanUp(  )
+	self._blockId = 0
+
+	if self._resNode then
+		self._resNode:hide()
+		self._resNode:removeAllChildren()
+		self._nodeScale 		= 1000
+	end
+end
+
+--关闭计时器
+function SanctuaryMapCellSpirte:onCloseTimeHandler()
+	if self._timerHandler then
+		GlobalFunc.removeTimer(self._timerHandler)
+		self._timerHandler = nil
+	end
+end
+
+function SanctuaryMapCellSpirte:destroy()
+	self:onCloseTimeHandler()
+end
+
+return SanctuaryMapCellSpirte

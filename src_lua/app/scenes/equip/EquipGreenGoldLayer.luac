@@ -1,0 +1,837 @@
+--[[
+    皓金主场景
+    au:沐舟
+    ver:6.1.0
+]]
+local EquipDevelopBaseLayer = require("app.scenes.equip.EquipDevelopBaseLayer")
+
+local EquipGreenGoldLayer = class("EquipGreenGoldLayer", EquipDevelopBaseLayer)
+
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+local UpdateNodeHelper = require ("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local ConfirmAlert = require("app.common.ConfirmAlert")
+
+EquipGreenGoldLayer.OPEN_SELECT_POPUP = 1
+EquipGreenGoldLayer.TIP_HAS_SELECT = 2
+EquipGreenGoldLayer.OPEN_TALENT_POPUP = 3
+EquipGreenGoldLayer.OPEN_CHANGE_POPUP = 4
+EquipGreenGoldLayer.LOADINGBARSPEED = 20
+function EquipGreenGoldLayer:ctor(equipId, posId)
+
+    EquipGreenGoldLayer.super.ctor(self, equipId, posId)
+
+
+    self._lastPower = G_Me.userData.power        --战力记录
+    self._isFinsh = false       --操作是否完成
+    self._loadingBar = nil      --进度条
+    self._lastGreenGoldLine =  0    --上一条选中的线
+
+end
+
+function EquipGreenGoldLayer:onEnter()
+    EquipGreenGoldLayer.super.onEnter(self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_GREEN_GOLD_LINE_TYPE_CHOOSE,self._onSelectLine, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_GREEN_GOLD_LINE_TYPE_CHANGE,self._onchangeLine, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_GREEN_GOLD_DEVELOP,self._onUpdateSuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_GREEN_GOLD_RESET,self._onReset, self)
+end
+
+function EquipGreenGoldLayer:onExit()
+    self._loadingBar = nil
+    EquipGreenGoldLayer.super.onExit(self)
+
+end
+
+function EquipGreenGoldLayer:initUI()
+    EquipGreenGoldLayer.super.initUI(self, "EquipGreenGoldLayer")
+
+    local preivewBtn = self._csbNode:getSubNodeByName("ProjectNode_preview")
+    UpdateNodeHelper.updateUIBigButton(preivewBtn,{
+        texture = G_Url:getUI_icon("icon_lv1_flypreview"),
+        text = G_lang.get("common_title_talent_preview"),
+        callback = function()
+            self:_onPreivewClick(1)
+        end
+    })
+
+    local attrViewBtn = self._csbNode:getSubNodeByName("ProjectNode_suit")
+    UpdateNodeHelper.updateUIBigButton(attrViewBtn,{
+        texture = G_Url:getUI_icon("icon_lv1_zhuangbei02greengold"),
+        text = G_lang.get("equip_status_lable_title_18"),
+        callback = handler(self,self._onSuitClick)
+    })
+
+    local rebirthBtn = self._csbNode:getSubNodeByName("ProjectNode_rebirth")
+    UpdateNodeHelper.updateUIBigButton(rebirthBtn,{
+        texture = G_Url:getUI_icon("icon_lv1_huanjiang"),
+        text = G_lang.get("lang_green_gold_equip_reset"),
+        callback = handler(self,self._onResetClick)
+    })
+
+    local upBtn = self._csbNode:getSubNodeByName("ProjectNode_up")
+    UpdateButtonHelper.updateBigButton(upBtn,{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_upgrade"),
+        callback = handler(self,self._onUpClick)
+    })
+
+    local onekeyBtn = self._csbNode:getSubNodeByName("ProjectNode_onekey")
+    UpdateButtonHelper.updateBigButton(onekeyBtn,{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("lang_green_gold_onekey"),
+        callback = handler(self,self._onOneKeyClick)
+    })
+
+    for i= 1,EquipCommon.GREEN_GOLD_LINE_NODE_NUM do
+        local node = self._csbNode:getSubNodeByName("Node_attr_" .. i)
+        node:getSubNodeByName("Panel_click"):addTouchEventListenerEx(function(sender, eventType)
+            if eventType == ccui.TouchEventType.ended then
+                self:_onClickLineNode(i)
+            end
+        end)
+    end
+
+    --背景特效
+    local bgNode = self._csbNode:getSubNodeByName("Image_equip_bg")
+    local effectNode = self:_createEffectNode("effect_ui_haojin_zb_1")
+    bgNode:addChild(effectNode)
+    effectNode:setPosition(bgNode:getContentSize().width/2-5, bgNode:getContentSize().height/2 - 30)
+
+       --环形进度条
+    local urlBg     = G_Url:getUI_equip("equip_greengold_barbg")
+    local urlBar    = G_Url:getUI_equip("equip_greengold_bar01")
+    self._loadingBar = require("app.common.CommonCircleLoadingBar").new(urlBg,urlBar,0)
+    self._csbNode:getSubNodeByName("Node_line_progress"):addChild(self._loadingBar)
+    self._loadingBar:setVisible(true)
+
+    if GlobalFunc.isIpadPx() then
+        bgNode:setScale(0.7)
+    end
+
+    self:_updateData()
+    self._lastGreenGoldLine = self._greenGoldLine
+    self._pageView:setSwallowTouches(false)
+end
+
+function EquipGreenGoldLayer:_createEffectNode( effectName )
+    local effectNode = require("app.effect.EffectNode").new(effectName)
+    effectNode:play()
+    return effectNode
+end
+
+function EquipGreenGoldLayer:_onClickLineNode( i )
+    local lineState = EquipCommon.getGreenGoldLineState(self._equipId,i)
+    local hasSelect = self._greenGoldLine ~= 0
+
+    if lineState == EquipCommon.GREEN_GOLD_LINE_TYPE_NOT_STAR then
+        --未开始 进选择界面
+        if not hasSelect then
+            self:_doingByState(EquipGreenGoldLayer.OPEN_SELECT_POPUP,i)
+        --开始了 飘字提醒
+        else
+            self:_doingByState(EquipGreenGoldLayer.TIP_HAS_SELECT,i)
+        end
+    elseif lineState == EquipCommon.GREEN_GOLD_LINE_TYPE_DOING then
+        if not hasSelect then
+            self:_doingByState(EquipGreenGoldLayer.OPEN_TALENT_POPUP,i)
+        end
+    else
+        self:_doingByState(EquipGreenGoldLayer.OPEN_CHANGE_POPUP,i)
+    end
+end
+
+function EquipGreenGoldLayer:_doingByState(state,i)
+    if state == EquipGreenGoldLayer.OPEN_SELECT_POPUP then
+        G_Popup.newPopup(function()
+            return require("app.scenes.equip.EquipGreenGoldSelectPopup").new(self._equipId,i)
+        end)
+    elseif state == EquipGreenGoldLayer.TIP_HAS_SELECT then
+        local lineNodeName = G_lang.get("lang_green_gold_tag"..self._greenGoldLine)
+        G_Popup.tip(G_lang.get("lang_green_gold_line_node_click1", {name = lineNodeName}))
+    elseif state == EquipGreenGoldLayer.OPEN_TALENT_POPUP then
+        self:_onPreivewClick(i)
+    elseif state == EquipGreenGoldLayer.OPEN_CHANGE_POPUP then
+        G_Popup.newPopup(function()
+            return require("app.scenes.equip.EquipGreenGoldSelectPopup").new(self._equipId,i,true)
+        end)
+    end
+end
+
+function EquipGreenGoldLayer:_onPreivewClick(i)
+    G_Popup.newPopup(function()
+        return require("app.scenes.equip.EquipGreenGoldPreivewPopup").new(i,self._baseId,self._equipId)
+    end)
+end
+
+function EquipGreenGoldLayer:_onSuitClick()
+    G_Popup.newPopup(function()
+        return require("app.scenes.equip.EquipGreenGoldSuitPopup").new(self._posId)
+    end)
+end
+
+function EquipGreenGoldLayer:_onResetClick()
+    local EquipGreenGoldResetLayer = require "app.scenes.equip.EquipGreenGoldResetLayer"
+    local rebornMoney = 0
+    local materialList = EquipCommon.getMaterialByGreenGoldReset(self._equipId,self._baseId)
+    EquipGreenGoldResetLayer.popup(materialList, rebornMoney, function ()
+    G_Responder.enoughGold(rebornMoney, function ()
+        if self._dataSelectedId ~= 0 then
+            G_HandlersManager.equipHandler:sendGreenGoldEquipmentReset(self._equipId)
+
+            G_widgets:getTopBar():pauseWidget()
+        end
+    end)
+    end)
+end
+
+function EquipGreenGoldLayer:_onUpClick( )
+    local curGreenGoldInfo = G_ConfigHelper.match("equipment_greengold_info", function(info)
+        return info.equip_type == self._baseId % 1000 and info.stage == self._lineStage
+    end)
+    --
+    local canLevelUp = G_Me.equipData:isGreenGoldCanLevelUp(self._equipId)
+    if not canLevelUp then
+        G_Popup.langTip("lang_green_gold_not_level_up1")
+        return
+    end
+    if self._greenGoldLine == 0 then
+        G_Popup.langTip("lang_green_gold_not_level_up2")
+        return
+    end
+    G_Responder.enoughGood({
+        type  = curGreenGoldInfo.cost_type,
+        value = curGreenGoldInfo.cost_value,
+        size = curGreenGoldInfo.cost_size
+    },function()
+        G_HandlersManager.equipHandler:sendGreenGoldEquipmentDevelop(self._equipId)
+    end)
+end
+
+function EquipGreenGoldLayer:_onOneKeyClick( )
+    local canLevelUp = G_Me.equipData:isGreenGoldCanLevelUp(self._equipId)
+    if not canLevelUp then
+        G_Popup.langTip("lang_green_gold_not_level_up1")
+        return
+    end
+    if self._greenGoldLine == 0 then
+        G_Popup.langTip("lang_green_gold_not_level_up2")
+        return
+    end
+
+    local canUp,needNum1,needNum2 = self:_getOneKeyUp()
+    print("--->>>canUp,needNum1,needNum2 = self:_getOneKeyUp()")
+    dump(canUp)
+    dump(needNum1)
+    dump(needNum2)
+    if canUp and (needNum1 > 0 or needNum2 > 0) then
+        print("--->>>canUp,needNum1,needNum2 = self:_getOneKeyUp()")
+        ConfirmAlert.createConfirmText(G_lang.get("lang_green_gold_onekey"),
+        G_lang.get("lang_green_gold_one_key_up_text",{
+            cost1 = needNum1,
+            cost2 = needNum2,
+        }),
+        function ()
+            G_HandlersManager.equipHandler:sendOneKeyGreenGoldEquipmentDevelop(self._equipId)
+        end
+        )
+    end
+end
+
+function EquipGreenGoldLayer:_getOneKeyUp()
+    if not G_Responder.funcIsOpened(G_FunctionConst.FUNC_EQUIPMENT_GREEN_GOLD) then
+		return false
+	end
+
+	local equipData = G_Me.equipData:getEquipInfoByID(self._equipId)
+	local serverData = equipData and equipData.serverData or {}
+	local lineTypes = serverData and serverData.greenGoldLineTypes or {}
+    local curLine  =  serverData and serverData.greenGoldLine  or 0
+	local lineStage = serverData and serverData.greenGoldLineStage or 1
+    local baseId = serverData and serverData.base_id  or 0
+	--表示已经幻金了
+	if #lineTypes >= EquipCommon.GREEN_GOLD_LINE_NODE_NUM then
+		return false
+	end
+    if curLine ~= 0  then
+        local curGreenGoldInfo = G_ConfigHelper.match("equipment_greengold_info", function(info)
+           return info.equip_type == baseId % 1000 and info.stage == lineStage
+        end)
+        if curGreenGoldInfo == nil then return false end
+        local equipment_greengold_info = require("app.cfg.equipment_greengold_info")
+        local ownNum1 = G_Responder.getNumByTypeAndValue(5,5533)
+        local ownNum2 = G_Responder.getNumByTypeAndValue(5,5534)
+        local needNum1 = 0
+        local needNum2 = 0
+        for i = curGreenGoldInfo.id,24 do
+            local info = equipment_greengold_info.get(i)
+            if info.equip_type == baseId % 1000 and info.stage >= lineStage then 
+                local level = 1
+                if info.stage == lineStage then
+                    level = serverData.greenGoldLineLevel + 1
+                end
+                for j = level,info.node_num do
+                    if info.cost_value == 5533 then
+                        if ownNum1 >= needNum1+ info.cost_size then
+                            needNum1 = needNum1 + info.cost_size
+                        else
+                            return true,needNum1,needNum2
+                        end
+                    elseif info.cost_value == 5534 then
+        
+                        if ownNum2 >= needNum2+ info.cost_size then
+                            needNum2 = needNum2 + info.cost_size
+                        else
+                            return true,needNum1,needNum2
+                        end
+                    end
+                end
+            end
+        end
+        return true,needNum1,needNum2
+   end
+end
+
+--滑动更新装备
+function EquipGreenGoldLayer:updateView(equipId)
+    if type(equipId) == "number" and equipId ~= self._equipId then
+        self._equipId = equipId
+    end
+
+    self:_updateData()
+    self:_updateAllUiInfo()
+    -- dump(equipId,"滑动更新装备")
+end
+
+--更新数据
+function EquipGreenGoldLayer:_updateData()
+    self._equipData = G_Me.equipData:getEquipInfoByID(self._equipId)
+    self._serverData = self._equipData.serverData
+    self._baseId = self._serverData.base_id
+    self._greenGoldLine =  self._serverData.greenGoldLine                   --代表金木水火土线
+    self._greenGoldLineAttrType =  self._serverData.greenGoldLineAttrType   --代表增伤还是减伤
+    self._greenGoldLineTypes =  self._serverData.greenGoldLineTypes         --代表已养成的数组
+    self._lineStage =  self._serverData.greenGoldLineStage
+    self._linelevel =  self._serverData.greenGoldLineLevel
+    -- dump(self._serverData,"self._serverData")
+end
+
+function EquipGreenGoldLayer:_updateAllUiInfo(data,isUpSuccess)
+    self:_updateData()
+    local curGreenGoldInfo = G_ConfigHelper.match("equipment_greengold_info", function(info)
+        return info.equip_type == self._baseId % 1000 and info.stage == self._lineStage
+    end)
+    self:_updateEquipUI()
+
+    if not isUpSuccess then  self:_updateAttrsLabel() end
+    if not isUpSuccess then  self:_playerLoadBar(false) end
+
+    if curGreenGoldInfo ~= nil then  self:_updateStageDesc(curGreenGoldInfo) end
+    self:_updateBtnState(curGreenGoldInfo)
+    self:_updateCost(curGreenGoldInfo)
+    self:_updateAttrNodes()
+    self:_updateBigStageEffect()
+    --单独更新一下重生按钮的可见性
+    local rebirthBtn = self._csbNode:getSubNodeByName("ProjectNode_rebirth")
+    rebirthBtn:setVisible(#self._greenGoldLineTypes>0 or self._lineStage > 1 or self._linelevel > 0)
+end
+
+--选择了一条线
+function EquipGreenGoldLayer:_onSelectLine()
+    self:_updateAllUiInfo({},false)
+    self._lastGreenGoldLine = self._greenGoldLine
+end
+
+--切换了一条线
+function EquipGreenGoldLayer:_onchangeLine()
+    --播下特效
+    self:_updateAllUiInfo({},false)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EQUIPMENT_GREEN_GOLD_DELAY)
+end
+
+--播进度条动画 播属性弹出动画
+function EquipGreenGoldLayer:_onUpdateSuccess()
+    --播进度条动画
+    self:_addEquipUpEffect()
+    self:_updateData()
+    self:_playerLoadBar(true)
+    --播进阶的动画
+
+    --代表一条线养完,大节点更新
+    local isTupo = false
+    if self._greenGoldLine == 0 then
+        isTupo = true
+    end
+    --代表一条线养成中，碰到小节点
+    if self._greenGoldLine ~= 0 and self._lineStage >0 and self._linelevel == 0  then
+        local cfgData = G_ConfigHelper.match("equipment_greengold_info", function(info)
+            return info.equip_type == self._baseId % 1000 and info.stage == self._lineStage - 1
+        end)
+        if cfgData and cfgData.develop_type ~= 1 then
+            isTupo = true
+        end
+    end
+    if isTupo == true then
+        self:_addEffectLayer()
+    else
+        self:_playerPowerEffect()
+    end
+    self:_updateAllUiInfo({},true)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EQUIPMENT_GREEN_GOLD_DELAY)
+end
+
+function EquipGreenGoldLayer:_addEquipUpEffect()
+    local equipImg = self:_getPageEquip()
+    local effect = equipImg:getChildByName("effect")
+    local effectStr = "effect_ui_haojin_zb_6"
+    if effect then
+        equipImg:removeAllChildren()
+    end
+    local effectNode = self:_createEffectNode(effectStr)
+    effectNode:setName("effect")
+    equipImg:addChild(effectNode)
+    effectNode:setPosition(equipImg:getContentSize().width/2, equipImg:getContentSize().height/2)
+    effectNode:setAutoRelease(true)
+end
+
+function EquipGreenGoldLayer:_addEffectLayer()
+    local resultLayer = require("app.scenes.equip.EquipGreenGoldTupoLayer").new(self._equipId,function()
+        self:_playerPowerEffect()
+    end,self._equipData,self._lastGreenGoldLine)
+    -- dump(self._lastGreenGoldLine,"self._lastGreenGoldLine")
+    display.getRunningScene():addToTopLayer(resultLayer)
+end
+
+--重生
+function EquipGreenGoldLayer:_onReset(decodeBuffer)
+    local awards = rawget(decodeBuffer,"reset_cost") or {}
+    G_Popup.awardSummary(awards,nil,G_lang.get("lang_green_gold_equip_reset_success_tip"))
+    self:_updateAllUiInfo()
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EQUIPMENT_GREEN_GOLD_DELAY)
+end
+
+--进度条移动
+function EquipGreenGoldLayer:_playerLoadBar(isPlay)
+    if isPlay then
+        local curProgress = EquipCommon.getGreenGoldOneLineProgress(self._equipId)
+        local time = (curProgress - self._lastProgress) / EquipGreenGoldLayer.LOADINGBARSPEED
+        if curProgress < self._lastProgress then
+            self._lastProgress = curProgress
+            self._loadingBar:setPercentage(self._lastProgress)
+        else
+            self._loadingBar:playPercentage(time,self._lastProgress,curProgress,function()
+                self._lastProgress = curProgress
+            end)
+        end
+
+    else
+        self._lastProgress = EquipCommon.getGreenGoldOneLineProgress(self._equipId)
+        self._loadingBar:setPercentage(self._lastProgress)
+    end
+
+end
+
+
+function EquipGreenGoldLayer:_updateEquipUI()
+      --装备名字
+    local equipName = self._csbNode:getSubNodeByName("Text_equipName")
+    -- dump(self._equipData.cfgData.name,"equipData")
+    UpdateNodeHelper.updateQualityLabel(equipName,self._equipData.cfgData.color,self._equipData.cfgData.name,28)
+
+    local equipImg = self:_getPageEquip()
+    local greenGoldEquipType = EquipCommon.getGreenGoldEquipType(self._equipId)
+    if greenGoldEquipType > 0 then
+        local imageUrl = G_Url:getImage_equip(self._equipData.awakenData.res_id)
+        equipImg:loadTexture(imageUrl)
+        EquipCommon.commonPlayIconEffect(equipImg,self._serverData,1)
+    end
+end
+
+--战力飘字
+function EquipGreenGoldLayer:_playerPowerEffect()
+    local dtpos = self._csbNode:getSubNodeByName("ProjectNode_l1"):convertToWorldSpace(cc.p(0.5, 0.5))
+
+    local params = {}
+    --当养成完时，特殊处理
+    --获取上一级的数据
+    local curAttrList,addValue = EquipCommon.getGreenGoldNormalAttrList(self._baseId,self._lineStage,self._linelevel-1)
+    if self._linelevel == 0 then
+        curAttrList,addValue = EquipCommon.getGreenGoldNormalAttrList(self._baseId,self._lineStage-1,self._linelevel)
+    end
+
+    for i = 1,EquipCommon.GREEN_GOLD_NORMAL_ATTR_NUM do
+        if i <= #curAttrList then
+            local curAttrType = curAttrList[i].attrType
+            local desc,value = GlobalFunc.getAttrDesc(curAttrType, addValue)
+            if tonumber(addValue) > 0 then
+                params[#params + 1] = {
+                    content = G_lang.get("common_text_attr_add_json" ,{attrName = desc, attrValue = value}),
+                    group = 1,
+                    finishCallback =   handler(self, self._updateAttrsLabel),
+                    dstPosition = dtpos
+                }
+            end
+        end
+    end
+    if #curAttrList == 0 then
+        self:_updateAttrsLabel()
+    end
+
+    G_Popup.textSummary(params)
+    local difPower =  G_Me.userData.power - self._lastPower
+    self._lastPower = G_Me.userData.power
+    G_Popup.newPowerAddEffect(difPower,display.height*0.6, 0.5)
+end
+
+--更新属性相关文本
+function EquipGreenGoldLayer:_updateAttrsLabel()
+    --未选择养成线或者养成满了
+    local panelAttr = self._csbNode:getSubNodeByName("Panel_attr")
+    self._csbNode:updateLabel("Text_title_show_complete" , {
+        visible = false
+    })
+    if self._greenGoldLine == 0 then
+        panelAttr:setVisible(false)
+
+        if #self._greenGoldLineTypes > 0 then
+            local desc = ""
+            for i = 1,#self._greenGoldLineTypes do
+                local lineName = G_lang.get("lang_green_gold_tag"..self._greenGoldLineTypes[i].line)
+                desc = i <#self._greenGoldLineTypes and desc..lineName.."、" or desc..lineName
+            end
+            self._csbNode:updateLabel("Text_title_show_complete" , {
+                text = G_lang.get("lang_green_gold_has_complect_line")..desc,
+                outlineColor = true,
+                visible = true
+            })
+        else
+            self._csbNode:updateLabel("Text_title_show_complete" , {
+                visible = false
+            })
+        end
+        return
+    else
+        panelAttr:setVisible(true)
+    end
+
+    --普通属性
+    local curCfgInfo = G_ConfigHelper.match("equipment_greengold_info", function(info)
+        return info.equip_type == self._baseId % 1000 and info.stage == self._lineStage
+    end)
+    local attrList,addValue = EquipCommon.getGreenGoldNormalAttrList(self._baseId,self._lineStage,self._linelevel)
+    if curCfgInfo and curCfgInfo.develop_type ~= 1 then
+        addValue = 0
+    end
+    for i = 1,EquipCommon.GREEN_GOLD_NORMAL_ATTR_NUM do
+        if attrList[i] then
+            local curAttr = {
+                attrType = attrList[i].attrType,
+                attrValue = attrList[i].attrValue,
+                outlineColor = true
+            }
+            --当前属性
+            UpdateNodeHelper.updateCommonAttrNode(self._csbNode:getSubNodeByName("ProjectNode_l"..i),curAttr)
+
+            --下一级的属性
+            local nextAttr = {
+                attrType = attrList[i].attrType,
+                attrValue = attrList[i].attrValue + addValue,
+                outlineColor = true
+            }
+            UpdateNodeHelper.updateCommonAttrNode(self._csbNode:getSubNodeByName("ProjectNode_r"..i),nextAttr)
+
+            --加的属性
+            local _, upAttrValue = GlobalFunc.getAttrDesc(attrList[i].attrType,addValue)
+            self._csbNode:updateLabel("Text_num_add_"..i , {
+                text = upAttrValue,
+                visible = addValue > 0,
+                outlineColor = true
+            })
+            self._csbNode:getSubNodeByName("Image_arrow"..i):setVisible(addValue > 0)
+        end
+    end
+
+    --显示突破的高级属性
+    if curCfgInfo and curCfgInfo.develop_type == 1 then
+        curCfgInfo = G_ConfigHelper.match("equipment_greengold_info", function(info)
+            return info.equip_type == self._baseId % 1000 and info.stage == self._lineStage + 1
+            and info.develop_type ~= 1
+        end)
+    end
+    local specialAttrDesc = ""
+    if curCfgInfo then
+        local attrName, attrDesc = GlobalFunc.getAttrDesc(curCfgInfo.attr_type,curCfgInfo.node_num * curCfgInfo.attr_size)
+        specialAttrDesc = G_lang.get("lang_green_gold_stage_active",{
+           stage = curCfgInfo.name,
+           desc = attrDesc,
+           name = attrName,
+        })
+    end
+    self._csbNode:updateLabel("Text_big_desc" , {
+        text = specialAttrDesc,
+        outlineColor = true
+    })
+
+
+end
+
+function EquipGreenGoldLayer:_getStageDescString(greenGoldInfo,isNext)
+    local stageDesc = ""
+    local lineStage = self._lineStage
+    local lineLevel = self._linelevel
+
+    if isNext then
+        lineLevel = lineLevel + 1
+    end
+    --当前所处在大节点，取上个节点信息
+    local lastGreenGoldInfo = greenGoldInfo
+    if lineLevel == 0 and lineStage > 1 and not isNext then
+        lastGreenGoldInfo = G_ConfigHelper.match("equipment_greengold_info", function(info)
+            return info.equip_type == self._baseId % 1000 and info.stage == lineStage - 1
+        end)
+        lineLevel = lastGreenGoldInfo.node_num
+    end
+
+
+    if lastGreenGoldInfo.develop_type ~= 1 then
+        stageDesc = lastGreenGoldInfo.name
+    else
+        local numChinses = ""
+        if lineLevel < 11 then
+            numChinses = G_lang.get("common_chinese_num_"..lineLevel)
+        end
+        stageDesc = G_lang.get("lang_green_gold_stage_name_desc",{
+            name =  lastGreenGoldInfo.name,
+            numName = numChinses,
+        })
+    end
+    return stageDesc
+end
+
+-- body--更新阶段描述
+function EquipGreenGoldLayer:_updateStageDesc(curGreenGoldInfo)
+    --当前阶段（初始阶段为1，）
+    local curStageDesc = self:_getStageDescString(curGreenGoldInfo)
+    self._csbNode:updateLabel("Text_title_attr_l" , {
+        text = curStageDesc,
+        outlineColor = true
+    })
+
+    --下一阶段 获取下一阶段的数据
+    local nextGreenGoldInfo = G_ConfigHelper.match("equipment_greengold_info", function(info)
+        return info.equip_type == self._baseId % 1000 and info.stage == self._lineStage
+    end)
+    if self._linelevel + 1 > nextGreenGoldInfo.node_num then
+        nextGreenGoldInfo = G_ConfigHelper.match("equipment_greengold_info", function(info)
+            return info.equip_type == self._baseId % 1000 and info.stage == self._lineStage+1
+        end)
+    end
+    local nextStageDesc = G_lang.get("common_text_next_not_open")
+    if nextGreenGoldInfo then
+        nextStageDesc = self:_getStageDescString(nextGreenGoldInfo,true)
+    end
+    self._csbNode:updateLabel("Text_title_attr_r" , {
+        text = nextStageDesc,
+        outlineColor = true
+    })
+end
+
+--更新按钮及提示状态
+function EquipGreenGoldLayer:_updateBtnState(curGreenGoldInfo)
+    --判断是否满足升级或突破条件
+    local canLevelUp = G_Me.equipData:isGreenGoldCanLevelUp(self._equipId)
+    local isGreenGold = EquipCommon.getGreenGoldEquipType(self._equipId) > 0
+    self:_updateLimitTipInfo(canLevelUp,isGreenGold)
+    local upBtn = self._csbNode:getSubNodeByName("ProjectNode_up")
+    upBtn:setVisible(not isGreenGold)
+
+    local onekeyBtn = self._csbNode:getSubNodeByName("ProjectNode_onekey")
+    onekeyBtn:setVisible(not isGreenGold)
+
+    if curGreenGoldInfo == nil then return end
+    local numOwn = G_Responder.getNumByTypeAndValue(curGreenGoldInfo.cost_type,curGreenGoldInfo.cost_value) or 0
+    local enoughtCost = numOwn >= curGreenGoldInfo.cost_size
+    local canClick = enoughtCost and canLevelUp
+    local btnState = canClick  and UpdateButtonHelper.STATE_ATTENTION or UpdateButtonHelper.STATE_NORMAL
+    --判断显示升级还是突破
+    local isTupo = curGreenGoldInfo.develop_type ~= 1
+    UpdateButtonHelper.updateBigButton(upBtn,{
+        desc = canClick and isTupo  and G_lang.get("team_tupo_button_tupo") or G_lang.get("common_btn_upgrade"),
+        state = btnState,
+    })
+end
+
+function EquipGreenGoldLayer:_updateLimitTipInfo( canLevelUp,isGreenGold )
+     --更新提示字 1.装备升为幻金才可继续 2.为选择节点线
+    local tipStr = ""
+    if not canLevelUp then
+        tipStr = G_lang.get("lang_green_gold_not_level_up1")
+    elseif self._greenGoldLine == 0 then
+        tipStr = G_lang.get("lang_green_gold_not_level_up2")
+    end
+    self._csbNode:updateLabel("Text_title_need",{
+        text = tipStr,
+        color = G_Colors.COLOR_POPUP_NOTE,
+        outlineColor = true,
+        visible = not isGreenGold,
+    })
+end
+
+--更新升级消耗
+function EquipGreenGoldLayer:_updateCost(curGreenGoldInfo)
+    local costNode = self._csbNode:getSubNodeByName("ProjectNode_cost")
+    local emptyNode = self._csbNode:getSubNodeByName("Panel_canNotCast")
+
+    --未选择养成线
+    if self._greenGoldLine == 0 then
+        costNode:setVisible(false)
+        emptyNode:setVisible(true)
+        return
+    end
+
+    if curGreenGoldInfo == nil then return end
+    if curGreenGoldInfo then
+        local itemType = curGreenGoldInfo["cost_type"]
+        if itemType > 0 then
+            local param = {
+                type = itemType,
+                value = curGreenGoldInfo["cost_value"],
+                size = curGreenGoldInfo["cost_size"],
+                sizeVisible = false,
+                scale = 0.8,
+                isDark = false
+            }
+            TeamUIHelper.updateIconTupoCost(costNode,param)
+        end
+    end
+    costNode:setVisible(curGreenGoldInfo ~= nil)
+    emptyNode:setVisible(curGreenGoldInfo == nil)
+end
+
+--更新五个属性节点
+function EquipGreenGoldLayer:_updateAttrNodes()
+    for i = 1,EquipCommon.GREEN_GOLD_LINE_NODE_NUM do
+        local lineNode = self._csbNode:getSubNodeByName("Node_attr_"..i)
+        local imageLight = lineNode:getSubNodeByName("Image_light")
+        local imageDark = lineNode:getSubNodeByName("Image_dark")
+        local imageSelect = lineNode:getSubNodeByName("Image_select")
+        local lineState,lineAttrType = EquipCommon.getGreenGoldLineState(self._equipId,i)
+        local imgStr = "equip_greengold_fivebg02"
+        if lineAttrType > 0 then
+            imgStr = lineAttrType == 1 and "equip_greengold_buff01" or "equip_greengold_buff02"
+        end
+        if lineState == EquipCommon.GREEN_GOLD_LINE_TYPE_NOT_STAR then
+            imageLight:setVisible(false)
+            imageDark:setVisible(true)
+            imageSelect:setVisible(false)
+        elseif lineState == EquipCommon.GREEN_GOLD_LINE_TYPE_DOING then
+            imageLight:setVisible(true)
+            lineNode:updateImageView("Image_light",G_Url:getUI_equip(imgStr))
+            self:_updateAttrNodeEffect(imageLight,lineAttrType)
+
+            imageDark:setVisible(false)
+
+            imageSelect:setVisible(true)
+            --选中特效处理
+            local effect = imageSelect:getChildByName("effectSelect")
+            if not effect then
+                local effectStr = "effect_ui_haojin_zb_2"
+                local effectNode = self:_createEffectNode(effectStr)
+                effectNode:setName("effectSelect")
+                imageSelect:addChild(effectNode)
+                effectNode:setPosition(imageSelect:getContentSize().width/2, imageSelect:getContentSize().height/2)
+            end
+        else
+            imageLight:setVisible(true)
+            lineNode:updateImageView("Image_light",G_Url:getUI_equip(imgStr))
+            self:_updateAttrNodeEffect(imageLight,lineAttrType)
+
+            imageDark:setVisible(false)
+            imageSelect:setVisible(false)
+        end
+    end
+end
+
+--更新属性节点的特效
+function EquipGreenGoldLayer:_updateAttrNodeEffect(node,attrType)
+    --先根据类型判断之前是否有
+    attrType = attrType and attrType or 1
+    local effect = node:getChildByName("effect"..attrType)
+    --没有的话 添加
+    if not effect then
+        node:removeAllChildren()
+        local effectStr = attrType and attrType == 1 and "effect_ui_haojin_zb_3" or "effect_ui_haojin_zb_3_1"
+        local effectNode = self:_createEffectNode(effectStr)
+        effectNode:setName("effect"..attrType)
+        node:addChild(effectNode)
+        effectNode:setPosition(node:getContentSize().width/2, node:getContentSize().height/2)
+    end
+    --有的话，不处理，跟随父节点隐藏
+end
+
+--更新3个大节点的信息
+function EquipGreenGoldLayer:_updateBigStageEffect()
+    -- body
+    for i = 1,3 do
+        local fatherNode = self._csbNode:getSubNodeByName("Node_stage_effect"..i)
+        local bigStage = i * 2
+        --已激活 需要加特效
+        if self._lineStage > bigStage or (self._lineStage == bigStage and self._linelevel >0) then
+            if not fatherNode:getChildByName("effect") then
+                local effectNode = self:_createEffectNode("effect_ui_haojin_zb_4")
+                effectNode:setName("effect")
+                fatherNode:addChild(effectNode)
+            end
+        --未激活 去特效,没有不处理
+        else
+            if fatherNode:getChildByName("effect") then
+                fatherNode:removeChildByName("effect")
+            end
+        end
+    end
+end
+
+function EquipGreenGoldLayer:addStaticEffects()
+    -----------初始化顶部装备相关icon和按钮属性箭头动画
+    --属性箭头动画
+    for i=1, EquipCommon.GREEN_GOLD_NORMAL_ATTR_NUM do
+        local arrowImage = self._csbNode:getSubNodeByName("Image_arrow"..i)
+        TeamUtils.playBlinkEffect(arrowImage)
+    end
+end
+
+--重写基类的page创建，底板和装备位置要适配
+function EquipGreenGoldLayer:createEquipPage( equipId, pageSize )
+    -- body
+    local page = ccui.Layout:create()
+    page:setContentSize(pageSize.width, pageSize.height)
+
+    local equipData = G_Me.equipData:getEquipInfoByID(equipId)
+
+    if equipData then
+        local imageUrl = G_Url:getImage_equip(equipData.awakenData.res_id)
+        local equipImage = ccui.ImageView:create(imageUrl)
+        equipImage:setScale(0.9)
+
+        equipImage:setAnchorPoint(cc.p(0.5, 0.5))
+        equipImage:setPosition(cc.p(pageSize.width*0.5,pageSize.height*0.5 - 30))
+        equipImage:setTouchEnabled(true)
+        equipImage:addClickEventListenerEx(function ( ... )
+            if self._parentLayer then
+                self._parentLayer:onClickBack()
+            end
+        end)
+
+        EquipCommon.playFloatEffect(equipImage)
+        equipImage:setName("equip_image")
+        page:addChild(equipImage)
+    end
+
+    return page
+end
+
+
+
+return EquipGreenGoldLayer

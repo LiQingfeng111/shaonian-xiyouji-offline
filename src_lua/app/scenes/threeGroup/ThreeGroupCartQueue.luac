@@ -1,0 +1,231 @@
+--[[
+    三界逐鹿镖车移动队列（继承ThreeGroupRaceMapQueue）
+    au:567
+    date:2020/01/06
+    ver:5.4.0
+]]
+
+
+local ThreeGroupCartQueue = class("ThreeGroupCartQueue", require("app.scenes.threeGroup.ThreeGroupRaceMapQueue"))
+
+local ThreeGroupConst = require("app.const.ThreeGroupConst")
+local ThreeGroupUIHelper = require("app.scenes.threeGroup.ThreeGroupUIHelper")
+
+function ThreeGroupCartQueue:ctor( mapInstance,func,mapType )
+	ThreeGroupCartQueue.super.ctor(self, mapInstance, func, mapType )
+	--5.4.0运宝
+	self._mapType = mapType 					-- 地图类型
+end
+
+-->>Function
+--	Destription:	生成路径信息
+function ThreeGroupCartQueue:reset( user,cart )
+
+	local cartInfo = G_ConfigHelper.get("threegroup_cart_info", rawget(cart, "cart_id"))
+	local totalPaths = rawget(cart, "path") or {}
+	self.user 		= user
+	self.isMine		= user.uid == G_Me.userData.id
+	self.step 		= 0
+	self.lastPos 	= nil
+	self.speed 	 	= rawget(cart, "speed") or ((#totalPaths - 1) / cartInfo.cart_time * 1000)
+	if self.speed ~= nil then
+		self.speed  = self.speed / 1000
+	end
+
+	local nowTime = G_ServerTime:getTime()
+	local startTime = rawget(cart, "start_time") or 0
+	local passTime = nowTime - startTime
+	local passGrid = math.floor(math.min(passTime / cartInfo.cart_time , 1) * #totalPaths)
+	self.isAlive	= true
+	local paths = {}
+	for i = passGrid, #totalPaths do
+		paths[#paths + 1] = totalPaths[i]
+	end
+
+	local cartId = rawget(cart, "cart_id") or 0
+	local cartCfg = G_ConfigHelper.get("threegroup_cart_info", cartId)
+	local cartTime = cartCfg.cart_time
+	self.finishTime = startTime + cartTime
+
+	local resource = rawget(cart, "resource")
+	assert(#paths > 0,string.format("No player [%s] path at moving queue",tostring(user.uid)))
+	self:_createIcon( user,cart )
+	self:_createPath( paths )
+	self:_createTarget( paths )
+	self:_createPack( resource )
+	self:_setOtherTime( cart )
+	-- 绘制
+	self:_setIconStartPos()
+
+	if self.target then
+		self.target:show()
+	end
+
+	for i = self.index,self.indexEnd do
+		self.arrows[i]:show()
+	end
+end
+
+-->>Function
+--	Destription:	更新
+function ThreeGroupCartQueue:updateQueue( dt,speedFunc )
+	self:updateQueueTime( dt )
+	-- 可能从一开始就没有队列（当这是一个点的时候）
+	if self.indexEnd == 0 then
+		self:_stopMove()
+		return false
+	end
+
+	local index = self.index
+	local endIndex = self.indexEnd
+	-- 优先取后端发过来的速度，如果没有这个值就取前端速度
+	local speed = self.speed or speedFunc()
+	-- 本次移动的距离
+	local stepDis = speed * dt
+	self.step = self.step + stepDis
+
+	-- 先计算user移动到pathQueue的哪个位置
+	if self.step < 1 then
+		-- 继续移动不用管，过半时隐藏身后的足迹
+		if self.step >= 0.5 then
+			self.arrows[index]:hide()
+		end
+	else
+		self.step = 0
+	end
+
+	-- 倒计时更新
+	if self._totalDt == 0 then
+		self._txtPathTime:setString(G_ServerTime:getLeftFormat(self.finishTime))
+	end
+	-- 统计下秒数，尽可能减少更新频次
+	self._totalDt = self._totalDt + dt
+	if self._totalDt > 1 then
+		self._totalDt = 0
+	end
+
+	-- 设置位置
+	if index <= endIndex then
+		local posInfo = self.paths[index]
+		-- 计算移动的向量
+		local vector = cc.pSub(posInfo.posB,posInfo.posA)
+		local offest = cc.pMul(vector,stepDis)
+		if self.lastPos == nil then
+			self.lastPos = cc.p(self.spineNode:getPosition())
+		end
+		self.lastPos = cc.pAdd(self.lastPos,offest)
+		self.spineNode:setPosition(self.lastPos)
+		local angle = math.deg(math.atan2(vector.y, vector.x)) - 90
+		if self.spine then
+			local toright = -180 <= angle and angle <= 0
+			self.spine:setScaleX(toright and 1 or -1)
+			local symbol = toright and -1 or 1
+			self.spine:rotation(-angle + symbol * 120 )
+		end
+
+	end
+
+	-- 计算是否到达终点
+	if self.step == 0 then
+		-- 如果掉帧可能导致arrow没有隐藏
+		self.arrows[index]:hide()
+		if index >= endIndex then
+			self:_stopMove()
+			return false
+		end
+		-- 向前移动一格
+		self.index = index + 1
+	end
+
+	return true
+end
+
+-- 即使对象结束了运动依然可以更新时间
+function ThreeGroupCartQueue:updateQueueTime( dt )
+	-- 更新时间
+	if self._totalDt == 0 then
+		if self.otherTime > 0 and G_ServerTime:getLeftSeconds(self.otherTime) > 0 then
+			self._txtPathTime:setString(G_ServerTime:getLeftFormat(self.finishTime))
+			self._txtPathTime:setVisible(true)
+		else
+			self.otherTime = 0
+		end
+	end
+end
+
+-->>Function
+--	Destription:	生成路径信息
+function ThreeGroupCartQueue:_createIcon( user,cart )
+	local spine = self.spineNode
+
+	local group = rawget(cart,"group_id") or 0
+	if spine == nil then
+		spine = cc.CSLoader:createNode(G_Url:getCSB("ThreeGroupMapUserNode", "threeGroup"))
+		local cartInfo = G_ConfigHelper.get("threegroup_cart_info", rawget(cart, "cart_id"))
+		local cartEffect = require("app.effect.EffectNode").new(cartInfo.effect)
+		cartEffect:setPositionY(60)
+		cartEffect:play()
+		local showPanel = 	self._mapType == ThreeGroupConst.MAP_TYPE_YAO or
+							self._mapType == ThreeGroupConst.MAP_TYPE_XIAN or
+							self._mapType == ThreeGroupConst.MAP_TYPE_REN
+		spine:updatePanel("Panel_touch", {
+			visible = showPanel,
+			callback = function ( ... )
+				if group == G_Me.threeGroupData:getPlayerGroup() then
+					G_Popup.newPopup(function ( )
+						return require("app.scenes.threeGroup.ThreeGroupBuildCartInfoPop").new(cart)
+					end)
+				else
+					G_Popup.newPopup(function ( )
+						return require("app.scenes.threeGroup.ThreeGroupBuildCartRobberPop").new(cart)
+					end)
+				end
+			end
+		})
+		spine:getSubNodeByName("Node_spine"):addChild(cartEffect)
+		spine:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+		self.spineNode 		= spine
+		self.spine 			= cartEffect
+		self._txtPathTime 	= spine:getSubNodeByName("Text_path_time")
+	end
+
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	spine:updateLabel("Text_path_time", ""):setLocalZOrder(1)
+	local txtName = spine:getSubNodeByName("Text_path_name")
+	UpdateNodeHelper.updateQualityLabel(txtName,user.color, user.name)
+	spine:hide()
+	-- 种族角标
+	self.group = group
+	ThreeGroupUIHelper.updateGroupSignet( spine,"Sprite_group",group,true):setPositionX(-10 - txtName:getContentSize().width / 2)
+end
+
+-->>Function
+--	Destription:	停止
+function ThreeGroupCartQueue:_stopMove()
+
+	-- 如果一个对象走到了终点，那就把这个对象生命周期关闭
+	self.isAlive = false
+	self._totalDt = 0
+	self.spineNode:updateLabel("Text_path_time", "")
+	self.spineNode:stopAllActions()
+	if self.spine then
+		self.spine:removeFromParent()
+		self.spine = nil
+	end
+	if self.packResource then
+		self.packResource:hide()
+	end
+	if self.target then
+		self.target:hide()
+	end
+	self.step = 0
+	-- 判断落地点，不要遮盖怪物和资源点
+
+	self.spineNode:hide()
+end
+
+function ThreeGroupCartQueue:_dispatchMapPlayerInfo( pos,isMoving,isCollecting)
+	return
+end
+
+return ThreeGroupCartQueue

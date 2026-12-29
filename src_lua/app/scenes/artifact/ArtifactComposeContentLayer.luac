@@ -1,0 +1,458 @@
+--[[
+	Author:			shuihuo
+	Data:			2019年8月13日
+	Description:	神器合成内容
+	Version:		4.1.0
+]]
+local ArtifactComposeContentLayer=class("ArtifactComposeContentLayer",function()
+	return display.newLayer()
+end)
+local EffectNode = require ("app.effect.EffectNode")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TypeConverter = require "app.common.TypeConverter"
+local ArtifactComposeIcon = require("app.scenes.artifact.ArtifactComposeIcon")
+local ArtifactConst = require("app.const.ArtifactConst")
+local ArtifactUIHelper = require("app.scenes.artifact.ArtifactUIHelper")
+
+local FramesInterval = 1/30    	--帧率
+local TotalFrames = 4     		--移动总帧数 
+local MoveRadius = 192    		--神器移动轨迹半径
+
+function ArtifactComposeContentLayer:ctor(parentLayer, drawnId)
+	-- body
+	self:setNodeEventEnabled(true)
+	self._panelCon = nil
+	self._csbNode = nil
+	self._panelConSize = nil
+	self._panelHash = nil
+	self._drawnId = drawnId or 0 --神器图纸id
+	self._artifactNodeList = {} --三个item槽
+	self._choosedNum = 0 --已选个数
+	self._choosedIds = {} --已选id
+    self._getArtifactId = 0 --记录合成后的id
+
+	self._circleBg = nil --圆盘底图
+	self._centerX = 0    --圆心坐标 圆盘中心点  固定的
+    self._centerY = 0  
+
+    self._fixedListener = nil
+    self._autoAddBtn = nil
+    self._composeBtnNode = nil
+    self._drawnItem = nil
+    self._isAutoCompose = false
+    self._isPlayingEffect = false
+    self._parentLayer = parentLayer
+
+    self:_initData()
+end
+
+--初始化筛选数据信息
+function ArtifactComposeContentLayer:_initData()
+    local color = 6  --红色品质及以上
+    local sorts,_,exIndexs,_ = ArtifactUIHelper.getInitColorAndSuitData(color,true) --这里传入false,屏蔽掉皓金品质
+    self._colorSort = sorts
+    exIndexs[color] = false  --默认勾选红色
+    self._excludeColorIndexs = exIndexs
+end
+
+--UI界面初始化
+function ArtifactComposeContentLayer:_initUI()
+	-- body
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ArtifactComposeContentLayer","artifact"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._circleBg = self._csbNode:getSubNodeByName("Image_circle")
+	local size = self._circleBg:getContentSize()
+	self._centerX = size.width/2
+	self._centerY = size.height/2
+	
+    self._csbNode:updateLabel("Text_Tips", {
+        text = G_lang.get("lang_artifact_compose_tip"),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    self._drawnItem = self._csbNode:getSubNodeByName("Node_drawn_item")
+
+    self:_initButton()
+	self:_initArtifactIds()
+    self:_updateItems()
+end
+
+function ArtifactComposeContentLayer:_initButton()
+	--自动添加
+    self._autoAddBtn = self._csbNode:getSubNodeByName("Node_auto_add")
+    UpdateButtonHelper.updateBigButton(self._autoAddBtn, {
+        desc = G_lang.get("lang_artifact_compose_auto"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = handler(self,self._openChooseTypePop)
+    })
+    --合成
+    self._composeBtnNode = self._csbNode:getSubNodeByName("Node_compose")
+    UpdateButtonHelper.updateBigButton(self._composeBtnNode, {
+        desc = G_lang.get("lang_artifact_compose_btn"),
+        state = UpdateButtonHelper.STATE_ATTENTION,
+        callback = function ()
+            self:_sendCompose(self._choosedIds, self._drawnId)
+        end
+    })
+    self._stopBtnNode = self._csbNode:getSubNodeByName("Node_stop")
+    UpdateButtonHelper.updateBigButton(self._stopBtnNode, {
+        desc = G_lang.get("common_btn_stop"),
+        state = UpdateButtonHelper.STATE_NORMAL
+    })
+    --停止优先级最高
+    self._fixedListener = self._stopBtnNode:addClickWithFixedPriority(function()
+        self:_onStopClick()
+    end)
+    self:_setBtnStopVisible(false)
+end
+
+function ArtifactComposeContentLayer:_openChooseTypePop()
+    local title = G_lang.get("lang_artifact_choose_color_name")
+    local tipText = G_lang.get("lang_artifact_choose_base_tip")
+    local CommonSelectPop = require("app.common.CommonSelectPop")
+    G_Popup.newPopup(function()
+        return CommonSelectPop.new(title,tipText,self._colorSort,clone(self._excludeColorIndexs),true,nil,false,{})
+    end,nil,nil,true)
+end
+
+--确认选择
+function ArtifactComposeContentLayer:_onQualityConfirm( selectList, exParams )
+    if selectList == nil or exParams == nil then return end
+    self._excludeColorIndexs = selectList
+    local selColorNum = 0
+    for i=1,#self._colorSort do
+        local id = self._colorSort[i].index
+        if selectList[id] == false then
+            selColorNum = selColorNum + 1
+        end
+    end
+    if selColorNum == 0 then
+        G_Popup.tip(G_lang.get("lang_artifact_compose_no_sel_color"))
+        return
+    end
+    self:_autoAdd()
+end
+
+--动画播放完，奖励，还原 layer
+function ArtifactComposeContentLayer:_composePlayOver()
+	if self._getArtifactId > 0 then
+		local dataUnit =  G_Me.artifactData:getArtifactUnitById(self._getArtifactId)
+		local awards = {{type = TypeConverter.TYPE_ARTIFACT, value = dataUnit:getBaseId(), size=1}}
+    	G_Popup.awardTips(awards, "", G_lang.get("lang_common_summary_tip3"))
+	end
+    self._drawnItem:setVisible(true)
+	self._choosedIds = {}
+    self._choosedNum = 0
+    self._drawnId = 0
+    self:_updateItems()
+    --自动合成
+    if self._isAutoCompose == true then
+        self._stopBtnNode:performWithDelay(function()
+            self:_awardPlayOver()
+        end, 1)
+    else
+        self:_awardPlayOver()
+    end
+end
+
+--奖励播放完
+function ArtifactComposeContentLayer:_awardPlayOver()
+    self._isPlayingEffect = false
+    if self._isAutoCompose == true then
+        self:_autoAdd(self._isChecked)
+    else
+        self._parentLayer:unlock()
+    end
+end
+
+--------动画播放
+function ArtifactComposeContentLayer:_playPrepareComposeAnimation()
+    self._isPlayingEffect = true
+	local actions = {}
+    local delayTime = 0.1
+    local delayAction =  cca.delay(delayTime)
+    for i=1, #self._artifactNodeList do 
+        local action1 = cca.callFunc(function() 
+            local effect = EffectNode.new("effect_dsdc_dian")
+            effect:setPosition(-5, 0)
+            effect:play()
+            effect:setAutoRelease(true)
+            self._artifactNodeList[i]:addChild(effect)
+        end)
+        local action2 = cca.callFunc(function() 
+            local effect = EffectNode.new("effect_db_xx")
+            effect:setPosition(-5, 0)
+            effect:play()
+            effect:setAutoRelease(true)
+            self._artifactNodeList[i]:addChild(effect)
+        end)
+        actions[#actions+1] = action1
+        actions[#actions+1] = action2
+        actions[#actions+1] = delayAction
+    end
+    actions[#actions+1] = cca.callFunc(function() 
+        self:_playRoundAnimation()
+    end)
+    self._circleBg:runAction(cca.seq(actions))
+    for i=1, #self._artifactNodeList do 
+        self:performWithDelay(function ()
+            G_AudioManager:playSoundById(9031)
+        end, (i-1)*0.18)
+    end
+end
+
+function ArtifactComposeContentLayer:_playRoundAnimation()
+    --当前帧
+    self._currentFrame = 1
+    --起始点坐标    
+    self._startPoints = {}
+    for _,v in ipairs(self._artifactNodeList) do
+        --k 斜率
+        local x,y = v:getPosition()
+        local k = (y-self._centerY)/(x-self._centerX)
+        --坐标系旋转角度
+        local angle = 0
+        if x < self._centerX then
+            angle = math.atan(k)+math.pi
+        elseif x > self._centerX then
+            angle = math.atan(k)
+        else
+            if y > self._centerY then
+                angle = math.pi*0.5
+            else
+                angle = math.pi*1.5
+            end
+        end
+        local _t ={x = x, y = y, angle = angle}
+        table.insert(self._startPoints,_t)
+    end
+    self._drawnItem:setVisible(false)
+    self._frameTimer = GlobalFunc.addTimer(FramesInterval, handler(self, self._updateArtifactsPosition))
+end
+
+--更新神器位置
+function ArtifactComposeContentLayer:_updateArtifactsPosition()
+    --提前播放合成动画
+    if self._currentFrame == TotalFrames then
+        self._currentFrame = 1   --设置为默认
+        if self._frameTimer ~= nil then
+            GlobalFunc.removeTimer(self._frameTimer)
+            self._frameTimer = nil
+        end
+        --先把所有的隐藏掉
+        for i=1, #self._artifactNodeList do
+            self._artifactNodeList[i]:setVisible(false)
+        end
+        self:_playComposeAnimation()
+        return
+    end
+    --每帧移动的x像素，未进行坐标转换之前的
+    for i=1, #self._artifactNodeList do
+        local pos = self._startPoints[i]
+        local distance = math.pow((pos.y-self._centerY)*(pos.y-self._centerY)+(pos.x-self._centerX)*(pos.x-self._centerX),1/2)
+        local _diff = math.abs(distance/TotalFrames)
+        local currentX = distance - self._currentFrame*_diff
+        local currentY = 50*math.sin(math.pi/distance*(currentX))
+        currentX = currentX*math.cos(pos.angle)+currentY*math.sin(pos.angle)+self._centerX
+        currentY = -currentY*math.cos(pos.angle)+currentX*math.sin(pos.angle)+self._centerY
+        self._artifactNodeList[i]:setPosition(cc.p(currentX,currentY))
+    end
+    self._currentFrame = self._currentFrame + 1
+end
+--合成时播放动画
+function ArtifactComposeContentLayer:_playComposeAnimation()
+    --爆炸动画
+    self._composeEffectNode = EffectNode.new("effect_db_dx", function(event)
+        if event == "appear" then
+            self._composeEffectNode:setVisible(false)
+            self:_composePlayOver()
+        end
+    end)
+    --播放神器合成音效
+    G_AudioManager:playSoundById(9032)
+    --自动销毁
+    self._composeEffectNode:setAutoRelease(true)
+    self._composeEffectNode:play()
+    local pageSize = self._circleBg:getContentSize()
+    self._composeEffectNode:setPosition(cc.p(pageSize.width/2-10, pageSize.height*0.61))
+    self._circleBg:addChild(self._composeEffectNode,100) 
+end
+
+--自动选择
+function ArtifactComposeContentLayer:_autoAdd( )
+    --根据图纸自动选择
+    local artifactIds,drawnId = G_Me.artifactData:getAutoComposeList(self._excludeColorIndexs)
+	if #artifactIds == ArtifactConst.ARTIFACT_COMPOSE_NUM then
+        self._drawnId = drawnId
+        self._choosedIds = artifactIds
+		self:_updateItems()
+        self._isAutoCompose = true
+        self:_sendCompose(artifactIds, drawnId)
+	else
+		G_Popup.tip(G_lang.get("lang_artifact_compose_no_num"))
+        self._isAutoCompose = false
+        self:_setBtnStopVisible(false)
+	end
+end
+
+--发送合成
+function ArtifactComposeContentLayer:_sendCompose(artifactIds, drawnId)
+    if self._isPlayingEffect then return end
+    if drawnId <= 0 then
+        G_Popup.tip(G_lang.get("lang_artifact_compose_no_drawm"))
+        return
+    end
+    if #artifactIds ~= ArtifactConst.ARTIFACT_COMPOSE_NUM then
+        G_Popup.tip(G_lang.get("lang_artifact_compose_no_num"))
+        self._isAutoCompose = false
+        self:_setBtnStopVisible(false)
+        return
+    end
+    if self._isAutoCompose then
+        self:_setBtnStopVisible(true)
+    end
+    self._parentLayer:lock()
+    self._getArtifactId = 0
+
+    G_HandlersManager.artifactHandler:sendArtifactCompose(artifactIds, drawnId)
+end
+
+function ArtifactComposeContentLayer:_onArtifactCompose(data)
+    self._getArtifactId = rawget(data, "artifactid")
+    self:_playPrepareComposeAnimation()
+end
+--停止自动合成
+function ArtifactComposeContentLayer:_onStopClick( ... )
+    -- body
+    self._isAutoCompose = false
+    self:_setBtnStopVisible(false)
+end
+
+function ArtifactComposeContentLayer:_setBtnStopVisible( bool )
+    -- body
+    self._stopBtnNode:setVisible(bool)
+    self._autoAddBtn:setVisible(not bool)
+    self._composeBtnNode:setVisible(not bool)
+    if bool then
+        self._parentLayer:lock()
+    else
+        self._parentLayer:unlock()
+    end
+end
+
+function ArtifactComposeContentLayer:_onClickDrawnFun()  
+	local layer = require("app.scenes.artifact.ArtifactDrawnChooseLayer").new(function(chooseDrawnId) 
+		self:_chooseDrawnBack(chooseDrawnId)
+	end)
+	display.getRunningScene():addToPopupLayer(layer)
+end
+
+function ArtifactComposeContentLayer:_onClickChooseItem()
+	if self._drawnId == 0 then
+		G_Popup.tip(G_lang.get("lang_artifact_compose_no_drawm"))
+		return
+	end
+    local ArtifactComposeChooseLayer = require("app.scenes.artifact.ArtifactComposeChooseLayer")
+	local layer = ArtifactComposeChooseLayer.new(clone(self._choosedIds),self._choosedNum,self._drawnId,function(choosedIds,num) 
+		self:_chooseArtifactBack(choosedIds,num)
+	end)
+	display.getRunningScene():addToPopupLayer(layer)
+end
+
+function ArtifactComposeContentLayer:_chooseDrawnBack(chooseDrawnId)
+	self._drawnId = chooseDrawnId
+	self:_updateDrawnItem()
+end
+
+function ArtifactComposeContentLayer:_chooseArtifactBack(choosedIds,num)
+	self._choosedIds = choosedIds
+	self._choosedNum = num
+	self:_updateItems()
+end
+
+function ArtifactComposeContentLayer:_initArtifactIds()
+    self._ArtifactIds = {}
+    for i=1,ArtifactConst.ARTIFACT_COMPOSE_NUM do 
+    	self._ArtifactIds[i] = self._choosedIds[i]
+    end
+end
+
+function ArtifactComposeContentLayer:_updateArtifactNode()
+	--动画神器整理
+	if #self._artifactNodeList > 0 then
+        for _,v in ipairs(self._artifactNodeList)do
+            v:removeFromParent(true)
+        end
+        self._artifactNodeList = {}
+    end
+	local angles =  {90,-30,-150}
+	for i=1,#angles do
+        if self._artifactNodeList[i] == nil then 
+            self._artifactNodeList[i] = ArtifactComposeIcon.new(self._ArtifactIds[i],handler(self,self._onClickChooseItem))
+            self._circleBg:addChild(self._artifactNodeList[i])
+            --不是第一次进来直接设定位置
+            if self._firstEnter then
+            	self._artifactNodeList[i]:setPosition(cc.p(self._centerX,self._centerY))
+            else
+            	local x01 = self._centerX+MoveRadius*math.cos(math.rad(angles[i])) 
+            	local y01 = self._centerY+MoveRadius*math.sin(math.rad(angles[i]))
+            	self._artifactNodeList[i]:setPosition(cc.p(x01, y01))
+            end
+        else
+            --只需要刷新
+            self._artifactNodeList[i]:updateArtifact()
+        end
+    end
+end
+
+--更新合成选择框
+function ArtifactComposeContentLayer:_updateItems()
+	self:_initArtifactIds()
+	self:_updateArtifactNode()
+	self:_updateDrawnItem()
+end
+
+--更新图纸信息
+function ArtifactComposeContentLayer:_updateDrawnItem()
+    local canCompose = G_Me.artifactData:hasRedPointByCompose()
+	local params = {
+		type = TypeConverter.TYPE_ITEM,
+		value = self._drawnId,
+		nameVisible = true,
+		ignoreContentSize = true,
+        outBgVisble = false,
+        grayImg = G_Url:getUI_team("img_gray_artifact04"),
+        redPoint = canCompose and self._drawnId == 0
+	}
+	local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+	UpdateNodeHelper.updateCommonAddItemNode(self._drawnItem, params, handler(self,self._onClickDrawnFun))
+end
+
+function ArtifactComposeContentLayer:onEnter()
+	-- body
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ARTIFACT_COMPOSE, self._onArtifactCompose, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_SELECT_CONFIRM, self._onQualityConfirm,self)
+end
+
+function ArtifactComposeContentLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+    if self._frameTimer ~= nil then
+        GlobalFunc.removeTimer(self._frameTimer)
+        self._frameTimer = nil
+    end
+    if self._fixedListener ~= nil then
+        local dispatcher = cc.Director:getInstance():getEventDispatcher()
+        dispatcher:removeEventListener(self._fixedListener)
+        self._fixedListener = nil
+    end
+end
+
+return ArtifactComposeContentLayer

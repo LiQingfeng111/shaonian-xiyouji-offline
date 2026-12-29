@@ -1,0 +1,346 @@
+--
+-- Author: lyChen
+-- Date: 2016-04-25 14:11:06
+--
+local GuildListLayer=class("GuildListLayer",function()
+	return cc.Layer:create()
+end)
+
+function GuildListLayer:ctor( ... )
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._listView = nil
+	self._dataList = nil
+
+	self._btnBack2List = nil
+	self._skip = 0
+	self._leaveCD = 0
+	self._oldLen = 0
+	self._lastOffset = nil
+	self._isFirst = nil
+
+	self._continueFast = nil
+end
+
+function GuildListLayer:_initUI( ... )
+	-- body
+	self._csbNode = cc.CSLoader:createNode("csb/guild/GuildListLayer.csb")
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	local nodeBack = self._csbNode:getSubNodeByName("ProjectNode_back")
+
+	local btnBack = nodeBack:getSubNodeByName("Button_back")
+	btnBack:addClickEventListenerEx(function(sender)
+		G_ModuleDirector:popModule()
+	end)
+
+	local paramInfo = require("app.cfg.parameter_info").get(152)
+	local createCostGold = tonumber(paramInfo.content)
+
+	local btnCreate = self._csbNode:getSubNodeByName("Button_create")
+	btnCreate:addClickEventListenerEx(function(sender)
+		local nodePop = require("app.scenes.guild.CreateGuildPop").new(createCostGold)
+		G_Popup.newPopup(function()
+			return nodePop
+		end,false,nil,true)
+	end)
+
+
+	local panelBot = self._csbNode:getSubNodeByName("Panel_bot")
+	local bgInput = panelBot:getSubNodeByName("Image_input_bg")
+	local inputSize = bgInput:getContentSize()
+    local editBox = ccui.EditBox:create(cc.size(170, 42), G_Url:getUI_createRole("create_role_input_bg"))
+    editBox:setFontSize(24)
+    editBox:setFontColor(cc.c4b(0xff, 0xff, 0xff, 0xff))
+    editBox:setPlaceHolder(G_lang.get("lang_guild_input_search_txt"))
+    editBox:setPlaceholderFontColor(cc.c4b(0xff, 0xff, 0xff, 0xff))
+    editBox:setMaxLength(6)
+    editBox:setInputMode(cc.EDITBOX_INPUT_MODE_SINGLELINE)
+    editBox:setReturnType(cc.KEYBOARD_RETURNTYPE_DONE)
+    editBox:setAnchorPoint(0, 0)
+    editBox:setPosition(bgInput:getPositionX()+2, bgInput:getPositionY()+2)
+    editBox:setContentSize(inputSize)
+    panelBot:addChild(editBox)
+
+    self:_initBtn(editBox)
+
+	----------------------------
+	local tabs = {
+		{text=G_lang.get("lang_guild_txt_tab_guildList"),noOpen = false,noOpenTips = ""},
+	}
+	local nodeTabButtons = self._csbNode:getSubNodeByName("ProjectNode_top")
+	local params = {
+		tabs = tabs,
+		isBig = true,
+	}
+	
+	self._tabButtons = require("app.common.TabButtonsHelper").updateTabButtons(nodeTabButtons,params)
+	self._tabButtons.setSelected(1)
+
+	local panelCon = self._csbNode:getSubNodeByName("Panel_con")
+	local conSize = panelCon:getContentSize()
+	self._listView = require("app.ui.WListView").new(conSize.width,conSize.height,590,155)
+	self._listView:setCreateCell(function(view,idx)
+		return require("app.scenes.guild.GuildListCell").new(handler(self,self._onCtrlClick),handler(self,self._onMoreClick))
+	end)
+	self._listView:setUpdateCell(function(view,cell,idx)
+		cell:updateCell(idx,self._dataList[idx+1])
+	end)
+	
+	self._listView:setPosition(27, 0)
+	panelCon:addChild(self._listView)
+
+	-------------
+	local paramInfo = require("app.cfg.parameter_info").get(153)
+	assert(paramInfo,"parameter_info can't find id = 153")
+	self._leaveCD = tonumber(paramInfo.content)
+
+	self._btnBack2List = self._csbNode:getSubNodeByName("Button_back2list")
+	self._btnBack2List:setVisible(false)
+
+	self._btnBack2List:addClickEventListenerEx(function(sender)
+		self:_queryGuild(nil,true)
+	end)	
+end
+
+function GuildListLayer:_initBtn( editBox )
+	local panelBot = self._csbNode:getSubNodeByName("Panel_bot")
+	local btnSearch = panelBot:getSubNodeByName("ProjectNode_search")
+	local UpdateButtonHelper = require('app.common.UpdateButtonHelper')
+	UpdateButtonHelper.updateNormalButton(btnSearch,{
+		state = UpdateButtonHelper.STATE_ATTENTION, -- 按钮的状态，状态分为四种，详情见上方。默认是正常状态，可选
+		desc = G_lang.get("lang_guild_button_title_search"), -- 按钮上的文字描述 string类型
+		callback = function()
+			local strSearch = string.trim(editBox:getText())
+			if strSearch == "" then
+				G_Popup.langTip("lang_guild_input_guild_name")
+				return
+			end
+			
+			self:_searchGuild(strSearch)
+			editBox:setText("")
+		end --按钮响应
+	})
+
+	local fastSearch = panelBot:getSubNodeByName("ProjectNode_fast")
+	UpdateButtonHelper.updateNormalButton(fastSearch,{
+		state = UpdateButtonHelper.STATE_NORMAL, -- 按钮的状态，状态分为四种，详情见上方。默认是正常状态，可选
+		desc = G_lang.get("lang_guild_button_title_fast"), -- 按钮上的文字描述 string类型
+		callback = handler(self, self._onFastClick)
+	})
+end
+
+function GuildListLayer:_onFastClick( ... )
+	if self._dataList == nil or self._continueFast == false then
+		G_Popup.langTip("lang_guild_fast_failed")
+		return
+	end
+
+	local leaveGuildTime = G_Me.userData.guild_leave_time or 0
+	local dif = G_ServerTime:getTime() - leaveGuildTime
+	if dif < self._leaveCD then
+		local leaveSec = self._leaveCD - dif
+		local h = math.floor(leaveSec/3600)
+		local m = math.floor((leaveSec - h*3600)/60)
+		local s = leaveSec - h*3600 - m*60
+		G_Popup.tip(G_lang.get("lang_guild_error_tips_app_leave_time",{h = h, m = m, s = s}))
+		return
+	end
+
+	local entered = false
+	for i = 1, #self._dataList do
+		local data = self._dataList[i]
+		if data.openQuickApplication == true then
+			if data.hasApplication == 0 then
+				if G_Me.userData.level >= data.quickApplicationLevel then
+					G_HandlersManager.guildHandler:sendGuildApplication(data.id, 1)
+					entered = true
+					break
+				end
+			end
+		end
+	end
+	self._continueFast = not entered
+	if not entered then
+		self:_onMoreClick()
+	end
+end
+
+--点击查看更多
+function GuildListLayer:_onMoreClick( ... )
+	-- body
+	local lastSkip = G_Me.guildData:getGuildListLastSkip() or 0
+	self:_queryAllGuild(lastSkip)
+end
+
+--点击 申请 取消申请
+function GuildListLayer:_onCtrlClick( cellValue )
+	-- body
+	if cellValue == nil or type(cellValue) ~= "table" then return end
+	local guildId = cellValue.id
+	local hasApplication = cellValue.hasApplication
+	local op = hasApplication == 0 and 1 or 2
+
+	local leaveGuildTime = G_Me.userData.guild_leave_time or 0
+	local dif = G_ServerTime:getTime() - leaveGuildTime
+	--------------------------------------退出后再申请 有CD时间
+	if dif < self._leaveCD and op == 1 then
+		-- local h = self._leaveCD/3600
+		local leaveSec = self._leaveCD - dif
+		local h = math.floor(leaveSec/3600)
+		local m = math.floor((leaveSec - h*3600)/60)
+		local s = leaveSec - h*3600 - m*60
+		G_Popup.tip(G_lang.get("lang_guild_error_tips_app_leave_time",{h = h,m=m,s = s}))
+		return
+	end
+	------------------------------------申请帮派个数限制
+	-- {154,"guild_apply_max","30",},
+	local list = self._dataList or {}
+	local hadAppNum = 0
+	local isAppFull = false
+	for i=1,#list do
+		local info = list[i]
+		if info ~= nil and not info.clickMore then
+			if info.hasApplication > 0 then
+				hadAppNum = hadAppNum + 1
+			end
+			if hadAppNum >= 5 then
+				isAppFull = true
+				break
+			end
+		end
+	end
+
+	if isAppFull == true and op == 1 then
+		G_Popup.tip(G_lang.get("lang_guild_error_tips_application_limit_num"))
+		return
+	end
+
+	---------------------------
+	if op == 2 then
+		local guildName = cellValue.name
+		local strContent = G_lang.get("lang_guild_cancel_application_confirm",{guildName = guildName})
+		require("app.common.ConfirmAlert").createConfirmText(nil,strContent,function()
+			G_HandlersManager.guildHandler:sendGuildApplication(guildId,op)
+		end)
+	else
+		G_HandlersManager.guildHandler:sendGuildApplication(guildId,op)
+	end
+
+end
+
+--请求帮会列表
+function GuildListLayer:_queryGuild( value,isFromSearch )
+	-- body
+	local list = {}
+	local isSearch = false
+	local inLimitDay = false
+	if value == nil or value.op == 2 then
+		list = G_Me.guildData:getCacheGuildList() or {}
+		self._dataList = list
+		self._btnBack2List:setVisible(false)
+	elseif value.op == 3 then
+		list = G_Me.guildData:getCacheGuildList() or {}
+		self._dataList = list
+		self._btnBack2List:setVisible(false)
+		inLimitDay = true
+	else
+		list = G_Me.guildData:getCacheGuildSearchList() or {}
+		self._dataList = list
+		self._btnBack2List:setVisible(true)
+		isSearch = true
+	end
+	
+	local lastSkip = G_Me.guildData:getGuildListLastSkip() or 0
+	local len = #self._dataList
+	if inLimitDay then
+		self._listView:setCellNums(len,true)
+		self._continueFast = false
+	elseif isSearch then
+		self._listView:setCellNums(len,true)
+		self._continueFast = false
+	else
+		local lastOffset = self._listView:getContentOffset()
+		lastOffset.y = lastOffset.y - (len - self._oldLen)*155
+		self._listView:setCellNums(len,self._isFirst == nil)
+		self._isFirst = false
+		if isFromSearch then
+			self._listView:setContentOffset(self._lastOffset)
+		else
+			self._listView:setContentOffset(lastOffset)
+		end
+		self._oldLen = len
+		self:_onContinueFast(value)
+	end
+end
+
+--申请 取消申请
+function GuildListLayer:_onGuildApplication( value )
+	-- body
+	local len = self._dataList ~= nil and #self._dataList or 0
+	self._listView:updateCellNums(len)
+
+	if value == nil or type(value) ~= "table" then return end
+	local op = value.op
+	if op == 1 then
+		G_Popup.tip(G_lang.get("lang_guild_application_success_tips"))
+	else
+		
+	end
+end
+
+function GuildListLayer:_queryAllGuild(skip)
+	local limitDay = G_ConfigHelper.getParameterValue("guild_join_day_limit")
+	if GlobalFunc.isServerTimeInLimitDay(tonumber(limitDay)) then
+		G_HandlersManager.guildHandler:sendQueryGuild("", 3, 0)
+	else
+		G_HandlersManager.guildHandler:sendQueryGuild("", 2, skip)
+	end
+end
+
+function GuildListLayer:_searchGuild(name)
+	if name == nil or name == "" then return end
+	G_HandlersManager.guildHandler:sendQueryGuild(name,1)
+	
+	if self._listView ~= nil then
+		self._lastOffset = self._listView:getContentOffset()
+	end
+end
+
+function GuildListLayer:_onContinueFast( data )
+	if self._continueFast == true then
+		local guild = rawget(data, "guild")
+		if guild == nil then
+			self._continueFast = false
+			G_Popup.langTip("lang_guild_fast_failed")
+			return
+		else
+			self:_onFastClick()
+		end
+	end
+end
+
+function GuildListLayer:onEnter( ... )
+	-- body
+	self:_initUI()
+	self:_queryAllGuild(self._skip)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_QUERY_GUILD,self._queryGuild,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_APPLICATION,self._onGuildApplication,self)
+end
+
+function GuildListLayer:onExit( ... )
+	-- body
+	self._isFirst = nil
+	self._oldLen = 0
+	G_Me.guildData:resetCacheGuildList()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+return GuildListLayer

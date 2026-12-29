@@ -1,0 +1,355 @@
+
+-- PetCultivateInCarLayer.lua
+
+--[[
+    神兽化身界面
+]]
+
+local PetUIHelper = require("app.scenes.pet.PetUIHelper")
+local PetConst = require("app.const.PetConst")
+local ConfigHelper = require("app.common.ConfigHelper")
+
+local PetCultivateInCarLayer = class("PetCultivateInCarLayer", function()
+    return cc.Layer:create()
+end)
+
+function PetCultivateInCarLayer:ctor(id)
+    self:setNodeEventEnabled(true)
+
+    self._id = id --神兽ID
+
+    self._csbLayer = nil
+
+    self._slotPos = nil --正在移动的槽位的开始位置
+
+    self._moveStartPos = nil --正在移动的槽位的上次移动位置
+
+    self._lastPower = 0
+end
+
+function PetCultivateInCarLayer:onEnter()
+    local csbLayer = cc.CSLoader:createNode(G_Url:getCSB("PetCultivateInCarLayer", "pet"))
+    self:addChild(csbLayer)
+    self._csbLayer = csbLayer
+    self._lastPower = G_Me.userData.power
+
+    --适配
+    local contentSize = self:getParent():getContentSize()
+    csbLayer:setContentSize(contentSize)
+    ccui.Helper:doLayout(csbLayer)
+
+    --做下适配
+    if display.height > 960  then
+        csbLayer:getSubNodeByName("Node_slot"):setPositionY(display.height * 0.42)
+    end 
+
+    self:_initView()
+
+    self:_updateView()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PET_INCAR_UP, self._onInCarUp, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PET_INCAR_SWAP, self._onInCarSwap, self)
+end
+
+function PetCultivateInCarLayer:_initView()
+    local csbLayer = self._csbLayer
+
+    csbLayer:updateLabel("Text_incar_preview",{
+        text = G_lang.get("lang_pet_incar_skill_preview"),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    csbLayer:updateLabel("Text_title_incar_skill",{
+        text = G_lang.get("lang_pet_incar_skill_title"),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    csbLayer:updateLabel("Text_title_incar",{
+        text = G_lang.get("lang_pet_incar_attr_title"),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    csbLayer:updateLabel("Text_tip",{
+        text = G_lang.get("lang_pet_incar_tip"),
+        color = G_Colors.COLOR_SCENE_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    }):setLocalZOrder(100)
+
+    local btnIncarPreview = csbLayer:getSubNodeByName("Button_incar_preview")
+    btnIncarPreview:addClickEventListenerEx(function(sender)
+        self:_onOpenShowSkillLayer()
+    end)
+
+    for i = 1,PetConst.PET_INCAR_SLOT_NUM do
+        csbLayer:updateLabel("Text_title_skill_"..i,{
+            text = G_lang.get("lang_pet_incar_skill_desc",{slot = i}),
+            color = G_Colors.COLOR_SCENE_TIP,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        })
+
+        csbLayer:updateLabel("Text_skill_"..i,{
+            text = "",
+            color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        })
+
+        local slotNode = csbLayer:getSubNodeByName("ProjectNode_"..i)
+        slotNode:getSubNodeByName("Panel_touch"):addTouchEventListenerEx(function(sender,state)
+            local petId = G_Me.petData:getPetIdByInCarSlot(i)
+            local isActive = G_Me.petData:isInCarActivedBySlot(i)
+            self:_onTouchSlotListener(sender,state,slotNode,i,petId > 0 and isActive)
+        end)
+    end
+
+    self:_updateView()
+end
+
+function PetCultivateInCarLayer:_onTouchSlotListener(sender,state,slotNode,slot,isMove)
+    if state == ccui.TouchEventType.began then
+        self._moveStartPos = sender:getTouchBeganPosition()
+        self._slotPos = cc.p(slotNode:getPosition())
+        slotNode:setLocalZOrder(99)
+    elseif state == ccui.TouchEventType.moved then
+        if isMove then
+            local movePos = sender:getTouchMovePosition()
+            local posX,posY = slotNode:getPosition()
+            slotNode:setPosition(posX + movePos.x - self._moveStartPos.x,posY + movePos.y - self._moveStartPos.y)
+            self._moveStartPos = movePos
+
+            local moveOffsetX = math.abs(movePos.x-sender:getTouchBeganPosition().x)
+            local moveOffsetY = math.abs(movePos.y-sender:getTouchBeganPosition().y)
+            --移动缩放
+            if moveOffsetX > 10 or moveOffsetY > 10 then
+                slotNode:setScale(0.8)
+            end
+        end
+    elseif state == ccui.TouchEventType.ended then
+        local curPosX,curPosY = slotNode:getPosition()
+        local curSlot = self:_getSlotByPos(curPosX,curPosY,slot)
+        --slot与curSlot交换
+        if curSlot > 0 then
+            --激活的槽才能被交换
+            if G_Me.petData:isInCarActivedBySlot(curSlot) then
+                G_HandlersManager.petHandler:sendPetSwapIncar(slot,curSlot)
+            else
+                G_Popup.tip(G_lang.get("lang_pet_incar_move_slot_tip1"))
+            end
+        else
+            local moveOffsetX = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+            local moveOffsetY = math.abs(sender:getTouchEndPosition().y-sender:getTouchBeganPosition().y)
+            --点击事件
+            if moveOffsetX < 10 and moveOffsetY < 10 then
+                local petId = G_Me.petData:getPetIdByInCarSlot(slot)
+                --有神兽，弹神兽化身窗
+                if petId > 0 then
+                    self:_onOpenInCarPop(slot)
+                else
+                    --没有神兽已激活，弹选择列表
+                    if G_Me.petData:isInCarActivedBySlot(slot) then
+                        self:_onOpenChooseLayer({
+                            slot = slot,
+                            inCarPetId = self._id
+                        })
+                    else
+                        G_Popup.tip(G_lang.get("lang_pet_incar_move_slot_tip1"))
+                    end 
+                end
+            end
+        end
+        slotNode:setPosition(self._slotPos)
+        slotNode:setLocalZOrder(1)
+        slotNode:setScale(1)
+    elseif state == ccui.TouchEventType.canceled then
+        slotNode:setPosition(self._slotPos)
+        slotNode:setLocalZOrder(1)
+        slotNode:setScale(1)
+    end
+end
+
+--打开选择化身神兽的选择界面
+function PetCultivateInCarLayer:_onOpenChooseLayer(params)
+    local PetInCarChooseLayer = require("app.scenes.pet.PetInCarChooseLayer")
+    local layer = PetInCarChooseLayer.new(PetInCarChooseLayer.PET_COMMON,params)
+    display.getRunningScene():addToPopupLayer(layer)
+end
+
+--打开选择化身神兽的技能展示界面
+function PetCultivateInCarLayer:_onOpenShowSkillLayer()
+    local PetInCarSkillShowLayer = require("app.scenes.pet.PetInCarSkillShowLayer")
+    local layer = PetInCarSkillShowLayer.new()
+    display.getRunningScene():addToPopupLayer(layer)
+end
+
+--打开化身弹窗
+function PetCultivateInCarLayer:_onOpenInCarPop(slot)
+    G_Popup.newPopup(function()
+        return require("app.scenes.pet.PetInCarPop").new(self._id,slot)
+    end)
+end
+
+--根据位置来定位是哪个槽位，没有在槽位上反回0
+function PetCultivateInCarLayer:_getSlotByPos(posX,posY,excludeSlot)
+    for i = 1,PetConst.PET_INCAR_SLOT_NUM do
+        if i ~= excludeSlot then
+            local slotNode = self._csbLayer:getSubNodeByName("ProjectNode_"..i)
+            local cPosx,cPosy = slotNode:getPosition()
+            local cSize = slotNode:getSubNodeByName("Image_out_frame"):getContentSize()
+            local mWidth = cSize.width/ 2
+            local mHeight = cSize.height / 2
+            if posX >= cPosx - mWidth and posX <= cPosx + mWidth and posY >= cPosy - mHeight and posY <= cPosy + mHeight then
+                return i
+            end
+        end
+    end
+    return 0
+end
+
+function PetCultivateInCarLayer:_updateView(isAni)
+    self:_updateAttrUI(isAni)
+    self:_updateSkillUI()
+    self:_updateSlotNode()
+end
+
+function PetCultivateInCarLayer:_updateAttrUI(isAni)
+    local attrs = G_Me.petData:getInCurAttrs()
+    local attrNode = self._csbLayer:getSubNodeByName("Node_attr")
+    for attrType,attrValue in pairs(attrs) do
+        local cfg = ConfigHelper.get("attribute_info",attrType)
+        if isAni then
+            attrNode:getSubNodeByName("Text_num_"..cfg.en_name):updateTxtValue(attrValue)
+        else
+            attrNode:updateLabel("Text_num_"..cfg.en_name,{
+                color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+                text = attrValue,
+                outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            })
+            attrNode:updateLabel("Text_title_"..cfg.en_name,{
+                color = G_Colors.COLOR_SCENE_TIP,
+                text = cfg.cn_name.."：",
+                outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            })
+        end
+    end
+end
+
+function PetCultivateInCarLayer:_updateSkillUI()
+    local csbLayer = self._csbLayer
+    for i = 1,PetConst.PET_INCAR_SLOT_NUM do
+        local skillDesc = PetUIHelper.getInCarSkillDesc(i)
+        csbLayer:updateLabel("Text_skill_"..i,skillDesc)
+    end
+end
+
+function PetCultivateInCarLayer:_updateSlotNode()
+    local csbLayer = self._csbLayer
+    local petUnit = G_Me.petData:getPetUnitById(self._id)
+    local cfg =  G_Me.petData:getPetCfgByIdAndRank(petUnit.baseId,petUnit.rank)
+
+    for i = 1,PetConst.PET_INCAR_SLOT_NUM do
+        local slotNode = csbLayer:getSubNodeByName("ProjectNode_"..i)
+        PetUIHelper.updateInCarIconNode(slotNode,i,cfg.color,true)
+   end
+end
+
+function PetCultivateInCarLayer:_onInCarUp(decodeBuffer)
+    self:_updateSlotNode()
+    self:_updateSkillUI()
+    local fromPetId = rawget(decodeBuffer,"old_id") or 0
+    local toPetId = rawget(decodeBuffer,"id") or 0
+    local slot = rawget(decodeBuffer,"slot") or 0
+    self:_showAttrsChangeTips(slot,fromPetId,toPetId)
+end
+
+function PetCultivateInCarLayer:_onInCarSwap(decodeBuffer)
+   self:_updateView()
+   G_Popup.tip(G_lang.get("lang_pet_incar_swap_success"))
+end
+
+function PetCultivateInCarLayer:_getPetCfg(petId)
+    if petId and petId > 0 then
+        local pUnit = G_Me.petData:getPetUnitById(petId)
+        return G_Me.petData:getPetCfgByIdAndRank(pUnit.baseId,pUnit.rank)
+    end
+    return nil
+end
+
+--属性飘字
+function PetCultivateInCarLayer:_showAttrsChangeTips(slot,fromPetId,toPetId)
+    local fromPetCfg = self:_getPetCfg(fromPetId)
+    local toPetCfg = self:_getPetCfg(toPetId)
+
+    local addAttack = fromPetCfg and -fromPetCfg.incar_atk or 0
+    local addDefense= fromPetCfg and -fromPetCfg.incar_def or 0
+    local addHp = fromPetCfg and -fromPetCfg.incar_hp or 0
+
+    addAttack = addAttack + (toPetCfg and toPetCfg.incar_atk or 0)
+    addDefense = addDefense + (toPetCfg and toPetCfg.incar_def or 0)
+    addHp = addHp + (toPetCfg and toPetCfg.incar_hp or 0)
+
+    local textTitle = (toPetId and toPetId > 0) and G_lang.get("lang_pet_incar_success") or G_lang.get("lang_text_sucessDwon")
+    local attrNode = self._csbLayer:getSubNodeByName("Node_attr")
+
+    local extendParams = {}
+    local isHaveAttrChange = false
+    if addAttack ~= 0 then
+        local attackNode = attrNode:getSubNodeByName("Text_title_attack")
+        local atkSize = attackNode:getContentSize()
+        local atkPost = attackNode:convertToWorldSpace(cc.p(atkSize.width / 2,0))
+        extendParams.atk = {
+            value = addAttack,
+            dstPos = atkPost,
+            callback = not isHaveAttrChange and handler(self,self._textSummaryFinishCallBack)
+        }
+        isHaveAttrChange = true
+    end
+
+    if addDefense ~= 0 then
+        local defenseNode = attrNode:getSubNodeByName("Text_title_defense")
+        local defSize = defenseNode:getContentSize()
+        local defPost = defenseNode:convertToWorldSpace(cc.p(defSize.width / 2,0))
+        extendParams.def = {
+            value = addDefense,
+            dstPos = defPost,
+            callback = not isHaveAttrChange and handler(self,self._textSummaryFinishCallBack)
+        }
+        isHaveAttrChange = true
+    end
+
+     if addHp ~= 0 then
+        local hpNode = attrNode:getSubNodeByName("Text_title_hp")
+        local hpSize = hpNode:getContentSize()
+        local hpPost = hpNode:convertToWorldSpace(cc.p(hpSize.width / 2,0))
+        extendParams.hp = {
+            value = addHp,
+            dstPos = hpPost,
+            callback = not isHaveAttrChange and handler(self,self._textSummaryFinishCallBack)
+        }
+        isHaveAttrChange = true
+    end
+
+    local endY = PetUIHelper.showAddAttrsTips(textTitle,extendParams,cc.p(0,110))
+    local nowPower = G_Me.userData.power
+    local difPower = nowPower - self._lastPower
+    self._lastPower = nowPower
+    if difPower > 0 then
+        G_Popup.newPowerAddEffect(difPower,endY + 150)
+    end
+end
+
+function PetCultivateInCarLayer:_textSummaryFinishCallBack()
+    self:_updateAttrUI(true)
+end
+
+function PetCultivateInCarLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    display:getRunningScene():clearTextSummary()
+
+    if self._csbLayer then
+        self._csbLayer:removeFromParent()
+        self._csbLayer = nil 
+    end
+    self._moveStartPos = nil
+    self._slotPos = nil
+end
+
+return PetCultivateInCarLayer

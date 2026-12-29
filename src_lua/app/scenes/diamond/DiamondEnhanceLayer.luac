@@ -1,0 +1,708 @@
+--DiamondEnhanceLayer.lua
+
+--[====================[
+
+    宝石养成强化
+    作者：ywj
+    
+]====================]
+
+local DiamondEnhanceLayer = class("DiamondEnhanceLayer",function()
+    return cc.Layer:create()
+end)
+
+local EquipmentInfo = require("app.cfg.equipment_info")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+local TypeConverter = require "app.common.TypeConverter"
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local DiamondCommon = require("app.scenes.diamond.DiamondCommon")
+local DiamondConst = require("app.const.DiamondConst")
+local TeamUIHelper = require("app.scenes.team.TeamUIHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+
+
+
+local EQUIP_IMAGE_NAME = "equip_image"
+
+function DiamondEnhanceLayer:ctor()
+
+    self:setNodeEventEnabled(true)
+
+    --初始化参数
+    self._lastPower = nil   -- 当前战力
+    self._isPlaying = false
+    self._csbNode = nil
+    self._btnEffectNode = nil  --按钮特效
+    self._choosedId = 0   --选择强化的宝石ID
+    self._diamondNode = nil   --宝石选择框
+end
+
+function DiamondEnhanceLayer:initUI()
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("DiamondEnhanceLayer","diamond"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    --界面初始化
+    self:_initEnhancePageView()
+
+end
+
+function DiamondEnhanceLayer:_initEnhancePageView( ... )
+    --初始化隐藏
+	UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {
+		imgUrl="bg_bsqh_01",
+		alignType=display.CENTER,
+		tagName = "Image_bg_all"
+	})
+
+    self._diamondNode = self._csbNode:getSubNodeByName("Node_diamond")
+	local panelTouch = self._diamondNode:getSubNodeByName("Panel_touch")
+	-- panelTouch:setSwallowTouches(true)
+	panelTouch:addTouchEventListener(handler(self,self._onClickComposeItem))
+
+    --更新界面
+    self:_updateView()
+    --属性箭头动画加载
+    -- self:addStaticEffects()
+end
+
+function DiamondEnhanceLayer:_onClickComposeItem(sender,state )
+	if(state == ccui.TouchEventType.began)then
+		return true
+	elseif(state == ccui.TouchEventType.ended)then
+		local layer = require("app.scenes.diamond.DiamondEnhanceChooseLayer").new(function(choosedId) 
+            self:_chooseLayerBack(choosedId)
+        end)
+        display.getRunningScene():addToPopupLayer(layer)
+	elseif(state == ccui.TouchEventType.canceled)then
+
+	end
+end
+
+function DiamondEnhanceLayer:_chooseLayerBack(choosedId)
+	self._choosedId = choosedId
+	self:_updateView()
+end
+
+--导入数据，添加事件监听器
+function DiamondEnhanceLayer:onEnter()
+    -- 获取当前战力
+	self._lastPower = G_Me.userData.power
+    self:initUI()
+    -- 事件注册
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIAMOND_INTENSIFY, self.updateSucceed, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIAMOND_REFINED, self.updateRefinedSucceed, self)
+end
+
+--移除事件监听器
+function DiamondEnhanceLayer:onExit()
+
+    uf_eventManager:removeListenerWithTarget(self)
+
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+
+end
+
+--更新
+function DiamondEnhanceLayer:_updateView(showAni)
+    local data = G_Me.diamondData:getDiamond(self._choosedId)
+    local commonIconNode = self._diamondNode:getSubNodeByName("ProjectNode_item")
+    if not data then 
+		self._csbNode:getSubNodeByName("Panel_1"):setVisible(false)  --属性
+		UpdateNodeHelper.updateCommonIconNode(commonIconNode, {},nil)
+		self._diamondNode:updateImageView("Image_plus", {visible = true}) --加号
+		self._diamondNode:updateLabel("Text_status", {visible = false})
+		self._diamondNode:updateImageView("Image_icon_icon", {visible = false}) --图标
+		self._diamondNode:updateImageView("Image_icon_pattern", {texture = G_Url:getUI_frame("img_frame_01bg"),})
+		self._diamondNode:updateImageView("Image_icon_bg", {texture = G_Url:getUI_frame("img_frame_01"),})
+	else
+        self._csbNode:getSubNodeByName("Panel_1"):setVisible(true)
+		self._diamondNode:updateImageView("Image_plus", {visible = false}) --加号
+		self._diamondNode:updateLabel("Text_status", {visible = true,
+			text = data.cfgData.name,
+			color = G_Colors.getColor(data.cfgData.color),
+			outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+			outlineSize = 2
+		}) --说明文字
+		self._diamondNode:updateImageView("Image_icon_icon", {visible = true}) --图标
+
+		local params = {
+			type = TypeConverter.TYPE_DIAMOND,
+			value = self._choosedId,
+            level = DiamondCommon.getEnhanceLv(self._choosedId),
+		}
+		UpdateNodeHelper.updateCommonIconNode(commonIconNode, params,nil)
+        local attrs = DiamondCommon.getDiamondEnhanceAttr(self._choosedId)
+        --判断是否是可精炼的宝石
+        local isRefined = DiamondCommon.canRefined(self._choosedId)
+        --更新属性
+        self:updateNotFinishAttrsLable(attrs,showAni,not isRefined)
+        --更新材料
+        self:_refreshCostItems(not isRefined)
+        --更新按钮
+        self:initDevelopBtns(true,not isRefined)
+        --更新银两元宝消耗
+        self:_updateAwakenCostInfo()
+	end
+end
+
+--更新按钮状态
+function DiamondEnhanceLayer:initDevelopBtns(enable,isEnhance)
+    
+    local awakenBtn = self._csbNode:getSubNodeByName("ProjectNode_awaken")
+    UpdateButtonHelper.updateBigButton(awakenBtn,{ 
+        desc = isEnhance and G_lang.get("common_btn_enhance") or G_lang.get("lang_diamond_Refined"),
+        state = enable and UpdateButtonHelper.STATE_NORMAL or UpdateButtonHelper.STATE_GRAY,
+        callback = handler(self, self._onAwaken)
+    })
+    self._csbNode:updateLabel("Text_title_need_level", {
+        visible = false,
+    })
+end
+
+--强化按钮回调
+function DiamondEnhanceLayer:_onAwaken( ... )
+
+    -- if self._isPlaying then
+    --     return
+    -- end
+    --判断是否是可精炼的宝石
+    local isRefined = DiamondCommon.canRefined(self._choosedId)
+    if isRefined then
+        local constList = DiamondCommon.getStarUpCost(self._choosedId)
+        for i=1, #constList do
+            local material_type = constList[i].type
+            if material_type > 0 then
+                local material_value = constList[i].value
+                local material_size = constList[i].size
+                local itemNum = G_Me.propsData:getPropItemNum(material_value)
+    
+                if itemNum < material_size then
+                    G_Popup.newPopup(function()
+                        return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_ITEM,
+                            material_value,false)
+                    end)
+                    return
+                end
+            end
+        end
+        self:_sendRefined()
+    else
+        --判断道具够不够
+        local cfgInfo = G_ConfigHelper.match("wing_gem_intensify",function (cfgInfo) 
+            return cfgInfo.gem_id == self._choosedId
+        end)
+        for i=1, DiamondConst.DIAMOND_ENHANCE_MATERIAL_MAX_NUM do
+            local material_type = cfgInfo["cost_type"..i]
+            if material_type > 0 then
+                local material_value = cfgInfo["cost_value"..i]
+                local material_size = cfgInfo["cost_size"..i]
+                local itemNum = G_Me.propsData:getPropItemNum(material_value)
+    
+                if itemNum < material_size then
+                    G_Popup.newPopup(function()
+                        return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_ITEM,
+                            material_value,false)
+                    end)
+                    return
+                end
+            end
+        end
+    
+        G_Responder.enoughMoney(self._costMoney,function()
+            self:_sendAwaken()
+        end)
+    end
+  
+end
+
+--发送强化
+function DiamondEnhanceLayer:_sendAwaken( )
+
+    -- self._isPlaying = true
+    local data = G_Me.diamondData:getDiamond(self._choosedId)
+    -- dump(data)
+    G_HandlersManager.DiamondHandler:sendGemIntensify(data.wingId,data.pos,data.id)
+    
+end
+
+--发送精炼
+function DiamondEnhanceLayer:_sendRefined( )
+
+    -- self._isPlaying = true
+    local data = G_Me.diamondData:getDiamond(self._choosedId)
+    -- dump(data)
+    G_HandlersManager.DiamondHandler:sendGemRefine(data.wingId,data.pos,data.id)
+    
+end
+
+function DiamondEnhanceLayer:_updateAwakenCostInfo()
+    --更新价格
+    local awaken_consume = 0
+    local cfgInfo = G_ConfigHelper.match("wing_gem_intensify",function (cfgInfo) 
+        return cfgInfo.gem_id == self._choosedId
+    end)
+
+    local isAwakenLimited = DiamondCommon.canRefined(self._choosedId)
+
+    if isAwakenLimited then
+        self._csbNode:updateLabel("Text_awaken_money",{ visible = false })
+        self._csbNode:getSubNodeByName("Image_awaken_money"):setVisible(false)
+        return
+    end
+
+    awaken_consume = cfgInfo.cost_size2
+    self._costMoney = awaken_consume  --记录下银两消耗
+    self._csbNode:getSubNodeByName("Image_awaken_money"):setVisible(true)
+    self._csbNode:updateLabel("Text_awaken_money",
+        {   text = tostring(awaken_consume),
+            color = G_Me.userData.money < awaken_consume and G_Colors.COLOR_POPUP_NOTE
+                or G_Colors.COLOR_SCENE_DESC_NOTE,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize = 2,
+            visible = true })
+
+end
+
+--刷新itemNodes状态
+function DiamondEnhanceLayer:_refreshCostItems(isEnhance)
+
+    -- local needCostItem1 = true
+    if isEnhance then
+        for i=1, DiamondConst.DIAMOND_ENHANCE_MATERIAL_MAX_NUM do
+            local costItem = self._csbNode:getSubNodeByName("Node_cost"..i)
+            local cfgInfo = G_ConfigHelper.match("wing_gem_intensify",function (cfgInfo) 
+                return cfgInfo.gem_id == self._choosedId
+            end)
+            local material_value = cfgInfo["cost_value"..i]
+            local material_type = cfgInfo["cost_type"..i]
+            local material_size = cfgInfo["cost_size"..i]
+    
+            costItem:setVisible(material_type > 0)
+    
+            if material_type > 0 then
+                local itemParams = TypeConverter.convert({
+                        type = material_type,
+                        value = material_value,
+                        levelVisible = false,
+                        size = material_size,
+                        nameVisible = false,
+                        sizeVisible = false,
+                    })
+                TeamUIHelper.updateIconTupoCost(costItem,itemParams,handler(self,self._jumpToGet))
+                -- costItem:setPositionX(needCostItem1 and self._costItemPosX[i] or self._costItemPosX[1])
+            -- else
+                -- needCostItem1 = false
+            end 
+        end
+    else
+        local constList = DiamondCommon.getStarUpCost(self._choosedId)
+        for i = 1,#constList do
+            local costItem = self._csbNode:getSubNodeByName("Node_cost"..i)
+            local material_value = constList[i].value
+            local material_type = constList[i].type
+            local material_size = constList[i].size
+    
+            costItem:setVisible(material_type > 0)
+    
+            if material_type > 0 then
+                local itemParams = TypeConverter.convert({
+                        type = material_type,
+                        value = material_value,
+                        levelVisible = false,
+                        size = material_size,
+                        nameVisible = false,
+                        sizeVisible = false,
+                    })
+                TeamUIHelper.updateIconTupoCost(costItem,itemParams,handler(self,self._jumpToGet))
+                -- costItem:setPositionX(needCostItem1 and self._costItemPosX[i] or self._costItemPosX[1])
+            -- else
+                -- needCostItem1 = false
+            end 
+        end
+    end
+
+
+end
+
+function DiamondEnhanceLayer:_jumpToGet(sender,params,isEnough)
+    --if(isEnough == true)then
+    --    G_Popup.showBaseInfo(params.type,params.value)
+    --else
+        G_Popup.newPopup(function ()
+            return require("app.scenes.common.guiderPop.ItemGuiderPop").new(params.type,params.value)
+        end)
+    --end
+end
+
+
+--加载动画展示
+function DiamondEnhanceLayer:addStaticEffects()
+
+    --EquipCommon.playFloatEffect(self._equipImage)
+
+    --属性箭头动画
+    for i=1, EquipCommon.ENHANCE_ATTR_NUM do
+        local arrowImage = self._csbNode:getSubNodeByName("Image_arrow"..i)
+        TeamUtils.playBlinkEffect(arrowImage)
+    end
+
+    local equipBgImage = self._csbNode:getSubNodeByName("Image_equip_bg")
+    equipBgImage:setScale(1.1)
+
+    local parentSize = equipBgImage:getContentSize()
+
+    TeamUtils.playEffect("effect_qhzb_tuz", {x=parentSize.width*0.37,y=parentSize.height*0.82}, 
+        equipBgImage)
+
+    local huoluxing = TeamUtils.playEffect("effect_qhzb_xing", {x=parentSize.width*0.61,y=parentSize.height*0.42}, 
+        equipBgImage)
+    huoluxing:setRotation(90)
+    huoluxing:setOpacity(100)
+    huoluxing:setScaleY(0.3)
+
+end
+
+--按钮动画
+function DiamondEnhanceLayer:_playButtonEffect(btnNode, isPlay)
+
+    if not btnNode then return end
+
+    isPlay = isPlay or false
+
+    if self._btnEffectNode == nil and isPlay then 
+        self._btnEffectNode = RoundEffectHelper.addBigBtnRoundEffect(btnNode)
+    elseif self._btnEffectNode and not isPlay then
+        self._btnEffectNode:removeFromParent(true)
+        self._btnEffectNode = nil
+    end
+end
+
+--更新升级前属性
+function DiamondEnhanceLayer:updateLeftAttrsLable( attrs, showAni, isEnhance, curLevel )
+    -- body
+
+    local level = DiamondCommon.getEnhanceLv(self._choosedId)
+
+    local maxLevel = DiamondConst.DIAMOND_ENHANCE_MAX_LV
+ 
+    local attrs = attrs  or {} 
+    local attrNum = math.min(table.nums(attrs),DiamondConst.DIAMOND_ENHANCE_ATTR_NUM)
+    local data = G_Me.diamondData:getDiamond(self._choosedId)
+    self._csbNode:updateLabel("Text_equipName1", {
+        text = data.cfgData.name,
+        color = G_Colors.getColor(data.cfgData.color),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    self:_playNumberScaleAni(self._csbNode:getSubNodeByName("Text_equipName1"), false)
+    self:_playNumberScaleAni(self._csbNode:getSubNodeByName("Text_equipName1"), showAni)
+
+
+    for i=1, DiamondConst.DIAMOND_ENHANCE_ATTR_NUM do
+        self._csbNode:updateLabel("Text_add"..i,
+        { 
+            text = attrNum >= i and attrs[i].type..attrs[i].type_suffix or "", 
+            visible = attrNum >= i,
+            color = G_Colors.COLOR_SCENE_TIP,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        })
+        self._csbNode:updateLabel("Text_addValue"..i,
+        { 
+            text = attrNum >= i and tostring(0) or "", 
+            visible = attrNum >= i,
+            color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        })
+
+        if attrNum >= i then
+            local addValueLable = self._csbNode:getSubNodeByName("Text_addValue"..i)
+            self:_playNumberScaleAni(addValueLable, false)
+            self:_playNumberScaleAni(addValueLable, showAni)
+
+            if showAni then
+                addValueLable:updateTxtValue(
+                    tostring(attrs[i].value)..attrs[i].value_suffix)
+            else
+                addValueLable:stopUpdateSchedule()
+                --停止缩放动作
+                addValueLable:stopAllActions()
+                addValueLable:setScale(1)
+                addValueLable:setString(tostring(attrs[i].value..attrs[i].value_suffix))               
+            end
+            --addValueLable:setString(tostring(attrs[i].value))
+
+        end
+
+    end
+
+end
+
+
+--更新升级后属性
+function DiamondEnhanceLayer:updateRightAttrsLable(attrs, nextAttrs, showAni, isEnhance, nextLevel )
+
+    -- body
+    local level = DiamondCommon.getEnhanceLv(self._choosedId)
+    local maxLevel = DiamondConst.DIAMOND_ENHANCE_MAX_LV
+ 
+    local nextLevel = nextLevel or level + 1
+    local nextMaxLevel = maxLevel
+
+    --当前属性
+    local attrs = attrs  or {} 
+    local attrNum = math.min(table.nums(attrs),DiamondConst.DIAMOND_ENHANCE_ATTR_NUM)
+
+    --下级属性
+    local nextAttrs = nextAttrs  or {} 
+    local nextAttrNum = math.min(table.nums(nextAttrs),DiamondConst.DIAMOND_ENHANCE_ATTR_NUM)
+
+    local nextId = isEnhance and DiamondCommon.getEnhanceNextDiamond(self._choosedId) or DiamondCommon.getRefinedNextDiamond(self._choosedId)
+    local Diamond_info = require "app.cfg.wing_gem_info"
+    local data = Diamond_info.get(nextId)
+    self._csbNode:updateLabel("Text_equipName2", {
+        text = data.name,
+        color = G_Colors.getColor(data.color),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    })
+
+    local maxValueWidth = 0
+
+    self:_playNumberScaleAni(self._csbNode:getSubNodeByName("Text_equipName2"), false)
+    self:_playNumberScaleAni(self._csbNode:getSubNodeByName("Text_equipName2"), showAni)
+
+    --更新升级后属性
+    for i=1, DiamondConst.DIAMOND_ENHANCE_ATTR_NUM do
+        
+        local attr_value = 0
+        if attrNum >= i then
+            attr_value = attrs[i].value
+        end
+
+        self._csbNode:updateLabel("Text_nextAdd"..i,
+            { text = nextAttrNum >= i and nextAttrs[i].type..nextAttrs[i].type_suffix or "", 
+              visible = nextAttrNum >= i,
+              color = G_Colors.COLOR_SCENE_TIP,
+              outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+              outlineSize = 2 })
+        self._csbNode:updateLabel("Text_nextAddValue"..i,
+            { text = nextAttrNum >= i and tostring(nextAttrs[i].value)..nextAttrs[i].value_suffix or "", 
+              visible = nextAttrNum >= i,
+              color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+              outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+              outlineSize = 2 })
+
+        self._csbNode:updateLabel("Text_nextAddNum"..i,
+            { outlineColor = G_Colors.COLOR_SCENE_OUTLINE,outlineSize = 2, 
+              text = nextAttrNum >= i and "+"..tostring(nextAttrs[i].value-attr_value)..nextAttrs[i].value_suffix
+                or "",
+              visible = nextAttrNum >= i})
+
+        self._csbNode:updateImageView("Image_arrow"..i, {visible = nextAttrNum >= i})  --箭头
+
+        local addText = self._csbNode:getSubNodeByName("Text_nextAddValue"..i)
+
+        if addText:getContentSize().width > maxValueWidth then
+            maxValueWidth = addText:getContentSize().width
+        end
+
+    end
+
+    --调整增加属性和箭头位置
+    for i=1,DiamondConst.DIAMOND_ENHANCE_ATTR_NUM do
+
+        local addText = self._csbNode:getSubNodeByName("Text_nextAddValue"..i)
+        local addNumText = self._csbNode:getSubNodeByName("Text_nextAddNum"..i)
+        local arrowImage = self._csbNode:getSubNodeByName("Image_arrow"..i)
+        arrowImage:setPositionX(addText:getPositionX()+maxValueWidth+10) 
+        addNumText:setPositionX(arrowImage:getPositionX()+10)
+
+    end
+
+end
+
+
+--更新属性 分：强化和升品两种情况  
+--isEnhance 是否是强化
+function DiamondEnhanceLayer:updateNotFinishAttrsLable( attrs, showAni, isEnhance )
+    
+    local attrNum = math.min(table.nums(attrs),DiamondConst.DIAMOND_ENHANCE_ATTR_NUM)
+
+    -- body
+    local level = DiamondCommon.getEnhanceLv(self._choosedId)
+    local maxLevel = DiamondConst.DIAMOND_ENHANCE_MAX_LV
+ 
+    local nextLevel = level == maxLevel and maxLevel or level + 1
+
+      --下级属性
+    local nextAttrs = {} 
+
+    nextLevel = nextLevel > level and nextLevel or level
+    --print("nnnnnnnnnnnnnnnnnnnnnext -------------------"..nextLevel)
+
+    if isEnhance then
+        local nextId = DiamondCommon.getEnhanceNextDiamond(self._choosedId)
+        if nextId ~= 0 then
+            nextAttrs = DiamondCommon.getDiamondEnhanceAttr(nextId)
+        end
+    else
+        --宝石精炼
+        local nextId = DiamondCommon.getRefinedNextDiamond(self._choosedId)
+        if nextId ~= 0 then
+            nextAttrs = DiamondCommon.getDiamondEnhanceAttr(nextId)
+        end
+    end
+
+    --更新升级前属性
+    self:updateLeftAttrsLable(attrs, showAni, isEnhance,level)
+
+    --更新升级后属性
+    self:updateRightAttrsLable(attrs, nextAttrs, showAni, isEnhance,nextLevel)
+
+end
+
+--更新属性
+function DiamondEnhanceLayer:updateFinishAttrsLable( attrs, showAni, isEnhance )
+    
+   self:updateLeftAttrsLable(attrs, showAni, isEnhance)
+
+end
+
+--更新属性
+function DiamondEnhanceLayer:updateAttrLabels( showAni )
+
+end
+
+--属性缩放效果
+function DiamondEnhanceLayer:_playNumberScaleAni(node, isPlay )
+
+    if isPlay then
+        EquipCommon.runScaleAnimation(node)
+    else
+        node:stopAllActions()
+        node:setScale(1)
+    end
+
+end
+
+
+--强化成功返回
+function DiamondEnhanceLayer:updateSucceed(decodeBuffer)
+    --判断是否强化+5，如果+5则直接卸下
+    local newID = rawget(decodeBuffer, "new_id") or 0
+    local oldId = rawget(decodeBuffer, "gem_id") or 0
+    if newID ~= 0 then
+        if DiamondCommon.getEnhanceLv(newID) >= 5 then
+            if DiamondCommon.canRefined(newID) then
+                self._choosedId = newID
+            else
+                self._choosedId = 0
+            end
+        else
+            self._choosedId = newID
+        end
+        -- self:_updateView(true)
+        self:_showAttrsChangeTips(1,oldId,newID)
+        G_Popup.newPopup(function()
+            return require("app.scenes.diamond.DiamondEnhanceResultNode").new(oldId,newID,true,function()
+                self:_updateView(true)
+            end)
+        end,false)
+    end
+end
+
+--精炼成功返回
+function DiamondEnhanceLayer:updateRefinedSucceed(decodeBuffer)
+    local newID = rawget(decodeBuffer, "new_id") or 0
+    local oldId = rawget(decodeBuffer, "gem_id") or 0
+    self:_showAttrsChangeTips(2,oldId,newID)
+    G_Popup.newPopup(function()
+        return require("app.scenes.diamond.DiamondEnhanceResultNode").new(oldId,newID,false,function()
+            self._choosedId = 0
+            self:_updateView()
+        end)
+    end,false)
+end
+
+--飘字 showType (1.强化，2.精炼)
+function DiamondEnhanceLayer:_showAttrsChangeTips(showType,oldId,newID)
+	showType = showType or 1
+    local endY = display.height / 2
+    local _,currAttr = DiamondCommon.getDiamondEnhanceAttr(newID)
+    local _,oldAttr = DiamondCommon.getDiamondEnhanceAttr(oldId)
+    for k, v in pairs(oldAttr) do
+        if currAttr[k] ~= nil then
+            currAttr[k] = currAttr[k] - v
+        else
+            currAttr[k] = -v
+        end
+    end
+    local textTitle = G_lang.get("lang_diamond_enhance_success"..showType)
+    local pos = cc.p(display.width / 2, display.height / 2 + 200)
+    --属性变化飘字
+    local extendParams = {}
+    local otherContents = {}
+    for attrType,attrValue in pairs(currAttr) do
+        if attrValue ~= 0 then
+            local text = "team_txt_knight_attr_add"
+            if attrValue < 0 then
+                text = "team_txt_knight_attr_sub"
+            end
+            local bAttr, bValue = GlobalFunc.getAttrDesc(attrType,attrValue)
+
+            otherContents[#otherContents + 1] = {
+                text  = G_lang.get(text,{attrName = bAttr,attrValue = bValue}),
+                dstPos = pos,
+                group = 2,
+                callback = nil
+            }
+        end
+    end
+    if #otherContents <= 0 then
+        return
+    end
+    
+    local nowPower = G_Me.userData.power
+    local difPower = nowPower - self._lastPower
+    self._lastPower = nowPower
+    if difPower > 0 then
+        extendParams.otherContent = otherContents
+        endY = require("app.scenes.pet.PetUIHelper").showAddAttrsTips(textTitle,extendParams,cc.p(0,110))
+        G_Popup.newPowerAddEffect(difPower,endY + 150)
+    end
+
+end
+
+
+--清掉所有action
+function DiamondEnhanceLayer:_finishDevelop( ... )
+
+    -- body
+    self._isPlaying = false
+
+    --self._isJumpToPage = false
+
+    self:stopAllActions()
+
+    --删除各种特效
+    self._equipImagePanel:removeAllChildren()
+
+    -- local equipImage = self:_getPageEquip()
+    -- equipImage:setPosition(self:_getPageEquipPos())
+                        
+    self:initDevelopBtns(true)
+
+    --self:updateSucceed()
+
+end
+
+
+
+return DiamondEnhanceLayer

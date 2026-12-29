@@ -1,0 +1,481 @@
+---@diagnostic disable: need-check-nil
+--[[
+    [6.3.0]-冒险界面优化
+    by:蓝翼柯
+    date:2022.6.16（少年节快乐！）
+]]
+
+local AdventureNewLayer = class("AdventureNewLayer",function()
+	return display.newScene("AdventureNewLayer")
+end)
+
+local AdventureNewConfig = require("app.scenes.adventureNew.AdventureNewConfig")
+local RedPointHelper = require("app.common.RedPointHelper")
+local ShaderUtils = require("app.common.ShaderUtils")
+
+function AdventureNewLayer:ctor(index)
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+    self._curViewIndex = index or  1--当前页签索引
+    self._scrollViewList = {}--页签集合
+	self._scrollViewPosYList = {}   --纵向滚动偏移
+	self._scrollViewMaxHight = {}   --页签最大高度
+	self._clicked = false
+	self._iconPanel = nil
+    self._iconListViews = {}
+	self._iconListContentOffset = nil
+    self._buildLists = {}--建筑节点集合
+end
+
+function AdventureNewLayer:onEnter()
+    self:initUI()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO,self.updateView,self)
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+end
+
+function AdventureNewLayer:initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("AdventureNewLayer","adventure"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(cc.size(display.width, display.height))
+    ccui.Helper:doLayout(self._csbNode)
+
+    self:initTab()
+
+	self._iconPanel = self._csbNode:getSubNodeByName("Panel_icon")
+	self._iconPanel:setSwallowTouches(true)
+
+    self:_onTabClick(self._curViewIndex,true)
+
+    local touchPanel = ccui.Layout:create()
+	touchPanel:setName("Panel_tab_touch")
+	touchPanel:setAnchorPoint(0, 0)
+	touchPanel:setContentSize(display.width, display.height - 360)-- 底部距离 220 顶部距离140
+	touchPanel:setTouchEnabled(true)
+    touchPanel:setSwallowTouches(false)
+    touchPanel:setPositionY(220)
+	self._csbNode:addChild(touchPanel)
+
+    touchPanel:addTouchEventListener(function ( sender,state)
+		if state == ccui.TouchEventType.ended then
+            local moveOffsetY = math.abs(sender:getTouchEndPosition().y - sender:getTouchBeganPosition().y)
+            if moveOffsetY > 50 then
+                return
+            end
+
+            local moveOffsetX = sender:getTouchEndPosition().x - sender:getTouchBeganPosition().x
+            if moveOffsetX < -50 then
+                self:_onTabClick(self._curViewIndex + 1,false,false)
+            elseif moveOffsetX > 50 then
+                self:_onTabClick(self._curViewIndex - 1,false,false)
+            end
+        end
+	end)
+end
+
+--初始化页签以及页签红点，后续红点只更新当前页签，其他页签不必要更新
+function AdventureNewLayer:initTab()
+    for i = 1, AdventureNewConfig.TAB_COUNT do
+        self._csbNode:updateButton("Button_tab" .. i,{
+            callback = function ()
+                self:_onTabClick(i,false)
+            end
+        })
+
+        local funcIdList = AdventureNewConfig.layerbuilding[i] or {}
+        local hasRed = false
+        for _, value in ipairs(funcIdList) do
+            hasRed = RedPointHelper.isValueReach(value.funcId)
+            if hasRed then
+                break
+            end
+        end
+        self._csbNode:getSubNodeByName("Button_tab" .. i):getSubNodeByName("Image_red_point"):setVisible(hasRed)
+    end
+end
+
+--更新页签
+function AdventureNewLayer:updateTab()
+    --更新顶部页签按钮
+    local function setUpButton(button, toDownState)
+        button:setEnabled(not toDownState)
+        button:setBright(true)
+        button:setBrightStyle(toDownState and ccui.BrightStyle.highlight or ccui.BrightStyle.none)
+    end
+
+    for i = 1, AdventureNewConfig.TAB_COUNT do
+        local tabNode = self._csbNode:getSubNodeByName("Button_tab" .. i)
+        setUpButton(tabNode, self._curViewIndex == i)
+
+        local funcIdList = AdventureNewConfig.layerbuilding[i] or {}
+        local isVisible = false
+        for _, value in ipairs(funcIdList) do
+            isVisible = G_Responder.funcIsVisible(value.funcId)
+            if isVisible then
+                break
+            end
+        end
+        tabNode:getSubNodeByName("Image_lock"):setVisible(not isVisible)
+        if not isVisible then
+            tabNode:getSubNodeByName("Image_red_point"):setVisible(false)
+        end
+    end
+end
+
+function AdventureNewLayer:_onTabClick(i,isInit,isTouchScroll)
+    if self._curViewIndex == i and not isInit then
+        return
+    end
+    if i > AdventureNewConfig.TAB_COUNT then
+        i = 1
+    elseif i < 1 then
+        i = AdventureNewConfig.TAB_COUNT
+    end
+
+    local funcIdList = AdventureNewConfig.layerbuilding[i] or {}
+    local isVisible,minLevel = false,999
+    for _, value in ipairs(funcIdList) do
+        local level =  G_Responder.getFunctionLevel(value.funcId)
+
+        minLevel = math.min(minLevel,level)
+        if G_Me.userData.level >= minLevel then
+            isVisible = true
+            break
+        end
+    end
+    if not isVisible then
+        if isTouchScroll ~= true then
+            G_Popup.langTip("lang_adventure_new_tab_tip",{
+                minLevel = minLevel,
+            })
+        end
+        return
+    end
+
+    local scrollView = self._scrollViewList[self._curViewIndex]
+    if scrollView ~= nil then
+        self._scrollViewPosYList[self._curViewIndex] = scrollView:getInnerContainer():getPositionY()
+    end
+
+    self._curViewIndex = i
+    self:updateTab()
+
+    self:updateScrollView()
+    self:updateIconListView()
+end
+
+--更新滚动列表
+function AdventureNewLayer:updateScrollView()
+    local scrollView = self._scrollViewList[self._curViewIndex]
+    if scrollView == nil then
+        scrollView = self:_createScrollView()
+        self._scrollViewList[self._curViewIndex] = scrollView
+        self._csbNode:getSubNodeByName("Panel_scrollview_list"):addChild(scrollView)
+    end
+
+    for k,v in pairs(self._scrollViewList) do
+        self._scrollViewList[k]:setVisible(k == self._curViewIndex)
+    end
+
+    --定位到上次滚动位置
+    local scrollViewPosY = self._scrollViewPosYList[self._curViewIndex] or 0
+    local maxHeight = self._scrollViewMaxHight[self._curViewIndex] or 0
+
+    if scrollViewPosY ~= 0 and maxHeight > display.height then
+    	local percent = 100 - scrollViewPosY / (display.height - maxHeight) * 100
+		scrollView:jumpToPercentVertical(percent)
+	else
+		scrollView:jumpToPercentVertical(100)
+	end
+
+    local hasRed = self:_updateBuild()
+    self._csbNode:getSubNodeByName("Button_tab" .. self._curViewIndex):getSubNodeByName("Image_red_point"):setVisible(hasRed)
+end
+
+function AdventureNewLayer:updateView()
+    self:updateTab()
+    self:_updateBuild()
+end
+
+--更新页签里的内容
+function AdventureNewLayer:_updateBuild()
+    local buildList = self._buildLists[self._curViewIndex] or {}
+    local hasRed = false
+    for k,v in pairs(buildList) do
+        local node = v.node
+        local funcId = v.funcId
+        local isOpen = G_Responder.funcIsOpened(funcId)
+
+        node:getSubNodeByName("Image_build_lock"):setVisible(not isOpen)
+        node:getSubNodeByName("Text_lock"):setVisible(not isOpen)
+        local isShowRed = RedPointHelper.isValueReach(funcId)
+        node:getSubNodeByName("Image_red_point"):setVisible(isOpen and isShowRed)
+
+        local sprite = node:getSubNodeByName("Image_build"):getVirtualRenderer():getSprite()
+        sprite:setGLProgram(ShaderUtils.getMaskShader(isOpen,0.7))
+
+        hasRed = hasRed or isShowRed
+    end
+
+    return hasRed
+end
+
+function AdventureNewLayer:_createScrollView()
+    if self._buildLists[self._curViewIndex] == nil then
+        self._buildLists[self._curViewIndex] = {}
+    end
+
+    local scrollView = ccui.ScrollView:create()
+    scrollView:setBounceEnabled(false)
+    scrollView:setDirection(ccui.ScrollViewDir.vertical)
+    scrollView:setTouchEnabled(true)
+    scrollView:setAnchorPoint(0, 0)
+    scrollView:setPosition(0,0)
+    scrollView:setSwallowTouches(false)
+    scrollView:setContentSize(cc.size(display.width, display.height))
+    scrollView:setName("Adventure_ScrollView" .. self._curViewIndex)
+
+    --建筑配置
+    local buildList = AdventureNewConfig.layerbuilding[self._curViewIndex] or {}
+    local buildCount = #buildList
+    local bgCount = math.ceil(buildCount / AdventureNewConfig.LAYER_BUILD_COUNT)
+    local imageBgUrl = G_Url:getUI_backgroundjpg(AdventureNewConfig.LAYER_BG[self._curViewIndex])
+
+    --加载界面节点
+    local maxHeight = display.height
+    for i = 1,bgCount do
+        local csbNode = cc.CSLoader:createNode(G_Url:getCSB("AdventureNewNode","adventure"))
+        scrollView:addChild(csbNode,-i)
+        csbNode:setPositionY((i - 1) * AdventureNewConfig.LAYER_IMAGE_HIGHT)
+
+        --算出实际最大高度
+        local curMaxHight = self:_initBuild(csbNode,i)
+        if curMaxHight > 0 then
+            maxHeight = AdventureNewConfig.LAYER_IMAGE_HIGHT * (i - 1) + curMaxHight
+        end
+
+        csbNode:updateImageView("Image_bg",{
+            texture = imageBgUrl,
+            ignoreContentAdaptWithSize = false
+        })
+    end
+    self._scrollViewMaxHight[self._curViewIndex] = maxHeight
+    scrollView:setInnerContainerSize(cc.size(display.width, maxHeight))
+
+    --假如最后一个建筑是处于当前图片外的，就得额外加一个图片补充上去
+    if buildCount % AdventureNewConfig.LAYER_BUILD_COUNT == 0 then
+        local imageNode = ccui.ImageView:create(imageBgUrl)
+		scrollView:addChild(imageNode,-1 - bgCount)
+        imageNode:setAnchorPoint(0, 0)
+        imageNode:setPositionY(bgCount * AdventureNewConfig.LAYER_IMAGE_HIGHT)
+    end
+
+    return scrollView
+end
+
+function AdventureNewLayer:_initBuild(csbNode,index)
+    local buildList = AdventureNewConfig.layerbuilding[self._curViewIndex] or {}
+    local layerCount = AdventureNewConfig.LAYER_BUILD_COUNT
+    local startIndex = (index - 1) * layerCount
+    local hight = 0
+    for i = 1,layerCount do
+        local id = startIndex + i
+        local buildData = buildList[id]
+        local buildNode = csbNode:getSubNodeByName("Node_bulid" .. i)
+        if buildData ~= nil then
+            buildNode:setVisible(true)
+
+            local funcId = buildData.funcId
+            buildNode:updateImageView("Image_build",{
+                texture = G_Url:getUI_adventure(buildData.img or ""),
+            })
+
+            buildNode:updateImageView("Image_build_name",{
+                texture = G_Url:getText_system(buildData.titleImg or ""),
+            })
+            buildNode:getSubNodeByName("Panel_build_touch"):addTouchEventListenerEx({
+                resultObj = buildNode:getSubNodeByName("Image_build"),
+                callback = function()
+                    self:_onBuildingClick(funcId)
+                end
+            })
+
+            --图片翻转,不能使用setScaleX，因为addTouchEventListenerEx用到了
+            if buildData.isFlipped ~= nil then
+                -- buildNode:getSubNodeByName("Image_build"):setScaleX(buildData.scaleX)
+                buildNode:getSubNodeByName("Image_build"):setFlippedX(buildData.isFlipped)
+            end
+
+            --建筑节点名，用于新手引导
+            if buildData.buildName then
+                buildNode:getSubNodeByName("Panel_build_touch"):setName(buildData.buildName)
+            end
+
+            buildNode:updateLabel("Text_lock",{
+                text = G_Responder.getFunctionDesc(funcId),
+                color = G_Colors.COLOR_SCENE_NOTE,
+                outlineColor = G_Colors.getColorOutline(G_Colors.RED_GOLD_ID),
+                outlineSize = 2,
+            })
+
+            if G_Responder.funcIsVisible(funcId) then
+                hight = AdventureNewConfig.BUILD_POS[i]
+            end
+
+            table.insert(self._buildLists[self._curViewIndex],{
+                node = buildNode,
+                funcId = funcId,
+            })
+        else
+            buildNode:setVisible(false)
+        end
+    end
+
+    return hight
+end
+
+function AdventureNewLayer:_onBuildingClick(functionId)
+	if self._clicked == true then
+		return
+	end
+
+	self._clicked = true
+	local entrance, isLayer = G_ModuleEntranceHelper.getEntranceByFuncId(functionId)
+
+	if entrance then
+		G_ModuleDirector:pushModule(functionId, function()
+			self._clicked = false
+			return entrance()
+		end, isLayer)
+	end
+
+	if G_Responder.funcIsOpened(functionId) == false then
+		self._clicked = false
+	end
+
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+end
+
+--更新快捷入口列表
+function AdventureNewLayer:updateIconListView()
+    local iconDataList = self:_getFastIconList(self._curViewIndex)
+	local panelSize = self._iconPanel:getContentSize()
+
+    local iconListView = self._iconListViews[self._curViewIndex]
+    if iconListView == nil then
+        iconListView = require("app.ui.WListView").new(panelSize.width,120,115,120,false)
+        iconListView:setCreateCell(function(view,idx)
+            local AdventureIconNewCell = require("app.scenes.adventureNew.AdventureIconNewCell")
+            return AdventureIconNewCell.new(handler(self,self._enterFastEntrance))
+        end)
+
+        self._iconPanel:addChild(iconListView)
+        self._iconListViews[self._curViewIndex] = iconListView
+    end
+
+    for k,v in pairs(self._iconListViews) do
+        self._iconListViews[k]:setVisible(k == self._curViewIndex)
+    end
+
+    iconListView:setUpdateCell(function(view,cell,idx)
+        cell:updateCell(iconDataList[idx+1].data,idx)
+    end)
+	iconListView:setCellNums(#iconDataList,false)
+
+	if self._iconListContentOffset ~= nil then
+		iconListView:setContentOffset(self._iconListContentOffset)
+	end
+
+	local fistNewLocation = self:_getFistShowNewCellLocation(iconDataList)
+	if fistNewLocation > 0 then
+		iconListView:setLocation(fistNewLocation-1, false)
+	end
+end
+
+--icon跳转
+function AdventureNewLayer:_enterFastEntrance(functionId,isShowNewImg )
+	--返回冒险定位上次点击用
+	self._iconListContentOffset = self._iconListViews[self._curViewIndex]:getContentOffset()
+	local entrance, isLayer = G_ModuleEntranceHelper.getEntranceByFuncId(functionId)
+	if entrance then
+		--点击后就消失
+		local isShowNew = isShowNewImg or false
+		G_Me.userBehaviorData:getAdventureShowNewSetting(functionId,isShowNew,true)
+
+		G_ModuleDirector:pushModule(functionId, function()
+			return entrance()
+		end, isLayer)
+	end
+end
+
+--获取该页签第一个显示为new字样的icon
+function AdventureNewLayer:_getFistShowNewCellLocation(iconDataList)
+	local location = 0
+	for i = 1,#iconDataList do
+		local data = iconDataList[i].data
+		local functionId = data.functionId
+		local isShowNew = data.isShowNew or false
+		local needShowNew = G_Me.userBehaviorData:getAdventureShowNewSetting(functionId,isShowNew)
+		if needShowNew  then
+			location = i
+			return location
+		end
+	end
+	return location
+end
+
+--获取该页签的icon列表
+function AdventureNewLayer:_getFastIconList(index)
+	--HD提审包差异化
+    if G_GameSetting:isAppHDTsPackage() then
+    	return {}
+    end
+
+    local iconConfigList = AdventureNewConfig.layerIconConfig[index] or {}
+	local iconList = {}
+	for i,data in ipairs(iconConfigList) do
+		--只显示可见的
+        if type(data.redFunc) == "function" then
+            if data.redFunc() and G_Responder.funcIsOpened(data.functionId) then
+                iconList[#iconList+1] = {
+                    data = data,
+                    order = i,
+                }
+            end
+        end
+	end
+
+    --调整显示顺序
+    table.sort(iconList, function ( a, b )
+    	local rewardA = a.data.rewardType or 0
+    	local rewardB = b.data.rewardType or 0
+    	if rewardA ~= rewardB then
+    		return rewardA > rewardB
+    	else
+    		return a.order < b.order
+    	end
+    end)
+
+	return iconList
+end
+
+function AdventureNewLayer:onExit()
+    local scrollView = self._scrollViewList[self._curViewIndex]
+    if scrollView ~= nil then
+        self._scrollViewPosYList[self._curViewIndex] = scrollView:getInnerContainer():getPositionY()
+    end
+
+	uf_eventManager:removeListenerWithTarget(self)
+    if self._csbNode ~= nil then
+	    self._csbNode:removeAllChildren(true)
+        self._csbNode = nil
+    end
+    self._scrollViewList = {}
+    self._iconListViews = {}
+    self._buildLists = {}
+    self._clicked = false
+	self._iconPanel = nil
+end
+
+return AdventureNewLayer

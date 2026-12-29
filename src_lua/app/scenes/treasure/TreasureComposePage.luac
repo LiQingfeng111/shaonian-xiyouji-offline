@@ -1,0 +1,557 @@
+--TreasureComposePage.lua
+
+--[====================[
+
+    宝物合成page
+    作者：kaka
+    
+]====================]
+
+
+local TreasureComposePage = class("TreasureComposePage", function()
+    return ccui.Layout:create()
+end)
+
+local TreasureInfo = require("app.cfg.treasure_info")
+local TreasureFragmentInfo = require("app.cfg.treasure_fragment_info")
+
+local EffectNode = require ("app.effect.EffectNode")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TypeConverter = require ("app.common.TypeConverter")
+local TreasureComposeFragmentItem = require("app.scenes.treasure.TreasureComposeFragment")
+
+local FramesInterval = 1/30    	--帧率
+local TotalFrames = 4     		--移动总帧数 
+local MoveRadius = 192    		--碎片移动轨迹半径
+local FragmentSize = cc.size(122,122)    --碎片ITEM size
+
+function TreasureComposePage:ctor(treasureId, pageSize, parentNode, ...)
+
+    self._treasureId = treasureId or 0
+
+    self._parentNode = parentNode
+
+    self._pageSize = pageSize or cc.size(display.width, display.height) 
+
+    self._fragmentIdList = {}  --碎片ID List
+
+    self._treasureCfgData = nil   --宝物配置数据
+
+    self._mainLayer = nil
+    self._circleBg = nil            --圆盘底图
+
+    self._itemButton = nil          --宝物图片
+
+    self._fragmentList = {}         --碎片Item list
+
+    --动画相关
+    self._firstEnter = true         --第一次进入
+
+    --self._fragmentEffectList = {}       --碎片动画集合
+    --self._effectComposeNode = nil       --合成动画
+    self._effectBgNode = nil            --宝物背景动画
+    self._effectFragmentNode  = nil     --获得碎片动画
+    self._composeCallback = nil         --合成动画回调
+
+    --移动相关参数
+
+    self._frameTimer = nil   		--计时器
+    self._currentFrame = 1          --当前帧 
+
+    self._centerX = 0    ----圆心坐标   圆盘中心点  固定的
+    self._centerY = 0   
+
+    self._startPoints = {}   --碎片起始位置和角度信息
+
+
+    self:setNodeEventEnabled(true)
+
+
+end
+
+--初始化碎片数据
+function TreasureComposePage:_initFragmentIdList( ... )
+    
+    self._fragmentIdList = {}
+
+    --目前宝物最多有6个碎片
+    for i=1, 6 do 
+        local key = string.format("treasure_fragment0%d_id",i)
+        local fragment_id = self._treasureCfgData[key]
+        if fragment_id > 0 then
+            self._fragmentIdList[#self._fragmentIdList+1] = fragment_id
+        end
+    end
+
+end
+
+function TreasureComposePage:onEnter()
+
+    self._treasureCfgData = TreasureInfo.get(self._treasureId)
+
+    assert(type(self._treasureCfgData) == "table" , " TreasureComposePage:_initData  treasure config data error~~~~~")
+
+    self:_initFragmentIdList()
+
+    self:_initUI()
+
+    self:_updateTreasure()
+
+end
+
+
+function TreasureComposePage:onExit()
+
+    uf_eventManager:removeListenerWithTarget(self)
+
+    if self._frameTimer ~= nil then
+        GlobalFunc.removeTimer(self._frameTimer)
+        self._frameTimer = nil
+    end
+
+    self:clearAllEffects()
+    self._composeCallback = nil
+
+    if self._mainLayer ~= nil then
+        self._mainLayer:removeFromParent(true)
+        self._mainLayer = nil
+    end
+
+
+end
+
+function TreasureComposePage:_initUI()
+
+    self._mainLayer = cc.CSLoader:createNode(G_Url:getCSB("TreasureComposePage","treasure"))
+    local container = self._mainLayer:getSubNodeByName("Panel_holder")
+    container:setContentSize(self._pageSize)
+    self:addChild(self._mainLayer)
+    ccui.Helper:doLayout(container)
+
+    self._circleBg = self:getSubNodeByName("Image_bg")
+
+    local size = self._circleBg:getContentSize()
+	
+	self._centerX = size.width/2
+	self._centerY = size.height/2
+
+    self._itemButton = self:getSubNodeByName("Button_item")
+    self._itemButton:setSwallowTouches(false)
+    self._itemButton:addTouchEventListenerEx(handler(self,self._onItemTouch))
+
+end
+
+
+function TreasureComposePage:_onItemTouch( sender,state )
+
+    -- body
+    if(state == ccui.TouchEventType.began)then
+        return true
+    elseif(state == ccui.TouchEventType.ended)then
+        local moveOffset = math.abs(sender:getTouchEndPosition().x-sender:getTouchBeganPosition().x)
+        if(moveOffset <= 20)then
+            G_Popup.showBaseInfo(TypeConverter.TYPE_TREASURE, self._treasureId)
+        end
+    elseif(state == ccui.TouchEventType.canceled)then
+
+    end
+end
+
+--检查碎片是否足够合成
+function TreasureComposePage:checkFragmentEnough()
+	--dump(self._fragmentIdList)
+    return G_Me.treasureFragmentData:checkFragmentEnough(self._fragmentIdList)
+end
+
+function TreasureComposePage:_updateTreasure( ... )
+    -- body
+
+    local treasureImage = G_Url:getImage_treasure(self._treasureCfgData.res_id)
+
+    --self._itemButton:loadTextureNormal(G_Url:getImage_treasure(1), ccui.TextureResType.localType)
+    self._itemButton:loadTextureNormal(treasureImage, ccui.TextureResType.localType)
+
+    UpdateNodeHelper.updateQualityLabel(self._mainLayer:getSubNodeByName("Text_item_name"),
+        self._treasureCfgData.color, self._treasureCfgData.name)
+
+    self._mainLayer:updateImageView("Image_category", G_Url:getTreasureTypeImage(self._treasureCfgData.treasure_type))
+
+end
+
+function TreasureComposePage:updatePage(treasure_id)
+
+    self:clearAllEffects()
+
+    --不用每次都去更新这些数据
+    if treasure_id and self._treasureId ~= treasure_id then
+        self._treasureId = treasure_id
+        self._treasureCfgData = TreasureInfo.get(self._treasureId)
+        
+        self:_initFragmentIdList()
+
+        self:_updateTreasure()
+
+    end
+
+    --碎片个数可能不一样了 所以要重新创建这个碎片node
+    if #self._fragmentList > 0 then
+        for i,v in ipairs(self._fragmentList)do
+            --v:stopAllActions()
+            v:removeFromParent(true)
+        end
+        self._fragmentList = {}
+    end
+
+    local angles = {}
+
+    --根据碎片数量计算碎片位置
+    --貌似最多只有6种
+    if #self._fragmentIdList == 2 then
+       angles = {0,180}
+    elseif #self._fragmentIdList == 3 then
+        angles = {90,-30,-150}
+    elseif #self._fragmentIdList == 4 then
+        angles = {90,0,270,180,}
+    elseif #self._fragmentIdList == 5 then
+        angles = {90,18,306,234,162}
+    elseif #self._fragmentIdList == 6 then
+        angles = {90,30,330,270,210,150}
+    --elseif #self._fragmentIdList == 7 then
+    --    local diff = 360/7
+    --    for i=1,7 do
+    --        angles[i] = 90 + diff*(i-4)
+    --    end
+    --elseif #self._fragmentIdList == 8 then
+    --    local diff = 360/8
+    --    for i=1,8 do
+    --        angles[i] = diff*(i-1)
+    --    end
+    end
+ 
+    for i=1,#angles do
+        if self._fragmentList[i] == nil then
+            self._fragmentList[i] = TreasureComposeFragmentItem.new(self._fragmentIdList[i])  
+            self._circleBg:addChild(self._fragmentList[i])
+
+            -- 添加一个名字，新手引导会用到，用id结尾，保证不重复
+            self._fragmentList[i]:setName("Node_treasure_fragment_"..self._fragmentList[i]:getFragmentId())
+
+            --不是第一次进来直接设定位置
+            if self._firstEnter then
+            	self._fragmentList[i]:setPosition(cc.p(self._centerX,self._centerY))
+            else
+            	local x01 = self._centerX+MoveRadius*math.cos(math.rad(angles[i])) 
+            	local y01 = self._centerY+MoveRadius*math.sin(math.rad(angles[i]))
+            	self._fragmentList[i]:setPosition(cc.p(x01, y01))
+            end
+
+            --注册点击事件
+            self._fragmentList[i]:setClickEvent(handler(self, self._setFragmentButtonEvent))
+
+        else
+            --只需要刷新
+            self._fragmentList[i]:updateFragment()
+        end
+    end
+
+    --第一次进入执行move动作
+    if self._firstEnter then
+    	self._firstEnter = false
+    	for i=1,#angles do
+
+            local x01 = self._centerX+MoveRadius*math.cos(math.rad(angles[i])) 
+            local y01 = self._centerY+MoveRadius*math.sin(math.rad(angles[i])) 
+            --中间弹开
+
+            local action = cca.moveTo(0.25, x01, y01)
+            if i == #angles then
+                action = cca.seq({action, cca.callFunc(function()
+                    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+                end)})
+            end
+            self._fragmentList[i]:runAction(action)
+        end
+
+    end
+    
+    local fragmentEnough, composeNum = self:checkFragmentEnough()
+    
+    --抛出 是否播放合成按钮特效
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_TREASURE_COMPOSE_BTN_ANIMATION, nil, false,composeNum)
+
+    if fragmentEnough then
+        self:_playBgAnimation()
+    else 
+        self:_stopBgAnimation()
+    end
+
+end
+
+
+--碎片按钮点击事件
+function TreasureComposePage:_setFragmentButtonEvent(fragmentId)
+    --判断碎片数量
+    local fragmentNum = G_Me.treasureFragmentData:getFragmentNumByID(fragmentId)
+
+    --为0时 进入夺宝界面
+    if fragmentNum == 0 then
+        
+        G_Me.treasureFragmentData:setRobUserList(nil)  --清掉抢夺玩家列表
+
+        local layer = require("app.scenes.treasure.TreasureRobLayer").new(fragmentId, self._parentNode)
+        display.getRunningScene():addToPopupLayer(layer)
+        if self._parentNode then
+            self._parentNode:setVisible(false)
+        end
+        -- 新手引导
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+
+    --弹出碎片详情
+    else
+        --G_Popup.tip("功能暂未开放")
+       	G_Popup.showBaseInfo(TypeConverter.TYPE_TREASURE_FRAGMENT, fragmentId)
+    end 
+end 
+
+--更新碎片状态和添加必要的动画
+-- function TreasureComposePage:playFragmentAnimation(fragmentId)
+
+--     if fragmentId == nil or type(fragmentId) ~= "number" then
+--          return
+--      end
+
+--      --只更新碎片item
+--      for i,v  in ipairs(self._fragmentList) do
+--          if v:getFragmentId() == fragmentId then
+--              self._effectFragmentNode = EffectNode.new("effect_db_dx", function(event, frameIndex)
+--                 if event == "finish" then
+--                 	self._effectFragmentNode:stop()
+--                     self._effectFragmentNode:removeFromParent(true)
+--                     self._effectFragmentNode = nil
+--                 end
+--              end)
+
+--              self._effectFragmentNode:play()
+--              v:addChild(self._effectFragmentNode)
+--              v:playNumChangeAnimation()
+--          end
+--     end
+-- end
+
+--播放准备合成的前奏动画
+function TreasureComposePage:playPrepareComposeAnimation(callback)
+
+    self._composeCallback = callback
+
+    if #self._fragmentList == 0 then
+        return
+    end
+
+    local actions = {}
+
+    local delayTime = 0.1
+
+    --self._fragmentEffectList = {}
+    local delayAction =  cca.delay(delayTime)
+
+    --碎片集中动画
+    for i=1, #self._fragmentList do 
+        local action1 = cca.callFunc(function() 
+            local effect = EffectNode.new("effect_dsdc_dian")
+            --table.insert(self._fragmentEffectList,effect)
+            effect:setPosition(-5, 0)
+            effect:play()
+            effect:setAutoRelease(true)
+            --不自动删除  碎片移到中间后再删
+            self._fragmentList[i]:addChild(effect)
+
+         end)
+
+        local action2 = cca.callFunc(function() 
+            local effect = EffectNode.new("effect_db_xx")
+            effect:setPosition(-5, 0)
+            --table.insert(self._fragmentEffectList,effect)
+            effect:play()
+            effect:setAutoRelease(true)
+            --不自动删除  碎片移到中间后再删
+            self._fragmentList[i]:addChild(effect)
+         end)
+
+        table.insert(actions, action1)
+        table.insert(actions, action2)
+        table.insert(actions, delayAction)
+
+    end
+
+    
+    table.insert(actions, cca.callFunc(function() 
+            self:_playRoundAnimation()
+        end))
+
+    self._circleBg:runAction(cca.seq(actions))
+
+    --播放碎片闪烁音效
+    for i=1, #self._fragmentList do 
+        self:performWithDelay(function ( ... )
+            --print("---------------------------------------  "..i)
+            G_AudioManager:playSoundById(9031) 
+        end, (i-1)*0.18)
+    end
+
+end
+
+
+--销毁动画效果
+function TreasureComposePage:clearAllEffects()
+
+    --self:_stopFragmentsAnimation()
+
+    self:_stopBgAnimation()
+
+    -- if self._effectFragmentNode ~= nil then
+    -- 	self._effectFragmentNode:stop()
+    --     self._effectFragmentNode:removeFromParent(true)
+    --     self._effectFragmentNode = nil
+    -- end
+
+    self._circleBg:stopAllActions()
+
+end
+
+-- --停止碎片item集中动画
+-- function TreasureComposePage:_stopFragmentsAnimation()
+--     if self._fragmentEffectList ~= nil and #self._fragmentEffectList ~= 0 then
+--         for i,v in ipairs(self._fragmentEffectList) do
+--             v:stop()
+--             v:removeFromParent(true)
+--         end
+--         self._fragmentEffectList = {}
+--     end
+
+-- end
+
+
+--背景呼吸动画
+function TreasureComposePage:_playBgAnimation()
+ 
+ 	self:_stopBgAnimation()
+
+    --陶子说不要背景呼吸特效了
+    -- self._effectBgNode = EffectNode.new("effect_compose_bg")
+    -- self._effectBgNode:play()
+    -- self._effectBgNode:setPosition(cc.p(self._centerX, self._centerY))
+    -- self._circleBg:addChild(self._effectBgNode, -1)
+end
+
+--停止背景呼吸动画
+function TreasureComposePage:_stopBgAnimation()
+ 
+    if self._effectBgNode ~= nil then
+    	self._effectBgNode:stop()
+        self._effectBgNode:removeFromParent(true)
+        self._effectBgNode = nil
+    end
+end
+
+--[[
+    x' = xcosa + y sina
+    y' = ycosa - x sina
+
+    self._centerY = sin(Pi*x/d)
+]]
+--圆心永远在顺时针方向
+function TreasureComposePage:_playRoundAnimation()
+
+    --当前帧
+    self._currentFrame = 1
+    
+    --起始点坐标    
+    self._startPoints = {}
+
+    for i,v in ipairs(self._fragmentList) do
+        v:showNumLabel(false)
+        --k 斜率
+        local _x,_y = v:getPosition()
+       
+        local k = (_y-self._centerY)/(_x-self._centerX)
+
+        --坐标系旋转角度
+        local angle = 0
+        if _x < self._centerX then
+            angle = math.atan(k)+math.pi
+        elseif _x > self._centerX then
+            angle = math.atan(k)
+        else
+            if _y > self._centerY then
+                angle = math.pi*0.5
+            else
+                angle = math.pi*1.5
+            end
+        end
+        local _t ={x = _x, y = _y, angle = angle}
+        table.insert(self._startPoints,_t)
+    end
+
+    self._frameTimer = GlobalFunc.addTimer(FramesInterval, 
+    	handler(self, self._updateFragmentsPosition))
+end
+
+
+--[[
+    x' = xcosa + y sina
+    y' = ycosa - x sina
+
+    self._centerY = sin(Pi*x/d)
+]]
+--更新碎片位置
+function TreasureComposePage:_updateFragmentsPosition()
+
+    --提前播放合成动画
+    if self._currentFrame == TotalFrames then
+
+        self._currentFrame = 1   --设置为默认
+        
+        if self._frameTimer ~= nil then
+            GlobalFunc.removeTimer(self._frameTimer)
+            self._frameTimer = nil
+        end
+
+        --先把所有的隐藏掉
+        for i=1, #self._fragmentList do
+            self._fragmentList[i]:setVisible(false)
+        end
+
+        --self:_stopFragmentsAnimation()
+        self:_stopBgAnimation()
+
+        --[[
+        if self._composeCallback ~= nil then 
+            self._composeCallback()
+        end
+        ]]
+
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_TREASURE_FINISH_COMPOSE_ANIMATION, nil, false)
+        
+        return
+    end
+    
+    --每帧移动的x像素，未进行坐标转换之前的
+    for i=1, #self._fragmentList do
+        local _t = self._startPoints[i]
+        local distance = math.pow((_t.y-self._centerY)*(_t.y-self._centerY)+(_t.x-self._centerX)*(_t.x-self._centerX),1/2)
+        local _diff = math.abs(distance/TotalFrames)
+
+        local currentX = distance - self._currentFrame*_diff
+        local currentY = 50*math.sin(math.pi/distance*(currentX))
+
+        local _currentX = currentX*math.cos(_t.angle)+currentY*math.sin(_t.angle)+self._centerX
+        local _currentY = -currentY*math.cos(_t.angle)+currentX*math.sin(_t.angle)+self._centerY
+
+        self._fragmentList[i]:setPosition(cc.p(_currentX,_currentY))
+    end
+
+    self._currentFrame = self._currentFrame + 1
+
+end
+
+return TreasureComposePage

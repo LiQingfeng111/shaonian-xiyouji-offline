@@ -1,0 +1,533 @@
+--[====================[
+    魂卡图鉴列表
+    kaka
+]====================]
+
+local KnightCardHandbookListLayer = class("KnightCardHandbookListLayer",function()
+    return display.newLayer()
+end)
+
+local KnightCardConst = require("app.const.KnightCardConst")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+
+function KnightCardHandbookListLayer:ctor(chapterId)
+    self._listView = nil
+	self._dataList = {}
+    self._chapterId = chapterId or 1
+	self._lastPower = 0
+    self._activedHandbook = nil     --要激活或者升星的图鉴
+    self._lockActive = false
+	self._csbNode = nil
+    self._emptyBoard = nil
+	self:setNodeEventEnabled(true)
+    self._excludeBaseIndexs = {selectType = KnightCardConst.SORT_TYPE_BASE}
+    self._excludeOtherIndexs = {selectType = KnightCardConst.SORT_TYPE_OTHER}
+    self._excludeActiveIndexs = {selectType = KnightCardConst.SORT_TYPE_ACTIVE}
+    self._baseAttrSort = {}
+    self._activeAttrSort = {}
+    self._otherAttrSort = {}
+
+    self._isInOneKeyModel = false
+    self:_initData()
+end
+
+--初始化筛选数据信息
+function KnightCardHandbookListLayer:_initData()
+    --默认排除所有
+    local attrSortInfo = require("app.cfg.knight_cardteam_attr_sort")
+    local len = attrSortInfo.getLength()
+    for i = 1,len do
+        local sortCfg = attrSortInfo.indexOf(i)
+        local attrType = sortCfg.attr_type
+        local attrCfg = G_ConfigHelper.get("attribute_info",attrType)
+        if sortCfg.type == KnightCardConst.SORT_TYPE_BASE then
+            self._baseAttrSort[#self._baseAttrSort+1] = {index = attrType, desc = attrCfg.cn_name}
+            self._excludeBaseIndexs[attrType] = true
+        elseif sortCfg.type == KnightCardConst.SORT_TYPE_OTHER then
+            self._otherAttrSort[#self._otherAttrSort+1] = {index = attrType, desc = attrCfg.cn_name}
+            self._excludeOtherIndexs[attrType] = true
+        end
+    end
+    --是否激活筛选数据，属性表没有这种属性，此处单独提出来特殊处理
+    self._activeAttrSort = {{index = KnightCardConst.SORT_ACTIVE, desc = G_lang.get("lang_knight_card_not_active")},
+                            {index = KnightCardConst.SORT_NOT_FULL, desc = G_lang.get("lang_knight_card_not_full")}}
+    for i = 1, #self._activeAttrSort do
+        self._excludeActiveIndexs[#self._excludeActiveIndexs + 1] = true
+    end
+end
+
+function KnightCardHandbookListLayer:onEnter()
+
+    self:_initUI()
+    self:_updateSelectName(KnightCardConst.SORT_TYPE_BASE)
+    self:_updateSelectName(KnightCardConst.SORT_TYPE_OTHER)
+    self:_updateSelectName(KnightCardConst.SORT_TYPE_ACTIVE)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_CARD_ACTIVE_HANDBOOK, self._onActived, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_SELL_RESULT, handler(self, self._onSellResult), self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_CARD_RESET_HANDBOOK, self._onResetSuccess, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_SELECT_CONFIRM, self._onSelect,self)
+end
+
+function KnightCardHandbookListLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    if self._emptyBoard ~= nil then
+        self._emptyBoard:removeFromParent(true)
+        self._emptyBoard = nil
+    end
+    if self._csbNode ~= nil then
+       self._csbNode:removeFromParent()
+       self._csbNode = nil
+    end
+    self._dataList = {}
+    self._listView = nil
+end
+
+function KnightCardHandbookListLayer:_initUI()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("KnightCardHandBookListLayer", "knightCard"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+    require("app.common.UpdateNodeHelper").updateCommonBackgroundImg(self._csbNode)
+
+	local listLayer = self:getSubNodeByName("ProjectNode_list_layer")
+    listLayer:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(listLayer)
+
+    --返回
+    self:updateButton("Button_back",function ()
+        G_ModuleDirector:popModule()
+    end)
+
+    local tabs = {}
+    tabs[1] = {text = G_lang.get("lang_knight_card_handbook_"..self._chapterId)}
+    local params = {
+        tabs = tabs,
+        isBig = true
+    }
+    local buttonTabNode = self:getSubNodeByName("ProjectNode_tab_buttons")
+    self._tabButtons = require("app.common.TabButtonsHelper").updateTabButtons(buttonTabNode, params, handler(self, self._onTabChange))
+    self._tabButtons.setSelected(1)
+
+    local activeSelectNode = self._csbNode:getSubNodeByName("Node_select_active")
+    self:_initSelectNode(activeSelectNode,G_lang.get("lang_knight_card_choose_active_name"),function()
+        self:_openChooseTypePop(KnightCardConst.SORT_TYPE_ACTIVE)
+    end)
+
+    local baseSelectNode = self._csbNode:getSubNodeByName("Node_select_base_attr")
+    self:_initSelectNode(baseSelectNode,G_lang.get("lang_knight_card_choose_base_name"),function()
+        self:_openChooseTypePop(KnightCardConst.SORT_TYPE_BASE)
+    end)
+
+    local otherSelectNode = self._csbNode:getSubNodeByName("Node_select_other_attr")
+    self:_initSelectNode(otherSelectNode,G_lang.get("lang_knight_card_choose_other_name"),function()
+        self:_openChooseTypePop(KnightCardConst.SORT_TYPE_OTHER)
+    end)
+
+    local oneKeyBtn = self._csbNode:getSubNodeByName("Button_oneKey")
+    
+    UpdateButtonHelper.updateNormalButton(oneKeyBtn,{
+        desc = G_lang.get("lang_sour_card_onekey"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = handler(self, self._oneKeyUp)
+    })
+
+    local panelCon = listLayer:getSubNodeByName("Panel_con")
+    local listSize = panelCon:getContentSize()
+    self._listView = require("app.ui.WListView").new(586, listSize.height-60, 586, 250, true)
+    self._listView:setCreateCell(function(view,idx)
+        local cell = require("app.scenes.knightCard.KnightCardHandBookListCell").new(handler(self,self._onActiveClick),
+            handler(self,self._onResetClick),handler(self,self._onDetailClick))
+        return cell
+    end)
+
+    self._listView:setUpdateCell(function(view,cell,idx)
+        cell:updateCell(idx, self._dataList[idx + 1])
+    end)
+
+
+
+    panelCon:addChild(self._listView)
+    self._listView:setPositionX((listSize.width - 586)/2)
+
+    self:_updateListView(true)
+
+end
+
+function KnightCardHandbookListLayer:_initSelectNode(node,title,callBack)
+    node:updateLabel("Text_select_name",{
+        text = title,
+        color = G_Colors.COLOR_SCENE_DESC_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+    node:updateButton("Button_select", callBack)
+end
+
+function KnightCardHandbookListLayer:_showNoItemTips(vis)
+    vis = vis or false
+    if self._emptyBoard == nil then
+        self._emptyBoard = require("app.scenes.common.CommonEmptyPanel").new()
+        self:addChild(self._emptyBoard)
+        self._emptyBoard:updateTips(G_lang.get("lang_knight_card_choose_no_tip"))
+    end
+    self._emptyBoard:setVisible(vis)
+end
+
+--切换页签
+function KnightCardHandbookListLayer:_onTabChange()
+    --只有1个页签
+end
+
+function KnightCardHandbookListLayer:_onSelect(data)
+    local selectType = data.selectType
+    if selectType == KnightCardConst.SORT_TYPE_BASE then
+        self._excludeBaseIndexs = data
+    elseif selectType == KnightCardConst.SORT_TYPE_OTHER then
+        self._excludeOtherIndexs = data
+    elseif selectType == KnightCardConst.SORT_TYPE_ACTIVE then
+        self._excludeActiveIndexs = data
+    end
+    self:_updateSelectName(selectType)
+    self._dataList = {}
+    self:_updateListView(true)
+end
+
+function KnightCardHandbookListLayer:_getDataBySelectType(selectType)
+    local sortData = self._baseAttrSort
+    local exIndexs = self._excludeBaseIndexs
+    local tipStr = G_lang.get("lang_knight_card_choose_base_name")
+    if selectType == KnightCardConst.SORT_TYPE_OTHER then
+        sortData = self._otherAttrSort
+        exIndexs = self._excludeOtherIndexs
+        tipStr = G_lang.get("lang_knight_card_choose_other_name")
+    elseif selectType == KnightCardConst.SORT_TYPE_ACTIVE then
+        sortData = self._activeAttrSort
+        exIndexs = self._excludeActiveIndexs
+        tipStr = G_lang.get("lang_knight_card_choose_active_name")
+    end
+    return sortData,exIndexs,tipStr
+end
+
+function KnightCardHandbookListLayer:_updateSelectName(selectType)
+    local sortData,exIndexs,name = self:_getDataBySelectType(selectType)
+    for i = 1,#sortData do
+        local selectData = sortData[i]
+        if exIndexs[selectData.index] ~= true then
+            name = selectData.desc
+            break
+        end
+    end
+    local attrNodeName = "Node_select_base_attr"
+    if selectType == KnightCardConst.SORT_TYPE_OTHER then
+        attrNodeName = "Node_select_other_attr"
+    elseif selectType == KnightCardConst.SORT_TYPE_ACTIVE then
+        attrNodeName = "Node_select_active"
+    end
+    self._csbNode:getSubNodeByName(attrNodeName):updateLabel("Text_select_name",name)
+end
+
+function KnightCardHandbookListLayer:_openChooseTypePop(selectType)
+    local sortData,exIndexs,title = self:_getDataBySelectType(selectType)
+    local tipText = G_lang.get("lang_knight_card_choose_base_tip")
+    G_Popup.newPopup(function()
+        return require("app.common.CommonSelectPop").new(title,tipText,sortData,clone(exIndexs))
+    end,nil,nil,true)
+end
+
+--获取数据列表
+function KnightCardHandbookListLayer:_getDataList()
+    local dataList = G_Me.knightCardData:getHandbookListByTab(self._chapterId)
+    local selBaseNum = 0
+    for i=1,#self._baseAttrSort do
+        local attrId = self._baseAttrSort[i].index
+        if self._excludeBaseIndexs[attrId] == false then
+            selBaseNum = selBaseNum + 1
+        end
+    end
+    local selOtherNum = 0
+    for i=1,#self._otherAttrSort do
+        local attrId = self._otherAttrSort[i].index
+        if self._excludeOtherIndexs[attrId] == false then
+            selOtherNum = selOtherNum + 1
+        end
+    end
+    local selActiveNum = 0
+    for i=1,#self._activeAttrSort do
+        local attrId = self._activeAttrSort[i].index
+        if self._excludeActiveIndexs[attrId] == false then
+            selActiveNum = selActiveNum + 1
+        end
+    end
+    --未筛选直接返回原始数据
+    if selBaseNum == 0 and selOtherNum == 0 and selActiveNum == 0 then
+        return self:_sortDateList(dataList)
+    end
+    local selectList = {}
+    --筛选出符合条件的图鉴
+    for i=1,#dataList do
+        local isActive = self._excludeActiveIndexs[KnightCardConst.SORT_ACTIVE] == true or
+                        (self._excludeActiveIndexs[KnightCardConst.SORT_ACTIVE] == false and dataList[i].starNum < 0)
+        local isNotFull = self._excludeActiveIndexs[KnightCardConst.SORT_NOT_FULL] == true or
+                        (self._excludeActiveIndexs[KnightCardConst.SORT_NOT_FULL] == false and
+                            dataList[i].starNum < require("app.const.KnightCardConst").MAX_STAR and dataList[i].starNum >= 0)
+        if isActive and isNotFull then
+            local attrList = G_Me.knightCardData:getHandbookAttrList(dataList[i], 0)
+            local isBaseAdd = false
+            local isOtherAdd = false
+            for k=1,#attrList do
+                local attrId = attrList[k].id
+                isBaseAdd = isBaseAdd or selBaseNum == 0 or self._excludeBaseIndexs[attrId] == false
+                isOtherAdd = isOtherAdd or selOtherNum == 0 or self._excludeOtherIndexs[attrId] == false
+                if isBaseAdd and isOtherAdd then
+                    selectList[#selectList+1] = dataList[i]
+                    break
+                end
+            end
+        end
+    end
+    return self:_sortDateList(selectList)
+end
+
+function KnightCardHandbookListLayer:_sortDateList(selectList)
+    selectList = selectList or {}
+    table.sort(selectList, function (a, b)
+        local isActiveA = a.canActive
+        local isActiveB = b.canActive
+        local hasStarA = a.starNum >= 0
+        local hasStarB = b.starNum >= 0
+
+        local isLimitA = a.isLimit
+        local isLimitB = b.isLimit
+
+        --可激活优先
+        if isActiveA ~= isActiveB then
+            return isActiveA
+        elseif isActiveA then
+            --激活优先升星
+            if hasStarA ~= hasStarB then
+                return not hasStarA
+            --图鉴值高的优先
+            elseif a.value ~= b.value then
+                return a.value > b.value
+            elseif a.getCardNum ~= b.getCardNum then
+                return a.getCardNum > b.getCardNum
+            else
+                return a.id < b.id
+            end
+        elseif isLimitA ~= isLimitB then
+            return not isLimitA
+        elseif a.getCardNum ~= b.getCardNum then
+            return a.getCardNum > b.getCardNum
+        elseif a.value ~= b.value then
+            return a.value > b.value
+        else
+            return a.id < b.id
+        end
+    end)
+    return selectList
+end
+
+function KnightCardHandbookListLayer:_updateListView( withAni )
+    -- body
+    for i = 1, #self._activeAttrSort do
+        local index = self._activeAttrSort[i].index
+        if self._excludeActiveIndexs[index] == false then
+            self._dataList = {}
+            break
+        end
+    end
+    if #self._dataList == 0 then
+        self._dataList = self:_getDataList()
+    end
+    self:_showNoItemTips(#self._dataList < 1)
+    if withAni then
+        self._listView:setCellNums(#self._dataList, withAni)
+    else
+        self._listView:updateCellNums(#self._dataList)
+    end
+end
+
+-----------------------按钮事件-----------------------------
+
+
+--点击一键激活
+function KnightCardHandbookListLayer:_oneKeyUp()
+    -- body
+    local dataList = self:_getDataList()
+    local canActive = false
+    local canActiveId = nil
+    local ConfirmAlert = require("app.common.ConfirmAlert")
+    local star = G_Me.knightCardData:getHandbookStar(cellData)
+    local tips = star >= 0 and G_lang.get("lang_knight_card_handbook_light_tips") or G_lang.get("lang_knight_card_handbook_active_tips")
+    
+    self._lastPower = G_Me.userData.power
+    for i = 1,#dataList do
+        canActive = G_Me.knightCardData:isHandbookEnableActive(dataList[i])
+        canActiveId = dataList[i].id
+        break
+    end
+    if canActiveId ~= nil and canActive then
+        if self._isInOneKeyModel == false then
+            ConfirmAlert.createConfirmText(nil,tips,function()
+                -- local materials = G_Me.knightCardData:getHandbookMaterials(cellData)
+                self._lastPower = G_Me.userData.power
+                self._activedHandbook = cellData
+                G_HandlersManager.knightCardHandler:sendActiveHandbook(canActiveId) --, materials)
+                self._isInOneKeyModel = true
+            end)
+        else
+            self._lastPower = G_Me.userData.power
+            G_HandlersManager.knightCardHandler:sendActiveHandbook(canActiveId) --, materials)
+            self._isInOneKeyModel = true
+        end
+    else
+        self._lockActive = false
+    end
+end
+
+--点击激活
+function KnightCardHandbookListLayer:_onActiveClick( cellData )
+    -- body
+    if self._lockActive then return end
+
+    if type(cellData) ~= "table" then return end
+    --先弹出确认窗口
+    local ConfirmAlert = require("app.common.ConfirmAlert")
+    local star = G_Me.knightCardData:getHandbookStar(cellData)
+    local tips = star >= 0 and G_lang.get("lang_knight_card_handbook_light_tips") or G_lang.get("lang_knight_card_handbook_active_tips")
+
+    ConfirmAlert.createConfirmText(nil,tips,function()
+        -- local materials = G_Me.knightCardData:getHandbookMaterials(cellData)
+        self._lastPower = G_Me.userData.power
+        self._activedHandbook = cellData
+        G_HandlersManager.knightCardHandler:sendActiveHandbook(cellData.id) --, materials)
+
+    end)
+end
+
+--点击重生
+function KnightCardHandbookListLayer:_onResetClick( cellData )
+    -- body
+    if self._lockActive then return end
+
+    if type(cellData) ~= "table" then return end
+
+    local ConfirmAlert = require("app.common.ConfirmAlert")
+    ConfirmAlert.createConfirmText(G_lang.get("lang_knight_card_handbook_reset_title"),
+        G_lang.get("lang_knight_card_handbook_reset_tips"),
+        function()
+            G_HandlersManager.knightCardHandler:sendResetHandbook(cellData.id)
+        end,nil,true)
+end
+
+--查看详情
+function KnightCardHandbookListLayer:_onDetailClick( cellData )
+    -- body
+    if self._lockActive then return end
+
+    if type(cellData) ~= "table" then return end
+
+    G_Popup.newPopup(function ()
+        local KnightCardHandBookAttrPop = require("app.scenes.knightCard.KnightCardHandBookAttrPop")
+        return KnightCardHandBookAttrPop.new(cellData)
+    end)
+end
+
+-----------------------网络回调-----------------------------
+
+--激活成功
+function KnightCardHandbookListLayer:_onActived(decodebuffer)
+    if type(decodebuffer) ~= "table" then return end
+
+    local teamId = rawget(decodebuffer, "team_id") or 0
+    local handbook = G_Me.knightCardData:getHandbookById(teamId)
+
+    if self._isInOneKeyModel == true and handbook ~= nil then
+        local lastPower = self._lastPower
+        self._lastPower = G_Me.userData.power
+        local difPower = self._lastPower - lastPower
+        G_Popup.newPowerAddEffect(difPower, display.height * 0.6, 0.5)
+        self._lockActive = false
+        self:_oneKeyUp()
+    elseif handbook ~= nil then
+        G_Popup.newPopupWithTouchEnd(function ()
+            local KnightCardHandBookActiveLayer = require "app.scenes.knightCard.KnightCardHandBookActiveLayer"
+            return KnightCardHandBookActiveLayer.new(handbook, function ()
+                self:_playPowerAndAttrChange(decodebuffer)
+            end)
+        end, false, true)
+        self._lockActive = true
+    end
+
+    self:_updateListView(false)
+
+
+
+    
+
+end
+
+--战力和属性变化飘字
+function KnightCardHandbookListLayer:_playPowerAndAttrChange(decodebuffer)
+   
+   if not self._activedHandbook then return end
+
+    --战力飘字
+    local lastPower = self._lastPower
+    self._lastPower = G_Me.userData.power
+    local difPower = self._lastPower - lastPower
+    G_Popup.newPowerAddEffect(difPower, display.height * 0.6, 0.5)
+
+    self._lockActive = false
+    
+    local params = {}
+    local star = rawget(decodebuffer, "star") or 0
+    local firstTip = {
+        content = G_lang.get(star == 0 and "lang_knight_card_active_success" or "lang_knight_card_star_success"),
+        group = 1,
+    }
+
+    params[1] = firstTip
+    local lastAttrs = G_Me.knightCardData:getHandbookAttrList(self._activedHandbook, star-1)
+    local currentAttrs = G_Me.knightCardData:getHandbookAttrList(self._activedHandbook)
+
+    --图鉴
+    params[#params+1] = {
+        content = G_lang.get("lang_knight_card_handbook_add",{attrName = G_lang.get("lang_txt_soul_score"),attrValue = self._activedHandbook.value}),
+        group = 1,
+    }
+
+    --计算属性差值
+    for i = 1, #currentAttrs do
+        local difValue = currentAttrs[i].value - (lastAttrs[i] == nil and 0 or lastAttrs[i].value)
+        local strType,strValue = GlobalFunc.getAttrDesc(currentAttrs[i].id, difValue)
+        strType = G_lang.get("lang_knight_card_handbook_attri_value",{type=strType})
+        params[#params + 1] = {
+            content = G_lang.get("lang_knight_card_handbook_add",{attrName=strType, attrValue=strValue}),
+            group = 1,
+        }
+    end
+
+    G_Popup.textSummary(params)
+end
+
+--刷新
+function KnightCardHandbookListLayer:_onSellResult()
+    self:_updateListView(false)
+end
+
+--重置
+function KnightCardHandbookListLayer:_onResetSuccess(data)
+
+    if type(data) ~= "table" then return end
+
+    local awards = rawget(data,"materials") or {}
+    G_Popup.awardSummary(awards)
+    
+    self:_updateListView(false)
+
+end
+
+
+return KnightCardHandbookListLayer

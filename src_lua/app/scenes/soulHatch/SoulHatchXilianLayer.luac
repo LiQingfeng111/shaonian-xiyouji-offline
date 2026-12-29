@@ -1,0 +1,703 @@
+--仙灵洗练
+--[[
+--补充 2.8.5 By Mol德尔
+
+	策划改 “洗练” 为 “领悟”
+	以后相关功能单词改为"comprehend"
+
+]]
+local SoulHatchXilianLayer = class("SoulHatchXilianLayer",function()
+	return cc.Layer:create()
+end)
+
+local SoulConst 			= require("app.const.SoulConst")
+local ItemConst				= require("app.const.ItemConst")
+local UpdateNodeHelper 		= require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper 	= require("app.common.UpdateButtonHelper")
+local TypeConverter			= require("app.common.TypeConverter")
+local ConfigHelper 			= require("app.common.ConfigHelper")
+
+local HATCH_NUM = 5 --领悟次数设置
+
+function SoulHatchXilianLayer:ctor( soulId,isFromTeam,onSoulChange )
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	
+	self._soulId = soulId
+	self._isFromTeam = isFromTeam
+	self._panelSoulLf = nil
+	self._panelAttrLf = nil
+	self._panelAttrRt = nil
+
+	self._isRefining = false		--领悟中？
+	self._isChangingLock = false	--切换中？
+	self._curValue1 = 0
+	self._nextValue1 = 0
+	self._curValue2 = 0
+	self._nextValue2 = 0
+	self._lastPower = G_Me.userData.power
+
+	self._checkManyTimeBox = nil --领悟次数控件
+	self._hatchNum = HATCH_NUM   --领悟次数设置
+	self._isHatchNumSel = false  --多次领悟是否勾选
+
+	self._goldCostLock = 0			--领悟锁所消耗的元宝
+	self._isLock = {}				--用于UI显示的领悟锁是否上锁标识
+end
+
+function SoulHatchXilianLayer:_initUI( ... )
+	
+	self._csbNode = cc.CSLoader:createNode("csb/soulHatch/SoulHatchXilianLayer.csb")
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	self:addChild(self._csbNode)
+
+	self._panelSoulLf = self._csbNode:getSubNodeByName("Panel_soul_left")
+
+	self._panelAttrLf = self._csbNode:getSubNodeByName("Panel_attr_lf")
+	self._panelAttrRt = self._csbNode:getSubNodeByName("Panel_attr_rt")
+
+	self._csbNode:updateLabel("Text_title_tupo", {
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+	})
+
+	self._xilianBt = self._csbNode:getSubNodeByName("ProjectNode_xilian")
+	UpdateButtonHelper.updateNormalButton(self._xilianBt,{
+		desc = G_lang.get("lang_soul_title_hatch_many_num",{num=1}),
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		callback = function()
+			self:_onRefineClick()
+		end
+	})
+	self._tihuanBt = self._csbNode:getSubNodeByName("ProjectNode_change")
+	UpdateButtonHelper.updateNormalButton(self._tihuanBt,{
+		desc = G_lang.get("lang_gold_soul_hatch_main_btn_name_2"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = function()
+			self:_onTihuanClick()
+		end
+	})
+	--锁定领悟属性
+	for i = 1,SoulConst.MAX_COMPREHEND_ATTR do 
+		local btnLock = self._panelAttrLf:getSubNodeByName("btn_attr_lock_"..i)
+		btnLock:addTouchEventListenerEx(function(sender,state)
+	    	if state == ccui.TouchEventType.ended then 
+	    		self:_onLockClick(i)
+	    	end
+	    end)
+	end
+
+	--总属性
+    self:updateButton("Button_summary", function ()
+       G_Popup.newPopupWithTouchEnd(function ()
+	        local panel = require("app.scenes.soulHatch.SoulHatchXilianSummaryLayout").new(self._soulId)
+	        return panel
+     	end)
+    end)
+    self._csbNode:updateLabel("Text_summary_btn_111",{
+    	text = G_lang.get("lang_gold_soul_hatch_xilian_pre_pop_title"),
+    	outlineColor = G_Colors.COLOR_SCENE_OUTLINE,outlineSize = 2,
+    })
+
+    self._checkManyTimeBox = self._csbNode:updateCheckBox("CheckBox_continue", {selected = false, callback = handler(self, self._onManyTimeClick)})
+    self._csbNode:updateLabel("Text_hatch_num",G_lang.get("common_text_sel_num",{num = HATCH_NUM}))
+	
+	local WidgetTools = require("app.common.WidgetTools")
+	self._panelAttrLf:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._panelAttrRt:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:updateLabel("Text_not_fuhua", {
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	self._csbNode:updateLabel("Text_title_attr_right", {
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	local nodeLf = self._panelSoulLf:getSubNodeByName("Node_soul")
+
+	self:_createSoul(nodeLf)
+
+	self:_playStartEffect()
+
+	self:_updateView()
+end
+--[[
+	<<--Function-->>
+	Destription:	旧有模块暂不维护修改，新的初始化数据方法
+]]
+function SoulHatchXilianLayer:_initData( ... )
+
+	self._isRefining = false
+	self._isChangingLock = false
+
+	local soulData = G_Me.soulData:getSoulUnitById(self._soulId)
+	local attrs = soulData:getPotentialAtts()
+	--领悟锁相关
+	self._goldCostLock =  tonumber(ConfigHelper.get("parameter_info",SoulConst.PARAMS_SOUL_PETENTIAL_LOCK).content)
+	for i = 1,SoulConst.MAX_COMPREHEND_ATTR do
+		self._isLock[i] = attrs[i].cLock
+	end
+end
+--[[
+	<<--Function-->>
+	@decodeBuffer	
+	Destription:	修改领悟锁的状态并提示
+]]
+function SoulHatchXilianLayer:_onUpdateLockState(decodeBuffer)
+	local index = decodeBuffer.pos
+	local isLock = decodeBuffer.lock
+	
+	if isLock == true then
+		G_Popup.tip(G_lang.get("lang_gold_soul_hatch_lock",{pos=index}))
+	elseif self._isChangingLock ~= true then
+		--切换中不提示解锁
+		G_Popup.tip(G_lang.get("lang_gold_soul_hatch_unlock",{pos=index}))
+	end
+	self._isLock[index] = isLock
+	self:_updateLockImage()
+
+	if self._isChangingLock == true and isLock == false then
+		self._isChangingLock = false
+	end
+end
+--[[
+	<<--Function-->>
+	@inedx 			将index以外的锁置为false
+	Destription:	解锁所有领悟锁
+]]
+function SoulHatchXilianLayer:_resetLock(index)
+	for i = 1,SoulConst.MAX_COMPREHEND_ATTR do
+		if self._isLock[i] == true and index ~= i then
+			G_HandlersManager.soulHandler:sendLockRefineSoul(self._soulId,i,false)
+		end
+	end
+end
+
+--属性提高(当1属性增，2属性降低默认为增高，以1属性为主属性)
+function SoulHatchXilianLayer:_isMoreHigh(  )
+	local addValue1 = self._nextValue1 - self._curValue1
+	local addValue2 = self._nextValue2 - self._curValue2
+
+	local hight1 = self._nextValue1 > 0 and addValue1 > 0
+	local hight2 = self._nextValue2 > 0 and addValue2 > 0
+	return hight1 or (addValue1 == 0 and hight2)
+end
+
+--属性降低
+function SoulHatchXilianLayer:_isLower(  )
+	local addValue1 = self._nextValue1 - self._curValue1
+	local addValue2 = self._nextValue2 - self._curValue2
+
+	local lower1 = self._nextValue1 > 0 and addValue1 < 0
+	local lower2 = self._nextValue2 > 0 and addValue2 < 0
+	return lower1 or (addValue1 == 0 and hight2)
+end
+
+--设置勾选信息
+function SoulHatchXilianLayer:_setCheckSelected(isSel)
+	self._checkManyTimeBox:setSelected(isSel)
+	self._isHatchNumSel = isSel
+
+	local selNum = isSel and HATCH_NUM or 1
+	UpdateButtonHelper.updateNormalButton(self._xilianBt,{
+		desc = G_lang.get("lang_soul_title_hatch_many_num",{num=selNum}),
+	})
+end
+
+--次数勾选框触发
+function SoulHatchXilianLayer:_onManyTimeClick(sender,eventType)
+	if eventType == ccui.CheckBoxEventType.selected then
+        if not G_Me.soulData:getNoTipCheck() then
+			require("app.common.ConfirmAlert").createConfirmWithCheckBox(
+				G_lang.get("common_title_notice"), 
+				G_lang.get("lang_gold_soul_refine_time_tip",{num = HATCH_NUM}), 
+				function ( ... )
+					self:_setCheckSelected(true)
+				end,
+				function ( ... )
+					self:_setCheckSelected(false)
+				end,
+				function ( selected )
+					G_Me.soulData:setNoTipCheck(selected)
+				end)
+		else
+			self:_setCheckSelected(true)
+		end
+	elseif eventType == ccui.CheckBoxEventType.unselected then
+		self:_setCheckSelected(false)
+	end
+end
+
+--[[
+	<<--Function-->>
+	Destription:	领悟
+]]
+function SoulHatchXilianLayer:_onRefineClick( ... )
+	if self:_isOtherLock(0) == true then
+		--有锁情况下判断元宝是否足够
+		if G_Responder.enoughGold(self._goldCostLock) == false then 
+			return
+		end
+	end
+	
+	if self:_isMoreHigh() and not G_Me.soulData:noHigherCheck()  then
+		require("app.common.ConfirmAlert").createConfirmWithCheckBox(G_lang.get("common_title_notice"), G_lang.get("lang_gold_soul_hatch_refine_power_down_2"), function ( ... )
+			self:_onSureToClick()
+		end,nil,
+		function ( selected )
+			G_Me.soulData:setNoHigherCheck(selected)
+		end)
+	else
+		self:_onSureToClick()
+	end
+end
+
+function SoulHatchXilianLayer:_onSureToClick( ... )
+	local itemSize = require("app.cfg.parameter_info").get(SoulConst.PARAMS_SOUL_POTENTIAL_COST).content
+	local itemCost =  {
+		type  = TypeConverter.TYPE_ITEM, --策划说写死
+		value = ItemConst.ITEM_TYPE_COMPREHEND_BOOK,
+		size  = tonumber(itemSize)
+	}
+	if  G_Responder.enoughGood(itemCost) then
+		G_HandlersManager.soulHandler:sendRefineSoul(self._soulId)
+	end
+end
+--[[
+	<<--Function-->>
+	Destription:	替换属性
+]]
+function SoulHatchXilianLayer:_onTihuanClick( ... )
+
+	if self:_isLower() and not G_Me.soulData:noTihuanCheck() then
+		require("app.common.ConfirmAlert").createConfirmWithCheckBox(G_lang.get("common_title_notice"), G_lang.get("lang_gold_soul_hatch_refine_power_down"), function ( ... )
+			self._lastPower = G_Me.userData.power
+			G_HandlersManager.soulHandler:sendSaveRefineSoul(self._soulId)
+		end,nil,
+		function ( selected )
+			G_Me.soulData:setNoTihuanCheck(selected)
+		end)
+	else
+		self._lastPower = G_Me.userData.power
+		G_HandlersManager.soulHandler:sendSaveRefineSoul(self._soulId)
+	end
+end
+function SoulHatchXilianLayer:_playSoulJumpIn( ... )
+	-- body
+	local nodeSoul = self._panelSoulLf:getSubNodeByName("Node_soul")
+	local startPos = {x = nodeSoul:getPositionX(),y = nodeSoul:getPositionY()}
+	nodeSoul:setPosition(startPos.x-150,startPos.y+100)
+	nodeSoul:scale(1)
+	local action1 = cc.MoveTo:create(0.16,cc.p(startPos.x,startPos.y))
+	local action2 = cc.ScaleTo:create(0.15,0.965)
+	local action3 = cc.ScaleTo:create(0.15,1)
+	local seq = cc.Sequence:create(action1,action2,action3)
+	nodeSoul:runAction(seq)
+end
+--[[
+	<<--Function-->>
+	@index			当前上锁条目
+	@return 		是否有已上锁条目
+	Destription:	检测除当前条目以外是否有上锁的条目
+]]
+function SoulHatchXilianLayer:_isOtherLock(index)
+	for i = 1,SoulConst.MAX_COMPREHEND_ATTR do 
+		if self._isLock[i] == true and i ~= index then
+			return true
+		end
+	end
+	return false
+end
+
+--[[
+	<<--Function-->>
+	@index			条目
+	Destription:	属性的锁点击事件,目前认为只有一条属性可以被锁定
+]]
+function SoulHatchXilianLayer:_onLockClick(index)
+	if self._isLock[index] == true then
+		G_HandlersManager.soulHandler:sendLockRefineSoul(self._soulId,index,false)
+	else
+		if self._isRefining and G_Me.soulData:noLockHelperTipCheck() == false then
+			--提示领悟锁的功能
+			local textString = G_lang.get("lang_gold_soul_hatch_lock_confirm_tip")
+			require("app.common.ConfirmAlert").createConfirmWithCheckBox(nil,
+				textString,
+				function()
+					uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SOUL_REFINE_LOCK_HELPER_TIP, nil, false,index)
+				end,
+				nil,
+				function ( selected )
+					G_Me.soulData:setNoLockHelperTipCheck(selected)
+				end
+			)
+		else
+			self:_toLock(index)
+		end
+	end
+end
+--[[
+	<<--Function-->>
+	@index			上锁的位置
+	Destription:	二级弹框确认关闭领悟锁功能提示
+]]
+function SoulHatchXilianLayer:_onLockHelperTip(index)
+	self:_toLock(index)
+end
+--[[
+	<<--Function-->>
+	@index			上锁的位置
+	Destription:	领悟锁切换
+]]
+function SoulHatchXilianLayer:_onChangeLock(index)
+	self._isChangingLock = true
+	G_HandlersManager.soulHandler:sendLockRefineSoul(self._soulId,index,true)
+	self:_resetLock(index)
+end
+--[[
+	<<--Function-->>
+	@index			上锁的位置
+	Destription:	执行上锁操作
+]]
+function SoulHatchXilianLayer:_toLock( index )
+	if self:_isOtherLock(index) == false then
+		--没有其他上锁的
+		G_HandlersManager.soulHandler:sendLockRefineSoul(self._soulId,index,true)
+	elseif G_Me.soulData:noLockTipCheck() == true then
+		self:_onChangeLock(index)
+	else
+		--提示领悟锁即将切换
+		local textString = G_lang.get("lang_gold_soul_hatch_lock_confirm")
+		require("app.common.ConfirmAlert").createConfirmWithCheckBox(nil,
+			textString,
+			function()
+				uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SOUL_REFINE_LOCK_TIP, nil, false,index)
+			end,
+			nil,
+			function ( selected )
+				G_Me.soulData:setNoLockTipCheck(selected)
+			end
+		)
+	end
+end
+--[[
+	<<--Function-->>
+	Destription:	根据状态修改锁的UI,然后决定是否显示元宝
+]]
+function SoulHatchXilianLayer:_updateLockImage( ... )
+	local isNeedGold = false
+	for i = 1, SoulConst.MAX_COMPREHEND_ATTR do
+		if self._isLock[i] == true then
+			isNeedGold = true
+			self._panelAttrLf:updateImageView("btn_attr_lock_"..i, {
+		        texture = G_Url:getUI_common("img_com_btn_lock01a"),
+		    })
+		else
+			self._panelAttrLf:updateImageView("btn_attr_lock_"..i, {
+		        texture = G_Url:getUI_common("img_com_btn_lock01b"),
+		    })
+		end
+	end
+	--显示领悟消耗元宝
+	local itemNode = self._csbNode:getSubNodeByName("ProjectNode_cost2")
+	itemNode:setVisible(isNeedGold)
+	if isNeedGold then
+		local params = {
+			type 		= TypeConverter.TYPE_GOLD,
+			value 		= 0,
+			size 		= self._goldCostLock,
+			scale 		= UpdateNodeHelper.NODE_SCALE_80,
+		}
+		UpdateNodeHelper.updateCommonIconItemNode(itemNode,params)
+	end
+end
+
+--播放开场动画
+function SoulHatchXilianLayer:_playStartEffect( ... )
+	self:_playSoulJumpIn()
+
+	local posLf = {x=self._panelAttrLf:getPositionX(),y=self._panelAttrLf:getPositionY()}
+	local posRt = {x=self._panelAttrRt:getPositionX(),y=self._panelAttrRt:getPositionY()}
+	local actionLf = cc.MoveTo:create(0.35,cc.p(posLf.x,posLf.y))
+	local actionRt = cc.MoveTo:create(0.35,cc.p(posRt.x,posRt.y))
+
+	self._panelAttrLf:setPosition(posLf.x-150,posLf.y)
+	self._panelAttrRt:setPosition(posRt.x+150,posRt.y)
+	self._panelAttrLf:runAction(cc.EaseSineOut:create(actionLf))
+	self._panelAttrRt:runAction(cc.EaseSineOut:create(actionRt))
+
+	local teamUtils = require("app.scenes.team.TeamUtils")
+
+	teamUtils.playBlinkEffect(self._panelAttrRt:getSubNodeByName("Image_arrow1"))
+	teamUtils.playBlinkEffect(self._panelAttrRt:getSubNodeByName("Image_arrow2"))
+end
+
+function SoulHatchXilianLayer:_createSoul( node,scale )
+	
+	local soulData = G_Me.soulData:getSoulUnitById(self._soulId)
+	if soulData == nil then return end
+	local nodeSoul = display.newNode()
+	local effectImage = require("app.common.SoulImage").new(soulData:getInfo().res_id,true)
+	effectImage:setPositionY(-30)
+	effectImage:setScale(scale or 1)
+	nodeSoul:addChild(effectImage)
+	local fabaoMovingEffect = require("app.effect.EffectSingleMoving").new(nodeSoul,"smoving_idle")
+	fabaoMovingEffect:play()
+	local SoulHelper = require("app.scenes.soul.SoulHelper")
+	--SoulHelper.playGoldSoulEffect(effectImage,soulData:getBaseId(),2)
+	if soulData:getColor() == G_Colors.COLD_GOLD_ID then--幻金仙灵特效要调整
+		SoulHelper.playGoldSoulEffect(effectImage,soulData:getBaseId(),1.3,2.5,37)
+	else
+		SoulHelper.playGoldSoulEffect(effectImage,soulData:getBaseId())
+	end
+	node:addChild(nodeSoul)
+end
+
+
+--[[
+	<<--Function-->>
+	Mol德尔补充注释 2018年4月19日 11:13:37
+	Destription:	更新左侧Data中的数据显示
+]]
+function SoulHatchXilianLayer:_updateView( ... )
+
+	local soulData = G_Me.soulData:getSoulUnitById(self._soulId)
+	if soulData == nil then return end
+
+	local soulInfo = soulData:getInfo()
+	local rank = soulData:getRank()
+	local level = soulData:getLevel()
+	local color = soulInfo.color
+	local nextRank = rank + 1
+	local tempID = soulInfo.soul_rank_id
+
+	local strCurrName = soulInfo.name
+	if rank > 0 then
+		strCurrName = strCurrName.."+"..tostring(rank)
+	end
+
+	self._panelSoulLf:updateLabel("Text_soul_name", {
+		text = strCurrName,
+		color = G_Colors.getColor(color),
+		outlineColor = G_Colors.getColorOutline(color),
+		outlineSize = 2,
+	})
+
+	local attrs = soulData:getPotentialAtts()
+	local curAttrs1 = attrs[1]
+	local curAttrs2 = attrs[2]
+
+	if curAttrs1 then
+		local typeStr1,valueStr1 =  GlobalFunc.getAttrDesc(curAttrs1.ctype,curAttrs1.cvalue)
+		self._panelAttrLf:getSubNodeByName("Text_title_attr1"):setString(typeStr1)
+		self._panelAttrLf:getSubNodeByName("Text_attr1"):setString(valueStr1)
+		self._curValue1 = tonumber(curAttrs1.cvalue)
+	end
+	if curAttrs2 then
+		local typeStr2,valueStr2 =  GlobalFunc.getAttrDesc(curAttrs2.ctype,curAttrs2.cvalue)
+		self._panelAttrLf:getSubNodeByName("Text_title_attr2"):setString(typeStr2)
+		self._panelAttrLf:getSubNodeByName("Text_attr2"):setString(valueStr2)
+		self._curValue2 = tonumber(curAttrs2.cvalue)
+	end
+
+	
+	UpdateButtonHelper.updateNormalButton(self._tihuanBt,{
+		state = UpdateButtonHelper.STATE_NORMAL,
+	})
+
+	local itemSize = require("app.cfg.parameter_info").get(SoulConst.PARAMS_SOUL_POTENTIAL_COST).content
+	local item =  {
+		type  = TypeConverter.TYPE_ITEM, --策划说写死
+		value = ItemConst.ITEM_TYPE_COMPREHEND_BOOK,
+		size  = tonumber(itemSize)
+	}
+	local itemNode = self._csbNode:getSubNodeByName("ProjectNode_cost1")
+	if item then
+		item.sizeVisible = false
+		require("app.scenes.team.TeamUIHelper").updateIconTupoCost(itemNode,item,handler(self,self._onJumpClick))
+	end
+	itemNode:setVisible(item ~= nil)
+	
+	self._panelAttrRt:setVisible(false)
+	UpdateButtonHelper.updateNormalButton(self._tihuanBt,{
+		state = UpdateButtonHelper.STATE_GRAY,
+	})
+
+	self._csbNode:getSubNodeByName("Text_not_fuhua"):setVisible(true)
+
+	local nowPower = G_Me.userData.power
+	local difPower = nowPower - self._lastPower
+    G_Popup.newPowerAddEffect(difPower,display.height*0.6, 0.5)
+    self._lastPower = G_Me.userData.power
+    --更新领悟锁相关
+    self:_updateLockImage()
+end
+--[[
+	<<--Function-->>
+	Destription:	领悟回调
+]]
+function SoulHatchXilianLayer:_onRefine(decodeBuffer)
+	self._isRefining = true
+	self:_updateNext(decodeBuffer)
+
+	--检测是否自动潜能
+	self:_checkAutoRefine()
+end
+--[[
+	<<--Function-->>
+	Destription:	领悟保存(替换)回调
+]]
+function SoulHatchXilianLayer:_onRefineSave( )
+	self._isRefining = false
+	self:_updateView()
+end
+--[[
+	<<--Function-->>
+	Mol德尔补充注释 2018年4月19日 11:04:42
+	@decodeBuffer	服务器的数据
+	Destription:	更新右侧服务器返回的新的属性
+]]
+function SoulHatchXilianLayer:_updateNext(decodeBuffer )
+
+	local potentialAttrs = rawget(decodeBuffer, "potential_attrs") or {}
+	local pAttrs1 = potentialAttrs[1]
+	local pAttrs2 = potentialAttrs[2]
+	if not pAttrs2 or not pAttrs1 
+		then return nil
+	end 
+	local type1,lock1 = GlobalFunc.parseUnit32Data(pAttrs1.Key) 
+	local nextAttrs1 = {
+		ctype = type1,
+		cLock = lock1,
+		cvalue = pAttrs1.Value
+	}
+	local type2,lock2 = GlobalFunc.parseUnit32Data(pAttrs2.Key)
+	local nextAttrs2 = {
+		ctype = type2,
+		cLock = lock2,
+		cvalue = pAttrs2.Value
+	}
+
+	self:_updateView()
+	--显示右侧领悟锁/箭头
+
+	for i =1,SoulConst.MAX_COMPREHEND_ATTR do
+		self._panelAttrRt:getSubNodeByName("icon_attr_lock_"..i):setVisible(self._isLock[i])
+		self._panelAttrRt:getSubNodeByName("Image_arrow"..i):setVisible(not self._isLock[i])
+	end
+
+	if nextAttrs1 then
+		
+		self._csbNode:getSubNodeByName("Text_not_fuhua"):setVisible(false)
+		local typeStr,valueStr =  GlobalFunc.getAttrDesc(nextAttrs1.ctype,nextAttrs1.cvalue)
+		self._nextValue1 = nextAttrs1.cvalue
+		self._panelAttrRt:getSubNodeByName("Text_title_attr1"):setString(typeStr)
+		self._panelAttrRt:getSubNodeByName("Text_attr1"):setString(valueStr)
+		local diffValue = tonumber(nextAttrs1.cvalue) - self._curValue1 
+		if diffValue >0 then
+			self._panelAttrRt:updateImageView("Image_arrow1", {
+	        	texture = G_Url:getUI_common("img_com_btn_arrow04"),
+	        })
+	        
+	    elseif diffValue<0 then
+	    	self._panelAttrRt:updateImageView("Image_arrow1", {
+	        	texture = G_Url:getUI_common("img_com_btn_arrow04b"),
+	        })
+	    else
+	    	self._panelAttrRt:updateImageView("Image_arrow1", {
+	        	texture = G_Url:getUI_common("img_com_btn_arrow04c"),
+	        })
+		end
+
+		self._panelAttrRt:setVisible(true)
+		UpdateButtonHelper.updateNormalButton(self._tihuanBt,{
+			state = UpdateButtonHelper.STATE_NORMAL,
+		})
+
+	else
+		self._panelAttrRt:setVisible(false)
+		UpdateButtonHelper.updateNormalButton(self._tihuanBt,{
+			state = UpdateButtonHelper.STATE_GRAY,
+		})
+	end
+
+	if nextAttrs2 then
+		self._csbNode:getSubNodeByName("Text_not_fuhua"):setVisible(false)
+		local typeStr,valueStr =  GlobalFunc.getAttrDesc(nextAttrs2.ctype,nextAttrs2.cvalue)
+		self._nextValue2 = nextAttrs2.cvalue
+		self._panelAttrRt:getSubNodeByName("Text_title_attr2"):setString(typeStr)
+		self._panelAttrRt:getSubNodeByName("Text_attr2"):setString(valueStr)
+		local diffValue = tonumber(nextAttrs2.cvalue) - self._curValue2 
+		if diffValue >0 then
+			self._panelAttrRt:updateImageView("Image_arrow2", {
+	        	texture = G_Url:getUI_common("img_com_btn_arrow04"),
+	        })
+			
+	    elseif diffValue<0 then
+	    	self._panelAttrRt:updateImageView("Image_arrow2", {
+	        	texture = G_Url:getUI_common("img_com_btn_arrow04b"),
+	        })
+	    else
+	    	self._panelAttrRt:updateImageView("Image_arrow2", {
+	        	texture = G_Url:getUI_common("img_com_btn_arrow04c"),
+	        })
+		end
+		self._panelAttrRt:setVisible(true)
+		UpdateButtonHelper.updateNormalButton(self._tihuanBt,{
+			state = UpdateButtonHelper.STATE_NORMAL,
+		})
+
+	else
+		self._panelAttrRt:setVisible(false)
+		UpdateButtonHelper.updateNormalButton(self._tihuanBt,{
+			state = UpdateButtonHelper.STATE_GRAY,
+		})
+	end
+end
+
+function SoulHatchXilianLayer:_onJumpClick( sender,params,isEnough)
+    G_Popup.newPopup(function ()
+    	local pType = params.type
+    	local pValue = params.value
+    	local pSize = params.size
+        return require("app.scenes.common.guiderPop.ItemGuiderPop").new(pType,pValue,false,pSize,true)
+    end)
+end
+
+function SoulHatchXilianLayer:_checkAutoRefine()
+	--检查是否勾选多次
+	if self._isHatchNumSel then
+		--更新次数，剩余洗练次数大于0自动继续洗练
+		self._hatchNum = self._hatchNum - 1 
+		if self._hatchNum > 0 and not self:_isMoreHigh() then
+			self:_onRefineClick()
+		else
+			--遇到高战力属性或者次数刷完停止时，重置次数
+			self._hatchNum = HATCH_NUM
+		end
+	end
+end
+
+function SoulHatchXilianLayer:onEnter( ... )
+	
+	self:_initData()
+	self:_initUI()
+	
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_HATCH_REFINE,				self._onRefine,			self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_HATCH_REFINE_SAVE,			self._onRefineSave,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_HATCH_LOCK_REFINE,			self._onUpdateLockState,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_REFINE_LOCK_HELPER_TIP,	self._onLockHelperTip,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SOUL_REFINE_LOCK_TIP,			self._onChangeLock,		self)
+
+end
+
+function SoulHatchXilianLayer:onExit( ... )
+	display.getRunningScene():clearTextSummary()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+return SoulHatchXilianLayer

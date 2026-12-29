@@ -1,0 +1,501 @@
+--[[
+    更换变身卡界面
+	li_j
+	3.0.5
+
+
+    4.7.0
+    从pop变成layer
+    liaolx
+]]
+
+local AvatarChangeLayer = class("AvatarChangeLayer",function()
+	return display.newNode()
+end)
+
+local ConfigHelper = require("app.common.ConfigHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TypeConverter = require("app.common.TypeConverter")
+
+function AvatarChangeLayer:ctor(jumpAvatarId)
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+    self._knightImg = nil
+    self._curAvatarId = 0
+    self._jumpAvatarId = jumpAvatarId or 0
+    self._avatarDataList = nil
+    self._lastAvatarId = 0
+    
+    self._buttonEffect = nil
+    self._timer = nil
+    self._selectType = nil
+end
+
+function AvatarChangeLayer:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_SELECT_CONFIRM, self._onSelect,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_AVATAR_GET_INFO, self._onGetAvatarInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_AVATAR_ACTIVE_CARD,	self._onActiveAvatarCard, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_AVATAR_USE_CARD, self._onUseAvatarCard, self)
+
+    --G_HandlersManager.avatarHandler:sendGetAvatarInfo()
+
+	self:_initUI()
+    self:_onGetAvatarInfo()
+end
+
+function AvatarChangeLayer:_initData()
+    local avatarDataList,isOwnAvatar = require("app.scenes.avatar.AvatarHelper").getAvatarList(self._selectType)
+    --筛选时装的id去掉后才是真正的变身卡
+    local temp = {}
+    for i = 1,#avatarDataList do
+        if avatarDataList[i].cfg.is_show == 1 then
+            temp[#temp + 1] = avatarDataList[i]
+        end
+    end
+    self._avatarDataList = temp
+    local UserDetailConst = require("app.const.UserDetailConst")
+    --是否拥有任何变身卡
+    self._curAvatarId = self._jumpAvatarId ~= 0 and self._jumpAvatarId or G_Me.userData.avatar
+
+    --默认显示排序处理
+    table.sort(self._avatarDataList, function(a, b)
+        --穿戴的优先
+        if a.state ~= b.state then
+            return a.state > b.state
+        --拥有的优先
+        elseif a.num ~= b.num then
+            return a.num > b.num
+        -- --id优先
+        else
+            return a.id > b.id
+        end
+    end)
+    --如果当前是默认形象，且拥有变身卡，则定位到第一个变身卡
+    if self._curAvatarId == 0 and isOwnAvatar then
+        self._curAvatarId = self._avatarDataList[1].id
+    end
+
+    self._lastAvatarId = self._curAvatarId
+
+	-- 默认主角的icon也要加进去，并且是第一个
+	local knightData = G_Me.teamData:getKnightDataByPos(1)
+	table.insert(self._avatarDataList, 1, {
+        id = 0,--恢复默认形象则传0
+        knightId = knightData.cfgRankData.knight_id,
+        isSelf = true,	-- 主角加个标识
+        state = G_Me.userData.avatar == 0 and UserDetailConst.AVATAR_USE or UserDetailConst.AVATAR_NONE
+    })
+end
+
+--更新变身或者激活状态
+function AvatarChangeLayer:_updateData()
+    if type(self._avatarDataList) == "table" then
+
+        local UserDetailConst = require("app.const.UserDetailConst")
+
+        for i=1, #self._avatarDataList do
+            local avatarItem = self._avatarDataList[i]
+            if avatarItem.isGet or avatarItem.isSelf or avatarItem.state ~= UserDetailConst.AVATAR_NONE then
+                --0表示未激活，1表示激活，2表示正在使用
+                local state = UserDetailConst.AVATAR_NONE
+                --使用中？
+                if G_Me.avatarData:isInUse(avatarItem.id) then
+                    state = UserDetailConst.AVATAR_USE
+                --已激活？
+                elseif G_Me.avatarData:isActive(avatarItem.id) then
+                    state = UserDetailConst.AVATAR_ACTIVE
+                end
+                --更新变身卡的状态
+                avatarItem.state = state
+                --更新当前卡的状态
+                if avatarItem.id == self._curAvatarId and not avatarItem.isSelf then
+                    local avatar = ConfigHelper.get("avatar_info",avatarItem.id)
+                    local avatarNum = 0
+                    local itemList = string.split(avatar.item_id,";")
+                    for j=1, #itemList do
+                        local itemId = tonumber(itemList[j])
+                        avatarNum = avatarNum + G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM,itemId)
+                    end
+                    avatarItem.num = avatarNum
+                    avatarItem.isGet = avatarNum > 0
+                end
+            end
+        end
+    end
+end
+
+function AvatarChangeLayer:_initUI( )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("AvatarChangeLayer","avatar"))
+	self:addChild(self._csbNode)
+
+    local contentSize = self:getParent():getContentSize()
+    self._csbNode:setContentSize(contentSize)
+    ccui.Helper:doLayout(self._csbNode)
+
+    self._csbNode:updateLabel("Text_time_title",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    local btnOperate = self._csbNode:getSubNodeByName("ProjectNode_operate")
+    UpdateButtonHelper.updateNormalButton(btnOperate,{
+        callback = handler(self,self._onOperateClick),
+        visible = false
+    })
+
+    local selectNode = self._csbNode:getSubNodeByName("ProjectNode_select")
+    require("app.scenes.avatar.AvatarUIHelper").updateSelectNode(selectNode,self._selectType)
+
+    self._csbNode:getSubNodeByName("Image_avatar"):setVisible(false)
+    self._csbNode:getSubNodeByName("Text_time_title"):setVisible(false)
+end
+
+-- 更新变身卡列表
+function AvatarChangeLayer:_updateAvatarList(isFresh)
+    if not self._avatarDataList then return end
+
+	local isUpdate = true
+	if self._listView == nil then
+		local panel = self._csbNode:getSubNodeByName("Panel_avatar")
+		local panelSize = panel:getContentSize()
+		self._listView = require("app.ui.WListView").new(panelSize.width, panelSize.height,116, 200, false)
+
+		self._listView:setCreateCell(function ()
+			return require("app.scenes.userDetail.UserDetailAvatarIconCell").new(handler(self, self._onSelectClick))
+		end)
+
+		panel:addChild(self._listView)
+
+		isUpdate = false
+	end
+
+	self._listView:setUpdateCell(function (_, cell, index )
+		cell:updateCell(self._avatarDataList[index + 1], self._curAvatarId)
+	end)
+
+	if isUpdate == true and not isFresh then
+		self._listView:updateCellNums(#self._avatarDataList)
+	else
+		self._listView:setCellNums(#self._avatarDataList)
+    end
+     
+    self:_updateSelect()
+end
+
+--变身卡选择回调
+function AvatarChangeLayer:_onSelectClick( data )
+    --不是默认形象icon，未拥有变身卡弹获取途径
+    local UserDetailConst = require("app.const.UserDetailConst")
+    if not data.isGet and data.id ~= 0 and data.state == UserDetailConst.AVATAR_NONE then
+        local avatar = ConfigHelper.get("avatar_info",data.id)
+        local itemList = string.split(avatar.item_id,";")
+		G_Popup.newPopup(function()
+			return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_ITEM, tonumber(itemList[1]), false)
+		end)
+    end
+    self._jumpAvatarId = 0
+	self._curAvatarId = data.id
+    --是否点击同一个
+    if self._lastAvatarId == self._curAvatarId then
+        return
+    end
+    --记录上次点击的icon
+    self._lastAvatarId = self._curAvatarId
+
+	self:_updateSelect()
+end
+
+-- 设置当前选择的变身卡
+function AvatarChangeLayer:_updateSelect()
+	local cells = self._listView:getCreatedCells()
+	for i,cell in ipairs(cells) do
+		cell:setSelect(self._curAvatarId)
+    end
+    
+    --预览形象
+    local mainKnightData = G_Me.teamData:getKnightDataByPos(1)
+    if self._knightImg then
+        local resId = mainKnightData.cfgRankData.res_id
+        self._knightImg:updateRes(resId,false,false,true,self._curAvatarId)
+    end
+
+    --更换变身卡名字
+    local nameStr = G_Me.userData.name
+    local color = mainKnightData.cfgData.color
+    if self._curAvatarId > 0 then
+        local avatarInfo = ConfigHelper.get("avatar_info",self._curAvatarId)
+        nameStr = avatarInfo.name
+        color = 5
+    end
+
+    local textName = self._csbNode:updateLabel("Text_avatar_name",{
+        text = GlobalFunc.covertHStr2VStr(nameStr),
+        color = G_Colors.getColor(color),
+        outlineColor = G_Colors.getColorOutline(color),
+    })
+    textName:getVirtualRenderer():setLineHeight(26)
+
+    self:_updateButtonState()
+    self:_updateTimeLabel()
+end
+
+--更新截止日期倒计时
+function AvatarChangeLayer:_updateDeadTimer()
+    local deadTime = G_Me.avatarData:getDeadTime(self._curAvatarId)
+    local leftTimeStr = G_ServerTime:getLeftDHMFormat(deadTime)
+    self._csbNode:updateLabel("Text_time_title",G_lang.get("lang_user_avatar_left_time_title",{time = leftTimeStr}))
+    
+    --变身过期了，重新拉下数据
+    local leftSeconds = G_ServerTime:getLeftSeconds(deadTime)
+    if leftSeconds <= 0 and require("app.cfg.avatar_info").get(self._curAvatarId) then
+        --G_Popup.tip(G_lang.get("lang_user_avatar_timeout_tip"))
+        self:_updateButtonState()
+        self:_updateData()
+        self:_updateAvatarList()
+        self:_updateTimeLabel()
+        --计时器清理
+        if self._timer then
+            GlobalFunc.removeTimer(self._timer)
+            self._timer = nil
+        end
+    end
+end
+
+--更新时间或者提示
+function AvatarChangeLayer:_updateTimeLabel()
+    --变身卡是否正在变身中
+    --local isUsed = G_Me.avatarData:isInUse(self._curAvatarId) and self._curAvatarId > 0
+    --变身卡是否激活
+    local isActived = G_Me.avatarData:isActive(self._curAvatarId)
+    --是否可激活
+    local isCanActive = G_Me.avatarData:isOwnAvatar(self._curAvatarId) and not isActived
+    if self._curAvatarId > 0 then
+        local timeStr = ""
+        if isActived then
+            local deadTime =  G_Me.avatarData:getDeadTime(self._curAvatarId)
+            local leftTime = G_ServerTime:getLeftSeconds(deadTime)
+            local leftTimeStr = G_ServerTime:getLeftDHMFormat(deadTime)
+            timeStr = G_lang.get("lang_user_avatar_left_time_title",{time = leftTimeStr})
+            if leftTime > 0 then 
+                if self._timer == nil then 
+                    self._timer = GlobalFunc.addTimer(1,function ()
+                        self:_updateDeadTimer()
+                    end)
+                end
+            else
+                if G_Me.avatarData.isForever(self._curAvatarId) then
+                    timeStr = G_lang.get("lang_user_avatar_left_time_title1")
+                end
+            end
+        elseif not isCanActive then 
+            --不可激活提示
+            timeStr = G_lang.get("lang_user_avatar_not_own_avater")
+        elseif isCanActive then
+            --可激活提示
+            timeStr = G_lang.get("lang_user_avatar_active_tip")
+        end  
+
+        self._csbNode:updateLabel("Text_time_title",{
+            text = timeStr,
+            visible = true
+        })
+    else
+        self._csbNode:getSubNodeByName("Text_time_title"):setVisible(false)
+    end
+end
+
+--更新操作按钮的状态、按钮文字和流光效果
+function AvatarChangeLayer:_updateButtonState()
+    --移除流光
+    self:_playButtonAnimation(false)
+
+    local btnOperate = self._csbNode:getSubNodeByName("ProjectNode_operate")
+    local btnDesc = G_lang.get("item_type_active")
+    local btnState = UpdateButtonHelper.STATE_NORMAL
+
+    --变身卡是否正在变身中
+    local isUsed = G_Me.avatarData:isInUse(self._curAvatarId) and self._curAvatarId > 0
+    --是否是默认形象
+    local isSelf = G_Me.avatarData:isInUse(self._curAvatarId) and self._curAvatarId == 0
+    --变身卡是否激活
+    local isActived = G_Me.avatarData:isActive(self._curAvatarId)
+    --是否可激活
+    local isCanActive = G_Me.avatarData:isOwnAvatar(self._curAvatarId) and not isActived
+    --是否可变身(激活了卡但未变身，或者已变身，点击默认可恢复)
+    local isCanUse = (isActived and not isUsed) or (self._curAvatarId == 0 and G_Me.userData.avatar > 0)
+
+    if isUsed then
+        btnDesc = G_lang.get("lang_user_avatar_state_changed")
+        btnState = UpdateButtonHelper.STATE_GRAY
+    elseif isCanUse then
+        btnDesc = G_lang.get("lang_user_avatar_btn_change")
+        btnState = UpdateButtonHelper.STATE_ATTENTION
+        self:_playButtonAnimation(true)
+    elseif isCanActive then
+        btnDesc = G_lang.get("common_btn_active")
+        btnState = UpdateButtonHelper.STATE_NORMAL
+    else
+        btnDesc = G_lang.get("common_btn_active")
+        btnState = UpdateButtonHelper.STATE_GRAY
+    end
+
+    UpdateButtonHelper.updateNormalButton(btnOperate,{
+        desc = btnDesc,
+        state = btnState,
+        visible = not isSelf --默认形象隐藏操作按钮
+    })
+end
+
+-- 更新形象信息
+function AvatarChangeLayer:_updateAvatarInfo()
+    local KnightImg = require("app.common.KnightImg")
+    local knightNode = self._csbNode:getSubNodeByName("Node_main")
+    knightNode:setVisible(true)
+    --主角神将信息(位置1标识主角)
+    local mainKnightData = G_Me.teamData:getKnightDataByPos(1)
+    local resId = mainKnightData.cfgRankData.res_id
+    if self._knightImg == nil then
+        self._knightImg = KnightImg.new(resId)
+        self._knightImg:setScale(1.4)
+        knightNode:addChild(self._knightImg)
+    else
+        self._knightImg:updateRes(resId)
+    end
+end
+
+function AvatarChangeLayer:_onOperateClick()
+    --变身卡是否正在变身中
+    local isUsed = G_Me.avatarData:isInUse(self._curAvatarId) and self._curAvatarId > 0
+    --变身卡是否激活
+    local isActived = G_Me.avatarData:isActive(self._curAvatarId)
+    --是否可激活
+    local isCanActive = G_Me.avatarData:isOwnAvatar(self._curAvatarId) and not isActived
+    --是否可变身(激活了卡但未变身，或者已变身，点击默认可恢复)
+    local isCanUse = (isActived and not isUsed) or (self._curAvatarId == 0 and G_Me.userData.avatar > 0)
+
+    if isCanUse then
+        --发送变身消息
+        G_HandlersManager.avatarHandler:sendUseAvatar(self._curAvatarId)
+    elseif isCanActive then
+        --发送激活消息
+        G_Popup.newPopup(function()
+			return require("app.scenes.userDetail.UserDetailAvatarCardPop").new(self._curAvatarId)
+		end)
+    end
+end
+
+--收到变身服务器消息
+function AvatarChangeLayer:_onGetAvatarInfo()
+    self._csbNode:getSubNodeByName("Image_avatar"):setVisible(true)
+    self._csbNode:getSubNodeByName("Text_time_title"):setVisible(true)
+
+    self:_initData()
+    self:_updateAvatarInfo()
+    self:_updateAvatarList()
+end
+
+--收到激活变身卡服务器消息
+function AvatarChangeLayer:_onActiveAvatarCard(decodeBuffer)
+    self:_updateButtonState()
+    self:_updateData()
+    self:_updateAvatarList()
+    self:_updateTimeLabel()
+    local cardId = rawget(decodeBuffer,"card_id") 
+    if cardId then
+        local params = {}
+        local AvatarHelper = require("app.scenes.avatar.AvatarHelper")
+        local cfg = G_ConfigHelper.get("avatar_info",cardId)
+        for i = 1,AvatarHelper.ATTR_NUM do
+            local aType = cfg["attr_type"..i]
+            local aValue = cfg["attr_size"..i]
+            if aType > 0 then
+                local attrName,attrValueStr = GlobalFunc.getAttrDesc(aType,aValue)
+                params[#params + 1] = {
+                    content = G_lang.get("team_txt_knight_attr_add",{attrName = attrName,attrValue = attrValueStr}),
+                    group = 2
+                }
+            end
+        end
+        G_Popup.summary(params)
+    end
+    G_Popup.tip(G_lang.get("lang_user_avatar_active_success"))
+end
+
+--播放变身成功特效
+function AvatarChangeLayer:_playChangeEffect()
+
+	local knightNode = self._csbNode:getSubNodeByName("Node_main")
+	knightNode:removeChildByName("avatar_effect")
+
+	local EffectNode = require "app.effect.EffectNode"
+
+	local effect = EffectNode.new("effect_zbsx_over")
+
+	knightNode:addChild(effect)
+	effect:setAutoRelease(true)
+	effect:setPositionY(100)
+	effect:play()
+
+	effect:setName("avatar_effect")
+end
+
+--收到使用变身服务器消息
+function AvatarChangeLayer:_onUseAvatarCard()
+    self:_playChangeEffect()
+    self:_updateAvatarInfo()
+    self:_updateButtonState()
+    self:_updateData()
+    self:_updateAvatarList()
+    self:_updateTimeLabel()
+    G_Popup.tip(G_lang.get("lang_user_avatar_change_success"))
+end
+
+function AvatarChangeLayer:_playButtonAnimation(isPlay)
+    local RoundEffectHelper = require("app.common.RoundEffectHelper")
+    local btnOperate = self._csbNode:getSubNodeByName("ProjectNode_operate")
+    if self._buttonEffect == nil and isPlay then 
+	    self._buttonEffect = RoundEffectHelper.addNormalBtnRoundEffect(btnOperate)
+	elseif self._buttonEffect and not isPlay then
+		self._buttonEffect:removeFromParent(true)
+        self._buttonEffect = nil
+    end
+end
+
+
+function AvatarChangeLayer:_onSelect(data)
+    local isSelect = false
+    for k,v in pairs(data) do
+        if not v then
+            isSelect = true
+            self._selectType = k
+            break
+        end
+    end
+    if not isSelect then
+        self._selectType = nil
+    end
+    self:_initData()
+    self:_updateAvatarList(true)
+    local selectNode = self._csbNode:getSubNodeByName("ProjectNode_select")
+    require("app.scenes.avatar.AvatarUIHelper").updateSelectNode(selectNode,self._selectType)
+end
+
+function AvatarChangeLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+    --移除流光
+    self:_playButtonAnimation(false)
+
+    self._knightImg = nil
+    self._listView = nil
+    if self._timer then
+        GlobalFunc.removeTimer(self._timer)
+        self._timer = nil
+    end
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+return AvatarChangeLayer

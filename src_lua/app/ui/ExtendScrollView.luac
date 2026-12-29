@@ -1,0 +1,522 @@
+-- ExtendScrollView.lua
+
+--[======================[
+
+    扩展滚动视图，支持横向和竖向布局
+
+    用于凸显中间节点，目标位置始终定位于视图中心，滚动时节点透明度和大小会有不同
+
+]======================]
+
+local ExtendScrollView = class("ExtendScrollView",function()
+    return display.newLayer()
+end)
+
+-- scroll items的最小缩放
+local MIN_ITEM_SCALE = 0.7
+
+-- 自动移动的速度
+local AUTO_MOVE_SPEED = 300
+
+-- 触摸间隔（超过这个距离则滚动）
+local TOUCH_MOVE_DELTA = 10
+
+--viewSize 滚动区域大小
+--itemSpace item间隔
+function ExtendScrollView:ctor(viewSize, itemSpace, isVertical)
+ 
+    self:setNodeEventEnabled(true)
+
+    self._viewSize = viewSize or cc.size(display.width, display.height)  --视图大小
+    self:setContentSize(self._viewSize)
+
+    self._isVertical = isVertical or false  -- 是否是垂直方向 暂时无用  --默认横向滚动
+
+    self._itemSpace = itemSpace or 0       --item显示间隔
+    if self._itemSpace == 0 then
+        self._itemSpace = self._isVertical and self._viewSize.height/4 or self._viewSize.width/4
+    end
+
+    self._itemNums = 0            -- 最大Item个数
+
+    self._showItems = {}          -- 显示中的items
+    self._idleItems = {}          -- 空闲的items
+
+    -- touch state
+    self._isTouched     = false         -- 是否被触摸到
+    self._isMoving      = false         -- 是否正在移动
+    self._isAutoMoving  = false         -- 是否在自动移动
+    self._autoMovingTimer = nil         -- 自动移动定时器
+
+    self._isForward    = false          -- 列表往前还是往后滚 forward or backward
+    self._prevTouchPos  = cc.p(0,0)     -- 上一次触摸点的坐标
+    self._targetIndex   = 1             -- 目标索引 默认从1开始
+    self._focusIndex    = 1             -- 当前显示在中间的索引 
+
+    self._updateItemCallBack = nil      --节点更新回调方法 
+    self._createItemCallBack = nil      --节点创建回调方法
+    self._updateContainerCallBack = nil --父容器更新回调方法
+    self._focusItemCallBack = nil       --节点聚焦更新方法（定位到中心）
+
+    self._touchLayer = cc.Layer:create()  
+    self._touchLayer:setContentSize(self._viewSize)
+    self:addChild(self._touchLayer)
+
+    local listener = cc.EventListenerTouchOneByOne:create()
+    listener:setSwallowTouches(false)
+    listener:registerScriptHandler(handler(self, self._onTouchBegan), cc.Handler.EVENT_TOUCH_BEGAN)
+    listener:registerScriptHandler(handler(self, self._onTouchMoved), cc.Handler.EVENT_TOUCH_MOVED)
+    listener:registerScriptHandler(handler(self, self._onTouchEnded), cc.Handler.EVENT_TOUCH_ENDED)
+    listener:registerScriptHandler(handler(self, self._onTouchCancelled), cc.Handler.EVENT_TOUCH_CANCELLED)
+    cc.Director:getInstance():getEventDispatcher():addEventListenerWithSceneGraphPriority(listener, self._touchLayer)
+
+    self._touchListener = listener
+
+end
+
+function ExtendScrollView:_onTouchBegan(touch, event)
+    
+    local touchPos = touch:getLocation()
+    self._isTouched = self._touchLayer:hitTest(touchPos)
+
+    if self._isTouched then
+        self._prevTouchPos = touchPos
+        -- self._isMoving = false
+        self:_stopAutoMove()
+    end
+
+    return self._isTouched
+      
+end
+
+function ExtendScrollView:_onTouchMoved(touch, event)
+
+    if not self._isTouched then return end
+
+    local touchPos = touch:getLocation()
+
+    local delta = self._isVertical and (touchPos.y - self._prevTouchPos.y) or (touchPos.x - self._prevTouchPos.x)
+    if math.abs(delta) <= TOUCH_MOVE_DELTA then return end
+
+    local prevDirection = self._isForward
+
+    self._isForward = delta < 0  --向前还是向后滑
+    self._prevTouchPos = touchPos
+
+    -- 下一个要滑到的索引
+    if self._isMoving then
+        if self._isForward ~= prevDirection then
+            self._targetIndex = self._targetIndex + (self._isForward and 1 or -1)
+        end
+    else
+        self._targetIndex = self._focusIndex + (self._isForward and 1 or -1)
+    end
+
+    -- 已经滑到第一个或最后一个的情况
+    if delta > 0 and self._targetIndex < 1 or delta < 0 and self._targetIndex > self._itemNums then
+        return
+    end
+
+    --处理移入或移出
+    if not self._isMoving and not self._isAutoMoving then
+        self:_moveInOutItems()
+    end
+
+    if not self._isMoving then
+        self._isMoving = true
+        --先将所有item设成未选定
+        self:_unfocusAllItems()
+    end
+
+    -- 移动当前items
+    self:_moveItems(delta)
+ 
+end
+
+function ExtendScrollView:_onTouchEnded(touch, event)
+    
+    if self._isTouched then
+        if self._isMoving and self._targetIndex > 0 and self._targetIndex <= self._itemNums then
+            self:_startAutoMove()
+        end
+    end
+
+    self._isTouched = false
+
+    
+end
+
+function ExtendScrollView:_onTouchCancelled(touch, event)
+    self:_onTouchEnded(touch, event)
+end
+
+
+-- 自动滑动
+function ExtendScrollView:_autoMove(t)
+
+    local delta = AUTO_MOVE_SPEED * t * (self._isForward and -1 or 1)
+    local isReachTarget = self:_moveItems(delta)
+
+    --达到指定目标停下来
+    if isReachTarget then
+        self:_stopAutoMove()
+        self._isMoving = false
+        self:_focusItem(self._showItems[self._focusIndex], true)
+    end
+end
+
+-- 开始自动滑动
+function ExtendScrollView:_startAutoMove()
+    if not self._autoMovingTimer then
+        --0表示根据帧率计时器
+        self._autoMovingTimer = GlobalFunc.addTimer(0, handler(self, self._autoMove))
+        self._isAutoMoving  = true
+    end
+end
+
+-- 停止自动滑动
+function ExtendScrollView:_stopAutoMove()
+    if self._autoMovingTimer then
+        GlobalFunc.removeTimer(self._autoMovingTimer)
+        self._autoMovingTimer = nil
+        self._isAutoMoving  = false
+    end
+end
+
+-- 初始化items
+function ExtendScrollView:_initItems()
+    -- 创建最多3个滑动项
+    self:_addItem(self._focusIndex - 1)
+    self:_addItem(self._focusIndex + 1)
+    self:_addItem(self._focusIndex)
+
+    self:_fixItems()
+    self:_updateContainer()
+end
+
+-- 添加一个item
+function ExtendScrollView:_addItem(index)
+    if index < 1 or index > self._itemNums then
+        return nil
+    end
+
+    local newItem = nil
+
+    if #self._idleItems > 0 then
+        newItem = table.remove(self._idleItems) --删除最后一个并返回最后一个元素
+        newItem:setVisible(true)
+    elseif type(self._createItemCallBack) == "function" then
+        --通过 createcallback传进来
+        newItem = self._createItemCallBack(index)
+        if newItem then
+            newItem:setPosition(self._viewSize.width / 2, self._viewSize.height / 2)
+            self._touchLayer:addChild(newItem)
+        end
+    end
+
+    if newItem then
+        self._showItems[index] = newItem
+        self:_updateItem(newItem, index)
+        self:_focusItem(newItem, false)
+    end
+
+    return newItem
+
+end
+
+-- 删除item
+function ExtendScrollView:_removeItem(index)
+    local item = self._showItems[index]
+    if item then
+        item:setVisible(false)
+        table.insert(self._idleItems, item)
+        self._showItems[index] = nil
+    end
+end
+
+--删除所有items
+function ExtendScrollView:_removeAllItems()
+    self._touchLayer:removeAllChildren()
+    self._showItems = {}
+    self._idleItems = {}
+end
+
+-- 调整items，只显示三个
+function ExtendScrollView:_fixItems()
+    local focusIndex = self._focusIndex
+    for k, v in pairs(self._showItems) do
+            
+        --中间那个
+        if k == focusIndex then
+            if self._isVertical then
+                v:setPositionY(self._viewSize.height/2)
+            else
+                v:setPositionX(self._viewSize.width/2)
+            end
+
+            v:setScale(1)
+            v:setColor(cc.c3b(255, 255, 255))
+            -- v:setOpacity(255)
+
+            self:_focusItem(v, true)
+           
+        --前后两个
+        elseif k == focusIndex - 1 or k == focusIndex + 1 then
+            local offset = (k == focusIndex - 1) and -1 or 1
+            -- 中心位置两边
+            if self._isVertical then
+                v:setPositionY(self._viewSize.height/2 + self._itemSpace * offset)
+            else
+                v:setPositionX(self._viewSize.width/2 + self._itemSpace * offset)
+            end
+
+            v:setScale(MIN_ITEM_SCALE)
+            v:setColor(cc.c3b(128, 128, 128))
+            -- v:setOpacity(128)
+
+        else
+            -- 若有剩下的，设置为闲置
+            self:_removeItem(k)
+        end
+    end
+end
+
+-- 移动items
+function ExtendScrollView:_moveItems(delta)
+    local isReachCenter = false
+    for k, v in pairs(self._showItems) do
+        -- 设置位置
+        local newPos = self._isVertical and (v:getPositionY() + delta) or (v:getPositionX() + delta)
+        if self._isVertical then
+            v:setPositionY(newPos)
+        else
+            v:setPositionX(newPos)
+        end
+
+        -- 设置缩放
+        local halfViewSize = self._isVertical and self._viewSize.height/2 or self._viewSize.width/2
+        local distToCenter = math.abs(newPos - halfViewSize)
+        local scale = 1 - (1 - MIN_ITEM_SCALE) * distToCenter / self._itemSpace
+        --scale = math.max(scale, MIN_ITEM_SCALE)
+        v:setScale(scale)
+
+        -- 设置过度颜色
+        local color = 255 - 128 * distToCenter / self._itemSpace
+        color = math.max(64, color)
+        v:setColor(cc.c3b(color, color, color))
+        -- v:setOpacity(color)
+
+        -- 设置localZorder
+        v:setLocalZOrder(math.floor(halfViewSize - distToCenter))
+
+        -- 是否有item到中间了
+        if not isReachCenter and k == self._targetIndex then
+            if (self._isForward and newPos <= halfViewSize) or (not self._isForward and newPos >= halfViewSize) then
+                self._focusIndex = self._targetIndex
+                self._targetIndex = self._targetIndex + (self._isForward and 1 or -1)
+                self:_moveInOutItems()
+                self:_updateContainer()
+                isReachCenter = true
+
+                -- 已到最前或者最后了，移不动了
+                if self._targetIndex < 1 or self._targetIndex > self._itemNums then
+                    self:_fixItems()
+                end
+            end
+        end
+    end
+
+    return isReachCenter
+end
+
+-- 处理移出或移入屏幕的items
+function ExtendScrollView:_moveInOutItems()
+    local outIndex = self._focusIndex + (self._isForward and -2 or 2)
+    local inIndex  = self._focusIndex + (self._isForward and 2 or -2)
+
+    -- 移出屏幕的项
+    local outItem = self._showItems[outIndex]
+    if outItem then
+        self:_removeItem(outIndex)
+    end
+
+    -- 是否有新的移进
+    if self._isTouched and inIndex > 0 and inIndex <= self._itemNums and not self._showItems[inIndex] then
+        local inItem = self:_addItem(inIndex)
+        local lastItem = self._showItems[self._isForward and (inIndex - 1) or (inIndex + 1)]
+        local lastItemPos = self._isVertical and lastItem:getPositionY() or lastItem:getPositionX()
+        if self._isVertical then
+            inItem:setPositionY(lastItemPos + (self._isForward and self._itemSpace or -self._itemSpace))
+        else
+            inItem:setPositionX(lastItemPos + (self._isForward and self._itemSpace or -self._itemSpace))
+        end
+    end
+end
+
+--设置所有item非选中
+function ExtendScrollView:_unfocusAllItems()
+    for k, v in pairs(self._showItems) do
+        self:_focusItem(v, false)
+    end
+end
+
+
+--定位选中到item
+function ExtendScrollView:_focusItem(item, focused)
+    if item ~= nil and type(self._focusItemCallBack) == "function" then
+        self._focusItemCallBack(item, checkbool(focused))
+    end
+end
+
+--更新item
+function ExtendScrollView:_updateItem(item, index)
+    if item ~= nil and type(self._updateItemCallBack) == "function" then
+        self._updateItemCallBack(item, index)
+    end
+end
+
+--更新父容器
+function ExtendScrollView:_updateContainer()
+    if type(self._updateContainerCallBack) == "function" then
+        self._updateContainerCallBack(self._focusIndex)
+    end
+end
+
+
+-- 是否在自动滑动
+function ExtendScrollView:isAutoMoving()
+    return self._isAutoMoving
+end
+
+-- 列表滚动一格 isForward向前 or 向后
+function ExtendScrollView:moveOneStep(isForward)
+
+    --在滑动时 不允许滚动
+    if self._isMoving or self._isAutoMoving then
+        print("moveOneStep ------ _isMoving ="..(self._isMoving and "true" or "false").."  _isAutoMoving="..(self._isAutoMoving and "true" or "false"))
+        return
+    end
+
+    assert(type(isForward) == "boolean", "ExtendScrollView:moveOneStep param error")
+
+    local targetIndex = self._focusIndex + (isForward and 1 or -1)
+
+    print("moveOneStep focus index="..self._focusIndex.."    _targetIndex="..targetIndex)
+
+    --模拟滑动
+    if targetIndex > 0 and targetIndex <= self._itemNums then
+        -- self._isMoving = true
+        self._isTouched = true
+        self._isForward = isForward
+        self._targetIndex = targetIndex
+        --先处理可能的移进移出
+        self:_moveInOutItems()
+        self:_unfocusAllItems()
+        self:_moveItems(0) --self._isForward and -TOUCH_MOVE_DELTA or TOUCH_MOVE_DELTA)
+        --自动滚动
+        self._isTouched = false
+        self:_startAutoMove()
+    end
+
+end
+
+--设置当前定位的索引
+function ExtendScrollView:setFocusIndex(focusIndex)
+
+    if focusIndex < 1 or focusIndex > self._itemNums then
+        return
+    end
+
+    self._focusIndex = focusIndex or 1
+    self:_fixItems()
+    self:_updateContainer()
+
+end
+
+--刷新scroll items
+--maxNum item最大个数 
+--focusIndex 需要定位到的index，显示在中间
+function ExtendScrollView:setItemNums(maxNum, focusIndex)
+    
+    self._isMoving = false
+    self:_removeAllItems()
+    self:_stopAutoMove()
+
+    self._itemNums = maxNum or 0
+    self._focusIndex = focusIndex or 1
+    -- print("sssssssssssssssssssself _itemNums="..self._itemNums.."   focusIndex="..self._focusIndex)
+
+    self:_initItems()
+
+end
+
+--更新scroll items
+--updateIndex需要更新的item index，不传表示更新所有
+function ExtendScrollView:updateItemNums(updateIndex)
+  
+    for k, v in pairs(self._showItems) do
+        if updateIndex == nil or k == updateIndex then
+            self:_updateItem(v, k)
+        end
+    end
+
+end
+
+--设置父容器更新方法（节点定位到中心点的调用）可选
+function ExtendScrollView:setContainerUpdate( callback )
+    -- body
+    if callback == nil or type(callback) ~= "function" then
+        print("ExtendScrollView:setContainerUpdate callback must be function")
+        return
+    end
+    self._updateContainerCallBack = callback
+end
+
+--设置节点定位到中心点的回调方法 可选
+function ExtendScrollView:setFocusItem( callback )
+    -- body
+    if callback == nil or type(callback) ~= "function" then
+        print("ExtendScrollView:setFocusItem callback must be function")
+        return
+    end
+    self._focusItemCallBack = callback
+end
+
+--设置item的更新方法 可选
+function ExtendScrollView:setUpdateItem( callback )
+    -- body
+    if callback == nil or type(callback) ~= "function" then
+        print("ExtendScrollView:setUpdateItem callback must be function")
+        return
+    end
+    self._updateItemCallBack = callback
+end
+
+--设置item的创建方法 可选
+function ExtendScrollView:setCreateItem( callback )
+    -- body
+    if callback == nil or type(callback) ~= "function" then
+        print("ExtendScrollView:setCreateItem callback must be function")
+        return
+    end
+    self._createItemCallBack = callback
+end
+
+
+function ExtendScrollView:onEnter()
+
+end
+
+function ExtendScrollView:onExit()
+
+    if self._touchListener then
+        cc.Director:getInstance():getEventDispatcher():removeEventListener(self._touchListener)
+        self._touchListener = nil
+    end
+
+    self:_stopAutoMove()
+
+end
+
+
+return ExtendScrollView

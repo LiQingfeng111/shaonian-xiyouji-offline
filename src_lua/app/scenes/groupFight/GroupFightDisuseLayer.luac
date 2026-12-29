@@ -1,0 +1,720 @@
+--[[
+    [6.0.0]-登仙四圣坛,淘汰赛界面
+    by:蓝翼柯
+    date:2021-12.7
+]]
+
+local GroupFightDisuseLayer = class("GroupFightDisuseLayer",function()
+    return display.newLayer("GroupFightDisuseLayer")
+end)
+
+local EffectNode = require("app.effect.EffectNode")
+local EffectMovingNode = require("app.effect.EffectMovingNode")
+local Entry = require("app.scenes.battle.entry.Entry")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local GroupFightConst = require("app.scenes.groupFight.GroupFightConst")
+local GroupFightKnightNode = require("app.scenes.groupFight.GroupFightKnightNode")
+local CustomImageNumber = require("app.common.CustomImageNumber")
+local BattleSummaryLayer = require("app.scenes.battle.summary.BattleSummaryLayer")
+
+-- 音频
+local AudioConst = {
+	KNIGHT_ENTER = 9137,		-- 入场
+	KNIGHT_VS = 9138,			-- VS
+	KNIGHT_NORMAL_SKILL = 9139,	-- 普通技能
+	KNIGHT_SUPER_SKILL = 9140,	-- 大技能（会死人的）
+	KNIGHT_DEAD_MAN = 9141,		-- 男性死亡音效
+	KNIGHT_DEAD_WOMEN = 9142,	-- 女性死亡音效
+	KNIGHT_FINISH = 9143,		-- 战斗后升空
+	KNIGHT_OUT = 9144,			-- 已击败或满三场
+	KNIGHT_BGM = 9145			-- 背景音乐
+}
+
+function GroupFightDisuseLayer:ctor()
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+    self._entryQueue = nil--播放序列
+    self._heroKnight = nil--场上我方神将节点
+    self._enemyKnight = nil--场上地方神将节点
+    self._curBattleIndex = 1 -- 1,2,3,4,1,2... 循环
+    self._curEnemyData = nil
+    self._myTeamData = nil
+    self._myTeamId = 0
+    self._myTeamUserInfo = nil--我方队伍信息
+    self._endTimer = nil--战斗结束时间
+    self._curEndTimer = nil--本轮比赛时间
+    self._enemyTeamUserInfo = nil--敌方队伍信息
+
+    self._endRankLayer = nil--结算页面
+    self._battleResultLayer = nil--胜利失败页面
+
+    self._roundTime = 0
+end
+
+function GroupFightDisuseLayer:onEnter()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GROUP_FIGHT_DISUSE_GET_INFO,self._onGetInfo,self)--每轮战斗都会推送
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GROUP_FIGHT_UPDATE_STAGE_INFO,self._updateStageInfo,self)--阶段更新
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GROUP_FIGHT_DISUSE_GET_ROOM_RANK,self._getRoomRankInfo,self)--房间排行
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_SUMAMARY_FINISH,self._sumamaryFinish,self)
+    G_HandlersManager.groupFightHandler:sendGroupFightDisuseGetInfo()
+
+    G_Me.groupFightData:resetDisuseData()
+    self:_initUI()
+end
+
+function GroupFightDisuseLayer:_initData()
+    self._myTeamId,self._myTeamData = G_Me.groupFightData:getMyTeamInfo()
+
+    --我方队伍id映射,只需要缓存一次
+    if self._myTeamUserInfo == nil then
+        self._myTeamUserInfo = self._myTeamData.teamUsers
+    end
+    --敌方队伍
+    local enemyData = G_Me.groupFightData:getDisuseCurEnemyTeam()
+    self._curEnemyData = enemyData
+    self._enemyTeamUserInfo = nil
+    if enemyData ~= nil then
+        self._enemyTeamUserInfo = enemyData.teamUsers
+    end
+
+    local _,stageInfo = G_Me.groupFightData:getCurStageInfo()
+    self._stageInfo = stageInfo
+
+    local state = G_Me.groupFightData:getCurStageState()
+    self._isInBattle = state == GroupFightConst.STATE_IN_BATTLE
+
+    self._roundTime = tonumber(G_ConfigHelper.getParameterValue("groupfight_eligame_interval"))
+end
+
+function GroupFightDisuseLayer:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GroupFightDisuseLayer", "groupFight"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(cc.size(display.width, display.height))
+    ccui.Helper:doLayout(self._csbNode )
+
+    --标题
+    UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_groupfight02",true,-10)
+    -- 帮助返回
+    UpdateNodeHelper.addHelpAndBackNode(self._csbNode,handler(self,self._openHelpPopup))
+    -- 添加背景
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {
+        imgUrl = "bg_groupfight01",
+        alignType = display.CENTER,
+        tagName = "Image_bg_all",
+    })
+
+    -- 战场节点，用来显示战斗资源
+    self._battleField = self._csbNode:getSubNodeByName("Panel_battlefield")
+
+    --奖励预览
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_award"),{
+        texture = G_Url:getUI_icon("icon_lv1_jiangli"),
+        text = G_lang.get("common_pop_reward_preview"),
+        callback = handler(self, self._goRewardPop),
+    })
+    --房间排行
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_rank"),{
+        texture = G_Url:getUI_icon("icon_lv1_rank"),
+        text = G_lang.get("lang_groupfight_disuse_room_rank"),
+        callback = handler(self, self._goRankPop),
+    })
+    --战报
+    UpdateNodeHelper.updateUIBigButton(self._csbNode:getSubNodeByName("ProjectNode_report"),{
+        texture = G_Url:getUI_icon("icon_lv1_begodjournal"),
+        text = G_lang.get("lang_groupfight_disuse_report_title"),
+        callback = handler(self, self._goReportPop),
+    })
+
+    self._csbNode:getSubNodeByName("Node_stage_info"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+    self._csbNode:getSubNodeByName("Node_time_infp"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+
+    G_AudioManager:playBGM(AudioConst.KNIGHT_BGM)
+end
+
+--收到返回信息，开始播放淘汰赛
+function GroupFightDisuseLayer:_updateView()
+    --阶段名
+    self._csbNode:updateLabel("Text_value_info1",self._stageInfo["stageName"] or "")
+
+    --当前胜负场
+    local winCount,lossCount = G_Me.groupFightData:getDisuseWinAndLoss()
+    local winStr = G_lang.get("lang_groupfight_disuse_win_and_loss",{
+        win = winCount,
+        loss  = lossCount,
+    })
+    self._csbNode:updateLabel("Text_value_info3",winStr)
+
+    --结束时间
+    local endTime = self._stageInfo.battleEndTime or 0
+    local leftTime = endTime - G_ServerTime:getTime()
+    if leftTime > 0 then
+        if self._endTimer == nil then
+            self._endTimer = GlobalFunc.addTimer(1, handler(self, self._updateEndTime))
+        end
+        self:_updateEndTime()
+    else
+        self:_removeEndTimer()
+    end
+    --本轮结束时间
+    if self._curEndTimer == nil then
+        self._curEndTimer = GlobalFunc.addTimer(1, handler(self, self._updateCurEndTime))
+    end
+    self:_updateCurEndTime()
+
+    self:updateVsNode()
+end
+
+--更新VS敌我信息
+function GroupFightDisuseLayer:updateVsNode()
+    local vsNode = self._csbNode:getSubNodeByName("Node_vs")
+
+    --我方队伍名
+    local nameStr = self._myTeamData.name
+    local teamLeaderId = self._myTeamData.teamLeaderKey
+    local leaderData = self._myTeamData.teamUsers[teamLeaderId]
+    UpdateNodeHelper.updateQualityLabel(vsNode:getSubNodeByName("Text_left_name"), leaderData.color, nameStr)
+
+    --敌方
+    if self._curEnemyData ~= nil then
+        nameStr = self._curEnemyData.name
+        teamLeaderId = self._curEnemyData.teamLeaderKey
+        leaderData = self._curEnemyData.teamUsers[teamLeaderId]
+        UpdateNodeHelper.updateQualityLabel(vsNode:getSubNodeByName("Text_right_name"), leaderData.color, nameStr)
+    else
+        vsNode:updateLabel("Text_right_name",{
+            text = G_lang.get("lang_groupfight_disuse_round_none"),
+            color = G_Colors.COLOR_SCENE_DESC_NOTE,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize = 2,
+        })
+    end
+
+    --轮次image
+    local roundTxt = vsNode:getChildByName("roundTxt")
+    local curRound = G_Me.groupFightData:getDisuseCurRound()
+    if roundTxt == nil then
+        roundTxt = CustomImageNumber.createUITxt("num_activity", curRound, true)
+        roundTxt:setAnchorPoint(cc.p(0.5, 0.5))
+        roundTxt:setName("roundTxt")
+        roundTxt:setScale(0.5)
+        vsNode:addChild(roundTxt)
+    end
+    roundTxt:setNumber(curRound)
+    vsNode:getSubNodeByName("Image_text_1"):setPositionX(roundTxt:getPositionX() - roundTxt:getContentSize().width/2)
+    vsNode:getSubNodeByName("Image_text_3"):setPositionX(roundTxt:getPositionX() + roundTxt:getContentSize().width/2)
+end
+
+--战斗结束倒计时
+function GroupFightDisuseLayer:_updateEndTime()
+    local endTime = self._stageInfo.battleEndTime or 0
+    if endTime < G_ServerTime:getTime() then
+        self:_removeEndTimer()
+        return
+    end
+    local timeStr = G_ServerTime:getLeftSecondsString(endTime)
+    self._csbNode:getSubNodeByName("Text_value_info2"):setString(timeStr)
+end
+
+--本轮倒计时
+function GroupFightDisuseLayer:_updateCurEndTime()
+    local curTime = G_ServerTime:getTime()
+    local startTime = self._stageInfo.battleStartTime
+    local leftTime = curTime - startTime
+    local curRound = math.ceil(leftTime / self._roundTime)
+    local nextTime = curRound * self._roundTime + startTime
+    -- if nextTime < G_ServerTime:getTime() then
+    --     self:_removeCurEndTimer()
+    --     return
+    -- end
+    local timeStr = G_ServerTime:getLeftSecondsString(nextTime)
+    self._csbNode:getSubNodeByName("Text_time_info"):setString(timeStr)
+end
+
+function GroupFightDisuseLayer:_removeEndTimer()
+    self._csbNode:updateLabel("Text_value_info2",G_lang.get("lang_groupfight_disuse_battle_is_finish"))
+    if self._endTimer then
+        GlobalFunc.removeTimer(self._endTimer)
+        self._endTimer = nil
+    end
+end
+
+function GroupFightDisuseLayer:_removeCurEndTimer()
+    self._csbNode:updateLabel("Text_time_info", G_lang.get("lang_groupfight_disuse_round_none"))
+    if self._enemyTeamUserInfo ~= nil then
+        self._csbNode:updateLabel("Text_time_info", G_lang.get("lang_groupfight_disuse_is_battling"))
+    end
+    if self._curEndTimer then
+        GlobalFunc.removeTimer(self._curEndTimer)
+        self._curEndTimer = nil
+    end
+end
+
+--收到返回信息，开始播放淘汰赛
+function GroupFightDisuseLayer:_onGetInfo()
+    self:_initData()
+    if not self._isInBattle then
+        --战斗结束，申请房间排行榜信息，弹出结算页面
+        G_HandlersManager.groupFightHandler:sendGroupFightDisuseGetRoomRank()
+        return
+    end
+
+    local isWin,meScore,enemyScore,round = G_Me.groupFightData:getDisuseLastData()
+    if self._battleResultLayer ~= nil then
+        self._battleResultLayer:removeFromParent()
+        self._battleResultLayer = nil
+    end
+    if isWin ~= nil then
+        self._battleResultLayer = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_GROUP_FIGHT_DISUSE,
+            {
+                isWin = isWin,
+                --我方击杀
+                meScore = meScore,
+                --敌方击杀
+                enemyScore = enemyScore,
+                --轮次
+                round = round,
+                isNotShowDetail = true
+            },
+            function(node)
+                self._battleResultLayer:removeFromParent()
+                self._battleResultLayer = nil
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SUMAMARY_FINISH,nil,false)
+            end,
+            3,--3秒后关闭
+            false
+        )
+        self._battleResultLayer:play()
+        display.getRunningScene():addToPopupLayer(self._battleResultLayer)
+    else
+        self:_sumamaryFinish()
+    end
+end
+
+--胜利失败界面关闭
+function GroupFightDisuseLayer:_sumamaryFinish()
+    self:_updateView()
+    if self._curEnemyData ~= nil then
+        self:_play()
+    else
+        --轮空处理
+        self:_updateNoneEnemy()
+    end
+end
+
+-- 房间排行，这里是战斗结束后会弹出结束页面
+function GroupFightDisuseLayer:_getRoomRankInfo(data)
+    if not self._isInBattle then
+        local rankData = rawget(data, "rank") or {}
+        self:_showBattleEndReport(rankData)
+    end
+end
+
+--弹出晋级信息
+function GroupFightDisuseLayer:_showBattleEndReport( rankData )
+    if self._battleResultLayer ~= nil then
+        self._battleResultLayer:removeFromParent()
+        self._battleResultLayer = nil
+    end
+
+    if type(rankData) ~= "table" then
+        G_ModuleDirector:popModule()
+        return
+    end
+    if self._endRankLayer == nil then
+        self._endRankLayer = require("app.scenes.groupFight.GroupFightDisuseFinishReportNode").new(rankData,function()
+            G_ModuleDirector:popModule()
+            self._endRankLayer = nil
+        end)
+        display.getRunningScene():addToNavigationLayer(self._endRankLayer)
+    end
+end
+
+--阶段更新
+function GroupFightDisuseLayer:_updateStageInfo()
+    if self._battleResultLayer ~= nil then
+        self._battleResultLayer:removeFromParent()
+        self._battleResultLayer = nil
+    end
+
+    self:_initData()
+
+	self:unscheduleUpdate()--一定要关闭update
+    if self._endRankLayer == nil and not self._isInBattle then
+        --申请房间排行榜信息，弹出结算页面
+        G_HandlersManager.groupFightHandler:sendGroupFightDisuseGetRoomRank()
+    else
+        G_ModuleDirector:popModule()
+    end
+end
+
+function GroupFightDisuseLayer:_play()
+    if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	local entry = Entry.new()
+	entry:retainEntry()
+
+	self._entryQueue = entry
+
+	self:unscheduleUpdate()
+	self:scheduleUpdateWithPriorityLua(handler(self, self._update), 0)
+    self._curBattleIndex = 1
+    local function nextReport()
+        self:_loadReportInfo(self._curBattleIndex)
+        self._curBattleIndex = self._curBattleIndex + 1
+        if self._curBattleIndex > GroupFightConst.TEAM_PLAYER_COUNT then
+            self._curBattleIndex = 1
+        end
+        self:_addOnceEntryToQueue(nextReport)
+        return true
+    end
+
+    nextReport()
+end
+
+function GroupFightDisuseLayer:_addOnceEntryToQueue(entry)
+	if type(entry) == "function" then
+		self._entryQueue:addOnceEntryToQueue(nil, entry)
+	end
+end
+
+function GroupFightDisuseLayer:_addEntryToQueue(entry)
+	if type(entry) == "function" then
+		self._entryQueue:addEntryToQueue(nil, entry)
+	end
+end
+
+-- 加载场上信息
+function GroupFightDisuseLayer:_loadReportInfo(index)
+    -- 创建武将
+    local myBattleIndex = self._myTeamData.battleIndex[1]
+    local curIndexId = myBattleIndex[index]
+    local myTeamKnightData = self._myTeamUserInfo[curIndexId]
+    if self._heroKnight == nil then
+        self._heroKnight = GroupFightKnightNode.new()
+        self._heroKnight:retain()
+    end
+    self._heroKnight:updateNode(myTeamKnightData)
+
+    local enemyBattleIndex = self._curEnemyData.battleIndex[1]
+    local enemyCurId = enemyBattleIndex[index]
+    local enemyKnightData = self._enemyTeamUserInfo[enemyCurId]
+    if self._enemyKnight == nil then
+        self._enemyKnight =  GroupFightKnightNode.new()
+        self._enemyKnight:retain()
+    end
+    self._enemyKnight:updateNode(enemyKnightData)
+
+    -- 然后开始战斗
+
+	-- 隐藏UI先
+	self:_addOnceEntryToQueue(self:_getUIVisibleEntry(false))
+	-- 入场
+	self:_addEntryToQueue(self:_getKnightEnterEntry(index, self._heroKnight, self._enemyKnight))
+	-- 入场完恢复UI显示
+	self:_addOnceEntryToQueue(self:_getUIVisibleEntry(true))
+
+	-- 战斗
+	local rounds = 3
+	for i=1, rounds do
+		-- UI隐藏
+		self:_addOnceEntryToQueue(self:_getUIVisibleEntry(false))
+		-- 战斗
+		self:_addEntryToQueue(self:_getBattleEntry(i == 3, self._heroKnight, self._enemyKnight))
+		-- UI恢复
+		self:_addOnceEntryToQueue(self:_getUIVisibleEntry(true))
+    end
+
+	-- 离场
+    self:_addEntryToQueue(self:_getBackEntry(index, self._enemyKnight))
+    self:_addEntryToQueue(self:_getBackEntry(index, self._heroKnight))
+    return true
+end
+
+
+function GroupFightDisuseLayer:_getUIVisibleEntry(visible)
+	return function()
+		if self._heroKnight then
+            self._heroKnight:setVisible(visible)
+		end
+		if self._enemyKnight then
+            self._enemyKnight:setVisible(visible)
+		end
+		return true
+	end
+end
+
+-- 入场
+function GroupFightDisuseLayer:_getKnightEnterEntry(index, hero, enemy)
+	local movingNode = nil
+	return function()
+		if not movingNode then
+			movingNode = EffectMovingNode.new("moving_dazhan_ren", function(effect)
+				-- 敌方
+				if effect == "effect_dazhan_ren_1" then
+                    local effectNode = EffectNode.new("effect_dazhan_ren_1")
+                    effectNode:play()
+                    return effectNode
+				-- 我方
+				elseif effect == "effect_dazhan_ren_2" then
+                    local effectNode = EffectNode.new("effect_dazhan_ren_1")
+                    effectNode:play()
+                    return effectNode
+				-- 敌方
+                elseif effect == "ren2" then
+                    return self:_resetKnight(enemy)
+				-- 我方
+                elseif effect == "ren" then
+                    return self:_resetKnight(hero)
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:setPosition(display.cx,display.cy - 200)
+			movingNode:play()
+			-- movingNode:setDouble(self._speed)
+		end
+
+		local isFinish = false
+		if movingNode:isDone() then
+			self:_relocateKnight(hero, enemy)
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+	end
+end
+
+-- 战斗
+function GroupFightDisuseLayer:_getBattleEntry(isEnd,hero,enemy)
+    local movingNode = nil
+	return function()
+		if not movingNode then
+			movingNode = EffectMovingNode.new(isEnd and "moving_dazhan_2" or "moving_dazhan_1", function(effect)
+				-- 我方
+				if effect == "ren" then
+					return self:_resetKnight(hero)
+				-- 敌方
+				elseif effect == "ren2" then
+					return self:_resetKnight(enemy)
+				elseif effect == "effect_dazhan_a" then
+					local effectNode = EffectNode.new(isEnd and "effect_dazhan_b_5" or "effect_dazhan_a")
+					effectNode:play()
+					return effectNode
+				elseif effect == "effect_dazhan_a" or effect == "effect_dazhan_a2" then
+					local effectNode = EffectNode.new("effect_dazhan_b_5")
+					effectNode:play()
+					return effectNode
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self._battleField:addChild(movingNode)
+			movingNode:setPosition(display.cx,display.cy - 200)
+			movingNode:play()
+			-- movingNode:setDouble(self._speed)
+		end
+
+		local isFinish = false
+		if movingNode:isDone() then
+			self:_relocateKnight(hero, enemy)
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+	end
+end
+
+-- 离场
+function GroupFightDisuseLayer:_getBackEntry(index, knight)
+	local movingNode = nil
+	return function()
+        if not movingNode then
+            local winner = knight
+			local position = winner:convertToWorldSpace(cc.p(0, 0))
+
+			movingNode = EffectMovingNode.new("moving_dazhan_3", function(effect)
+				if effect == "effect_dazhan_c" then
+					local effectNode = EffectNode.new("effect_dazhan_c")
+					effectNode:play()
+					return effectNode
+				elseif effect == "ren" then
+					return self:_resetKnight(winner)
+				end
+			end, handler(self, self._onEffectEvent))
+
+			self:addChild(movingNode)
+			movingNode:setPosition(position)
+			movingNode:play()
+			-- movingNode:setDouble(self._speed)
+		end
+
+		local isFinish = false
+		if movingNode:isDone() then
+			movingNode:removeFromParent()
+			isFinish = true
+		end
+
+		return isFinish
+	end
+end
+
+--各种moveing结束后的回调,放音效
+function GroupFightDisuseLayer:_onEffectEvent(event, _, effect, ...)
+	if event == "sound" then
+		local effectName = nil
+		if type(effect) == "string" then
+			effectName = effect
+		else
+			effectName = effect:getEffectName()
+		end
+
+		if effectName == "moving_dazhan_ren" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_ENTER)
+		elseif effectName == "moving_dazhan_1" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_NORMAL_SKILL)
+		elseif effectName == "moving_dazhan_2" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_SUPER_SKILL)
+		elseif effectName == "moving_dazhan_3" then
+			G_AudioManager:playSoundById(AudioConst.KNIGHT_FINISH)
+		end
+	end
+end
+
+function GroupFightDisuseLayer:_relocateKnight(hero, enemy)
+	-- 将人物摆放到battlefield上
+	if hero then
+		local heroPosition = self._battleField:convertToNodeSpace(hero:convertToWorldSpace(cc.p(0, 0)))
+		local hero = self:_resetKnight(hero)
+        self._battleField:addChild(hero)
+		hero:setPosition(heroPosition)
+	end
+
+	if enemy then
+		local enemyPosition = self._battleField:convertToNodeSpace(enemy:convertToWorldSpace(cc.p(0, 0)))
+		local enemy = self:_resetKnight(enemy)
+        self._battleField:addChild(enemy)
+		enemy:setPosition(enemyPosition)
+	end
+end
+
+--重置神将节点
+function GroupFightDisuseLayer:_resetKnight(knight)
+	if knight:getParent() then
+		knight:removeFromParent()
+	end
+	return knight
+end
+
+function GroupFightDisuseLayer:onCleanup()
+	if self._entryQueue then
+		self._entryQueue:releaseEntry()
+		self._entryQueue = nil
+	end
+
+	self:_clearKnight()
+end
+
+function GroupFightDisuseLayer:_clearKnight()
+	if self._heroKnight then
+		self._heroKnight:release()
+		self._heroKnight = nil
+	end
+	if self._enemyKnight then
+		self._enemyKnight:release()
+		self._enemyKnight = nil
+	end
+end
+
+-- 开启update,整个动画就是这里推动
+function GroupFightDisuseLayer:_update(dt)
+    if self._curEnemyData == nil then
+        return
+    end
+    -- 更新队列
+    if self._entryQueue then
+        self._entryQueue:updateEntry()
+    end
+end
+
+--轮空处理
+function GroupFightDisuseLayer:_updateNoneEnemy(knight)
+    if self._heroKnight == nil then
+        local firstId = self._myTeamData.battleIndex[1][1]
+        local data = self._myTeamUserInfo[firstId]
+        self._heroKnight = GroupFightKnightNode.new()
+        self._heroKnight:retain()
+        self._heroKnight:updateNode(data)
+
+        self._battleField:getSubNodeByName("Node_me"):addChild(self._heroKnight)
+    end
+    if self._enemyKnight ~= nil then
+        self._enemyKnight:setVisible(false)
+    end
+
+    self:_removeCurEndTimer()
+	self:unscheduleUpdate()
+end
+
+--战报
+function GroupFightDisuseLayer:_goReportPop()
+    G_Popup.newPopup(function()
+        return require("app.scenes.groupFight.GroupFightDisuseReportPop").new()
+    end)
+end
+
+--房间排行
+function GroupFightDisuseLayer:_goRankPop()
+    G_Popup.newPopup(function()
+        return require("app.scenes.groupFight.GroupFightDisuseRankPop").new()
+    end)
+end
+
+--奖励预览
+function GroupFightDisuseLayer:_goRewardPop()
+    G_Popup.newPopup(function()
+        return require("app.scenes.groupFight.GroupFightAwardPreviewPop").new()
+    end)
+end
+
+--帮助
+function GroupFightDisuseLayer:_openHelpPopup()
+    local subTitles = {}
+    local contents = {}
+    for i=1, 7 do
+        subTitles[#subTitles + 1] = G_lang.get("lang_group_fight_help_title"..i)
+        contents[#contents + 1] = G_lang.get("lang_group_fight_help_content"..i)
+    end
+
+    local title = G_lang.get("lang_text_help_title")
+    G_Popup.newHelpPopupWithSubTitle(title, subTitles, contents)
+end
+
+function GroupFightDisuseLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    self:onCleanup()
+    self:_removeCurEndTimer()
+    self:_removeEndTimer()
+    G_Me.groupFightData:resetDisuseData()
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+    if self._battleResultLayer ~= nil then
+        self._battleResultLayer:removeFromParent()
+        self._battleResultLayer = nil
+    end
+    self._endRankLayer = nil
+
+    self._curEnemyData = nil
+    self._myTeamData = nil
+    self._myTeamId = 0
+    self._myTeamUserInfo = nil--我方队伍信息
+    self._enemyTeamUserInfo = nil--敌方队伍信息
+
+end
+
+return GroupFightDisuseLayer

@@ -1,0 +1,776 @@
+--AwakenItemComposePopup.lua
+
+--[====================[
+
+    觉醒道具合成弹窗
+    作者：kaka
+    
+]====================]
+
+local AwakenItemComposePopup = class("AwakenItemComposePopup", function ()
+	return display.newNode()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TypeConverter = require ("app.common.TypeConverter")
+local knight_awaken_item = require("app.cfg.knight_awaken_item")
+
+
+function AwakenItemComposePopup:ctor(itemId, params)
+
+    self:setNodeEventEnabled(true)
+    self._itemId = itemId or 0  --要合成的道具id
+
+    self._csbNode = nil
+    self._topPanel = nil
+    self._composePanel = nil
+    self._getWayPanel = nil
+    self._getButton = nil
+    self._backButton = nil
+    self._sweepButton = nil
+    self._composeButton = nil
+    self._composeAllButton = nil
+    self._titleNode = nil
+    self._topItemNode = nil
+    self._effectPanel = nil
+
+    self._topId = itemId      -- 当前顶端道具id
+    self._params = params or nil
+    self._isFromTeam = false
+    if self._params and rawget(self._params, "knightId") then
+        self._isFromTeam = true
+    end
+    -- dump(self._params)
+    -- 合成过程中所需的材料item
+    self._composeItems = {container = {}}
+    self._costMoney = 0
+    
+    -- 标记一下有没有道具不足
+    self._enoughItems = true
+    -- self._missItemId = nil
+    
+    --是否播放特效
+    self._isPlayingEffect = false 
+
+    --添加材料：{合成材料id，合成所需数量}
+    self._composeItems.add = function(level, item)
+        local levelContainer = self._composeItems.container[level] or {}
+        levelContainer[#levelContainer+1] = item
+        self._composeItems.container[level] = levelContainer
+    end
+    
+    --删除当前合成层级材料
+    self._composeItems.remove = function(level)
+        table.remove(self._composeItems.container, level)
+    end
+    
+    --清空所有当前合成层级材料
+    self._composeItems.clear = function(level)
+        self._composeItems.container[level] = {}
+    end
+    
+    --当前level层级第index个材料
+    self._composeItems.at = function(level, index)
+        return self._composeItems.container[level][index]
+    end
+    
+    --当前合成层级所需材料个数
+    self._composeItems.count = function(level)
+        return #self._composeItems.container[level]
+    end
+    
+    --获取当前合成层级
+    self._composeItems.levelCount = function()
+        return #self._composeItems.container
+    end
+    
+    self._composeItems.add(1, {id=itemId, num=1})
+
+end
+
+function AwakenItemComposePopup:onEnter()
+	
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO,self._onUserDataUpdate,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_COMPOSE_AWAKEN_ITEM,self._onComposeSuccess,self)
+    
+    self._isPlayingEffect = false
+
+	self:_initUI()
+
+    self:_updateView()
+
+end
+
+function AwakenItemComposePopup:onExit()
+    
+    uf_eventManager:removeListenerWithTarget(self)
+
+    self:_clearEffect()
+
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+end
+
+function AwakenItemComposePopup:_initUI()
+
+    self:setPosition(display.cx,display.cy)
+
+	self._csbNode = cc.CSLoader:createNode("csb/common/itemPop/AwakenItemComposePopup.csb") 
+    self:addChild(self._csbNode)
+    ccui.Helper:doLayout(self._csbNode)
+
+    self._topPanel = self._csbNode:getSubNodeByName("Panel_top")
+    self._composePanel = self._csbNode:getSubNodeByName("Panel_compose")
+    self._getWayPanel = self._csbNode:getSubNodeByName("Panel_get")
+
+    UpdateNodeHelper.updateCommonNormalPop(self, "")
+
+
+    self._backButton = self:getSubNodeByName("Button_back")
+    UpdateButtonHelper.updateNormalButton(self._backButton,{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_back"),
+        callback = handler(self,  self._onBack),
+    })
+
+    --一键扫荡按钮
+    self._sweepButton = self._csbNode:getSubNodeByName("Button_sweep")
+    UpdateButtonHelper.updateNormalButton(self._sweepButton,{
+        state = UpdateButtonHelper.STATE_ATTENTION,
+        desc = G_lang.get("mission_one_key_excute_stages"),
+        callback = handler(self,  self._onSweep),
+
+    })
+
+    self._titleNode = self:getSubNodeByName("Node_title")
+    self._topItemNode = self._composePanel:getSubNodeByName("Node_compose_item")
+    self._effectPanel = self:getSubNodeByName("Panel_effect")
+
+    self._composeButton = self:getSubNodeByName("Button_compose")
+    UpdateButtonHelper.updateNormalButton(self._composeButton,{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_compose"),
+        callback = handler(self,  self._onComposeMore),
+    })
+
+    self._composeAllButton = self:getSubNodeByName("Button_compose_all")
+    UpdateButtonHelper.updateNormalButton(self._composeAllButton,{
+        state = UpdateButtonHelper.STATE_ATTENTION,
+        desc = G_lang.get("common_btn_compose_all"),
+        callback = handler(self,  self._onComposeAuto),
+    })
+
+    self._getButton = self:updateButton("Button_get",handler(self,  self._onGetItem))
+
+    self._csbNode:updateCheckBox("check_agree", {callback = handler(self, self._onCheckClick)})
+end
+
+function AwakenItemComposePopup:_onCheckClick( sender, state )
+    local check = state == 0
+    G_Me.teamData:setAwakenItemNeed(self._topId,check)
+end
+
+function AwakenItemComposePopup:_updateCheckUI()
+
+    local itemData = TypeConverter.convert({type=TypeConverter.TYPE_ITEM, value=self._topId})
+
+    --红色及以下品质可在商店里标记, 这个潜规则，写成方法更好
+    --注意这里条件修改了，AwakenItemPopup里也要修改
+    local bool = itemData.cfg.color <= 6
+
+    local titleUI = self._csbNode:updateLabel("Text_tip_title",G_lang.get("team_knight_awaken_shop_tag"))
+
+    local nameUI = self._csbNode:getSubNodeByName("Text_tip_name")
+    local checkUI = self._csbNode:updateCheckBox("check_agree", {
+        visible = bool, 
+        selected = checkbool(G_Me.teamData:isAwakenItemNeed(self._topId))
+    })
+
+    UpdateNodeHelper.updateQualityLabel(nameUI,itemData.cfg.color,itemData.cfg.name, 20, true) 
+    checkUI:setPositionX(nameUI:getPositionX() + nameUI:getContentSize().width + 5)
+    nameUI:setVisible(bool)
+    titleUI:setVisible(bool)
+    checkUI:setVisible(bool)
+  
+end
+
+function AwakenItemComposePopup:_updateView( ... )
+
+    -- 更新合成树/获取方式
+    if self:_canBeComposed(self._composeItems.at(self._composeItems.levelCount(), 1).id) then
+        self:_updateComposeTree(nil, false)
+    else
+        self:_updateGetWays(nil, false)
+    end
+end
+
+--清除特效
+function AwakenItemComposePopup:_clearEffect( ... )
+    -- body
+    if self._effectPanel ~= nil then
+        self._effectPanel:stopAllActions()
+        self._effectPanel:removeAllChildren(true)
+    end
+end
+
+
+-- 更新合成树，level表示第几层合成树, 默认为最顶层
+--withAnimation是否有动画效果
+function AwakenItemComposePopup:_updateComposeTree(level, withAnimation)
+    
+    level = level or self._composeItems.levelCount()
+    
+    self:_clearEffect()
+    self._isPlayingEffect = false
+
+    -- 首先看看这个道具由几层合成, 第一个节点的数据表示主合成道具
+    local item = self._composeItems.at(level, 1)
+
+    self._topId = item.id
+    self._enoughItems = true
+
+    local itemInfo = knight_awaken_item.get(item.id)
+    assert(itemInfo, "Could not find the knight_awaken_item with id: "..item.id)
+    
+    -- 显示合成树，隐藏来源方式
+    self._getWayPanel:setVisible(false)
+    self._composePanel:setVisible(true)
+    
+    -- 先清理当前层级数据
+    self._composeItems.clear(level)
+    
+    -- 添加主合成道具
+    self._composeItems.add(level, item)
+    
+    -- 最多4个部件合成
+    for i=1, 4 do
+        local composePartId = itemInfo["compose_value_"..i]
+        if composePartId ~= 0 then 
+            self._composeItems.add(level, {id=composePartId, num=itemInfo["compose_size_"..i]})
+        end
+    end
+    
+    if withAnimation then
+        -- local panel = self:getSubNodeByName("Panel_compose")
+        -- panel:stopAllActions()
+        -- panel:setOpacity(0)
+        -- panel:runAction(cc.FadeIn:create(0.15))
+
+        local iconImage = self._topItemNode:getSubNodeByName("Image_icon_icon")
+        iconImage:setOpacity(0)
+        iconImage:runAction(cc.FadeIn:create(0.5))
+
+    end
+    
+    -- 根据判断出来当前的道具需要几个合成来决定使用那个UI显示, -1是扣除要合成的那个
+    local count = self._composeItems.count(level) - 1
+    self._composePanel:updatePanel("Panel_compose_tree2", {visible=(count == 2)})
+    self._composePanel:updatePanel("Panel_compose_tree3", {visible=(count == 3)})
+    self._composePanel:updatePanel("Panel_compose_tree4", {visible=(count == 4)})
+    
+    local itemData = TypeConverter.convert({type=TypeConverter.TYPE_ITEM, value=self._topId})
+
+    UpdateNodeHelper.updateCommonNormalTitleNode(self._titleNode, 
+        G_lang.get("team_knight_awaken_item_compose_level"))
+    --更新物品名称
+    UpdateNodeHelper.updateQualityLabel(self:getSubNodeByName("Text_compose_name"),
+        itemData.cfg.color,itemData.cfg.name, 26, true)
+
+    -- 然后更新合成树
+    
+    local ownNum = G_Me.propsData:getPropItemNum(self._topId)
+    UpdateNodeHelper.updateCommonIconItemNode(self._topItemNode,{
+        type = TypeConverter.TYPE_ITEM,
+        value = self._topId,
+        scale = 0.9,
+        sizeVisible = true,
+        nameVisible = false,
+        disableTouch = true
+    })
+
+    self._topItemNode:updateLabel("Text_item_num",{
+            text = ownNum.."/"..item.num,
+            color = ownNum < item.num and G_Colors.COLOR_POPUP_NOTE or 
+                G_Colors.COLOR_SCENE_ICON_NUM
+            })
+    
+    local treePanel = self._composePanel:getChildByName("Panel_compose_tree"..count)
+    if treePanel == nil then
+        self:removeSelf()
+        return
+    end
+
+    -- 然后是合成所需道具
+    for i=1, count do
+        
+        local subItem = self._composeItems.at(level, i+1)
+        local subItemId = subItem.id
+        local subItemInfo = knight_awaken_item.get(subItemId)
+        assert(subItemInfo, "Could not find the awaken item with id: "..subItemId)
+        
+        --当前数量
+        local curNum = G_Me.propsData:getPropItemNum(subItemId)
+        local expectNum = subItem.num
+
+        self._enoughItems = self._enoughItems and curNum >= expectNum
+        -- self._missItemId = self._missItemId or (not self._enoughItems and subItemId)
+
+        local treeIcon = treePanel:getSubNodeByName("Node_tree_icon"..i)
+        treeIcon:getSubNodeByName("Image_icon_icon"):setVisible(true)
+        treeIcon:getSubNodeByName("Text_item_num"):setVisible(true)
+
+        UpdateNodeHelper.updateCommonIconItemNode(treeIcon,
+            {
+                type = TypeConverter.TYPE_ITEM,
+                value = subItemId,
+                size = 0,
+                sizeVisible = true,
+                scale = UpdateNodeHelper.NODE_SCALE_80,
+                nameVisible = false,
+            }, function ( ... )
+
+                --播放特效时
+                if self._isPlayingEffect then return end
+
+                -- 添加一个数据至下一层级
+                self._composeItems.add(level+1, subItem)
+                
+                -- 看看是否是可合成的道具
+                if self:_canBeComposed(subItemId) then    
+                    -- 然后更新下一层级的合成树
+                    self:_updateComposeTree(level+1)
+                -- 不可合成，则直接去获取
+                else
+                    self:_updateGetWays(level+1)
+                end
+            end)
+        
+        treeIcon:updateLabel("Text_item_num",{
+            text = curNum.."/"..expectNum,
+            color = curNum < expectNum and G_Colors.COLOR_POPUP_NOTE or 
+                G_Colors.COLOR_SCENE_ICON_NUM
+            })
+        
+    end
+    
+    -- 更新顶部icons
+    self:_updateTopPanel()
+
+    self:_onUserDataUpdate()
+
+    self:_updateCheckUI()
+end
+
+--更新获取方式列表
+function AwakenItemComposePopup:_updateGetWays(level, withAnimation)
+
+    level = level or self._composeItems.levelCount()
+    
+    -- 首先看看这个道具由几层合成, 第一个节点的数据表示主合成道具
+    local item = self._composeItems.at(level, 1)
+    self._topId = item.id
+
+    local itemInfo = knight_awaken_item.get(item.id)
+    assert(itemInfo, "Could not find the knight_awaken_item with id: "..item.id)
+
+    UpdateNodeHelper.updateCommonNormalTitleNode(self._titleNode, 
+        G_lang.get("common_item_guider_title"))
+
+    -- 隐藏所有的合成树
+    self._getWayPanel:setVisible(true)
+    self._composePanel:setVisible(false)
+
+    local ownNum = G_Me.propsData:getPropItemNum(self._topId)
+
+    -- 更新拥有数量
+    self._getWayPanel:updateLabel("Text_own_num",{
+        text = tostring(ownNum),
+      }) 
+
+    self._getWayPanel:updateLabel("Text_title_own", {
+        text = G_lang.get("common_text_own"),
+        color = G_Colors.COLOR_POPUP_DESC_NORMAL,
+    })
+
+    local params = TypeConverter.convert({
+        type = TypeConverter.TYPE_ITEM,
+        value = self._topId,
+        levelVisible = false,
+        sizeVisible = false,
+        disableTouch = true,
+    })
+
+    UpdateNodeHelper.updateQualityLabel(self:getSubNodeByName("Text_get_name"),
+        params.cfg.color,params.cfg.name, 26, true) 
+
+    local iconNode = self._getWayPanel:getSubNodeByName("ProjectNode_icon")
+    UpdateNodeHelper.updateCommonIconNode(iconNode,params)
+    iconNode:setScale(0.75)
+
+    self:_updateTopPanel()
+
+    --一键扫荡按钮
+    
+    --是否开启功能
+    local isSweepOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_ONE_KEY_MISSION)
+    if isSweepOpen then
+        --是否配置可扫荡
+        local info = require("app.cfg.way_type_info").get(TypeConverter.TYPE_ITEM, self._topId)
+        if info then
+            local canSweep = info.sweep_type ~= 0
+            isSweepOpen = isSweepOpen and canSweep
+        end
+    end
+    self._sweepButton:setVisible(isSweepOpen)
+    local width = self._getWayPanel:getContentSize().width
+    if not self._sweepButton:isVisible() then
+        self._backButton:setPositionX(width*0.5)
+    else
+        self._backButton:setPositionX(width*0.3)
+    end
+    self:_updateCheckUI()
+
+    self:_updateListView(params)
+end
+
+function AwakenItemComposePopup:_updateListView( params )
+        --更新获取列表
+    local panelList = self._getWayPanel:getSubNodeByName("Panel_list_con")
+    panelList:removeAllChildren()
+
+    local panelSize = panelList:getContentSize()
+    
+    local dataList = require("app.common.ItemGuiderHelper").getGuiderList(TypeConverter.TYPE_ITEM,self._topId)
+    local listview = require("app.ui.WListView").new(panelSize.width,panelSize.height,panelSize.width,104)
+    
+    listview:setCreateCell(function(view,idx)
+        return require("app.scenes.common.guiderPop.ItemGetCell").new(params,function ( ... )
+            --self:removeFromParent(true)
+            self:_onBack()
+        end)   
+    end)
+
+    listview:setUpdateCell(function(view,cell,idx)
+        cell:updateCell(dataList[idx+1],idx)
+    end)
+
+    listview:setCellNums(#dataList, true)
+
+    panelList:addChild(listview)
+
+    --获取途径未开放
+    self._getWayPanel:updateLabel("Text_not_open", {
+        visible = (#dataList == 0),
+        color = G_Colors.COLOR_POPUP_DESC_NOTE,
+    })
+
+    local info = require("app.cfg.way_type_info").get(TypeConverter.TYPE_ITEM,self._topId)
+    assert(info,string.format("AwakenItemComposePopup: way_type_info can't find type = %d and value = %d",TypeConverter.TYPE_ITEM,self._topId))
+
+end
+
+--顶部icon进度
+function AwakenItemComposePopup:_updateTopPanel( ... )
+
+    local level = self._composeItems.levelCount()
+
+    local scrollView = self:getSubNodeByName("ScrollView_icons")
+    -- 先前的层级
+    local prelevelCount = math.ceil(scrollView:getChildrenCount() / 2)
+    
+    scrollView:removeAllChildren()
+    scrollView:setSwallowTouches(false)
+    
+    local size = scrollView:getContentSize()
+
+    local totalWidth = 0
+    local padding = 12
+    local iconScale = UpdateNodeHelper.NODE_SCALE_80
+    
+    -- print("-------llllllllllllllevel 1 = "..level)
+
+    -- 这里遍历要算上箭头的数量，而不仅仅是几层的数量
+    for i=1, level+level-1 do
+        -- 逢单是框，双是箭头
+        local node = nil
+        local sizeWidth = 0
+
+        if i % 2 == 1 then
+            local index = math.ceil(i/2)
+
+            node = cc.CSLoader:createNode("csb/common/CommonIconItemNode.csb")
+
+            local subItemId = self._composeItems.at(index, 1).id
+            -- print("----------llllllllllllll index = "..index.."   id="..subItemId)
+
+            UpdateNodeHelper.updateCommonIconItemNode(node,
+                {type=TypeConverter.TYPE_ITEM, value=subItemId,nameVisible = false,scale=iconScale},
+                function ( ... )
+                    -- if self._isPlayingEffect then return end
+                    -- print("----------llllllllllllllevel 2 = "..level.."   index="..index)
+                    if index < level then
+                        -- 清除不用的数据
+                        for j=level, index+1, -1 do
+                            self._composeItems.remove(j)
+                        end
+                        self:_updateComposeTree(index)
+                    end
+                end)
+
+            --添加选中框
+            if index == level then
+                local selectImage = ccui.ImageView:create(G_Url:getUI_common("img_frame_empty04a"))
+                node:addChild(selectImage)
+                selectImage:setScale(1/iconScale)
+                selectImage:setPositionY(-5)
+
+                -- 必须是最顶层（新加层）且不是回退的那种才做动画
+                if level > prelevelCount then
+                    local iconImage = node:getSubNodeByName("Image_icon_icon")
+                    iconImage:setOpacity(0)
+                    iconImage:runAction(cc.FadeIn:create(0.2))
+                end
+            end
+            sizeWidth = node:getSubNodeByName("Image_icon_bg"):getContentSize().width*iconScale
+            node:setPosition(40 + totalWidth + padding, size.height/2)
+            
+        else
+            node = ccui.ImageView:create(G_Url:getUI_common("icon_com_listbtn02"))
+            sizeWidth = node:getContentSize().width
+            node:setRotation(90)
+            node:setPosition(18 + totalWidth + padding, size.height/2)
+        end
+        
+        scrollView:addChild(node)
+        totalWidth = totalWidth + sizeWidth
+
+    end
+    
+    totalWidth = totalWidth + padding
+    scrollView:setInnerContainerSize(cc.size(totalWidth, size.height))
+
+    -- 超过5层直接跳到最右
+    if level >= 5 then
+        scrollView:jumpToRight()
+    end
+
+end
+
+--用户资源刷新 银币消耗
+function AwakenItemComposePopup:_onUserDataUpdate( ... )
+    -- body
+    local itemInfo = knight_awaken_item.get(self._topId)
+    assert(itemInfo, "Could not find the knight_awaken_item with id: "..self._topId)
+
+    local costMoney = itemInfo.coin_cost
+    self._costMoney = costMoney
+    local numColor = G_Me.userData.money >= self._costMoney and G_Colors.COLOR_POPUP_DESC_NOTE or G_Colors.COLOR_POPUP_NOTE
+    self._csbNode:updateLabel("Text_cost_money",{text=tostring(costMoney),color=numColor})
+
+end
+
+
+--合成动画
+function AwakenItemComposePopup:_playComposeEffect()
+    
+    local level = self._composeItems.levelCount()
+    local count = self._composeItems.count(level) - 1
+    
+    local dstPosX, dstPosY = self._topItemNode:getPosition()
+    local moveToDuration = 0.3
+    local moveByDuration = 0.25
+    local delayOffect = 0.15
+    local delayTime = 0.05
+
+    local treePanel = self._composePanel:getChildByName("Panel_compose_tree"..count)
+    if treePanel == nil then
+        self:removeSelf()
+        return
+    end
+    local TeamUtils = require("app.scenes.team.TeamUtils")
+    for i=1, count do
+        local treeIcon = treePanel:getSubNodeByName("Node_tree_icon"..i)
+        local node = display.newNode()
+        local iconImage = treeIcon:getSubNodeByName("Image_icon_icon")
+        local cloneIconImage = iconImage:clone()
+        iconImage:setVisible(false)
+        treeIcon:getSubNodeByName("Text_item_num"):setVisible(false)
+
+        cloneIconImage:setScale(UpdateNodeHelper.NODE_SCALE_80)
+        TeamUtils.playEffect("effect_wake_eat",{x=0,y=0},node)
+        node:addChild(cloneIconImage)
+        self._effectPanel:addChild(node)
+        node:setPosition(treeIcon:getPosition())
+        local action1 = cc.EaseBackOut:create(cc.MoveBy:create(moveByDuration,cc.p(0,70)))
+        local delay1 = cc.DelayTime:create(delayOffect*(i-1) + delayTime)
+        local action2 = cc.Spawn:create(cc.ScaleTo:create(moveToDuration, 0.5),
+            cc.MoveTo:create(moveToDuration,cc.p(dstPosX,dstPosY)))
+        local seq = cc.Sequence:create(action1,delay1,action2,cc.RemoveSelf:create())
+        node:runAction(seq)
+    end
+
+    local totalDelay = moveToDuration + moveByDuration + delayTime + delayOffect*(count-1)
+
+    self._effectPanel:performWithDelay(function()
+        G_Popup.tip(G_lang.get("team_knight_awaken_compose_ok"))
+
+        self:_clearEffect()
+        self._isPlayingEffect = false
+
+        --如果当前是最后一层
+        local levelCount = self._composeItems.levelCount()
+
+        -- 必须是在神将养成界面弹出的
+        if self._isFromTeam then
+            --最后一层
+            if levelCount == 1 then
+                self:removeFromParent(true)
+            --如果已经数量已足够则弹出最顶层
+            elseif self:_enoughToCompose() then
+                self:_onBack()
+            else
+                self:_updateComposeTree(nil, true)
+            end
+        else
+            -- 更新合成树
+            self:_updateComposeTree(nil, true)
+        end
+
+    end,totalDelay)
+    
+end
+
+--合成成功
+function AwakenItemComposePopup:_onComposeSuccess(data)
+
+    if type(data) ~= "table" then return end
+
+    self:_playComposeEffect()
+
+end
+
+--返回上一层合成的道具
+function AwakenItemComposePopup:_onBack()
+
+    --最后一层 针对部分安卓机可能相应多次ItemGetCell事件
+    if self._composeItems.levelCount() == 1 then 
+        return
+    end
+
+    self:_popItem()
+    self:_updateComposeTree()
+end
+
+--扫荡
+function AwakenItemComposePopup:_onSweep()
+
+    local canSweepNum = G_Me.allChapterData:getExcuteCountByTypeValue(TypeConverter.TYPE_ITEM,self._topId)
+    if canSweepNum > 0 then
+        G_Popup.newPopup(function()
+            return require("app.scenes.oneKeyMission.MissionSettingPop").new(TypeConverter.TYPE_ITEM,self._topId)
+        end)
+    else
+        G_Popup.tip(G_lang.get("mission_one_key_excute_tips_no_count"))
+    end
+
+end
+
+
+--弹出顶层合成道具
+function AwakenItemComposePopup:_popItem()
+    self._composeItems.remove(self._composeItems.levelCount())
+end
+
+function AwakenItemComposePopup:_enoughToCompose()
+    -- 取栈顶的数据，判断背包里的道具数量是否大于等于期望的道具数量
+    local item = self._composeItems.at(self._composeItems.levelCount(), 1)
+    
+    return G_Me.propsData:getPropItemNum(item.id) >= item.num
+end
+
+--当前道具是否可以合成
+function AwakenItemComposePopup:_canBeComposed(itemId)
+    
+    local itemInfo = knight_awaken_item.get(itemId)
+    assert(itemInfo, "Could not find knight_awaken_item with id: "..itemId)
+    
+    return itemInfo.is_compose ~= 0
+
+end
+
+function AwakenItemComposePopup:_doCompose(num)
+    num = num or 1
+    self._isPlayingEffect = true
+    G_HandlersManager.teamHandler:sendComposeAwakenItem(self._topId, num)
+end
+
+
+function AwakenItemComposePopup:_onComposeMore()
+
+    if self._isPlayingEffect then return end
+
+    local item = self._composeItems.at(self._composeItems.levelCount(), 1)
+
+    local curNum = G_Me.propsData:getPropItemNum(self._topId)
+    local expectNum = item.num
+    local canNum = 0
+    -- 如果现有的数目已经够了，就只合成一个
+    -- if curNum >= expectNum then 
+    --     canNum = G_Me.propsData:awakenItemCanBeFastComposed(item.id, 1)
+    -- else 
+    --     canNum = G_Me.propsData:awakenItemCanBeFastComposed(item.id, expectNum - curNum)
+    -- end 
+    canNum = G_Me.propsData:awakenItemCanBeFastComposed(item.id)
+    -- print("--------canNum = " .. tostring(canNum).."  topid="..self._topId)
+
+    if canNum == 0 then 
+        G_Popup.tip(G_lang.get("lang_pack_compose_pop_tips"))
+    elseif canNum == -1 then 
+        G_Popup.newPopup(function()
+            return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_MONEY,0,false)
+        end)
+    else
+        local param = {
+            num = curNum,  --当前数量
+            maxNum = canNum, --可合成最大个数
+            resItem = {type=TypeConverter.TYPE_ITEM,value=self._topId}, --要合成的物品
+            costItem = {type=TypeConverter.TYPE_MONEY,value=0, size=self._costMoney}, --单次合成消耗物品
+        }
+        --调用道具合成弹框
+        G_Popup.newPopup(function()
+            return require("app.scenes.pack.PackItemCompositeChoiceNumLayer").new(param,handler(self,self._doCompose))
+        end)
+    end 
+end
+
+
+function AwakenItemComposePopup:_onComposeAuto()
+
+    if self._isPlayingEffect then return end
+
+    --觉醒道具不足
+    local canBeComposed = G_Me.propsData:awakenItemCanBeComposed(self._topId, 1, true)
+    if not canBeComposed then
+        G_Popup.tip(G_lang.get("lang_pack_compose_pop_tips"))
+        return
+    end
+
+    G_Responder.enoughMoney(self._costMoney,handler(self,self._doCompose))
+
+end
+
+function AwakenItemComposePopup:_onGetItem()
+
+    if self._isPlayingEffect then return end
+
+    G_Popup.newPopup(function ()
+        return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_ITEM,self._topId)
+    end)
+end
+
+
+
+return AwakenItemComposePopup

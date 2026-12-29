@@ -1,0 +1,842 @@
+--[[
+	3.4.0
+	宝物淬炼界面
+]]
+local TreasureQuenchLayer = class("TreasureQuenchLayer",function()
+	return cc.Layer:create()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local TreasureUIHelper = require("app.scenes.treasure.TreasureUIHelper")
+local TreasureCommon = require("app.scenes.treasure.TreasureCommon")
+
+-- @treasureId, 宝物自增id（后端），阵位位置
+function TreasureQuenchLayer:ctor(treasureId,posId)
+	self:setNodeEventEnabled(true)
+
+	--G_DebugTool.clearLuaCache("treasure","TreasureQuenchLayer")
+
+	self._csbNode = nil
+
+	self._treasureId = treasureId
+
+	self._posId = posId
+
+	--当前淬炼等级
+	self._curLevel = 0
+
+	--当前阶级
+	self._curStage = 0
+
+	self._curQuenchStage = 0
+
+	--转盘
+	self._ovelNode = nil
+
+	--小节点
+	self._quenchSmallNode = nil
+
+	self._lastPower = 0
+	self._lastLevel = 0
+
+	self._lastAttrTable = nil         --养成影响战斗力属性表
+
+	--是否在播特效
+	self._isPlayLvUpEffect = false
+end
+
+function TreasureQuenchLayer:_initData()
+	self._treasureData = G_Me.treasureData:getTreasureByID(self._treasureId)
+	self._curLevel = self._treasureData.quenchLevel
+	self._lastLevel = self._curLevel
+	if self._baseId ~= self._treasureData.base_id then
+		self._baseId = self._treasureData.base_id
+		self._treasureCfgData = G_ConfigHelper.get("treasure_info",self._baseId)
+	end
+	self._curQuenchStage = self:_getCurStage()
+	self._curStage = self._curQuenchStage
+end
+
+function TreasureQuenchLayer:onEnter()
+	self:_initData()
+	self._lastPower = G_Me.userData.power
+
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TREASURE_QUENCH, self._onQuenchSuccess, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_OVAL_TURN_OVER, self._onLvUpOvalTurn, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_KNIGHT_EFFECT_FINISH, self._onEffectFinished, self)
+end
+
+--初始化UI界面
+function TreasureQuenchLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TreasureQuenchLayer","treasure"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	local btnPreview = self._csbNode:updateButton("Button_preview", handler(self, self._onPreview))
+    btnPreview:updateLabel("Text_preview_btn",{
+    	text = G_lang.get("lang_purple_treasure_quench_skill"),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+
+    self._csbNode:updateLabel("Text_title_quench_material",{
+    	text = G_lang.get("lang_purple_treasure_quench_material"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+    self._csbNode:updateLabel("Text_skill_desc",{
+    	text = "",
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        color = G_Colors.COLOR_SCENE_ADD_PROPERTY
+    })
+
+    self._csbNode:updateLabel("Text_need_condition",{
+    	outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+    
+    self._csbNode:updateLabel("Text_no_quench_tip",{
+    	text = G_lang.get("lang_purple_treasure_not_quench_tip1"),
+    	outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+
+    self._csbNode:updateLabel("Text_reach_max_level",{
+    	text = G_lang.get("common_text_level_not_open"),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+
+    local touchPanel = self._csbNode:getSubNodeByName("Panel_touch")
+    touchPanel:addTouchEventListener(handler(self,self._onPanelTouchFunc))
+   	
+   	self._quenchSmallNode = require("app.scenes.treasure.TreasureQuenchSmallNode").new()
+   	self._csbNode:getSubNodeByName("Node_small"):addChild(self._quenchSmallNode)
+
+   	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_quench"),{
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_purple_treasure_quench_btn"),
+		callback = handler(self,self._onQuenchClick)
+	})
+
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_one_key"),{
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("lang_purple_treasure_quench_one_key_title"),
+		callback = handler(self,self._onOneKeyClick),
+	})
+
+   	self._csbNode:getSubNodeByName("Panel_attr_rt"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+   	self._csbNode:getSubNodeByName("Panel_attr_lf"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	self:_initOvalNodeEffect()
+    self:updateView()
+end
+
+function TreasureQuenchLayer:_onOneKeyClick()
+	self:_upLevelClickHandle(true)
+end
+
+--刷新界面数据
+function TreasureQuenchLayer:updateView(treasureId)
+    if type(treasureId) == "number" and treasureId ~= self._treasureId then
+        self._treasureId = treasureId
+        self:_initData()
+    end
+    local haveQuench = G_Me.treasureData:isHaveQuenchById(self._treasureData.base_id)
+    if haveQuench then
+    	self:_initQuenchNode()
+    	self:_updateView()
+    else
+		self._csbNode:getSubNodeByName("Node_quene_node"):removeChildByName("oval_node")
+		self:_updateOvalNodeEffect()
+    end
+    self._csbNode:getSubNodeByName("Node_empty"):setVisible(not haveQuench)
+    self._csbNode:getSubNodeByName("Panel_content"):setVisible(haveQuench)
+    self._csbNode:getSubNodeByName("Button_preview"):setVisible(haveQuench)
+
+	self:_updateTreasureView()
+end
+
+function TreasureQuenchLayer:_updateView()
+	self:_updateSmallNode()
+	self:_updateQuenchContionTip()
+	self:_updateSkillDesc()
+	self:_updateCostMaterialView()
+	self:_updateAttrView()
+	self:_updateOvalNodeEffect()
+end
+
+function TreasureQuenchLayer:_updateSmallNode()
+	local rightCfg = self:_getQuenchCfg(self._curLevel + 1)
+	self._quenchSmallNode:updateNode(self._curLevel,self._curStage,rightCfg == nil)
+end
+
+function TreasureQuenchLayer:_updateTreasureName( )
+	if not self._treasureData then return end
+
+	local UpdateNodeHelper = require ("app.common.UpdateNodeHelper")
+	local strAfter = ""
+	if self._treasureData.refine_level > 0 then
+		strAfter = "+"..tostring(self._treasureData.refine_level)
+	end
+	local treasureNameText = self._csbNode:getSubNodeByName("Text_treasureName")
+	local cfg = self._treasureCfgData
+    UpdateNodeHelper.updateQualityLabel(treasureNameText,cfg.color, cfg.name..strAfter, 26)
+end
+
+function TreasureQuenchLayer:_updateAttrView()
+	local leftCfg  = self:_getQuenchCfg(self._curLevel)
+	local rightCfg = self:_getQuenchCfg(self._curLevel + 1)
+	local attrList = TreasureCommon.getQuenchAttrList(self._treasureId,rightCfg,true)
+	self:_updateAttrPanel(self._csbNode:getSubNodeByName("Panel_attr_lf"),leftCfg,attrList,true)
+	local rightPanel = self._csbNode:getSubNodeByName("Panel_attr_rt")
+	if rightCfg then
+		rightPanel:setVisible(true)
+		self:_updateAttrPanel(rightPanel,rightCfg,attrList,false)
+	else
+		rightPanel:setVisible(false)
+	end
+	self._csbNode:getSubNodeByName("Text_reach_max_level"):setVisible(rightCfg == nil)
+	self:_updateOneKeyShow(rightCfg == nil)
+end
+
+function TreasureQuenchLayer:_updateAttrPanel(attrPanel,cfg,attrList,isLeft)
+	attrPanel:updateLabel("Text_title_attr",{
+		text = cfg and cfg.node_name or "",
+		visible = cfg ~= nil
+	})
+	local attrName,attrValue,addValue,posX
+	for i = 1,TreasureCommon.QUENCH_ATTR_NUM do
+		local attr = attrList[i]
+		if attr == nil then
+			attrName  = ""
+			attrValue = ""
+		else
+			attrValue = not isLeft and attr.attrValue or (attr.attrValue - attr.addValue)
+			attrName,attrValue = GlobalFunc.getAttrDesc(attr.attrType,attrValue)
+		end
+		attrPanel:updateLabel("Text_title_"..i,attrName.."：")
+		local numText = attrPanel:getSubNodeByName("Text_num_"..i)
+		numText:updateTxtValue(attrValue)
+		if not isLeft then
+			local posX1 = numText:getPositionX() + numText:getContentSize().width + 30
+			if posX == nil or posX1 > posX then
+				posX = posX1
+			end
+			local arrowImg = attrPanel:getSubNodeByName("Image_arrow"..i)
+			arrowImg:setVisible(attr.addValue > 0)
+			arrowImg:setPositionX(posX)
+			attrName,addValue = GlobalFunc.getAttrDesc(attr.attrType,attr.addValue)
+			local addText = attrPanel:updateLabel("Text_num_add_"..i,{
+				text = addValue,
+				visible = attr.addValue > 0
+			})
+			addText:setPositionX(posX + arrowImg:getContentSize().width / 2 + 5)
+		end
+	end
+	if not isLeft then
+		for i = 1,TreasureCommon.QUENCH_ATTR_NUM do
+			local arrowImg = attrPanel:getSubNodeByName("Image_arrow"..i)
+			arrowImg:setPositionX(posX)
+			attrPanel:getSubNodeByName("Text_num_add_"..i):setPositionX(posX + arrowImg:getContentSize().width / 2 + 5)
+		end
+	end
+end
+
+function TreasureQuenchLayer:_updateCostMaterialView()
+	local cfg = self:_getQuenchCfg(self._curLevel + 1)
+	self._csbNode:getSubNodeByName("Panel_canNotQuench"):setVisible(cfg == nil)
+	self._csbNode:getSubNodeByName("Node_cost"):setVisible(cfg ~= nil)
+	if cfg == nil then return end
+	local TypeConverter = require("app.common.TypeConverter")
+	local TeamUIHelper  = require("app.scenes.team.TeamUIHelper")
+	local costMaterialNode
+	local j = 1
+	for i = 1,2 do
+		local costType = cfg["cost_type"..i]
+		local costValue = cfg["cost_value"..i]
+		if costType > 0 then
+			local itemNumOwn = G_Responder.getNumByTypeAndValue(costType,costValue)
+			local params = TypeConverter.convert({
+				type = costType,
+				value = costValue,
+				size = cfg["cost_size"..i],
+				nameVisible = false,
+				sizeVisible = false,
+				levelVisible = false,
+				isTextCost = true,
+				notHaveName = true,
+			})
+			costMaterialNode = self._csbNode:getSubNodeByName("ProjectNode_cost"..j)
+			costMaterialNode:setVisible(true)
+			--更新材料2
+			TeamUIHelper.updateIconFabaoCost(costMaterialNode,params,function()
+				if itemNumOwn >= cfg["cost_size"..i] then
+		    		G_Popup.showBaseInfo(costType,costValue)
+		    	else
+		    		--弹出获取弹窗
+		    		G_Popup.newPopup(function ()
+		           		return require("app.scenes.common.guiderPop.ItemGuiderPop").new(costType,costValue)
+		        	end)
+		    	end
+			end)
+			j = j + 1
+		end
+	end
+	for i = j,2 do
+		self._csbNode:getSubNodeByName("ProjectNode_cost"..j):setVisible(false)
+	end
+end
+
+function TreasureQuenchLayer:_updateQuenchContionTip()
+	local cfg = self:_getQuenchCfg(self._curLevel + 1)
+	local awakenLevel = self._treasureData.awaken_level
+	self._csbNode:getSubNodeByName("Text_need_condition"):setVisible(cfg ~= nil and  cfg.need_star > awakenLevel)
+	if cfg == nil then return end
+	local star, rank = TreasureCommon.getAwakenStarDesc(cfg.need_star)
+	self._csbNode:updateLabel("Text_need_condition",G_lang.get("lang_purple_treasure_contion_desc",{
+		star = star,
+		level = rank
+	}))
+end
+
+function TreasureQuenchLayer:_updateSkillDesc()
+	local quenchBaseId = G_Me.treasureData:getTreasureQuenchBaseId(self._baseId)
+	local Info = require("app.cfg.treasure_purplegold_info")
+	local len = Info.getLength()
+	local quenchLevel = 1
+	local cfg
+	local stage = 0
+	while quenchLevel <= len do
+		cfg = Info.get(quenchBaseId,quenchLevel)
+		if cfg == nil then break end
+		--大节点,每阶最后节点
+		if cfg.node_size == 2 then
+			stage = stage + 1
+		end
+		if stage == self._curStage then
+			break
+		end
+		quenchLevel = quenchLevel + 1
+	end
+	if cfg then
+		self._csbNode:updateLabel("Text_skill_desc",G_lang.get("lang_purple_treasure_next_skill_desc",{
+			level = cfg.node_name,
+			skillName = cfg.skill_name
+		}))
+	end
+	self._csbNode:getSubNodeByName("Text_skill_desc"):setVisible(cfg ~= nil)
+end
+
+--更新宝物
+function TreasureQuenchLayer:_updateTreasureView()
+    local treasureImg = self._csbNode:updateImageView("Image_treasure",G_Url:getImage_treasure(self._treasureCfgData.res_id))
+   
+  	treasureImg:stopAllActions()
+    EquipCommon.playFloatEffect(treasureImg)
+
+    --宝物特效
+    TreasureUIHelper.playGildEffect(treasureImg,self._treasureCfgData,self._treasureData)
+    --treasureImg:setScale(0.8)
+
+    self:_updateTreasureName()
+end
+
+function TreasureQuenchLayer:_initOvalNodeEffect()
+	for i = 1,4 do
+		local effectNode = TreasureUIHelper.createEffect("effect_purplegold_treasure_light2_xinidle",1)
+		local effectNodeContent = self._csbNode:getSubNodeByName("Node_effect"..i)
+		effectNodeContent:addChild(effectNode)
+		effectNode:setVisible(false)
+		effectNode:setName("treasure_light2_idle")
+	end
+end
+
+function TreasureQuenchLayer:_hideOvalNodeEffect()
+	for i = 1,4 do
+		local effectNodeContent = self._csbNode:getSubNodeByName("Node_effect"..i)
+		effectNodeContent:getSubNodeByName("treasure_light2_idle"):setVisible(false)
+	end
+end
+
+function TreasureQuenchLayer:_updateOvalNodeEffect()
+	local quenchLevel = self._curLevel
+	local stage = math.floor(quenchLevel / TreasureCommon.QUENCH_SMALL_NODE)
+	for i = 1,4 do
+		local index = (i + self._curStage + TreasureCommon.QUENCH_BIG_NODE - 1) % TreasureCommon.QUENCH_BIG_NODE
+		if index == 0 then index = TreasureCommon.QUENCH_BIG_NODE end
+		local effectNodeContent = self._csbNode:getSubNodeByName("Node_effect"..i)
+		effectNodeContent:getSubNodeByName("treasure_light2_idle"):setVisible(index <= stage)
+	end
+end
+
+--初始化淬炼节点
+function TreasureQuenchLayer:_initQuenchNode()
+	local quenchNode = self._csbNode:getSubNodeByName("Node_quene_node")
+	quenchNode:removeChildByName("oval_node")
+	local oveNode = self:_createOvalNode()
+	oveNode:setName("oval_node")
+	self._ovelNode = oveNode
+	quenchNode:addChild(oveNode)
+end
+
+--创建淬炼节点转盘
+function TreasureQuenchLayer:_createOvalNode()
+	local oveNode = require("app.common.CommonOvalNode").new(205,85)
+	self:_resetOvalNode(oveNode)
+	local nodeCount = oveNode:getNodeCount()
+	for i = 1,nodeCount do
+		oveNode:getNodeByIndex(i):setTouchEventListener(function(sender,state)
+			self:_onClickOvalNode(sender,state,i)
+		end)
+	end
+
+	return oveNode
+end
+
+function TreasureQuenchLayer:_resetOvalNode(oveNode)
+	local nodeInfos = self:_getNodeInfos()
+	local angles = {0,math.rad(90),math.rad(180),math.rad(270)}
+	local params = {
+		nodeClass = require("app.scenes.treasure.TreasureQuenchNode"),
+		nodeInfos = nodeInfos,
+		angles = angles,
+		scaleFactor = 0.2,
+		curIndex = self._curStage,
+		maxScale = 1
+	}
+	oveNode:resetChildrens(params)
+end
+
+function TreasureQuenchLayer:_updateOvalNode()
+	self:_resetOvalNode(self._ovelNode)
+end
+
+function TreasureQuenchLayer:_getNodeInfos()
+	local quenchBaseId = G_Me.treasureData:getTreasureQuenchBaseId(self._baseId)
+	local Info = require("app.cfg.treasure_purplegold_info")
+	local len = Info.getLength()
+	local quenchLevel = 1
+	local nodeInfos = {}
+	local stage = 1
+	while quenchLevel <= len do
+		local cfg = Info.get(quenchBaseId,quenchLevel)
+		if cfg == nil then break end
+		--大节点,
+		if cfg.node_size == 2 then
+			nodeInfos[#nodeInfos + 1] = {
+				stage = stage,
+				level = quenchLevel,
+				isBigActive = quenchLevel <= self._curLevel
+			}
+			stage = stage + 1
+		end
+		quenchLevel = quenchLevel + 1
+	end
+	return nodeInfos
+end
+
+function TreasureQuenchLayer:_getCurStage()
+	local quenchBaseId = G_Me.treasureData:getTreasureQuenchBaseId(self._baseId)
+	local Info = require("app.cfg.treasure_purplegold_info")
+	local quenchLevel = 1
+	local stage = 1
+	while quenchLevel <= self._curLevel do
+		local cfg = Info.get(quenchBaseId,quenchLevel)
+		if cfg == nil then break end
+		--大节点,且不是最后节点
+		if cfg.node_size == 2 and cfg.id == cfg.base_id then
+			stage = stage + 1
+		end
+		quenchLevel = quenchLevel + 1
+	end
+	return stage
+end
+
+--转盘触摸响应事件
+function TreasureQuenchLayer:_onClickOvalNode(sender,state,index)
+	if self._isPlayLvUpEffect then return false end
+
+	if(state == ccui.TouchEventType.began)then
+		local node = self._ovelNode:getNodeByIndex(index)
+		local scale = node:getScale() * 1.1
+		node:setScale(scale)
+
+        return true
+    elseif state == ccui.TouchEventType.ended then
+    	local node = self._ovelNode:getNodeByIndex(index)
+    	local posX = node:getPositionX()
+    	if posX < -100 then
+			self._ovelNode:turnRecycleRight()
+			self._curStage = index
+		elseif posX > 100 then
+			self._ovelNode:turnRecycleLeft()
+			self._curStage = index
+		end
+		local scale = node:getScale() / 1.1
+		node:setScale(scale)
+	elseif state == ccui.TouchEventType.canceled then
+		local node = self._ovelNode:getNodeByIndex(index)
+		local scale = node:getScale() / 1.1
+		node:setScale(scale)
+    end
+	
+end
+
+--淬炼成功处理
+function TreasureQuenchLayer:_onQuenchSuccess( decodeBuffer )
+	if decodeBuffer.ret == 1 then
+		self._isPlayLvUpEffect = true
+		self:_updateViewInLvUpSuccess()
+	else
+		self._isPlayLvUpEffect = false
+	end
+end
+
+function TreasureQuenchLayer:_updateViewInLvUpSuccess()
+	local nowLevel = self:_getNowLevel()
+
+	if nowLevel - self._lastLevel > 0 then
+		if nowLevel - self._lastLevel == 1 then
+			self:_normalLvUpSuccessHandle()
+		else
+			self:_moreLvUpSuccessHandle()
+		end
+		self._lastLevel = nowLevel
+	end
+end
+
+--正常升一级显示处理
+function TreasureQuenchLayer:_normalLvUpSuccessHandle()
+	local oNode = self._ovelNode:getNodeByIndex(self._curQuenchStage)
+	local level = oNode:getLevel()
+	self:_initData()
+	local treasureData = self._treasureData
+	local cfg = self:_getQuenchCfg(treasureData.quenchLevel)
+	local isBigActive = cfg.node_size == 2
+	self:_showAttrsChangeTips()
+	self._quenchSmallNode:playLightEffect(treasureData.quenchLevel,self._curQuenchStage,function()
+		if isBigActive and type(oNode.setByParams)== "function" then
+			oNode:setByParams({level = level + 1,isBigActive = isBigActive})
+			oNode:playNodeLightEffect(function()
+				self:_playOvalNodeEffect(function()
+					self:_openQuenchResultLayer()
+				end)
+			end)
+		else
+			self:_updateView()
+			self._isPlayLvUpEffect = false
+		end
+	end)
+end
+
+--升多级显示处理
+function TreasureQuenchLayer:_moreLvUpSuccessHandle()
+	local oNode = self._ovelNode:getNodeByIndex(self._curQuenchStage)
+	local level = oNode:getLevel()
+	local lastLevel = self._lastLevel
+	local startLevel = lastLevel + 1
+	local nowLevel = self:_getNowLevel()
+	local preNodeLevel = lastLevel % TreasureCommon.QUENCH_SMALL_NODE
+	local needAddLevel = TreasureCommon.QUENCH_SMALL_NODE - preNodeLevel
+	local addLevel = nowLevel - lastLevel
+	local endLevel = startLevel
+	local isBigNodeActive = false --是否有跨段
+	if addLevel >= needAddLevel then
+		endLevel = lastLevel + needAddLevel
+		isBigNodeActive = true
+	else
+		endLevel = lastLevel + addLevel
+	end
+	self:_showAttrsChangeTips()
+	for i = startLevel, endLevel do
+		self._quenchSmallNode:playLightEffect(i,self._curQuenchStage,function()
+            if i == endLevel then
+                if isBigNodeActive then
+                    oNode:setByParams({level = level + i - lastLevel,isBigActive = isBigNodeActive})
+                    oNode:playNodeLightEffect(function()
+                        self:_playOvalNodeEffect(function()
+                            self._isPlayLvUpEffect = false
+                            self._curStage = self:_getCurStage()
+                            self:_initData()
+                            self:_showPowerChange(display.cy)
+                            self:_updateTreasureView()
+                            self:_updateView()
+
+                            local nodeInfos = self:_getNodeInfos()
+                            local params = {
+                                nodeInfos = nodeInfos,
+                                curIndex = self._curStage,
+                            }
+                            self._ovelNode:updateChildrens(params)
+                            self._ovelNode:turn(self._curStage)
+                            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_TREASURE_ONE_KEY_FINISH,nil,false)
+                        end)
+                    end)
+                else
+                    self:_initData()
+                    self:_updateView()
+                    self._isPlayLvUpEffect = false
+                    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_TREASURE_ONE_KEY_FINISH,nil,false)
+                end
+            end
+		end)
+	end
+end
+
+function TreasureQuenchLayer:_playOvalNodeEffect(finishCallBack)
+	local nodeEffect = self._csbNode:getSubNodeByName("Node_effect1")
+	local effectNodeLight = TreasureUIHelper.createEffect("effect_purplegold_treasure_light2_xinshoot",1,function()
+		nodeEffect:getSubNodeByName("treasure_light2_idle"):setVisible(true)
+		if type(finishCallBack) == "function" then
+			finishCallBack()
+		end
+	end)
+	nodeEffect:addChild(effectNodeLight)
+end
+
+function TreasureQuenchLayer:_onEffectFinished()
+	self._isPlayLvUpEffect = false
+	self:_showPowerChange(display.cy)
+	self._curStage = self:_getCurStage()
+	self._ovelNode:turn(self._curStage)
+	self:_updateTreasureView()
+end
+
+function TreasureQuenchLayer:_getNowLevel()
+	local treasureData = G_Me.treasureData:getTreasureByID(self._treasureId)
+	return treasureData.quenchLevel
+end
+
+function TreasureQuenchLayer:_getAddAttrs(quenchLevel)
+	local cfg = self:_getQuenchCfg(quenchLevel)
+	local attrs = {}
+	for i = 1,2 do
+		local attrType = cfg["attr_type"..i]
+		if attrType > 0 then
+			attrs[#attrs + 1] = {
+				attrType = attrType,
+				attrValue = cfg["attr_size"..i]
+			}
+		end
+	end
+	return attrs
+end
+
+function TreasureQuenchLayer:_openQuenchResultLayer()
+	local resultLayer = require("app.scenes.treasure.TreasureQuenchResultLayer").new(self._treasureId,function()
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_KNIGHT_EFFECT_FINISH,nil,false)
+	end)
+	display.getRunningScene():addToTopLayer(resultLayer)
+end
+
+--飘字
+function TreasureQuenchLayer:_showAttrsChangeTips()
+	local quenchLevel = self._treasureData.quenchLevel	
+	local attrs = self:_getAddAttrs(quenchLevel)
+	GlobalFunc.sortAttrList1(attrs)
+
+	local endY = display.cy
+	
+	if #attrs > 0 then
+		local startPosition = cc.p(0,110)
+		local params = {}
+	    for i = 1,#attrs do
+	    	local attr = attrs[i]
+	    	local attrName,attrValue = GlobalFunc.getAttrDesc(attr.attrType,attr.attrValue)
+			local attrLabel = self._csbNode:getSubNodeByName("Text_num_"..i)
+            local dst = attrLabel:convertToWorldSpace(cc.p(0.5,0.5))
+
+	        params[#params + 1] = {
+	        	dstPosition = cc.p(dst.x + 20,dst.y), 
+	            content = G_lang.get("team_txt_knight_attr_add",{attrName = attrName,attrValue = attrValue}),
+	            startPosition = startPosition,
+	            group = 1
+	        }
+	    end
+	    display:getRunningScene():clearTextSummary()
+	    endY = G_Popup.summary(params)
+	end
+
+    self:_showPowerChange(endY)
+end
+
+--[[
+--添加强化大师达成效果
+function TreasureQuenchLayer:_playMasterEffect()
+    local _, lastTargetLevel, masterLevel = G_Me.teamData:getTreasureMasterTargetLevel(7, self._posId)
+    self._nextTargetLevel = lastTargetLevel
+    
+    --强化大师等级提升
+    if masterLevel > self._lastMasterLevel then
+    	local EquipMasterActiveNode = require("app.scenes.equip.EquipMasterActiveNode")
+     	self:performWithDelay(function () 	
+	        G_Popup.newPopup(function()
+	          return EquipMasterActiveNode.new(7,self._lastTargetLevel,self._nextTargetLevel,  masterLevel, self._lastMasterLevel,  handler(self,self._finishMasterEffect))
+	        end,false)
+	    end, 0.5)
+        return true
+    end
+    return false
+end]]
+
+--[[
+function TreasureQuenchLayer:_finishMasterEffect(summaryList)
+	if self._posId > 0 then
+        local lastPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 3, self._lastMasterAttrTable)
+        local nowPower = G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 0)
+        G_Popup.newPowerAddEffect(nowPower-lastPower,display.height*0.58, 0.5)
+    end
+    self._curStage = self:_getCurStage()
+	self._ovelNode:turn(self._curStage)
+ 	if type(summaryList) == "table" then
+	    local summary = {}
+	    local dst = self._parentLayer:getMasterBtnPos()
+	    table.insert(summary, {
+	        content = G_lang.get("equip_master_new_level",{
+	        name = G_lang.get("equip_master_tab_7"), level = self._lastMasterLevel + 1}), 
+	        dstPosition = dst, 
+	        group = 1
+	    })
+	    for i=1, #summaryList do
+	        table.insert(summary, {
+	        	content = summaryList[i], 
+	            dstPosition = dst, 
+	            group = 1,
+	            finishCallback = #summaryList == i and function()
+	               self._parentLayer:playMasterBtnAni() 
+	            end or nil
+	        })
+	    end
+	    G_Popup.textSummary(summary)
+	end
+end]]
+
+function TreasureQuenchLayer:setParent(parent)
+	self._parentLayer = parent
+end
+
+function TreasureQuenchLayer:_updateOneKeyShow(isMax)
+	local isOneKeyShow = G_Responder.funcIsOpened(G_FunctionConst.FUNC_BAOWU_QUENCH_ONEKEY) and not isMax
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_one_key"),{
+		visible = isOneKeyShow
+	})
+end
+
+function TreasureQuenchLayer:_showPowerChange(endY)
+	if self._posId > 0 then
+		local lastPower = self._lastPower --G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 2, self._lastAttrTable)
+	    local nowPower = G_Me.userData.power --G_Me.teamData:getKnigthPowerByPosAndDevType(self._posId, 0)
+	    local difPower = nowPower - lastPower
+	    self._lastPower = nowPower
+
+	    if difPower > 0 then
+	        G_Popup.newPowerAddEffect(difPower,endY + 150)
+	    end
+	end
+end
+
+function TreasureQuenchLayer:_onLvUpOvalTurn()
+	self:_updateView()
+end
+
+function TreasureQuenchLayer:_getQuenchCfg(curLevel)
+	local quenchBaseId = G_Me.treasureData:getTreasureQuenchBaseId(self._baseId)
+	local Info = require("app.cfg.treasure_purplegold_info")
+	return Info.get(quenchBaseId,curLevel)
+end
+
+--淬炼按钮点击
+function TreasureQuenchLayer:_onQuenchClick()
+	self:_upLevelClickHandle()
+end
+
+function TreasureQuenchLayer:_upLevelClickHandle(isOneKey)
+	if self._isPlayLvUpEffect then return end
+	self:stopAllActions()
+
+
+	if self._curStage ~= self._curQuenchStage then
+		self:_initData()
+		self:_updateView()
+		self:_updateOvalNode()
+	end
+	local cfg = self:_getQuenchCfg(self._curLevel + 1)
+	if cfg == nil then
+		G_Popup.tip(G_lang.get("lang_purple_treasure_full_quench_tip"))
+		return
+	end
+	local awakenLevel = self._treasureData.awaken_level or 0
+	if awakenLevel < cfg.need_star then
+		local star, rank = TreasureCommon.getAwakenStarDesc(cfg.need_star)
+		G_Popup.tip(G_lang.get("lang_purple_treasure_not_contion_tip",{
+			star = star,
+			level = rank
+		}))
+		return
+	end
+	local isEnough = true
+	for i = 1,2 do
+		if cfg["cost_type"..i] > 0 then
+			isEnough  = isEnough and G_Responder.enoughGood({
+				type  = cfg["cost_type"..i],
+				value = cfg["cost_value"..i],
+				size  = cfg["cost_size"..i]
+			})
+		end
+		if not isEnough then
+			break
+		end
+	end
+	if isEnough then
+		if isOneKey then
+			G_Popup.newPopup(function (  )
+				return require("app.scenes.treasure.TreasureQuenchOneKeyPop").new(self._treasureId)
+			end)
+		else
+			self._nextTargetLevel, self._lastTargetLevel, self._lastMasterLevel = G_Me.teamData:getTreasureMasterTargetLevel(7, self._posId)
+			if self._posId > 0 then
+				local knightData =  G_Me.teamData:getKnightDataByPos(self._posId)
+				self._lastAttrTable = G_Me.teamData:getKnightTreasureAttrsByID(knightData.serverData.id)
+			end
+			local nowLevel = self:_getNowLevel()
+			G_HandlersManager.treasureHandler:sendPurpleGoldTreasure(self._treasureId,nowLevel + 1)
+		end
+	end
+end
+
+function TreasureQuenchLayer:_onPreview()
+	local info = G_ConfigHelper.get("treasure_info",self._baseId)
+	TreasureUIHelper.openQuenchSKillPreviewPop(self._treasureId,info.color ~= TreasureCommon.COLDGOLD_TREASURE_COLOR)
+end
+
+function TreasureQuenchLayer:_onPanelTouchFunc(sender,state)
+	if self._isPlayLvUpEffect then return false end
+	if self._ovelNode == nil then return end
+
+	if(state == ccui.TouchEventType.began)then
+		self:_hideOvalNodeEffect()
+        return true
+    elseif(state == ccui.TouchEventType.moved)then
+    	local deltaX = sender:getTouchMovePosition().x - sender:getTouchBeganPosition().x
+		self._ovelNode:updateAllNodes()
+    	local angle = math.rad((deltaX / display.width) * 180)
+    	self._ovelNode:move(angle)
+    elseif(state == ccui.TouchEventType.ended or state ==  ccui.TouchEventType.canceled )then
+    	self._curStage = self._ovelNode:locate()
+    	self:_updateSmallNode()
+    	self:_updateOvalNodeEffect()
+    end
+end
+
+function TreasureQuenchLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	display:getRunningScene():clearTextSummary()
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._ovelNode = nil
+	self._isPlayLvUpEffect = false
+end
+
+return TreasureQuenchLayer

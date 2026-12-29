@@ -1,0 +1,1116 @@
+--ActivityCustomLayer.lua
+
+--[====================[
+
+    可配置活动layer
+    作者：kaka
+
+]====================]
+--[[
+    -----------------------Supplementary Instruction-------------------------
+    Author:            Mol
+    Version:        3.6.5
+    Data:            2019.02.28
+    Description:    增加直充活动
+
+    2020.04.03 4.6.6 增加消耗XXX活动
+]]
+
+local ActivityCustomLayer = class("ActivityCustomLayer", function()
+    return ccui.Layout:create()
+end)
+
+local TypeConverter = require ("app.common.TypeConverter")
+local ActivityConst = require("app.const.ActivityConst")
+local ActivityUIHelper = require("app.scenes.activity.ActivityUIHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+ActivityCustomLayer.defaultSpineId = 25002  --孔雀公主 
+
+function ActivityCustomLayer:ctor(act_id)
+
+    self._activity = G_Me.activityData.custom:getActivityByActId(act_id)       --活动数据
+    self._act_id = act_id or 0
+
+    self._csbNode = nil
+
+    self._listData = {}         --任务数据
+
+    self._listView = nil        --任务列表
+
+    self._npcPanel = nil
+
+    self._onFocus = false       --是否查看过该页面
+
+    self._delayRefreshList = false  --是否延迟刷新列表
+
+    self._tabData = nil
+    self._tabButtons = nil
+
+    self:setNodeEventEnabled(true)
+
+end
+
+
+function ActivityCustomLayer:onEnter()
+
+    self._onFocus = false
+    self._delayRefreshList = false
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CUSTOM_ACTIVITY_GET_AWARD, self._getAward, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CUSTOM_ACTIVITY_UPDATE_QUEST, self._refreshActQuest, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CUSTOM_ACTIVITY_UPDATE, self._refreshAct, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECHARGE_SUCCESS, self._rechargeSuccess, self)
+    -- 监听充值豪礼信息更新（1元免单券购买系统）
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECHARGE_LUXURY_INFO, self._onRechargeLuxuryGiftInfoUpdate, self)
+    -- 监听充值豪礼购买成功（1元免单券购买）
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECHARGE_LUXURY_AWARD, self._onRechargeLuxuryGiftBuySuccess, self)
+    -- 监听绝版礼包信息更新
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EXCLUSIVE_PACKAGE_INFO, self._onExclusivePackageInfoUpdate, self)
+    -- 监听绝版礼包购买成功
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EXCLUSIVE_PACKAGE_AWARD, self._onExclusivePackageBuySuccess, self)
+
+    self:_initUI()
+
+    -- 如果是充值豪礼,请求信息
+    self:_checkAndRequestRechargeLuxuryGiftInfo()
+end
+
+
+function ActivityCustomLayer:updatePage( activity )
+    if self._tabButtons ~= nil then
+        return
+    end
+    if type(activity) ~= "table" then return end
+
+    self._activity = activity.data
+    self._act_id = activity.data.act_id
+
+    if not self._csbNode then return end
+
+    --记录本次登陆不显示流光了
+    if activity.subType == ActivityConst.QUEST_TYPE_PAY_SIMPLE_RECHARGE then
+        G_Me.userBehaviorData:setCommonCheck( "activity_top_button_cell_effect",true)
+    end
+
+    if self._activity.act_type == ActivityConst.CUSTOM_TYPE_GM_SHOP then
+        self._activity.end_text = G_lang.get("lang_gm_shop_notice")
+        ActivityUIHelper.updateBaseInfo(self._csbNode, self._activity,nil,1)
+    else
+        self._activity.start_text = G_lang.get("activity_text_start_time_short")
+        self._activity.end_text = G_lang.get("activity_text_award_time_short")
+        ActivityUIHelper.updateBaseInfo(self._csbNode, self._activity)
+    end
+    local startTime = self._activity.start_time or 0
+    local endTime = self._activity.end_time or 0
+    self._csbNode:updateLabel("Text_startTime", {text=G_ServerTime:getDateMDHFormat(startTime)})
+    self._csbNode:updateLabel("Text_endTime", {text=G_ServerTime:getDateMDHFormat(endTime)})
+    if self._activity.act_type == ActivityConst.CUSTOM_TYPE_GM_SHOP then
+        self._csbNode:getSubNodeByName("Text_startTime"):setVisible(false)
+        self._csbNode:getSubNodeByName("Text_endTime"):setVisible(false)
+    end
+
+    --兑换活动
+    if self._activity.act_type == ActivityConst.CUSTOM_TYPE_SELL then
+        self._csbNode:updateLabel("Text_end", {text=G_lang.get("activity_text_close_time")})
+    end
+
+end
+
+function ActivityCustomLayer:_updateRedPoint()
+    if self._tabButtons == nil then
+        return
+    end
+    for i = 1, #self._tabData do
+        local data = self._tabData[i]
+        self._tabButtons.updateRedPoint(i, G_Me.activityData.custom:needShowTipByActId(data.act.act_id))
+    end
+end
+
+--翻到当前页
+function ActivityCustomLayer:focusOnPage()
+    self:_initUI()
+    if not self._onFocus then
+        if self._tabButtons == nil then
+            self:_initListView()
+        else
+            self._tabButtons.setSelected(1)
+        end
+
+        --更新新状态标记
+        local result = G_Me.activityData.custom:setActivityEntered(self._act_id)
+        if result then
+            uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_ACTIVITY_UPDATED, nil, false)
+        end
+    end
+
+    if self._delayRefreshList then
+
+        if self._listView then
+            self._listView:updateCellNums(#self._listData)
+        end
+        self._delayRefreshList = false
+    end
+
+    self._onFocus = true
+
+end
+
+function ActivityCustomLayer:focusOutPage()
+
+
+end
+
+function ActivityCustomLayer:onExit()
+
+    uf_eventManager:removeListenerWithTarget(self)
+
+    if self._listView then
+        self._listView:removeFromParent(true)
+        self._listView = nil
+    end
+
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+    self._tabButtons = nil
+end
+
+function ActivityCustomLayer:_initUI()
+    if self._csbNode then return end
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ActivityCustomLayer","activity"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width, display.height)
+    ccui.Helper:doLayout(self._csbNode)
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl = "bg_activity15"})
+
+    self._npcPanel = self._csbNode:getSubNodeByName("Panel_npc")
+    self:_updateNpcImage()
+
+    local tabNode = self._csbNode:getSubNodeByName("ProjectNode_tab_buttons")
+    tabNode:setVisible(G_Me.activityData.custom:isCustomDataStored(self._activity))
+    if G_Me.activityData.custom:isCustomDataStored(self._activity) then
+        self._tabData = self:_getTabDatas()
+        if #self._tabData <= 1 then
+            tabNode:setVisible(false)
+            return
+        end
+        tabNode:getSubNodeByName("Image_tab_bg"):setVisible(false)
+        local tabs = {}
+        for i = 1, #self._tabData do
+            local tabData = self._tabData[i]
+            tabs[#tabs + 1] = {text = tabData.act.title}
+        end
+        local params = {
+            tabs = tabs,
+            isBig = false,
+            scrollRect = cc.rect(80, 0, 290, 0)
+        }
+        self._tabButtons = require("app.common.TabButtonsHelper").updateTabButtons(
+            tabNode,
+            params,
+            handler(self,self._showPage)
+        )
+        self:_updateRedPoint()
+    end
+
+end
+
+function ActivityCustomLayer:_getTabDatas()
+    if G_Me.activityData.custom:isMissionStored(self._activity) then
+        return G_Me.activityData.custom:getValidMissionDataList()
+    elseif G_Me.activityData.custom:isKingQueenGiftStored(self._activity) then
+        return G_Me.activityData.custom:getKingQueenGiftDataList()
+    end
+    return {}
+end
+
+function ActivityCustomLayer:_showPage(index)
+    self._act_id = self._tabData[index].act.act_id
+    self._activity = G_Me.activityData.custom:getActivityByActId(self._act_id)
+    self._listData = G_Me.activityData.custom:getQuestByActId(self._act_id) or {}
+    if self._activity.act_type == ActivityConst.CUSTOM_TYPE_GM_SHOP then
+        self._activity.end_text = G_lang.get("lang_gm_shop_notice")
+        ActivityUIHelper.updateBaseInfo(self._csbNode, self._activity,nil,1)
+    else
+        self._activity.start_text = G_lang.get("activity_text_start_time_short")
+        self._activity.end_text = G_lang.get("activity_text_award_time_short")
+        ActivityUIHelper.updateBaseInfo(self._csbNode, self._activity)
+    end
+    local result = G_Me.activityData.custom:setActivityEntered(self._act_id)
+    if result then
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_ACTIVITY_UPDATED, nil, false)
+    end
+    local startTime = self._activity.start_time or 0
+    local endTime = self._activity.end_time or 0
+    self._csbNode:updateLabel("Text_startTime", {text=G_ServerTime:getDateMDHFormat(startTime)})
+    self._csbNode:updateLabel("Text_endTime", {text=G_ServerTime:getDateMDHFormat(endTime)})
+    if self._activity.act_type == ActivityConst.CUSTOM_TYPE_GM_SHOP then
+        self._csbNode:getSubNodeByName("Text_startTime"):setVisible(false)
+        self._csbNode:getSubNodeByName("Text_endTime"):setVisible(false)
+    end
+    self:_updateNpcImage()
+    if self._listView == nil  then
+        if not self._activity then
+            return
+        end
+        local listviewBg = self:getSubNodeByName("Panel_listView")
+        local listViewSize = listviewBg:getContentSize()
+        self._listView = require("app.ui.WListView").new(listViewSize.width,listViewSize.height, 600, 138, true)
+        self._listView:setCreateCell(function(view,idx)
+            local cell = nil
+                --兑换类型
+                if self._activity.act_type == ActivityConst.CUSTOM_TYPE_SELL then
+                    cell = require("app.scenes.activity.custom.ActivityExchangeCell").new(
+                        handler(self, self._onExchangeButton))
+                --GM商店直购类型
+                elseif self._activity.act_type == ActivityConst.CUSTOM_TYPE_GM_SHOP then
+                    cell = require("app.scenes.activity.custom.ActivityGMShopCell").new(
+                        handler(self, self._onGMShopButton))
+                --领奖类型
+                else
+                    cell = require("app.scenes.activity.custom.ActivityRewardCell").new(
+                        handler(self, self._onGetButton))
+                end
+            return cell
+        end)
+        self._listView:setUpdateCell(function(view,cell,idx)
+            if cell and idx < #self._listData then
+                cell:updateData(self._listData[idx + 1])
+            end
+        end)
+
+        self._listView:setFirstCellPaddigTop(8)
+
+        --折扣贩售的ActivityExchangeCell csd文件向右偏移 为了显示折扣数字
+        if self._activity.act_type ~= ActivityConst.CUSTOM_TYPE_SELL then
+            self._listView:setPositionX(8)
+        end
+        self._listView:setCellNums(#self._listData, false)
+
+        listviewBg:addChild(self._listView)
+    else
+        self._listView:setCellNums(#self._listData)
+    end
+end
+
+--更新左上角形象
+function ActivityCustomLayer:_updateNpcImage()
+    local spineType = rawget(self._activity, "role_icon_type") or 0   --胚子类型
+    local spineValue = rawget(self._activity, "role_icon_value") or 0 --胚子value
+    
+    local defaultId = ActivityCustomLayer.defaultSpineId
+    local spineId = defaultId  --默认用圣翎公主形象
+    local actCfg = require("app.cfg.custom_activity").get(self._act_id)
+    if actCfg ~= nil then
+        spineId = actCfg.character > 0 and actCfg.character or spineId
+        spineType = actCfg.character_type > 0 and actCfg.character_type or spineType
+    else
+        spineId = spineValue > 0 and spineValue or spineId
+    end
+
+    local posX, posY = 110, nil
+    local scale = 1
+
+    -- 后端没有下发数据
+    if spineValue == 0 then
+        spineType = TypeConverter.TYPE_KNIGHT
+        spineId = defaultId
+    --神兽
+    elseif spineType == TypeConverter.TYPE_PET then
+        posY = 30
+        scale = 0.4
+    --法术
+    elseif spineType == TypeConverter.TYPE_MAGIC then
+        scale = 0.52
+    --神符
+    elseif spineType == TypeConverter.TYPE_RUNE then
+        posY = 120
+        scale = 0.52
+    --神翼
+    elseif spineType == TypeConverter.TYPE_WING then
+        scale = 0.75
+        posY = 40
+    --星君
+    elseif spineType == TypeConverter.TYPE_STAR_KNIGHT then
+        local starKnightInfo = G_ConfigHelper.get("star_knight_info",spineId,0)
+        if starKnightInfo then
+            spineId = starKnightInfo.res_id
+        end
+        scale = 1.1
+    --神器
+    elseif spineType == TypeConverter.TYPE_ARTIFACT then
+        posY = 20
+    --神将
+    elseif spineType == TypeConverter.TYPE_KNIGHT then
+        local knightRankInfo = G_ConfigHelper.tryGet("knight_rank_info",spineId,0)
+        if knightRankInfo then
+            spineId = knightRankInfo.res_id
+            scale = 1.2
+        end
+    --时装
+    elseif spineType == TypeConverter.TYPE_DRESS then
+        posY = 30
+        scale = 1.1
+    else
+        spineType = TypeConverter.TYPE_KNIGHT
+        spineId = defaultId
+        scale = 1.2
+    end
+
+    UpdateNodeHelper.updateCommonSpineImg(self._npcPanel, {
+        spineType = spineType,
+        spineId = spineId,
+        posX = posX,
+        posY = posY,
+        scale = scale
+    })
+
+end
+
+function ActivityCustomLayer:_initListView()
+
+    self._listData = G_Me.activityData.custom:getQuestByActId(self._act_id) or {}
+
+    if self._listView then
+
+        self._listView:removeFromParent(true)
+        self._listView = nil
+    end
+
+    if self._listView == nil  then
+
+        if not self._activity then
+            return
+        end
+
+        local listviewBg = self:getSubNodeByName("Panel_listView")
+        local listViewSize = listviewBg:getContentSize()
+        self._listView = require("app.ui.WListView").new(listViewSize.width,listViewSize.height, 600, 138, true)
+        self._listView:setName("myActivityCustom")
+        self._listView:setCreateCell(function(view,idx)
+            local cell = nil
+                --兑换类型
+                if self._activity.act_type == ActivityConst.CUSTOM_TYPE_SELL then
+                    cell = require("app.scenes.activity.custom.ActivityExchangeCell").new(
+                        handler(self, self._onExchangeButton))
+                --GM商店直购类型
+                elseif self._activity.act_type == ActivityConst.CUSTOM_TYPE_GM_SHOP then
+                    cell = require("app.scenes.activity.custom.ActivityGMShopCell").new(
+                        handler(self, self._onGMShopButton))
+                --领奖类型
+                else
+                    cell = require("app.scenes.activity.custom.ActivityRewardCell").new(
+                        handler(self, self._onGetButton))
+                end
+            return cell
+        end)
+        self._listView:setUpdateCell(function(view,cell,idx)
+            if cell and idx < #self._listData then
+                cell:updateData(self._listData[idx + 1])
+            end
+        end)
+
+        self._listView:setFirstCellPaddigTop(8)
+
+        --折扣贩售的ActivityExchangeCell csd文件向右偏移 为了显示折扣数字
+        if self._activity.act_type ~= ActivityConst.CUSTOM_TYPE_SELL then
+            self._listView:setPositionX(8)
+        end
+        self._listView:setCellNums(#self._listData, false)
+
+        listviewBg:addChild(self._listView)
+    end
+end
+
+--GM商城按钮响应
+function ActivityCustomLayer:_onGMShopButton(quest, curQuest)
+
+    local quest = quest or nil
+    local curQuest = curQuest or nil
+
+    if not quest or not curQuest then
+        return
+    end
+
+
+    local act = G_Me.activityData.custom:getActivityByActId(quest.act_id)
+    if not act then
+        return
+    end
+
+    --判断活动是否处于预览期
+    if G_Me.activityData.custom:checkPreviewByActId(quest.act_id) then
+        G_Popup.tip(G_lang.get("activity_text_in_priview",{
+            time=G_Me.activityData.custom:getStartDateByActId(quest.act_id)}))
+        return
+    end
+
+    --判断是否可见
+    if not G_Me.activityData.custom:checkIsVisibleByActId(quest.act_id) then
+        G_Popup.tip(G_lang.get("activity_text_is_close"))
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_ACTIVITY_CUSTOM_CLOSED, nil, false, quest.act_id)
+        return
+    end
+
+    local isUnlock, vipLevel = G_Me.activityData.custom:checkActIsUnlock(act, quest)
+    if not isUnlock then
+        require("app.common.ConfirmAlert").createConfirmText(nil,G_lang.get("common_vip_low"),function()
+            -- G_Popup.newPopup(function ()
+            --     return require("app.scenes.vip.VipLayer").new()
+            -- end)
+
+            --[5.4.0]-vip界面调整
+            local functionId = G_FunctionConst.FUNC_RECHARGE
+            G_ModuleEntranceHelper.enterEntranceByFuncId(functionId)
+        end)
+        return
+    end
+
+    -- --判断活动是否在有效期内 只要领奖时间没结束仍然可以兑换
+    -- if not G_Me.activityData.custom:checkIsActiveById(quest.act_id) then
+    --     G_Popup.tip(G_lang.get("activity_text_is_expired"))
+    --     return
+    -- end
+
+    -- 直购进度
+
+    local value01 = tonumber(quest.param1) or 0  --要求金额
+    local value02 = tonumber(quest.param2) or 0  --限制次数
+    local progress = curQuest.progress or 0   --当前进度
+
+
+    local awardTimes = curQuest.award_times or 0    --领奖次数
+    local canGetAward = progress > awardTimes
+    local awardLimit = quest.param2 or 0
+
+    -- --判断是全服剩余还是普通的
+    -- if quest.server_limit > 0 then   --全服限制
+    --     value02 = quest.param2 or 0   --限制次数
+    --     value01 = quest.award_times or 0   --当前进度
+    -- else
+    --     value02 = quest.param2 or 0   --限制次数
+    --     value01 = curQuest.award_times or 0   --当前进度
+    -- end
+
+    --都是0的话表示不受限
+    if awardTimes >= value02 and value02 > 0 then
+        if quest.server_limit > 0 then --全服剩余次数不足需要加个提示
+            G_Popup.tip("activity_text_came_later")
+            return
+        end
+        G_Popup.tip(G_lang.get("activity_text_award_got"))
+        return
+    end
+
+    local awardFunc = function()
+
+        --判断包裹是否满了
+        if G_Me.activityData.custom:checkBagFullByQuest(quest) then
+            return
+        end
+
+        -- 判断是否多选1
+        if quest.award_select > 0 then
+            local awardList = {}
+
+            for i=1,ActivityConst.QUEST_AWARD_MAX do
+                local _type = quest["award_type" .. i]
+                if _type > 0 then
+                    local value = quest["award_value" .. i]
+                    local size = quest["award_size" .. i]
+                    local good = TypeConverter.convert({type=_type,value=value,size=size})
+                    if good then
+                        table.insert(awardList,good)
+                    end
+                end
+            end
+
+
+
+            --多选一 超过3个
+            if #awardList > 3 then
+                G_Popup.newSelectRewardBigPopup(function(index)
+                    G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(
+                        quest.act_id,quest.quest_id,(index-1))
+                    end, awardList)
+            
+            else
+                G_Popup.newSelectRewardPopup(function(index)
+                    G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(
+                        quest.act_id,quest.quest_id,(index-1))
+                end, awardList, nil, false)
+            end
+        
+        else
+            -- GM商店活动使用通用的领取消息
+            local selectAwardData = G_Me.activityData.custom:getSimplePaySelectAwardByQuestId(quest.quest_id)
+            G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(quest.act_id,quest.quest_id,nil,nil,selectAwardData)
+        end
+    end
+
+    if canGetAward then
+        awardFunc()
+        return
+    end
+
+    if not canGetAward and act.act_type == ActivityConst.CUSTOM_TYPE_GM_SHOP then
+        -- GM商店活动
+        if not G_PlatformProxy:isSupportRechagePartion() then
+            G_Popup.tip(G_lang.get("levelprize_txt_old_client"))
+            return
+        end
+        local RechargeConst = require("app.const.RechargeConst")
+        local extraParam = {
+            -- 价格
+            price = quest.param1,
+            -- 直购类型
+            extraType = RechargeConst.RECHARGE_ACTIVITY_TYPE,
+            -- questid
+            param = quest.quest_id,
+        }
+        local actType = ActivityConst.CUSTOM_TYPE_GM_SHOP
+        require("app.common.CommonSimpleRechargeHelper").create(extraParam,actType)
+        return
+    end
+
+end
+
+--兑换类任务按钮响应方法
+function ActivityCustomLayer:_onExchangeButton(quest, curQuest)
+
+    local quest = quest or nil
+    local curQuest = curQuest or nil
+
+    if not quest or not curQuest then
+        return
+    end
+
+    local act = G_Me.activityData.custom:getActivityByActId(quest.act_id)
+    if not act then
+        return
+    end
+
+    --判断活动是否处于预览期
+    if G_Me.activityData.custom:checkPreviewByActId(quest.act_id) then
+        G_Popup.tip(G_lang.get("activity_text_in_priview",{
+            time=G_Me.activityData.custom:getStartDateByActId(quest.act_id)}))
+        return
+    end
+
+    --判断是否可见
+    if not G_Me.activityData.custom:checkIsVisibleByActId(quest.act_id) then
+        G_Popup.tip(G_lang.get("activity_text_is_close"))
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_ACTIVITY_CUSTOM_CLOSED, nil, false, quest.act_id)
+        return
+    end
+
+    local isUnlock, vipLevel = G_Me.activityData.custom:checkActIsUnlock(act, quest)
+    if not isUnlock then
+        require("app.common.ConfirmAlert").createConfirmText(nil,G_lang.get("common_vip_low"),function()
+            -- G_Popup.newPopup(function ()
+            --     return require("app.scenes.vip.VipLayer").new()
+            -- end)
+
+            --[5.4.0]-vip界面调整
+            local functionId = G_FunctionConst.FUNC_RECHARGE
+            G_ModuleEntranceHelper.enterEntranceByFuncId(functionId)
+        end)
+        return
+    end
+
+    -- --判断活动是否在有效期内 只要领奖时间没结束仍然可以兑换
+    -- if not G_Me.activityData.custom:checkIsActiveById(quest.act_id) then
+    --     G_Popup.tip(G_lang.get("activity_text_is_expired"))
+    --     return
+    -- end
+
+    --判断兑换次数
+    local value02 = 0   --限制次数
+    local value01 = 0   --当前进度
+
+    --判断是全服剩余还是普通的
+    if quest.server_limit > 0 then   --全服限制
+        value02 = quest.server_limit or 0   --限制次数
+        value01 = quest.server_times or 0   --当前进度
+    else
+        value02 = quest.award_limit or 0   --限制次数
+        value01 = curQuest.award_times or 0   --当前进度
+    end
+
+    --都是0的话表示不受限
+    if value01 >= value02 and value02 > 0 then
+        --刷新条件未写好,正常是置灰的
+        if quest.server_limit > 0 then --全服剩余次数不足需要加个提示
+            G_Popup.tip("activity_text_came_later")
+        end
+        return
+    end
+
+    local reachCondition, itemName = G_Me.activityData.custom:checkExchangeCondition(quest, true)
+    --条件未达成
+    if not reachCondition then
+        G_Popup.tip(itemName~=nil and G_lang.get("activity_text_exchange_item_not_enough",{name=itemName})
+        	or G_lang.get("activity_text_exchange_not_enough"))
+        return
+    end
+
+    --判断是否是多选
+    if quest.award_select > 0 then
+        local awardList = {}
+
+        for i=1,ActivityConst.QUEST_AWARD_MAX do
+            local _type = quest["award_type" .. i]
+            if _type > 0 then
+                local value = quest["award_value" .. i]
+                local size = quest["award_size" .. i]
+                local good = TypeConverter.convert({type=_type,value=value,size=size})
+                if good then
+                    table.insert(awardList,good)
+                end
+            end
+        end
+
+        --多选一 超过3个
+        if #awardList > 3 then
+            G_Popup.newSelectRewardBigPopup(function(index)
+                G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(
+                    quest.act_id,quest.quest_id,(index-1))
+                end, awardList)
+        --三选一
+        else
+            G_Popup.newSelectRewardPopup(function(index)
+                G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(
+                    quest.act_id,quest.quest_id,(index-1))
+                end, awardList, nil, false)
+        end
+
+        return
+    end
+
+    --必定是有兑换次数的，否则按钮是灰的
+
+    if quest.server_limit > 0 then
+        --全服剩余时，不发送次数
+        G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(
+            quest.act_id,quest.quest_id)
+    else
+        local consumeNum, awardNum = G_Me.activityData.custom:getExchangeConsumeAndAwardTypeNum(quest)
+
+        --消耗品
+        local cusumeList = {}
+        local maxBuyNum = 0
+
+        for i=1, consumeNum do
+            local _type = quest["consume_type" .. i]
+            local value = quest["consume_value" .. i]
+            local size = quest["consume_size" .. i]
+            if _type > 0 and size > 0 then
+                local consumeAmount = G_Responder.getNumByTypeAndValue(_type,value)
+                local buyNum = math.floor(consumeAmount/size)   --最多能兑换的次数
+                if buyNum < maxBuyNum or maxBuyNum == 0 then
+                    maxBuyNum = buyNum
+                end
+                table.insert(cusumeList,{type=_type,value=value,size=size})
+            end
+        end
+
+        --num为1时才显示可以批量兑换，否则直接兑换
+        --支持多兑一
+        local leftBuyNum = quest.award_limit - curQuest.award_times   --剩余次数
+
+        --有剩余次数并且奖励物品只有一项 弹出二次确认框 最多支持4兑1
+        if awardNum == 1 and leftBuyNum > 0 and consumeNum <= 4 then
+
+            local awardAmount = G_Responder.getNumByTypeAndValue(quest.award_type1,quest.award_value1)
+
+            maxBuyNum = (maxBuyNum==0) and leftBuyNum or maxBuyNum
+
+            maxBuyNum = math.min(maxBuyNum, leftBuyNum)
+
+            G_Popup.buyConfirm({
+                type = quest.award_type1,
+                value = quest.award_value1,
+                maxBuyNum = maxBuyNum,
+                price = quest.consume_size1,
+                nums = awardAmount,
+                buySize = quest.award_size1
+
+            }, function (num, totalPrice, id)
+                if num == 0 then return end
+                G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(
+                        quest.act_id,quest.quest_id,nil,num)
+
+            end, cusumeList)
+
+        else
+            G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(
+                quest.act_id,quest.quest_id)
+        end
+    end
+
+end
+
+
+--非兑换类任务按钮响应方法
+function ActivityCustomLayer:_onGetButton(quest, curQuest)
+
+    local quest = quest or nil
+
+    local curQuest = curQuest or nil
+
+    if not quest or not curQuest then
+        return
+    end
+
+    local act = G_Me.activityData.custom:getActivityByActId(quest.act_id)
+    if not act then
+        return
+    end
+
+    --活动处于预览期
+    if G_Me.activityData.custom:checkPreviewByActId(quest.act_id) then
+        G_Popup.tip(G_lang.get("activity_text_in_priview",{
+            time=G_Me.activityData.custom:getStartDateByActId(quest.act_id)}))
+        return
+    end
+
+    --判断是否可见
+    if not G_Me.activityData.custom:checkIsVisibleByActId(quest.act_id) then
+        G_Popup.tip(G_lang.get("activity_text_award_expired"))
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_ACTIVITY_CUSTOM_CLOSED, nil, false, quest.act_id)
+        return
+    end
+
+
+    --先判断是否完成
+    local value02 = tonumber(quest.param1) or 0   --完成所需次数
+
+    local progress = curQuest.progress or 0   --当前进度
+
+    local canGetAward = progress >= value02
+
+    local awardTimes = curQuest.award_times
+    local awardLimit = quest.award_limit
+    if G_Me.userData.level == 9 then
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_TOUCH_AUTH_END, nil, false)
+        uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+    end
+    --收集类
+    if quest.quest_type == ActivityConst.QUEST_TYPE_PUSH_ITEM then
+        --此时第三个参数为所需次数
+        value02 = tonumber(quest.param3) or 0   --完成所需次数
+        canGetAward = progress >= value02
+
+    --单笔充值达到#num1 --连续#num1#日充值#num2#元
+    elseif quest.quest_type == ActivityConst.QUEST_TYPE_PAY_ONCE_TODAY_REACH or quest.quest_type == ActivityConst.QUEST_TYPE_PAY_SIMPLE_RECHARGE then
+        value02 = awardTimes --已领取次数
+        canGetAward = progress > value02
+        awardLimit = tonumber(quest.param2) or 0
+    elseif act and act.act_type == ActivityConst.CUSTOM_TYPE_CULTIVATE then
+        value02 = tonumber(quest.param3) or 0
+        canGetAward = progress >= value02
+        if tonumber(curQuest.progress_second) ~= 1 then
+            canGetAward = false
+        end
+    end
+
+    --是否已经领取
+    if awardLimit ~= 0 and awardTimes >= awardLimit then
+        G_Popup.tip(G_lang.get("activity_text_award_got"))
+        return
+    end
+
+    local awardFunc = function()
+
+        --判断包裹是否满了
+        if G_Me.activityData.custom:checkBagFullByQuest(quest) then
+            return
+        end
+
+        -- 判断是否多选1
+        if quest.award_select > 0 then
+            local awardList = {}
+
+            for i=1,ActivityConst.QUEST_AWARD_MAX do
+                local _type = quest["award_type" .. i]
+                if _type > 0 then
+                    local value = quest["award_value" .. i]
+                    local size = quest["award_size" .. i]
+                    local good = TypeConverter.convert({type=_type,value=value,size=size})
+                    if good then
+                        table.insert(awardList,good)
+                    end
+                end
+            end
+
+            --多选一 超过3个
+            if #awardList > 3 then
+                G_Popup.newSelectRewardBigPopup(function(index)
+                    G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(
+                        quest.act_id,quest.quest_id,(index-1))
+                    end, awardList)
+            else
+                G_Popup.newSelectRewardPopup(function(index)
+                    G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(
+                        quest.act_id,quest.quest_id,(index-1))
+                end, awardList, nil, false)
+            end
+
+        else
+            local selectAwardData = G_Me.activityData.custom:getSimplePaySelectAwardByQuestId(quest.quest_id)
+            G_HandlersManager.activityCustomHandler:sendGetCustomActivityAward(quest.act_id,quest.quest_id,nil,nil,selectAwardData)
+        end
+    end
+
+    if canGetAward then
+        awardFunc()
+        return
+    end
+
+    -- 充值豪礼活动特殊处理：检查是否有1元免单券
+    if G_Me.activityData.rechargeLuxuryGiftData:getActId() == quest.act_id then
+        self:_checkAndUseTicket(quest, curQuest)
+        return
+    end
+
+    --判断是否过期，过期了就不前往了
+    if not G_Me.activityData.custom:checkIsActiveById(quest.act_id) then
+        G_Popup.tip(G_lang.get("activity_text_is_expired"))
+        return
+    end
+
+    --未完成--前往
+    ActivityUIHelper.gotoModule(quest)
+
+end
+
+function ActivityCustomLayer:_getAward(data)
+    self:_updateRedPoint()
+    if type(data) ~= "table" or not self._activity then return end
+    --避免弹出多个领奖框
+    if data.act_id == self._activity.act_id then
+        --领奖的时候，会收到更新消息 _refreshActQuest里面dispatch了该事件
+        local award_id = rawget(data,"award_id") or nil
+        local num = rawget(data,"award_num") or 0
+        local optAward = rawget(data,"opt_awards") or nil
+        local award = G_Me.activityData.custom:getAwardById(data.act_id,data.quest_id,award_id,num,optAward)
+        if not award or #award == 0 then
+            G_Popup.tip(G_lang.get("common_item_get_success"))
+        else
+            G_Popup.awardTips(award)
+        end
+    end
+end
+
+-->>Function
+--    Destription:    充值成功
+function ActivityCustomLayer:_rechargeSuccess( decodeBuffer )
+    self:_updateRedPoint()
+    -- 目前只提示直购
+    if decodeBuffer and rawget(decodeBuffer,"recharge_type") == require("app.const.RechargeConst").RECHARGE_ACTIVITY_TYPE then
+        G_Popup.tip(G_lang.get("lang_recharge_simple_sucess"))
+    end
+end
+--刷新活动
+function ActivityCustomLayer:_refreshAct(data)
+    self:_updateRedPoint()
+    if self._listView then
+        --重新取一下数据
+        self._listData = G_Me.activityData.custom:getQuestByActId(self._act_id) or {}
+        --活动有可能刷新了
+        self._activity = G_Me.activityData.custom:getActivityByActId(self._act_id)
+        self._listView:updateCellNums(#self._listData)
+    end
+end
+
+--检查并使用免单券或充值券（优先1元免单券，再判断充值券）
+function ActivityCustomLayer:_checkAndUseTicket(quest, curQuest)
+    if not quest or not curQuest then
+        return
+    end
+
+    -- 使用新的优先级判断方法
+    local paymentMethod = G_Me.activityData.rechargeLuxuryGiftData:checkPaymentMethod(quest.quest_id)
+
+    if paymentMethod == "none" then
+        -- 没有剩余次数或无法购买
+        G_Popup.tip(G_lang.get("剩余次数不足"))
+        return
+    elseif paymentMethod == "free_order" then
+        -- 优先使用1元免单券
+        self:_showFreeOrderTicketConfirm(quest)
+    else
+        -- 需要正常充值
+        self:_startNormalRecharge(quest)
+    end
+end
+
+-- 显示1元免单券购买确认弹窗
+function ActivityCustomLayer:_showFreeOrderTicketConfirm(quest)
+    if not quest then
+        return
+    end
+
+    local TypeConverter = require("app.common.TypeConverter")
+    local ticketItemId = 7500   -- 1元免单券道具ID
+    local itemNum = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM, ticketItemId)
+
+    local ConfirmAlert = require("app.common.ConfirmAlert")
+    ConfirmAlert.createConfirmCustom(
+        G_lang.get("lang_text_exemption_form_use_title"),
+        G_lang.get("lang_text_exemption_form_use_content", {
+            money = 1,  -- 固定传1，因为道具名称是"1元免单券"
+            number = itemNum
+        }),
+        function()
+            -- 确认使用免单券购买（注意：这是购买，不是领取）
+            -- 获取玩家选中的定制奖励（如果有）
+            local selectAwardData = G_Me.activityData.custom:getSimplePaySelectAwardByQuestId(quest.quest_id)
+            -- 参数: questId, awardId, awardNum, optList
+            G_HandlersManager.activityHandler:sendCollectChongZhiHaoLiAward(quest.quest_id, tonumber(quest.param1), selectAwardData)
+        end,
+        function()
+            self:_startNormalRecharge(quest)
+        end,
+        G_lang.get("lang_gold_hand_exchange_use"),
+        G_lang.get("lang_text_exemption_form_use_cancel")
+    )
+end
+
+--启动正常充值流程
+function ActivityCustomLayer:_startNormalRecharge(quest)
+    if not quest then
+        return
+    end
+
+    if not G_PlatformProxy:isSupportRechagePartion() then
+        G_Popup.tip(G_lang.get("levelprize_txt_old_client"))
+        return
+    end
+
+    local RechargeConst = require("app.const.RechargeConst")
+    local extraParam = {
+        -- 价格
+        price = quest.param1,
+        -- 直购类型
+        extraType = RechargeConst.RECHARGE_ACTIVITY_TYPE,
+        -- questid
+        param = quest.quest_id,
+    }
+    local actType = ActivityConst.CUSTOM_TYPE_GM_SHOP
+    require("app.common.CommonSimpleRechargeHelper").create(extraParam, actType)
+end
+
+-- 检查并请求充值豪礼信息（1元免单券购买系统）
+function ActivityCustomLayer:_checkAndRequestRechargeLuxuryGiftInfo()
+    if not self._activity then
+        return
+    end
+
+    -- 检查是否是充值豪礼活动
+    local rechargeLuxuryTitle = G_lang.get("lang_activity_simple_pay_title_new_1") -- "充值豪礼"
+    if self._activity.act_type == ActivityConst.CUSTOM_TYPE_PAY and
+       self._activity.title == rechargeLuxuryTitle then
+        -- 是充值豪礼活动，更新act_id并请求信息
+        G_Me.activityData.rechargeLuxuryGiftData:setActId(self._activity.act_id)
+        G_HandlersManager.activityHandler:sendGetChongZhiHaoLiInfo(self._activity.act_id)
+        return
+    end
+end
+
+-- 充值豪礼信息更新（1元免单券购买系统）
+function ActivityCustomLayer:_onRechargeLuxuryGiftInfoUpdate(event)
+    -- 刷新列表显示剩余次数
+    self:_refreshAct()
+end
+
+-- 绝版礼包信息更新
+function ActivityCustomLayer:_onExclusivePackageInfoUpdate(event)
+    -- 刷新列表显示剩余次数
+    self:_refreshAct()
+end
+
+-- 充值豪礼购买成功（1元免单券购买）
+function ActivityCustomLayer:_onRechargeLuxuryGiftBuySuccess(event)
+    if type(event) ~= "table" then
+        return
+    end
+
+    -- 从服务器返回的数据中获取奖励信息
+    local act_id = rawget(event, "act_id")
+    local quest_id = rawget(event, "quest_id")
+    local award_id = rawget(event, "award_id")
+    local award_num = rawget(event, "award_num") or 0
+    local opt_awards = rawget(event, "opt_awards")
+
+    -- 根据返回的数据构造奖励列表
+    local awards = {}
+    if act_id and quest_id then
+        awards = G_Me.activityData.custom:getAwardById(act_id, quest_id, award_id, award_num, opt_awards)
+    end
+
+    -- 弹出奖励
+    if awards and #awards > 0 then
+        G_Popup.awardTips(awards)
+    end
+
+    -- 刷新列表
+    self:_refreshAct()
+end
+
+-- 绝版礼包购买成功
+function ActivityCustomLayer:_onExclusivePackageBuySuccess(event)
+    if type(event) ~= "table" then
+        return
+    end
+
+    -- 从服务器返回的数据中获取奖励信息
+    local act_id = rawget(event, "act_id")
+    local quest_id = rawget(event, "quest_id")
+    local award_id = rawget(event, "award_id")
+    local award_num = rawget(event, "award_num") or 0
+    local opt_awards = rawget(event, "opt_awards")
+
+    -- 根据返回的数据构造奖励列表
+    local awards = {}
+    if act_id and quest_id then
+        awards = G_Me.activityData.custom:getAwardById(act_id, quest_id, award_id, award_num, opt_awards)
+    end
+
+    -- 弹出奖励
+    if awards and #awards > 0 then
+        G_Popup.awardTips(awards)
+    end
+
+    -- 刷新列表
+    self:_refreshAct()
+end
+
+--刷新任务
+function ActivityCustomLayer:_refreshActQuest(data)
+    self:_updateRedPoint()
+    if self._listView and self._activity then
+        local user_quest = rawget(data,"user_quest") and data.user_quest or {}
+        if #user_quest > 0 then
+            local act_id = user_quest[1].act_id
+            if act_id == self._activity.act_id then
+                uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_ACTIVITY_UPDATED, nil, false)
+                local contentOffset = self._listView:getContentOffset()
+                if self._activity.act_type == ActivityConst.CUSTOM_TYPE_PAY
+                    or self._activity.act_type == ActivityConst.CUSTOM_TYPE_PUSH
+                    or self._activity.act_type == ActivityConst.CUSTOM_TYPE_COST
+                then
+                    self._listData = G_Me.activityData.custom:getQuestByActId(self._act_id) or {}
+                end
+                self._listView:updateCellNums(#self._listData)
+                self._listView:setContentOffset(contentOffset)
+            else
+                self._delayRefreshList = true
+            end
+        end
+    end
+end
+
+return ActivityCustomLayer

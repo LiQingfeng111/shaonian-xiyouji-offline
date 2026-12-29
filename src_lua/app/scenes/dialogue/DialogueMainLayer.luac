@@ -1,0 +1,633 @@
+
+-- DialogueMainLayer
+
+local ConfigHelper = require "app.common.ConfigHelper"
+local KnightImg = require "app.common.KnightImg"
+local EffectMovingNode = require "app.effect.EffectMovingNode"
+
+local SchedulerHelper = require "app.common.SchedulerHelper"
+
+local DialogueActor = require "app.scenes.dialogue.DialogueActor"
+
+local DialogueMainLayer = class("DialogueMainLayer", function()
+	return cc.Layer:create()
+end)
+
+DialogueMainLayer.EXPIRED_DURATION = 4 	-- 过期时间，4秒钟
+
+function DialogueMainLayer:ctor(dialogueId, callback)
+	self._dialogueId = dialogueId
+	self._callback = callback
+	self:_init()
+end
+
+function DialogueMainLayer:_init()
+
+	self:setNodeEventEnabled(true)
+
+	-- 首先屏蔽事件击穿
+	
+	self:setTouchEnabled(true)
+    self:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    self:registerScriptTouchHandler(function(event)
+    	if event == "began" then
+			return true
+	    elseif event == "ended" then
+	    	self:_process()
+	    end
+    end)
+
+    -- 找到剧情对话后，找到开始的索引值
+	self._stepIndex 		= 0
+	self._stories 			= nil
+	self._lastActorResId 	= nil 	 -- 上一个说台词的人的形象和位置
+	self._lastActorLocation = nil
+	-- 新建两个演员，同屏最多两个，编号是1和2
+	self._actors = {
+		[1] = DialogueActor.new(),
+		[2] = DialogueActor.new(),
+	}
+	self._actorSprites 		= {}	 -- 俩演员的显示节点
+	self._dialogues 		= {}	 -- 已出现的对话框
+	self._panelHeight   	= 390 + math.ceil((display.height - 853) * 0.53)  -- 面板的高度
+
+	self._displayNode = nil
+	self._backgroundPanel = nil
+	self._dialogCoverPanel = nil   --对话面板遮罩，用以遮挡已经说过的话
+
+    self:_initData()
+
+end
+
+function DialogueMainLayer:_initData()
+
+	-- 查找对应的剧情对话
+	local stories = {ConfigHelper.find("story_dialogue", "story_id", self._dialogueId)}
+
+	local newStories = {}
+	for i=1, #stories do
+		newStories[#newStories + 1] = stories[i]
+	end
+
+	table.sort(newStories, function(a, b)
+		return a.step < b.step
+	end)
+
+	-- 找到剧情对话后，找到开始的索引值
+	self._stories = newStories
+
+end
+
+
+function DialogueMainLayer:onEnter()
+	require("app.common.ChatFloatingHelper").setFloatingVisible(false)
+
+	self._displayNode = display.newNode()
+	self:addChild(self._displayNode)
+
+	self:_execute(function()
+
+		local duration = 0
+
+		-- 先弹出面板
+		local time = self:_updatePanel() or 0
+		duration = math.max(duration, time)
+
+		-- 开始对话
+		local expiredDuration = 0
+		time, expiredDuration = self:_next(duration - 0.2)
+		time = time or 0
+
+		duration = math.max(duration, time)
+
+		return duration, expiredDuration
+
+	end)
+
+end
+
+function DialogueMainLayer:onExit()
+	require("app.common.ChatFloatingHelper").setFloatingVisible(true)
+
+	if self._displayNode ~= nil then
+		self._displayNode:removeFromParent()
+		self._displayNode = nil
+	end
+
+	if self._lastSchedulerHandler then
+		SchedulerHelper.cancelSchedule(self._lastSchedulerHandler)
+		self._lastSchedulerHandler = nil
+	end
+	self._dialogues = {}
+	self._backgroundPanel = nil
+	self._dialogCoverPanel = nil
+
+end
+
+function DialogueMainLayer:onCleanup()
+
+	if self._lockAction then
+		self._lockAction:release()
+		self._lockAction = nil
+	end
+	
+	if self._lastSchedulerHandler then
+		SchedulerHelper.cancelSchedule(self._lastSchedulerHandler)
+		self._lastSchedulerHandler = nil
+	end
+end
+
+function DialogueMainLayer:_execute(func)
+
+	-- 执行函数，获取所耗时长，以及过期时间
+	local time, expiredDuration = func()
+	time = time or 0
+
+	-- 取消上一个计划任务
+	local function cancelSchedule()
+		if self._lastSchedulerHandler then
+			SchedulerHelper.cancelSchedule(self._lastSchedulerHandler)
+			self._lastSchedulerHandler = nil
+		end
+	end
+
+	cancelSchedule()
+
+	-- 如果有过期时间，则开始计时
+	if time > 0 and expiredDuration then
+		-- 建一个倒计时
+		self._lastSchedulerHandler = SchedulerHelper.newSchedule(function()
+			-- 要先清理当前的计时
+			cancelSchedule()
+			-- 继续执行当前队列
+			self:_process()
+			
+		end, expiredDuration)
+	end
+
+	local duration = 0
+
+	duration = math.max(duration, time)
+
+	self._lock = true
+
+	-- 先取消之前的锁
+	if self._lockAction then
+		self:stopAction(self._lockAction)
+		self._lockAction:release()
+		self._lockAction = nil
+	end
+
+	self._lockAction = cc.Sequence:create(cc.DelayTime:create(duration), cc.CallFunc:create(function()
+		self._lock = false
+	end))
+
+	self._lockAction:retain()
+
+	self:runAction(self._lockAction)
+
+end
+
+-- 处理下一个事件
+
+function DialogueMainLayer:_process()
+
+	if not self._lock then
+		-- 还有下一句对话
+    	if self._stepIndex < #self._stories then
+			self:_execute(function()
+				return self:_next()
+			end)
+    	-- 没了，则移除面板
+    	else
+    		self:_execute(function()
+    			return self:_close()
+    		end)
+    	end
+    end
+
+end
+
+function DialogueMainLayer:_next(duration)
+
+	if self._lock or self._stepIndex >= #self._stories then return end
+
+	duration = duration or 0
+
+	-- 播放对话分为两部分，一个是人物有动作，另一个是有对话框动画
+	self._stepIndex = self._stepIndex + 1
+
+	-- 更新演员 
+	return self:_updateActor(self._stepIndex, duration), DialogueMainLayer.EXPIRED_DURATION
+	
+end
+
+-- 更新面板
+-- @param revert 是否翻转（即动画效果的进和出）
+
+function DialogueMainLayer:_updatePanel(revert)
+
+    -- 加载资源面板
+    if not self._backgroundPanel then
+
+		local backgroundPanel = cc.CSLoader:createNode(G_Url:getCSB("DialogueMainNode", "dialogue"))
+		backgroundPanel:setCascadeOpacityEnabled(true)
+		self._displayNode:addChild(backgroundPanel)
+		self._backgroundPanel = backgroundPanel
+
+		backgroundPanel:setPosition(display.cx, self._panelHeight)
+
+		local imgBackgrourd = backgroundPanel:getSubNodeByName("Image_background")
+
+		-- 适配背景
+		imgBackgrourd:setContentSize(cc.size(display.width, self._panelHeight))
+		ccui.Helper:doLayout(imgBackgrourd)
+
+		-- 适配背景
+		local panel = backgroundPanel:getSubNodeByName("Panel_bg")
+		panel:setContentSize(cc.size(display.width, self._panelHeight))
+		ccui.Helper:doLayout(panel)
+
+		-- 适配scrollview
+		local scrollView = self._displayNode:getSubNodeByName("ScrollView_dialogue")
+		local contentSize = scrollView:getContentSize()
+		scrollView:setContentSize(cc.size(contentSize.width, self._panelHeight))
+		scrollView:setInnerContainerSize(cc.size(contentSize.width, self._panelHeight))
+		ccui.Helper:doLayout(scrollView)
+
+		scrollView:addEventListener(function(_, event)
+			if event == ccui.ScrollviewEventType.touched then
+				self:_process()
+			end
+		end)
+
+		local function getCircle(circleImg)
+
+			local node = display.newNode()
+			node:setCascadeOpacityEnabled(true)
+
+			local circle1 = display.newSprite(G_Url:getUI_dialogue(circleImg))
+			circle1:setAnchorPoint(cc.p(1, 0))
+			node:addChild(circle1)
+
+			local circle2 = display.newSprite(G_Url:getUI_dialogue(circleImg))
+			circle2:setAnchorPoint(cc.p(0, 0))
+			circle2:setFlippedX(true)
+			node:addChild(circle2)
+
+			local circle3 = display.newSprite(G_Url:getUI_dialogue(circleImg))
+			circle3:setAnchorPoint(cc.p(1, 1))
+			circle3:setFlippedY(true)
+			node:addChild(circle3)
+
+			local circle4 = display.newSprite(G_Url:getUI_dialogue(circleImg))
+			circle4:setAnchorPoint(cc.p(0, 1))
+			circle4:setFlippedX(true)
+			circle4:setFlippedY(true)
+			node:addChild(circle4)
+
+			return node
+
+		end
+
+		local movingNode = EffectMovingNode.new("moving_duihuakuang2", function(effect)
+			if effect == "circle3" then
+				return getCircle("bg_bagua1")
+			elseif effect == "circle2" then
+				return getCircle("bg_bagua2")
+			elseif effect == "circle1" then
+				return getCircle("bg_bagua3")
+			end
+		end)
+
+		movingNode:setCascadeOpacityEnabled(true)
+
+		panel:addChild(movingNode)
+		movingNode:play()
+		movingNode:setPosition(display.width/2, self._panelHeight/2)
+
+		local innerMovingNode = EffectMovingNode.new("moving_duihuakuang1", function(effect)
+			if effect == "circle4" then
+				return display.newSprite(G_Url:getUI_dialogue("bg_bagua"))
+			end
+		end)
+
+		panel:addChild(innerMovingNode)
+		innerMovingNode:play()
+		innerMovingNode:setPosition(display.width/2, self._panelHeight/2)
+
+		-- 屏蔽层，主要是锁定当在播放动画的时候屏蔽点击
+		local layer = cc.Layer:create()
+		self._displayNode:addChild(layer)
+		layer:setTouchEnabled(true)
+	    layer:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+	    layer:registerScriptTouchHandler(function(event)
+	    	if event == "began" then
+	    		return self._lock
+	    	end
+	    end)
+
+	end
+
+    local height = revert and self._panelHeight * -1 or self._panelHeight
+    self._backgroundPanel:setPositionY(revert and self._panelHeight or 0)
+
+    local duration = 0.6
+    local Ease = cc.EaseExponentialOut
+    self._backgroundPanel:runAction(Ease:create(cc.MoveBy:create(duration, cc.p(0, height))))
+
+    if revert then
+    	self._backgroundPanel:runAction(Ease:create(cc.FadeOut:create(duration)))
+    end
+
+    return duration
+
+end
+
+-- 更新对话角色
+
+-- @param stepIndex 故事分级索引
+-- @param duration 已经持续的时间
+
+-- @return duration 返回累计时间
+
+function DialogueMainLayer:_updateActor(stepIndex, duration)
+
+	-- 根据步数 更新演员的数据
+	local story = self._stories[stepIndex]
+
+	-- 1表示左边的人，2表示右边的人
+	-- is_master == 1 表示是主角
+
+	-- 主角的信息
+	local mainKnightData = G_Me.teamData:getKnightDataByPos(1)
+	local mainKnightResId = mainKnightData.cfgRankData.res_id
+
+	-- 1号演员
+	local actor = self._actors[1]
+	actor:setLocation(1)
+	actor:setResId(story.monster_id_1 == 1 and mainKnightResId or story.monster_id_1)
+	actor:setToward(story.toward_1)
+	actor:setFace(story.face_1)
+	actor:setName(story.speaker_position == 1 and (story.is_master == 1 and G_Me.userData.name or story.speaker_name))
+	actor:setWords(story.speaker_position == 1 and story.substance)
+	actor:setForm(story.speaker_position == 1 and story.form)
+	
+	-- 2号演员
+	local actor = self._actors[2]
+	actor:setLocation(2)
+	actor:setResId(story.monster_id_2 == 1 and mainKnightResId or story.monster_id_2)
+	actor:setToward(story.toward_2)
+	actor:setFace(story.face_2)
+	actor:setName(story.speaker_position == 2 and (story.is_master == 1 and G_Me.userData.name or story.speaker_name))
+	actor:setWords(story.speaker_position == 2 and story.substance)
+	actor:setForm(story.speaker_position == 2 and story.form)
+
+	-- 现有的位置列表
+	local positions = {
+		[1] = cc.p(170, self._panelHeight - 40),
+		[2] = cc.p(display.width - 195, self._panelHeight - 40)
+	}
+
+	for location, actor in pairs(self._actors) do
+
+		local resId = actor:getResId()
+		local name = actor:getName()
+		local toward = actor:getToward()
+		local face = actor:getFace()
+
+		-- resId == 0说明没有武将了
+		local actorSprite = self._actorSprites[location]
+
+		if resId == 0 then
+			
+			if actorSprite then
+				actorSprite:removeFromParent()
+				actorSprite = nil
+				self._actorSprites[location] = nil
+			end
+		else
+			-- 更新武将资源
+			if not actorSprite then
+				
+				actorSprite = display.newNode()
+				actorSprite:setAnchorPoint(cc.p(0.5, 0.5))
+				actorSprite:setCascadeOpacityEnabled(true)
+            	actorSprite:setCascadeColorEnabled(true)
+				self._actorSprites[location] = actorSprite
+
+				local knight = KnightImg.new(resId)
+				knight:setScale(1.45)
+				knight:showShaddow(false)
+				
+				-- 方法转接
+				actorSprite.updateRes = function(_, resId)
+					knight:updateRes(resId)
+				end
+
+				actorSprite.setDark = function()
+					knight:setDark()
+				end
+
+				actorSprite.setLight = function()
+					knight:setLight()
+				end
+
+				actorSprite:addChild(knight)
+
+				local knightContentSize = knight:getContentSize()
+				actorSprite:setContentSize(knightContentSize)
+				knight:setPosition(knightContentSize.width/2, knightContentSize.height/2)
+
+				self._displayNode:addChild(actorSprite, -1)
+
+			else
+				actorSprite:updateRes(resId)
+			end
+		end
+
+		if actorSprite then
+
+			-- 设置位置
+			actorSprite:setPosition(positions[location])
+
+			-- 人物朝向，toward==1表示反向，否则为默认朝向
+			actorSprite:setScaleX(toward == 1 and -1 or 1)
+
+			-- 表情
+			if face ~= 0 then
+				local faceSprite = display.newSprite(G_Url:getFace(face))
+				actorSprite:addChild(faceSprite, 0, 100)
+				faceSprite:setPosition(actorSprite:getContentSize().width/2, actorSprite:getContentSize().height/2 + 340)
+			else
+				if actorSprite:getChildByTag(100) then
+					actorSprite:removeChildByTag(100)
+				end
+			end
+
+			-- 初次登场
+			local newDuration = 0
+
+			if actor:isNewActor() then
+				
+				actorSprite:setLocalZOrder(-1)
+
+				local origin = cc.p(-actorSprite:getContentSize().width/2, actorSprite:getPositionY())
+				if location == 2 then
+					origin = cc.p(display.width + actorSprite:getContentSize().width/2, actorSprite:getPositionY())
+				end
+
+				local distance = cc.pSub(cc.p(actorSprite:getPosition()), origin)
+				actorSprite:setPosition(origin)
+
+				local time = 0.6
+				actorSprite:setVisible(false)
+				actorSprite:runAction(cc.Sequence:create(
+					cc.DelayTime:create(duration), 
+					cc.Show:create(),
+					cc.EaseBackOut:create(cc.MoveBy:create(time, distance))
+				))
+
+				newDuration = math.max(newDuration, time)
+
+			else
+				-- 是否正在说台词
+				if actor:isPlaying() then
+
+					actorSprite:setLight()
+					actorSprite:setLocalZOrder(-1)
+					actorSprite:runAction(cc.Sequence:create(
+						cc.MoveBy:create(0.15, cc.p(0, 20)),
+						cc.MoveBy:create(0.15, cc.p(0, -20))
+					))
+				-- 否则就变暗
+				else
+					actorSprite:setDark()
+					actorSprite:setLocalZOrder(-2)
+				end
+			end
+
+			-- 更新对话，返回所需时间
+			local time = self:_updateDialogue(actor, duration)
+
+			duration = math.max(duration, time)
+			duration = math.max(duration, newDuration)
+
+		end
+
+	end
+
+	return duration
+
+end
+
+-- 更新对话
+
+function DialogueMainLayer:_updateDialogue(actor, duration)
+
+	local location = actor:getLocation()
+	local words = actor:getWords()
+	local form = actor:getForm()
+
+	-- 没有台词就不说了
+	if not words then return duration end
+
+	local scrollView = self._displayNode:getSubNodeByName("ScrollView_dialogue")
+	local contentSize = scrollView:getContentSize()
+
+	local csbFile = G_Url:getCSB("DialogueItemStyleNode2", "dialogue")
+	if form == 1 then
+		csbFile = G_Url:getCSB("DialogueItemStyleNode1", "dialogue")
+	end
+
+	-- 之前的对话变暗
+	for i=1, #self._dialogues do
+		local dialogue = self._dialogues[i]
+		dialogue:setColor(cc.c3b(255*0.6, 255*0.6, 255*0.6))
+	end
+
+	local dialogue = cc.CSLoader:createNode(csbFile)
+
+	dialogue:getSubNodeByName("Image_panel"):setFlippedX(location == 1)
+
+	dialogue:updateLabel("Text_actor_name", actor:getName())
+	dialogue:updateLabel("Text_words", actor:getWords())
+
+	local dialogueContentSize = dialogue:getCascadeBoundingBox().size
+	scrollView:addChild(dialogue)
+
+	table.insert(self._dialogues, 1, dialogue)
+
+	local space = 10
+
+	-- 先固定innerContentSize	
+	scrollView:setInnerContainerSize(cc.size(contentSize.width, math.max(contentSize.height, #self._dialogues * (dialogueContentSize.height + space))))
+	local innerContentSize = scrollView:getInnerContainerSize()
+
+	for i=1, #self._dialogues do
+		local dialogueNode = self._dialogues[i]
+		dialogueNode:setPosition(contentSize.width/2, innerContentSize.height - (i-1) * (dialogueContentSize.height) - i*space - dialogueContentSize.height/2)
+	end
+
+	scrollView:jumpToTop()
+
+	local time = 0.6
+	local location = actor:getLocation()
+	local distance = cc.p(320 * (location == 1 and -1 or 1), 0)
+
+	dialogue:setPosition(cc.pAdd(cc.p(dialogue:getPosition()), distance))
+
+	dialogue:setVisible(false)
+	dialogue:runAction(cc.Sequence:create(cc.DelayTime:create(duration), cc.Show:create(), cc.EaseBackOut:create(cc.MoveBy:create(time, cc.pMul(distance, -1)))))
+
+	duration = math.max(duration, time)
+
+	return duration
+
+end
+
+function DialogueMainLayer:_close()
+
+	local duration = 0
+
+	-- 人物
+	local time = 0.3
+	
+	for k, sprite in pairs(self._actorSprites) do
+		-- 左边
+		if k == 1 then
+			sprite:runAction(cc.Spawn:create(
+				cc.FadeOut:create(time),
+				cc.EaseBackIn:create(cc.MoveBy:create(time, cc.p(-400, 0)))
+			))
+		elseif k == 2 then
+			sprite:runAction(cc.Spawn:create(
+				cc.FadeOut:create(time),
+				cc.EaseBackIn:create(cc.MoveBy:create(time, cc.p(400, 0)))
+			))
+		end
+	end
+
+	duration = math.max(duration, time)
+
+	-- 背景
+	local time = self:_updatePanel(true)
+
+	duration = math.max(duration, time)
+
+	self:performWithDelay(function()
+		
+		self:removeFromParent()
+
+		if self._callback then
+			self._callback()
+		end
+
+	end, duration / 2)
+
+
+	return duration
+
+end
+
+return DialogueMainLayer

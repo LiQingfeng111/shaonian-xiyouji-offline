@@ -1,0 +1,296 @@
+--[====================[
+    诸神争霸玩家列表弹框（选择投注对象或查看积分排行榜）
+	kaka
+]====================]
+
+local GodStriveTargetListPop = class("GodStriveTargetListPop", function ( ... )
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local GodStriveConst = require("app.scenes.godStrive.GodStriveConst")
+local GodStriveUIHelper = require("app.scenes.godStrive.GodStriveUIHelper")
+
+--列表数据可能太多，需分页展示
+function GodStriveTargetListPop:ctor( popType, targetType)
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._popType = popType or 1  			         --1：选择投注对象列表，2：积分排行榜，两个列表只是cell ui不一样，协议和数据结构一致
+	self._targetType = targetType or 1               --1：鲜花投注，2：鸡蛋投注
+	self._index = 1    						         --页签序号
+	self._tabMax = GodStriveConst.BATTLE_FIELD_MAX   --页签个数
+	self._listViews = {}    				         --列表view
+	self._dataList = {}   					         --列表数据
+	self._lastLength = {}   				         --列表上次长度
+	self._pageIndex = {}   					         --当前页数 从0开始（分页请求列表数据）
+	self._cellHeight = 142  				         --cell高度，由GodStriveBetTargetCell.csd确定
+
+	self._myIndex = 0                                --我所在的战场index
+	local matchInfo = G_Me.godStriveData:getCurMatchInfo()
+	self._myBattleId = matchInfo.battleField         --我报名的战场id
+
+	if self._myBattleId > 0 then
+		self._myIndex = self._tabMax+1-self._myBattleId      --显示顺序与实际战场id顺序相反
+		self._index = self._myIndex    --定位到自己报名战场
+	end
+	
+end
+
+function GodStriveTargetListPop:onEnter( ... )
+	-- body
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_GET_BET_LIST, self._onDataReady, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_BET_SUCCESS, self._onBetSuccess, self)
+
+	self:_initUI()
+end
+
+function GodStriveTargetListPop:onExit( ... )
+	-- body
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self._listViews = {}
+	
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+function GodStriveTargetListPop:_initUI( ... )
+	self:center()
+	local csbFile = self._popType == 1 and "GodStriveBetTargetPop" or "GodStriveLastRankPop"
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB(csbFile, "godStrive"))
+	self:addChild(self._csbNode)
+
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	local title = G_lang.get("common_title_rank")
+	if self._popType == 1 then
+		title = G_lang.get("lang_godstrive_bet_type_"..self._targetType)
+	end
+	UpdateNodeHelper.updateCommonFullPop(self,title)
+
+	local tabs = {}
+    for i=1, self._tabMax do
+        tabs[i] =  {text = G_lang.get("lang_godstrive_battlefield_"..(self._tabMax+1-i)), noOpen = false}
+    end
+	local tabNode = self._csbNode:getSubNodeByName("ProjectNode_tab_buttons")
+	local TabButtonsHelper = require("app.common.TabButtonsHelper")
+	local tabButtons = TabButtonsHelper.updateTabButtons(tabNode,{
+		tabs = tabs,
+		isBig = false,
+		scrollRect = cc.rect(18, -14, 546, 0),
+	}, handler(self, self._onTabChange))
+	tabButtons.setSelected(self._index)
+
+end
+
+function GodStriveTargetListPop:_onTabChange( index )
+
+	--隐藏前一个列表
+	if self._listViews[self._index] then
+		self._listViews[self._index]:setVisible(false)
+	end
+
+	-- body
+	self._index = index
+
+	if not self._pageIndex[self._index] then
+		self._pageIndex[self._index] = 0
+		self._lastLength[self._index] = 0
+		self._dataList[self._index] = {}
+	end
+
+	local listView = self._listViews[self._index]
+	if not listView then
+		local panelList = self._csbNode:getSubNodeByName("Panel_list")
+		local panelSize = panelList:getContentSize()
+		listView = require("app.ui.WListView").new(panelSize.width,panelSize.height,panelSize.width,self._cellHeight)
+		listView:setCreateCell(function(view,idx)
+			if self._popType == 1 then
+				return require("app.scenes.godStrive.GodStriveBetTargetCell").new(handler(self, self._onBtnClick),
+					handler(self,self._onMoreClick))
+			else
+				return require("app.scenes.godStrive.GodStriveRankCell").new(false,handler(self,self._onMoreClick))
+			end
+		end)
+		listView:setUpdateCell(function(view,cell,idx)
+			if idx < #self._dataList[self._index] then
+				cell:updateCell(self._dataList[self._index][idx+1],idx)
+			end
+		end)
+		panelList:addChild(listView)
+		self._listViews[self._index] = listView
+	end
+
+    self._listViews[self._index]:setVisible(true)
+
+	self:_requestData()
+
+end
+
+--列表重新定位到上次滚动位置
+function GodStriveTargetListPop:_updateListView(dta)
+
+	if self._listViews[self._index] then
+		local len = #self._dataList[self._index]
+		local lastOffset = self._listViews[self._index]:getContentOffset()
+		lastOffset.y = lastOffset.y - (len - self._lastLength[self._index])*self._cellHeight
+		self._listViews[self._index]:setCellNums(len,self._pageIndex[self._index] == 0)
+		self._listViews[self._index]:setContentOffset(lastOffset)
+		self._lastLength[self._index] = len
+	end
+end
+
+
+-- 更新排名信息
+function GodStriveTargetListPop:_updateRankInfo( data )
+	if not data then return end
+
+	local bottomNode = self._csbNode:getSubNodeByName("Panel_info")
+
+	local matchInfo = G_Me.godStriveData:getCurMatchInfo()
+	local battleField = matchInfo.battleField
+	local fieldDesc = GodStriveUIHelper.getBattleFieldDesc(battleField)
+	bottomNode:updateLabel("Text_battle_value",{text=fieldDesc})
+	local rank = rawget(data,"my_rank") or 0
+	local rankLabel = bottomNode:updateLabel("Text_rank_value",{text=rank==0 and G_lang.get("common_text_no_rank") or tostring(rank)})
+	local score = rawget(data,"my_score") or 0
+	local scoreLabel = bottomNode:updateLabel("Text_score_value",{text=score})
+
+	--报过阶段后
+	if matchInfo.stage > GodStriveConst.STAGE_SIGN then
+		local stageDesc = GodStriveUIHelper.getStageDesc(matchInfo.stage)
+		local scoreTitle = bottomNode:updateLabel("Text_score_title",{text=G_lang.get("lang_godstrive_my_score",{stage=stageDesc})})
+		local rankTitle = bottomNode:updateLabel("Text_rank_title",{text=G_lang.get("lang_godstrive_my_rank",{stage=stageDesc})})
+		rankLabel:setPositionX(rankTitle:getPositionX()+rankTitle:getContentSize().width + 6)
+		scoreLabel:setPositionX(scoreTitle:getPositionX()+scoreTitle:getContentSize().width + 6)
+	end
+
+end
+
+--cell按钮点击回调
+function GodStriveTargetListPop:_onBtnClick(cellValue)
+	if not cellValue then return end
+	--选择投注对象
+	if self._popType == 1 then
+
+		--求可投注次数
+	    local count = G_Me.godStriveData:getBetLeftCount(self._targetType)
+	    if count <= 0 then
+			G_Popup.tip(G_lang.get("lang_godstrive_bet_max_tip"))
+	    	return
+	    end
+
+		G_Popup.newPopup(function ( ... )
+			return require("app.scenes.godStrive.GodStriveBetNode").new(self._targetType,cellValue.userData,count)
+		end)
+	else
+
+	end
+end
+
+--更多按钮回调
+function GodStriveTargetListPop:_onMoreClick(cellValue)
+	self._pageIndex[self._index] = self._pageIndex[self._index] + 1
+	self:_requestData(true)
+end
+
+function GodStriveTargetListPop:_requestData(force)
+
+	--投注过期了
+	if not G_Me.godStriveData:isInBetState() then
+		G_Popup.tip(G_lang.get("lang_godstrive_bet_over_tip"))
+		return
+	end
+
+	-- 没有数据则请求
+	if force or not self._dataList[self._index] or #self._dataList[self._index] == 0 then
+		local delay = force and 0 or 0.1
+		self:performWithDelay(function()
+			G_HandlersManager.godStriveHandler:sendGetBetList(self._tabMax+1-self._index, self._pageIndex[self._index])
+		end, delay)
+	end
+end
+
+--收到排行榜或者投注列表对象，共用协议
+function GodStriveTargetListPop:_onDataReady( data )
+	if type(data) ~= "table" then return end
+
+	local totalNum = rawget(data,"total_num") or 0 		
+	local numPerPage = rawget(data,"per_num") or 0    
+
+	local needRemoveLast = true
+
+	-- body
+	if not self._dataList[self._index] or #self._dataList[self._index] == 0  then
+		self._dataList[self._index] = {}
+		needRemoveLast = false
+
+		--选择投注对象时，自己所在战场页签
+		--把自己放在最前面便于投票给自己
+		--只添加一次，而且不能删除自己
+		if self._popType == 1 and self._index == self._myIndex then
+			local betInfo = G_Me.godStriveData:getMyBetInfo()
+			local knightData = G_Me.teamData:getKnightDataByPos(1)
+			--组装数据 GodStrivePreBattleUser结构
+			local userData = {
+				user = {  --simpleuser结构
+					uid = G_Me.userData.id,
+					name = G_Me.userData.name,
+					power = G_Me.userData.power,
+					title = G_Me.userData.titleLevel,
+					sid = G_PlatformProxy:getLoginServer().id,
+					server_name = G_PlatformProxy:getLoginServer().name,
+					avatar = G_Me.userData.avatar,
+					dress_id = G_Me.userData.dressId,
+					base_id = knightData.serverData.knightId,
+					rank_lv = knightData.serverData.knightRank,
+				},
+				last_rank = betInfo and betInfo.rank or 0,     --上轮排名
+				flowers = betInfo and betInfo.getFlowers or 0, --获得鲜花数
+				eggs =  betInfo and betInfo.getEggs or 0,       --获得鸡蛋数
+				battle_id = self._myBattleId, --我的战场id，投注协议要用的
+			}
+			table.insert(self._dataList[self._index],{userData=userData, showMoreBtn = false})
+		end
+	end
+
+	local oldLen = #self._dataList[self._index]
+
+	--如果之前列表有数据，删除最后一项更多按钮
+	if needRemoveLast and oldLen > 0 then
+		table.remove(self._dataList[self._index],oldLen)
+	end
+
+	for i=1, #data.users do
+		local userData = data.users[i]
+		--选择投注对象列表，不再插入自己
+		if self._popType == 2 or userData.user.uid ~= G_Me.userData.id then
+			local listData = {userData=userData, showMoreBtn = false}
+			table.insert(self._dataList[self._index],listData)
+		end
+	end
+
+	--是否显示了所有项，不是的话默认在末尾插入更多按钮
+	if (self._pageIndex[self._index]+1)*numPerPage < totalNum then
+		table.insert(self._dataList[self._index],{userData=nil, showMoreBtn = true})
+	end
+
+	self:_updateListView()
+
+	--积分排行榜
+	if self._popType == 2 then
+		self:_updateRankInfo(data)
+	end
+end
+
+--投注成功了关掉，因为不能投其他人了
+function GodStriveTargetListPop:_onBetSuccess( data )
+	if type(data) ~= "table" then return end
+
+	self:removeFromParent()
+end
+
+
+return GodStriveTargetListPop

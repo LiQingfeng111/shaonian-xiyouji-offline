@@ -1,0 +1,4329 @@
+
+
+-- BattleLayer
+
+--[======================[
+
+    战斗类
+
+    负责战斗所有的显示及总控制
+
+]======================]
+
+local ActionEntry = require "app.scenes.battle.entry.ActionEntry"
+local Entry = require "app.scenes.battle.entry.Entry"
+local BattleData = require("app.scenes.battle.BattleData")
+
+local LocationFactory = require "app.scenes.battle.Location"
+
+local BattleLayer = class("BattleLayer", function()
+    return cc.Layer:create()
+end)
+
+-- battlelayer const
+
+-- 战斗开始
+BattleLayer.BATTLE_START = "battle_start"
+-- 战斗我方人员动画入场结束
+BattleLayer.BATTLE_HERO_ENTER_FINISH = "battle_hero_enter_finish"
+-- 战斗敌方人员动画入场结束
+BattleLayer.BATTLE_ENEMY_ENTER_FINISH = "battle_enemy_enter_finish"
+-- 战斗入场结束
+BattleLayer.BATTLE_ENTER_FINISH = "battle_enter_finish"
+-- 战斗结束
+BattleLayer.BATTLE_FINISH = "battle_finish"
+-- 战斗跳过
+BattleLayer.BATTLE_SKIP = "battle_skip"
+
+-- 战斗开始拉幕动画结束
+BattleLayer.BATTLE_OPENING_FINISH = "battle_openning_finish"
+-- 战斗移动(外部)结束
+BattleLayer.BATTLE_MOVE_FROM_OUTSIDE_FINISH = "battle_move_from_outside_finish"
+-- 战斗波数移动结束
+BattleLayer.BATTLE_MOVE_FINISH = "battle_move_finish"
+-- 战斗回合数
+BattleLayer.BATTLE_ROUND_UPDATE = "battle_round_update"
+-- 战斗回合数
+BattleLayer.BATTLE_DEBUG_ROUND_UPDATE = "battle_debug_round_update"
+-- 战斗多波更新
+BattleLayer.BATTLE_DEBUG_MESSAGE_UPDATE = "battle_debug_message_update"
+-- 战斗冒血
+BattleLayer.BATTLE_DAMAGE_UPDATE = "battle_damage_update"
+-- 某个角色攻击
+BattleLayer.BATTLE_SOMEONE_ATTACK = "someone_attack"
+-- 某个角色死亡
+BattleLayer.BATTLE_SOMEONE_DEAD = "someone_dead"
+-- 删除某个buff
+BattleLayer.BATTLE_UPDATE_BUFF = "battle_update_buff"
+-- 更新某个全队buff
+BattleLayer.BATTLE_UPDATE_TEAM_BUFF = "battle_update_team_buff"
+
+-- 战斗时间间隔
+BattleLayer.BATTLE_DELTA = 1 / 30
+
+-- battle type
+BattleLayer.THIRTYTHREE_BATTLE = "thirtythree_battle"
+BattleLayer.ARENA_BATTLE = "arena_battle"
+BattleLayer.FAIRYLAND_BATTLE = "fairyland_battle"
+BattleLayer.BE_GOD_BATTLE = "beGod_battle"
+BattleLayer.TEMPLE_BATTLE = "temple_battle"
+BattleLayer.REALM_BATTLE = "realm_battle"
+
+BattleLayer.SkipConst = {}
+
+-- skip type
+BattleLayer.SkipConst.SKIP_YES = 1          -- 可以跳过
+BattleLayer.SkipConst.SKIP_NO = 3           -- 不能跳过
+BattleLayer.SkipConst.SKIP_YES_LIMIT = 4    -- 限制条件副本跳过
+BattleLayer.SkipConst.SKIP_YES_ONE = 5      -- 低等级一回合可以跳过
+BattleLayer.SkipConst.SKIP_ROUND = 2        -- 限制副本跳过条件回合数
+
+-- 层级关系定义
+BattleLayer.MAP_ZORDER              = 100
+BattleLayer.EFFECT_DOWN_ZORDER      = 200
+BattleLayer.PET_ZORDER              = 300
+BattleLayer.LING_WU_ZORDER          = 800
+BattleLayer.GUARD_ZORDER            = 350
+BattleLayer.CARD_DOWN_ZORDER        = 375
+BattleLayer.CARD_ZORDER             = 400
+BattleLayer.BUFF_SP_ZORDER          = 500
+BattleLayer.EFFECT_UP_ZORDER        = 600
+BattleLayer.EFFECT_PARITICLE_ZORDER = 700
+BattleLayer.COMBO_CARD_ZORDER       = 800
+BattleLayer.HIGH_GUARD_ZORDER       = 840
+BattleLayer.HIGH_CARD_ZORDER        = 850
+BattleLayer.SPECIAL_CARD_ZORDER     = 860
+BattleLayer.CARD_INFO_ZORDER        = 900
+BattleLayer.FLICKER_ZORDER          = 1000
+BattleLayer.HIGH_GUARD1_ZORDER      = 1150
+BattleLayer.NORMAL_SP_ZORDER        = 1100
+BattleLayer.SPECIAL_SUPER_ZORDER    = 1180
+BattleLayer.DAMAGE_SP_ZORDER        = 1200
+BattleLayer.SUPER_SP_ZORDER         = 1300
+BattleLayer.MOVIE_ZORDER         = 1400
+
+function BattleLayer.create(...)
+    return BattleLayer.new(...)
+end
+
+function BattleLayer:ctor(pack, eventHandler)
+
+    self:setNodeEventEnabled(true)
+    self:addNodeEventListener(cc.NODE_ENTER_FRAME_EVENT, handler(self, self._update))
+    pack.msg = require("app.scenes.battle.BattleHelper").unCompressReport(pack.msg)
+
+    self._pack = pack
+
+    -- 战报日志相关
+    self._orignalReport = clone(pack.msg)  -- 源生战报，用于发回日志服务器
+    self._MD5Key = nil                     -- 没份战报的标识，防止重复上传
+    self._battleReportErrorMsg = nil       -- 对于一份战报仅检查一次错误然后缓存
+    if DEBUG_FPS then
+        self:checkReportServerError()
+    end
+
+    -- 战斗配置缓存
+    self._configCache = require("app.scenes.battle.BattleConfigCache").new()
+
+    -- 第一场战斗，标记起来用作判断是否有入场动画
+    self._firstBattle = true
+
+    -- 战斗事件接口
+    self._eventHandler = eventHandler
+
+    -- 战宠
+    self._pets = {}
+
+    -- 灵武
+    self._lingwus = {
+        [1] = {},
+        [2] = {}
+    }
+
+    -- 护盾/法阵 entry
+    self._guardEntry = {{}, {}}
+    self._guardShow = {{}, {}}
+    -- 战场上的卡牌角色
+    -- 1表示是我方自己，2表示是敌方
+    self._knights = {
+        [1] = setmetatable({}, {
+            __index = function(t, k)
+                return k == "7" and self._pets[1] or rawget(t, k)
+                end
+        }),
+        [2] = setmetatable({}, {
+            __index = function(t, k)
+                return k == "7" and self._pets[2] or rawget(t, k)
+            end
+        }),
+    }
+
+    --星君
+    self._starKnights = {
+        [1] = {},
+        [2] = {}
+    }
+
+    --召唤物,敌我共用，战斗中的流水ID为key
+    self._summons = {}
+
+    -- 混沌秘宝
+    self._secretTreasures = {}
+
+    self._battleFieldNode = display.newNode()
+    self._battleFieldNode:setAnchorPoint(cc.p(0.5, 0.5))
+    self._battleFieldNode:ignoreAnchorPointForPosition(true)
+    self._battleFieldNode:setContentSize(cc.size(display.width, display.height))
+    self:addChild(self._battleFieldNode)
+
+    -- 背景图层
+    self._mapNode = display.newNode()
+    self._mapNode:setPosition(display.cx, display.cy)
+    self._battleFieldNode:addChild(self._mapNode, BattleLayer.MAP_ZORDER)
+
+    -- 场景特效下层
+    self._effectNodeDown = display.newNode()
+    self._battleFieldNode:addChild(self._effectNodeDown, BattleLayer.EFFECT_DOWN_ZORDER)
+
+    -- 战宠层
+    self._petNode = display.newNode("ProjectNode_oreder_pet")
+    self._battleFieldNode:addChild(self._petNode, BattleLayer.PET_ZORDER)
+    
+    -- 灵武层
+    self._lingWuNode = display.newNode()
+    self._battleFieldNode:addChild(self._lingWuNode, BattleLayer.LING_WU_ZORDER)
+
+    -- 阵法层
+    self._guardNode = display.newNode()
+    self._battleFieldNode:addChild(self._guardNode, BattleLayer.GUARD_ZORDER)
+
+    -- 卡牌底层效果，如 地裂
+    self._cardDownNode = display.newNode()
+    self._battleFieldNode:addChild(self._cardDownNode, BattleLayer.CARD_DOWN_ZORDER)
+
+    -- 节点层，主要显示卡牌
+    self._cardNode = display.newNode()
+    self._battleFieldNode:addChild(self._cardNode, BattleLayer.CARD_ZORDER)
+
+    -- 特殊卡牌层，例如齐天大圣分身
+    self._specialCardNode = display.newNode()
+    self._battleFieldNode:addChild(self._specialCardNode, BattleLayer.SPECIAL_CARD_ZORDER)
+
+    -- buff特效层，主要负责显示buff特效动画
+    self._buffSpNode = display.newNode()
+    self._battleFieldNode:addChild(self._buffSpNode, BattleLayer.BUFF_SP_ZORDER)
+
+    -- 场景特效上层
+    self._effectNodeUp = display.newNode()
+    self._battleFieldNode:addChild(self._effectNodeUp, BattleLayer.EFFECT_UP_ZORDER)
+
+    -- 粒子特效
+    self._effectParticleNode = display.newNode()
+    self._battleFieldNode:addChild(self._effectParticleNode, BattleLayer.EFFECT_PARITICLE_ZORDER)
+
+    -- 合击特效层，主要显示合击的特效
+    self._comboNode = display.newNode()
+    self._battleFieldNode:addChild(self._comboNode, BattleLayer.COMBO_CARD_ZORDER)
+
+    -- 卡牌信息层
+    local CardInfoLayer = require "app.scenes.battle.CardInfoLayer"
+    self._cardInfoNode = CardInfoLayer.new(self)
+    self._battleFieldNode:addChild(self._cardInfoNode, BattleLayer.CARD_INFO_ZORDER)
+
+    -- 闪频特效层
+    self._flickerNode = display.newNode()
+    self._battleFieldNode:addChild(self._flickerNode, BattleLayer.FLICKER_ZORDER)
+
+    -- 护盾层
+    self._guardNode1 = display.newNode()
+    self._battleFieldNode:addChild(self._guardNode1, BattleLayer.HIGH_GUARD1_ZORDER)
+
+    -- 一般特效层，主要负责显示类似普通砍杀的特效动画
+    self._normalSpNode = display.newNode()
+    self._battleFieldNode:addChild(self._normalSpNode, BattleLayer.NORMAL_SP_ZORDER)
+
+    -- 冒血特效层，主要负责显示冒血特效动画
+    self._damageSpNode = display.newNode()
+    self._battleFieldNode:addChild(self._damageSpNode, BattleLayer.DAMAGE_SP_ZORDER)
+
+    -- 大招特效层，主要负责显示大招特效动画
+    self._superSpNode = display.newNode()
+    self._battleFieldNode:addChild(self._superSpNode, BattleLayer.SUPER_SP_ZORDER)
+
+    -- 电影特效层，主要负责显示webp动画
+    self._movieNode = display.newNode()
+    self._battleFieldNode:addChild(self._movieNode, BattleLayer.MOVIE_ZORDER)
+
+    -- 特殊大招特效层，层级比冒血层低，主要负责显示大招特效动画
+    self._specialSuperNode = display.newNode()
+    self._battleFieldNode:addChild(self._specialSuperNode, BattleLayer.SPECIAL_SUPER_ZORDER)
+
+    -- 战斗数据层
+    self._battleDataNode = display.newNode()
+    self:addChild(self._battleDataNode)
+
+    -- 数据层，主要负责一些战场上的数据显示
+    self._dataNode = display.newNode()
+    self:addChild(self._dataNode)
+
+    -- 载入数据显示
+    self._loadDataView = self:_loadDataView(pack.battleType)
+
+    -- 战斗是否结束(默认初始是已经结束的)
+    self._isFinish = true
+
+    -- 英雄是否加载完成
+    self._heroLoadFinish = false
+    self._heroStarLoadFinish = false
+    -- 是否暂停
+    self._isPause = false
+
+    -- 总波数
+    self._waveCount = pack.waveCount or 1
+
+    -- 当前第几波
+    self._curWave = pack.curWave or 1
+
+    -- 执行队列, 主要负责播放战斗数据
+    self._entryQueue = Entry.new()
+    self._entryQueue:retainEntry()
+
+    -- 背景参数解析
+    local params = {}
+    for param in string.gmatch(pack.battleBg, "@[%w_]+") do
+        params[#params+1] = param
+    end
+
+    if #params > 0 then
+        for i=1, #params do
+            local param = params[i]
+            -- 目前只有隐藏阴影这一个
+            if param == "@noshadow" then
+                self._cardNoShodow = true
+            end
+        end
+    end
+
+    -- 帧数选项及最大帧数
+    self._doubleOptions = {1.1, 1.4, 1.9}
+    self._doubleMaxFrames = {1, 2, 3}
+
+    --解锁最大速度
+    local unlockSixSpeed = G_Responder.funcIsOpened(G_FunctionConst.FUNC_BATTLE_SPEED_MAX)
+    if unlockSixSpeed then
+        self._doubleOptions[2] = 1.9
+        self._doubleOptions[3] = 2.8  --速度加倍
+    end
+
+    -- 倍数计算
+    -- 5级以上才显示
+    local hasDouble = G_Responder.funcIsOpened(G_FunctionConst.FUNC_BATTLE_SPEED)
+    local manual = 0
+    local tripleOpen = 0
+
+    local storage = require "app.storage.storage"
+
+    if hasDouble then
+        -- 读取本地存储
+        local params = storage.load(storage.rolePath("battle_double")) or {}
+        manual = params.manual or manual
+        tripleOpen = params.tripleOpen or tripleOpen
+
+        self._double = params.double or 2
+
+        -- vip>0或者等级达到开启三倍数
+        local vipLevel = G_Me.vipData:getVipLevel() or 0
+        local enoughTriple = vipLevel > 0 or G_Responder.funcIsOpened(G_FunctionConst.FUNC_BATTLE_SPEED_TRIPLE)
+
+        -- 如果已经达到开启三倍数的要求，但是本地没有缓存，则自动升级到三倍数
+        if (not params.tripleOpen or params.tripleOpen == 0) and enoughTriple then
+            tripleOpen = 1
+            self._double = 3
+        -- 如果有手动调整过，则读取手动调整的优先
+        elseif params.manual and params.manual == 1 then
+            self._double = params.double
+            manual = params.manual
+        end
+
+        -- 保存
+        storage.save(storage.rolePath("battle_double"), {
+            double = self._double,  -- 当前倍数
+            manual = manual,        -- 是否手动调整过
+            tripleOpen = tripleOpen,-- 升级到三倍数的缓存（唯一一次）
+        })
+
+    else
+        -- 否则默认1倍数
+        self._double = self._pack.double or 1
+    end
+
+   -- 倍数
+    local double = cc.MenuItemImage:create(
+        G_Url:getUI_battle("battle_acc0"..self._double),
+        G_Url:getUI_battle("battle_acc0"..self._double)
+    )
+
+    double:setAnchorPoint(cc.p(0, 0))
+    double:setPosition(cc.p(10, 10))
+
+    -- 未开启的情况下不显示
+    if CONFIG_BATTLE_DEBUG ~= nil then
+        double:setVisible(CONFIG_BATTLE_DEBUG)
+    else
+        double:setVisible(hasDouble)
+    end
+
+    local realDouble = self._double
+
+    double:registerScriptTapHandler(function()
+
+        if self._isFinish then return end
+
+        realDouble = realDouble + 1
+        realDouble = (realDouble - 1) % 3 + 1
+
+        self._double = realDouble
+
+        -- 切换倍数
+        local function changeDouble()
+            -- spine动画需要调整播放速度
+            if G_GameSetting:isEffectEnabled() then
+                for i=1, #self._knights do
+                    for k, knight in pairs(self._knights[i]) do
+                        if knight:isSpine() then
+                            knight:getCardSprite():getCardFaceSprite():setTimeScale(self._double * 0.5)
+                        end
+                    end
+                end
+            end
+
+            double:setNormalImage(display.newSprite(G_Url:getUI_battle("battle_acc0"..self._double)))
+            double:setSelectedImage(display.newSprite(G_Url:getUI_battle("battle_acc0"..self._double)))
+        end
+
+        -- 3倍数有开启判断
+        if self._double == 3 then
+            local ret, errMsg = G_Responder.funcIsOpened(G_FunctionConst.FUNC_BATTLE_SPEED_TRIPLE)
+            local vipLevel = G_Me.vipData:getVipLevel() or 0
+            ret = ret or vipLevel > 0
+
+            if not ret then
+                -- 没开启，改回2倍数状态
+                self._double = 2
+                G_Popup.tip(errMsg)
+            else
+                changeDouble()
+            end
+        else
+            changeDouble()
+        end
+
+        -- 最后保存
+        storage.save(storage.rolePath("battle_double"), {
+            double = self._double,
+            manual = 1,
+            tripleOpen = tripleOpen
+        })
+
+    end)
+
+    -- 预先加载的资源标识
+    self._loadResIdentity = nil
+    -- 战斗资源的资源标识
+    self._loadBattleResIdentitys = {}
+    -- 场景资源标识
+    self._loadBattleEffectIdentity = nil
+
+    -- 需要先载入的资源
+    self:_loadResPrevious()
+
+    -- 战报消息
+    self:reset(pack.msg)
+    -- print("---->>>>pack.msg")
+    -- dump(pack)
+
+    -- 载入关卡数据（地图背景数据等）
+    self._levelBg = pack.battleBg
+    self:_loadLevel(pack.battleBg, pack.curWave)
+
+    local skip, skipLabel = self:_createSkip(pack)
+    self._skipBtn = skip
+    self._skipLabel = skipLabel
+
+    local menuItems = {skip, double}
+    local menu = cc.Menu:create(unpack(menuItems))
+    self:addChild(menu)
+    menu:setPosition(cc.p(0, 0))
+
+    self:addChild(skipLabel)
+    -- 测试菜单按钮
+    if CONFIG_BATTLE_DEBUG then
+        self:_loadDebugMenu()
+    end
+
+    -- 隐藏UI
+    if pack.showUI ~= nil then
+        if not pack.showUI then
+            self:hideUI()
+            menu:setVisible(false)
+        end
+    end
+
+    -- 资源载入缓存和标记
+    self._loadPngs = {}
+    self._loadPngsCache = {}
+
+    self._pngIsLoading = false
+
+    if CONFIG_BATTLE_DEBUG then
+        self._debugData = {
+            curRound = 0,  --当前运行的回合数
+            curAttack = 0,  --当前运行的攻击数
+            setRound = 0,   --设置的回合数，用于快速跑到某一回合
+            setAttack = 0,  --设置的攻击数，用于快速跑到某一次攻击
+            isAutoSpeed = false,
+            setSpeed = 0,
+        }
+        self._debugInfoPop = nil
+        self._debugAttrPop = nil
+    end
+
+    --[[
+        3.4.0新增保存后端发的整个战场buff回合数,确保buff弹窗回合数显示正确
+        在battlelayer保存原因：由于前端buff记录是绑定在神将身上的，
+        而后端发的更新回合数数据是整个场上所有变化的buff，不带位置
+    ]]
+    self._buffRoundData = {}
+
+    -- 清除所有不可删除特殊状态
+    BattleData.clearSpecialStatusBuff()
+    BattleData.reset()
+end
+
+function BattleLayer:_createSkip(pack)
+    -- debug
+    if CONFIG_BATTLE_DEBUG then
+        pack.skip = BattleLayer.SkipConst.SKIP_YES
+    end
+
+    -- skip
+    local skip = cc.MenuItemImage:create(
+       G_Url:getText_battle("battle_tiaoguo_01"),
+       G_Url:getText_battle("battle_tiaoguo_01")
+    )
+
+    --3.3.5新增低等级副本跳过及提示
+    local skipLabel = cc.Label:createWithTTF(G_lang.get("lang_battle_skip_tip"),G_Path.getNormalFont(),24)
+	skipLabel:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+    skipLabel:setColor(G_Colors.COLOR_SCENE_DESC_NORMAL)
+    skipLabel:setAnchorPoint(cc.p(1, 0))
+    skipLabel:setPosition(cc.p(display.width-10, 10))
+    skipLabel:setVisible(pack.skip == BattleLayer.SkipConst.SKIP_YES_ONE)
+
+    self:assertError(pack.skip == BattleLayer.SkipConst.SKIP_YES or
+        pack.skip == BattleLayer.SkipConst.SKIP_YES_LIMIT or
+        pack.skip == BattleLayer.SkipConst.SKIP_YES_ONE or
+        pack.skip == BattleLayer.SkipConst.SKIP_NO, "Unknown skip type: "..tostring(pack.skip))
+
+    local skipVisible = pack.skip == BattleLayer.SkipConst.SKIP_YES or
+                    pack.skip == BattleLayer.SkipConst.SKIP_YES_LIMIT
+
+    skip:setVisible(skipVisible)
+
+    skip:setAnchorPoint(cc.p(1, 0))
+    skip:setPosition(cc.p(display.width-10, 10))
+
+    --2.8.5副本可跳过战斗优化：达到跳过显示等级用灰化按钮
+    local isLimit = pack.skip == BattleLayer.SkipConst.SKIP_YES_LIMIT and
+                        pack.skipCondition ~= nil and not pack.skipCondition
+    if isLimit then
+        skip:setNormalImage(display.newSprite(G_Url:getText_battle("battle_tiaoguo_02")))
+        skip:setSelectedImage(display.newSprite(G_Url:getText_battle("battle_tiaoguo_02")))
+    end
+
+    if isLimit then
+        if pack.skipTip then
+            skip:registerScriptTapHandler(function()
+                G_Popup.tip(pack.skipTip)
+            end)
+        end
+    else
+        skip:registerScriptTapHandler(handler(self, self._onSkipClick))
+    end
+
+    return skip, skipLabel
+end
+
+--一回合跳过处理
+function BattleLayer:_handleSkipOne( ... )
+    if self._pack.skip == BattleLayer.SkipConst.SKIP_YES_ONE then
+        self._skipLabel:setVisible(false)
+        self._skipBtn:setVisible(true)
+    end
+end
+
+function BattleLayer:_loadDebugMenu()
+
+    -- pause
+    local pause = cc.MenuItemLabel:create(cc.ui.UILabel.new({
+        text = "Pause",
+        size = 40,
+        -- align = ui.TEXT_ALIGN_CENTER -- 文字内部居中对齐
+    }))
+
+    pause:setAnchorPoint(cc.p(0.5, 0))
+    pause:setPosition(cc.p(display.width / 2, 10))
+
+    pause:registerScriptTapHandler(function(_, target)
+        if self._isFinish then return end
+
+        if not self._isPause then
+            self:pauseBattle()
+            local menuItemLabel = tolua.cast(target, "cc.MenuItemLabel")
+            menuItemLabel:setString("Resume")
+        else
+            self:resumeBattle()
+            local menuItemLabel = tolua.cast(target, "cc.MenuItemLabel")
+            menuItemLabel:setString("Pause")
+        end
+    end)
+
+    -- restart
+    local restart = cc.MenuItemLabel:create(cc.ui.UILabel.new({
+        text = "Restart",
+        size = 40,
+        -- align = ui.TEXT_ALIGN_CENTER -- 文字内部居中对齐
+    }))
+
+    restart:setAnchorPoint(cc.p(1, 0))
+    restart:setPosition(cc.p(display.width / 2 - 60, 10))
+
+    restart:registerScriptTapHandler(function()
+        --普通重启需要情况控制数据
+        if CONFIG_BATTLE_DEBUG then
+            self._debugData.setRound = 0
+            self._debugData.setAttack = 0
+        end
+
+        self:replay()
+    end)
+
+    -- Next
+    local nextStep = cc.MenuItemLabel:create(cc.ui.UILabel.new({
+        text = "Next",
+        size = 40,
+        -- align = ui.TEXT_ALIGN_CENTER -- 文字内部居中对齐
+    }))
+
+    nextStep:setAnchorPoint(cc.p(0, 0))
+    nextStep:setPosition(cc.p(display.width / 2 + 100, 10))
+
+    nextStep:registerScriptTapHandler(function()
+        if self._isFinish then return end
+        self:next()
+    end)
+
+    -- info
+    local info = cc.MenuItemLabel:create(cc.ui.UILabel.new({
+        text = "Info",
+        size = 46,
+        --color = G_Colors.COLOR_POPUP_NOTE,
+        -- align = ui.TEXT_ALIGN_CENTER -- 文字内部居中对齐
+    }))
+
+    info:setAnchorPoint(cc.p(0, 0))
+    info:setPosition(cc.p(10, 80))
+
+    info:registerScriptTapHandler(function()
+        package.loaded["app.scenes.battle.BattleDebugPop"] = nil
+        package.loaded["app.scenes.battle.BattleDebugCheckPop"] = nil
+        if self._debugInfoPop then
+            self._debugInfoPop:removeFromParent()
+            self._debugInfoPop = nil
+        else
+            self._debugInfoPop = require("app.scenes.battle.BattleDebugPop").new(self._debugData,self._message, self)
+            self:addChild(self._debugInfoPop)
+        end
+    end)
+
+    -- attr核对
+    local attr = cc.MenuItemLabel:create(cc.ui.UILabel.new({
+        text = "Attr",
+        size = 46,
+        --color = G_Colors.COLOR_POPUP_NOTE,
+        -- align = ui.TEXT_ALIGN_CENTER -- 文字内部居中对齐
+    }))
+
+    attr:setAnchorPoint(cc.p(0, 0))
+    attr:setPosition(cc.p(display.width-100, 80))
+
+    attr:registerScriptTapHandler(function()
+        package.loaded["app.scenes.battle.BattleDebugAttrPop"] = nil
+        package.loaded["app.scenes.battle.BattleDebugAttrCell"] = nil
+        if self._debugAttrPop then
+            self._debugAttrPop:removeFromParent()
+            self._debugAttrPop = nil
+        else
+            self._debugAttrPop = require("app.scenes.battle.BattleDebugAttrPop").new(self._debugData,self._message, self)
+            self:addChild(self._debugAttrPop)
+        end
+    end)
+
+    local menuItems = {pause, restart, nextStep, info, attr}
+    local menu = cc.Menu:create(unpack(menuItems))
+    self:addChild(menu)
+    menu:setPosition(cc.p(0, 0))
+
+end
+
+function BattleLayer:_onSkipClick()
+
+    if self._isFinish then return end
+    -- 英雄加载也未完成也返回
+    if not self._heroLoadFinish or not self._heroStarLoadFinish then return end
+
+    -- 新增跳过引导的步骤，主要是为了第一章第五关那个特殊的情况
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_SKIP, nil, false)
+
+    self._skipBtn:setVisible(false)
+
+    -- 清空entry
+    if self._entryQueue then
+        self._entryQueue:releaseEntry()
+        self._entryQueue = Entry.new()
+        self._entryQueue:retainEntry()
+    end
+
+    -- 清理战斗资源
+    self:_purgeBattleResCached()
+
+    -- 重置knight
+    for i=1, #self._knights do
+        for k, knight in pairs(self._knights[i]) do
+            self:_resetKnight(knight)
+            knight:setBreathAniEnabled(false)
+        end
+        if self._pets[i] then
+            self._pets[i]:reset()
+        end
+        if self._lingwus[i] and self._lingwus[i].reset then
+            self._lingwus[i]:reset()
+        end
+    end
+
+    -- 重置战场的位置
+    self._battleFieldNode:setScale(1)
+    self._battleFieldNode:setPosition(cc.p(0, 0))
+
+    local BattleKnightUnitData  = require("app.scenes.battle.BattleKnightUnitData")
+    local BattleSummonUnitData  = require("app.scenes.battle.BattleSummonUnitData")
+
+    local leftKnightUnits = {}
+    --剩余的神将和星君
+    local leftOwnTeams = self._message.attack_members_final or {}
+    for i = 1,#leftOwnTeams do
+        leftKnightUnits[i] = BattleKnightUnitData.new(leftOwnTeams[i],1)
+    end
+    --剩余的召唤物
+    local leftOwnSummos = self._message.attack_summons_final or {}
+    for i = 1,#leftOwnSummos do
+        local summonUnitData = BattleSummonUnitData.new(leftOwnSummos[i],1)
+        summonUnitData:addToBattle( )
+        leftKnightUnits[#leftKnightUnits + 1] = summonUnitData
+    end
+    --设置剩下的单位
+    self:_checkUnits(leftKnightUnits, 1)
+    for i=1, #leftKnightUnits do
+        local unit = leftKnightUnits[i]
+        local knight = self._knights[1][tostring(unit.pos)]
+        if knight then
+            knight.isAlive = true
+            knight:changeHp(math.min(0, unit.hp - knight:getHPAmount()))
+        end
+    end
+
+    --设置灵武最后的表现
+    local attack_ling_wu_final = self._message.attack_ling_wu_final or {}
+    if #attack_ling_wu_final > 0 and self._lingwus[1] and self._lingwus[1].showFinalLingHuos then
+        self._lingwus[1]:showFinalLingHuos(attack_ling_wu_final,self._message.attack_ling_wu_order_final)
+    end
+    local defense_ling_wu_final = self._message.defense_ling_wu_final or {}
+    if #defense_ling_wu_final > 0 and self._lingwus[2] and self._lingwus[2].showFinalLingHuos then
+        self._lingwus[2]:showFinalLingHuos(defense_ling_wu_final,self._message.defense_ling_wu_order_final)
+    end
+
+    local leftEnemyKnightUnits = {}
+    --剩余的神将和星君
+    local leftEnemyTeams = self._message.defense_members_final or {}
+    for i = 1,#leftEnemyTeams do
+        leftEnemyKnightUnits[i] = BattleKnightUnitData.new(leftEnemyTeams[i],2)
+    end
+    --剩余的召唤物
+    local leftEnemySummos = self._message.defense_summons_final or {}
+    for i = 1,#leftEnemySummos do
+        local summonUnitData = BattleSummonUnitData.new(leftEnemySummos[i],1)
+        summonUnitData:addToBattle( )
+        leftEnemyKnightUnits[#leftEnemyKnightUnits + 1] = summonUnitData
+    end
+    
+    --设置剩下的单位
+    self:_checkUnits(leftEnemyKnightUnits, 2)
+    for i=1, #leftEnemyKnightUnits do
+        local unit = leftEnemyKnightUnits[i]
+        local knight = self._knights[2][tostring(unit.pos)]
+        if knight then
+            knight.isAlive = true
+            knight:changeHp(math.min(0, unit.hp - knight:getHPAmount()))
+        end
+    end
+
+    -- 死亡动画
+    local entrySet = Entry.new()
+
+    for i=1, #self._knights do
+        for k, knight in pairs(self._knights[i]) do
+            --跳过时候，解决神兽将类型释放过程中卡牌隐藏显示，无渐变色设置用隐藏显示处理
+            if knight.isPetKnight then
+                knight:setCardVisible(knight.isAlive)
+            end
+            if not knight.isAlive then
+                knight.isAlive = false
+                knight:setHPVisible(false)
+                knight:setNameVisible(false)
+                knight:setAngerVisible(false)
+                knight:setStarVisible(false)
+                knight:setBreathAniEnabled(false)
+                knight:setShadowVisible(false)
+                knight:setEnergyVisible(false)
+                knight:setGuardVisible(false)
+                knight:delAllBuffs()
+                knight:setIsDead()
+
+                knight:setTalentIconVisible(false)
+                knight:setMagicVisible(false)
+                knight:setRuneVisible(false)
+                if not knight.isBoss then
+                    local deadEntry = ActionEntry.new(knight:getCardConfig().dead_action, knight, self)
+                    entrySet:addEntryToQueue(deadEntry, deadEntry.updateEntry, nil, knight)
+                    -- 死亡音效
+                    deadEntry:addEntryToNewQueue(nil, function()
+                        local deadSound = knight:getCardConfig().dead_sound ~= "0" and knight:getCardConfig().dead_sound or nil
+                        if deadSound then
+                            G_AudioManager:playBattleSound(deadSound)
+                        end
+                        return true
+                    end)
+                    entrySet:addOnceEntryToQueue(self, self._removeKnight, nil, knight, knight)
+                else
+                    local check = nil
+                    entrySet:addEntryToQueue(nil, function(_, frameIndex)
+                        if not check then check = knight:playDead() end
+                        return check(frameIndex)
+                    end, nil, knight)
+                    entrySet:addOnceEntryToQueue(self, self._removeKnight, nil, knight, knight)
+                end
+
+            end
+        end
+    end
+
+    self:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+
+    --增加跳过事件
+    self:dispatchEvent(BattleLayer.BATTLE_SKIP)
+end
+
+function BattleLayer:onEnter()
+
+    -- 隐藏聊天框
+    -- local ChatFloatingHelper = require "app.common.ChatFloatingHelper"
+    -- ChatFloatingHelper.setFloatingVisible(false)
+
+    -- 清理资源先
+    sp.SpineCache:getInstance():removeUnusedSpines()
+    cc.SpriteFrameCache:getInstance():removeUnusedSpriteFrames()
+    cc.Director:getInstance():getTextureCache():removeUnusedTextures()
+
+    local AudioConst = require "app.const.AudioConst"
+    -- 播放战斗背景音乐
+    G_AudioManager:playBGM(AudioConst.BGM_FIGHT)
+    --G_SpeedManager:switchSpeedVaild(false)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_TOUCH_AUTH_BEGIN, nil, false)
+    G_ModuleDirector:changeBattleRunning(true)
+    require("app.scenes.gloryBonus.GloryBonusEntryNode").setSelfVisible(false)
+end
+
+function BattleLayer:onExit()
+
+    -- 恢复聊天框
+    -- local ChatFloatingHelper = require "app.common.ChatFloatingHelper"
+    -- ChatFloatingHelper.setFloatingVisible(true)
+    --package.loaded["app.scenes.battle.entry.AttackEntry"] = nil
+    --package.loaded["app.scenes.battle.CardSprite"] = nil
+    --package.loaded["app.scenes.friend.FriendPkScene"] = nil
+    --package.loaded["app.scenes.mission.MissionBattleScene"] = nil
+    --G_SpeedManager:switchSpeedVaild(true)
+    G_ModuleDirector:changeBattleRunning(false)
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_TOUCH_AUTH_END, nil, false)
+    require("app.scenes.gloryBonus.GloryBonusEntryNode").setSelfVisible(true)
+end
+
+function BattleLayer:onCleanup()
+    self:_clear()
+
+    if self._entryQueue then
+        self._entryQueue:releaseEntry()
+        self._entryQueue = nil
+    end
+
+    if self._mapManager then
+        self._mapManager:destroy()
+        self._mapManager = nil
+    end
+
+    -- 清理战斗资源
+    self:_purgeBattleResCached()
+
+    if self._loadResIdentity then
+        G_ResourceManager:cancelLoader(self._loadResIdentity)
+        self._loadResIdentity = nil
+    end
+
+    if self._loadBattleEffectIdentity then
+        G_ResourceManager:cancelLoader(self._loadBattleEffectIdentity)
+        self._loadBattleEffectIdentity = nil
+    end
+
+    G_AudioManager:clearBattleSoundHandler()
+
+    -- 清理战斗用json数据缓存
+    self._configCache:destroy()
+    self._configCache = nil
+
+    G_SpineCacheManager:removeSpineLoadHandlerByTarget(self)
+
+end
+
+function BattleLayer:_purgeBattleResCached()
+
+    for i=1, #self._loadBattleResIdentitys do
+        local identity = self._loadBattleResIdentitys[i]
+        G_ResourceManager:cancelLoader(identity)
+    end
+
+    self._loadBattleResIdentitys = {}
+
+end
+
+function BattleLayer:addSpriteFrameList(frame)
+    self._spriteFrames = self._spriteFrames or {}
+    self._spriteFrames[frame] = true
+end
+
+function BattleLayer:addEntryToNewQueue(...)
+    self._entryQueue:addEntryToNewQueue(...)
+end
+
+function BattleLayer:addEntryToQueue(...)
+    self._entryQueue:addEntryToQueue(...)
+end
+
+function BattleLayer:addOnceEntryToQueue(...)
+    self._entryQueue:addOnceEntryToQueue(...)
+end
+
+function BattleLayer:insertEntryToQueueAtTop(...)
+    self._entryQueue:insertEntryToQueueAtTop(...)
+end
+
+function BattleLayer:addToMapNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._mapNode:addChild(node, ...)
+end
+
+function BattleLayer:addToPetNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._petNode:addChild(node, ...)
+end
+
+function BattleLayer:addToLingWuNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._lingWuNode:addChild(node, ...)
+end
+
+-- 法阵
+function BattleLayer:addToGuardNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._guardNode:addChild(node, ...)
+end
+
+-- 护盾
+function BattleLayer:addToGuardNode1(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._guardNode1:addChild(node, ...)
+end
+
+function BattleLayer:addToCardNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._cardNode:addChild(node, ...)
+end
+
+function BattleLayer:addToCardDownNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._cardDownNode:addChild(node, ...)
+end
+
+function BattleLayer:addToComboNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._comboNode:addChild(node, ...)
+end
+
+function BattleLayer:addToFlickerNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._flickerNode:addChild(node, ...)
+end
+
+function BattleLayer:addToDamageSpNode(node, location, identity)
+    self:assertError(node, "node could not be nil !")
+    -- 伤害数值随着新近数值而上移
+    if location then
+        local child = self._damageSpNode:getChildByTag(identity)
+        if not child then
+            child = display.newNode()
+            self._damageSpNode:addChild(child, 0, identity)
+        end
+        local subChild = child:getChildByTag(location)
+        if not subChild then
+            subChild = display.newNode()
+            child:addChild(subChild, 0, location)
+        end
+        local children = subChild:getChildren()
+        for i=1, #children do
+            local _child = children[i]
+            _child:setPositionY(_child:getPositionY() + 30)
+        end
+        subChild:addChild(node, 0, location)
+    else
+        self._damageSpNode:addChild(node)
+    end
+end
+
+function BattleLayer:addToSuperSpNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._superSpNode:addChild(node, ...)
+end
+
+function BattleLayer:addToMovieNode(node)
+    self:assertError(node, "node could not be nil !")
+    self._movieNode:addChild(node)
+end
+
+function BattleLayer:clearMovieNode()
+    self._movieNode:removeAllChildren(true)
+end
+
+function BattleLayer:addToNormalSpNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._normalSpNode:addChild(node, ...)
+end
+
+--特殊卡牌节点
+function BattleLayer:addToSpecialCardNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._specialCardNode:addChild(node, ...)
+end
+
+function BattleLayer:addToBuffSpNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._buffSpNode:addChild(node, ...)
+end
+
+function BattleLayer:addToDataNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._dataNode:addChild(node, ...)
+end
+
+function BattleLayer:addToEffectDownNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._effectNodeDown:addChild(node, ...)
+end
+
+function BattleLayer:addToEffectUpNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._effectNodeUp:addChild(node, ...)
+end
+
+function BattleLayer:addToBattleDataNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._battleDataNode:addChild(node, ...)
+end
+
+--特殊大招层，低于伤害飘字层
+function BattleLayer:addToSpecialSuperNode(node, ...)
+    self:assertError(node, "node could not be nil !")
+    self._specialSuperNode:addChild(node, ...)
+end
+
+function BattleLayer:getBattleField() return self._battleFieldNode end
+function BattleLayer:getCardInfoNode() return self._cardInfoNode end
+
+function BattleLayer:getCardNode() return self._cardNode end
+function BattleLayer:reorderCardNode() self._cardNode:setLocalZOrder(BattleLayer.HIGH_CARD_ZORDER) end
+function BattleLayer:resetCardNode() self._cardNode:setLocalZOrder(BattleLayer.CARD_ZORDER) end
+
+function BattleLayer:reorderGuardNode() self._guardNode:setLocalZOrder(BattleLayer.HIGH_GUARD_ZORDER) end
+function BattleLayer:resetGuardNode() self._guardNode:setLocalZOrder(BattleLayer.GUARD_ZORDER) end
+
+function BattleLayer:getHeroKnight() return self._knights[1] end
+function BattleLayer:getEnemyKnight() return self._knights[2] end
+
+
+-- 日志系统
+function BattleLayer:getMD5Key() return self._MD5Key end
+function BattleLayer:setMD5Key(md5) self._MD5Key = md5 end
+function BattleLayer:getBattleReport() return self._orignalReport end
+function BattleLayer:getBattleReportResult() return self._battleReportResult end
+function BattleLayer:getBattleReportErrorMsg() return self._battleReportErrorMsg or "None" end
+
+function BattleLayer:getKnightByIdAndPos(identity, pos)
+    if identity == nil or pos == nil or identity <= 0 or pos <= 0 then
+        return nil
+    end
+    return self._knights[identity][tostring(pos)]
+end
+
+function BattleLayer:getStarKnightByIdAndPos(identity, pos)
+    if identity == nil or pos == nil or identity <= 0 or pos <= 0 then
+        return nil
+    end
+    return self._starKnights[identity][tostring(pos)]
+end
+
+function BattleLayer:getConfigCache() return self._configCache end
+
+--@id为buff的全局id，@target目标对象 @round剩余回合数
+function BattleLayer:setBuffRoundData(id, member, round)
+    if not id or not member then return end
+    local key = "id_"..id
+    self._buffRoundData[key] = {
+        round = round,
+        order = member.order,
+        pos = member.pos
+    }
+end
+
+--@id为buff的全局id，@round剩余回合数
+function BattleLayer:updateBuffRoundData(id, round)
+    if not id or not round or type(round) ~= "number" then return end
+    local buffRoundData = self:getBuffRoundDataById(id)
+    if buffRoundData then
+        buffRoundData.round = round
+    end
+end
+
+--情况记录
+function BattleLayer:_clearBuffRoundData()
+    self._buffRoundData = {}
+end
+
+--获取剩余回合数：@id为buff的全局id
+function BattleLayer:getBuffRoundDataById(id)
+    if not id then return nil end
+    local key = "id_"..id
+    return self._buffRoundData[key]
+end
+
+-- 获取武将是否存活
+-- 通过roleId，指的是武将的唯一标识。knight是base_id，monster是advance_code
+function BattleLayer:isKnightAlive(uniteNeedKnights, identity)
+
+    if #uniteNeedKnights > 0 then
+        for i=1, #uniteNeedKnights do
+
+            local knight = uniteNeedKnights[i]
+            local knightSprite = self._knights[identity][tostring(knight.location)]
+
+            if not knightSprite then
+                return false
+            end
+        end
+        return true
+    end
+    return false
+end
+
+--判断金时装合击技是否准备就绪
+--金时装可以与同族任意存活的神将合击
+function BattleLayer:_isGoldDressKnightUniteReady( knight )
+    -- 有金时装
+    if knight:hasGoldDress() then
+        local group = knight:getDressGroup()
+        if group > 0 then
+            local identity = knight:getIdentity()
+            local location = knight:getLocation()
+            local knights = self._knights[identity]
+            --是否存活同族将，橙色以上
+            for k, target in pairs(knights) do
+                if target and not target.isStarKnight and not target.isSummon then
+                    local targetLocation = target:getLocation()
+                    --排除佩戴时装将本身
+                    if targetLocation ~= location then
+                        local targetInfo = require("app.common.ConfigHelper").get("knight_info", target:getRoleId())
+                        if targetInfo.color >= 6 and targetInfo.group == group then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return false
+
+end
+
+-- 当前武将合击技是否准备好了
+function BattleLayer:isKnightUniteSkillReady(knight)
+    -- 先检查是不是主攻击者
+    if knight:isUniteReleaseKnight() then
+        local needKnights = knight:getUniteNeedKnights()
+        -- 是主攻击者，则要判断当前武将是否准备好，并且所需合击武将是否还活着；或者是金将，没有合击将
+        -- 或者是穿戴金时装
+        return knight:isKnightUniteSkillReady() and (self:_isGoldDressKnightUniteReady(knight) or
+         knight:isGoldenKnight() or self:isKnightAlive(needKnights, knight:getIdentity()))
+    -- 检查是否是合击武将
+    elseif knight:isUniteKnight() then
+        -- 先找到关联的合击武将，看看关联的武将（主攻击者）是否准备好了
+        local releaseKnight = knight:getReleaseKnight()
+        releaseKnight = self:getKnightByRoleId(releaseKnight, knight:getIdentity())
+
+        -- 找不到表示可能不在阵上了
+        if releaseKnight then
+            local needKnights = releaseKnight:getUniteNeedKnights()
+            return releaseKnight:isKnightUniteSkillReady() and self:isKnightAlive(needKnights, releaseKnight:getIdentity())
+        end
+    end
+
+    return false
+end
+
+-- 查找还存活阵上武将
+-- 通过roleId，指的是武将的唯一标识。knight是base_id，monster是advance_code
+function BattleLayer:getKnightByRoleId(roleId, identity)
+    for k, knight in pairs(self._knights[identity]) do
+        if roleId == knight:getRoleId() then
+            return knight
+        end
+    end
+    return nil
+end
+
+function BattleLayer:play(withEnterAni)
+
+    local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+    -- 清除所有不可删除特殊状态
+    BattleData.clearSpecialStatusBuff()
+    BattleData.reset()
+
+    if self._isFinish then
+
+        self._isFinish = false
+        -- 预加载资源，必须是没有资源列表的时候才加载
+        if #self._loadBattleResIdentitys == 0 then
+
+            -- 标记一下开始加载
+            self._pngIsLoading = true
+            -- 清空原来的缓存
+            self._loadPngs = {}
+            self._loadPngsCache = {}
+
+            self:addOnceEntryToQueue(nil, function()
+
+                local BattleResLoadHelper = require "app.scenes.battle.BattleResLoadHelper"
+                local loadResHandler = nil
+
+                local function readRes()
+                    -- 获取载入资源的句柄
+                    loadResHandler = loadResHandler or BattleResLoadHelper.loadBattleReportRes(self._message, self._battleReportResult, self._configCache)
+                    -- 获取下一次需要加载的资源
+                    return loadResHandler()
+                end
+
+                local isLoading = false
+                local loadedPlists = {}
+
+                -- 开始加载资源
+                self:addEntryToQueue(nil, function()
+
+                    if not isLoading then
+
+                        local loader = readRes()
+                        if not loader then
+                            -- 载入完成
+                            self._pngIsLoading = false
+
+                            -- release_print("___________________________________________")
+                            -- dumpTable("loadPngs", self._loadPngs)
+                            -- dumpTable("loadPngsCache", self._loadPngsCache)
+
+                            return true
+                        end
+
+                        local plists, pngs = loader:getList()
+
+                        -- 合并pngs
+                        for k, v in pairs(pngs) do
+                            self._loadPngs[k] = self._loadPngs[k] or 0
+                            self._loadPngs[k] = self._loadPngs[k] + v
+                        end
+
+                        -- 去重
+                        local index = 1
+                        while index <= #plists do
+                            if loadedPlists[plists[index]] then
+                                table.remove(plists, index)
+                            else
+                                loadedPlists[plists[index]] = true
+                                index = index + 1
+                            end
+                        end
+
+                        if #plists == 0 then return false end
+
+                        isLoading = true
+
+                        -- 异步添加资源，并添加至常驻列表，战斗后再清理掉
+                        local identity = G_ResourceManager:addPlistImageAsync(plists, function()
+                            -- 加载完一批才继续加载
+                            isLoading = false
+                        end, true, true)
+
+                        self._loadBattleResIdentitys[#self._loadBattleResIdentitys + 1] = identity
+
+                        G_ResourceManager:addAlwayExistLoaderByIdentity(identity)
+
+                    end
+
+                    return false
+
+                end, nil, "ResourceLoadingQueue")
+
+                self:addOnceEntryToQueue(self, self._loadSceneEffect, nil, "ResourceLoadingQueue")
+
+                return true
+
+            end)
+        end
+
+        -- 用于切换武将状态显示的方法
+        local function switchKnightState(_, _, knight, turnOn)
+            knight:setKnightAllInfoState(turnOn)
+
+            return true
+        end
+
+        -- 开始入场动画
+        if self._firstBattle then
+
+            self._firstBattle = false
+
+            -- 隐藏人员开始做动画
+            self:addOnceEntryToQueue(nil, function()
+                for k, knight in pairs(self._knights[1]) do
+                    -- knight:setVisible(false)
+                    knight:getCardBase():setOpacity(0)
+                    knight:getCardSprite():setOpacity(0)
+                    switchKnightState(nil, nil, knight, false)
+                end
+                return true
+            end)
+
+            -- 我方动画
+            local entrySet = Entry.new()
+            self:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+            entrySet:addOnceEntryToQueue(nil, function()
+
+                for i=1, 6 do
+                    local knight = self._knights[1][tostring(i)]
+                    -- 如果有上阵此将才进行入场动画
+                    if knight then
+                        -- 如果带入场动画
+                        if withEnterAni then
+                            -- 那么主角先入场，其他人员在敌方后入场
+                            if knight:getCardConfig().type == 1 then
+                                -- 入场特效固定
+                                local actionJson = BattleFieldConst.action.ENTER_ACTION2
+                                local actionAppear = ActionEntry.new(actionJson, knight, self)
+                                entrySet:addEntryToQueue(actionAppear, actionAppear.updateEntry, nil, knight)
+
+                                entrySet:addOnceEntryToQueue(nil, switchKnightState, nil, knight, knight, true)
+                                break
+                            end
+                        else
+                            local actionJson = self._openActionChose % 2 == 0 and string.format(BattleFieldConst.action.ENTER_ACTION1, i) or BattleFieldConst.action.ENTER_ACTION2
+                            local actionAppear = ActionEntry.new(actionJson, knight, self)
+                            entrySet:addEntryToQueue(actionAppear, actionAppear.updateEntry, nil, knight)
+
+                            entrySet:addOnceEntryToQueue(nil, switchKnightState, nil, knight, knight, true)
+                        end
+                    end
+                end
+
+                -- 我方入场音效，区分两种类型的入场
+                G_AudioManager:playBattleSoundById(self._openActionChose % 2 == 0 and 9052 or 9051)
+
+                return true
+
+            end)
+
+            -- 不带入场动画才发送英雄入场完毕消息
+            if not withEnterAni then
+                self:addOnceEntryToQueue(nil, function()
+                    self:dispatchEvent(BattleLayer.BATTLE_HERO_ENTER_FINISH, self)
+                    return true
+                end)
+            end
+
+        else
+            -- 播放战斗背景音乐
+            local AudioConst = require "app.const.AudioConst"
+            G_AudioManager:playBGM(AudioConst.BGM_FIGHT)
+        end
+
+        -- 创建敌方角色和英雄
+        self:_loadEnemy()
+
+        -- 隐藏人员开始做动画
+        self:addOnceEntryToQueue(nil, function()
+            for k, knight in pairs(self._knights[2]) do
+                -- knight:setVisible(false)
+                if not knight.isBoss then
+                    knight:getCardBase():setOpacity(0)
+                    knight:getCardSprite():setOpacity(0)
+                end
+                switchKnightState(nil, nil, knight, false)
+            end
+            return true
+        end)
+
+        -- 敌方动画
+        local entrySet = Entry.new()
+        self:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+        entrySet:addOnceEntryToQueue(nil, function()
+
+            -- 开始敌方动画
+            for key, knight in pairs(self._knights[2]) do
+
+                if not knight.isBoss then
+                    -- 因为要做动画，所以先设置武将透明度为0
+                    local appearEntry = ActionEntry.new(string.format(BattleFieldConst.action.CHAR_SHOW, key), knight, self)
+                    -- 每一个entry添加到一个新的队列，目的是为了同步播放，而不是顺序播放。同时绑定一个key（knight）
+                    entrySet:addEntryToNewQueue(appearEntry, appearEntry.updateEntry, nil, knight)
+                end
+
+                -- 开始呼吸动作、显示血条以及怒气条等
+                entrySet:addOnceEntryToQueue(nil, switchKnightState, nil, knight, knight, true)
+            end
+
+            -- 敌方入场音效
+            G_AudioManager:playBattleSoundById(9053)
+
+            return true
+        end)
+
+        -- 敌方入场完毕通知
+        self:addEntryToQueue(nil, function()
+            self:dispatchEvent(BattleLayer.BATTLE_ENEMY_ENTER_FINISH, self)
+            return true
+        end)
+
+        -- 带入场动画的，还有其他人员要入场
+        if withEnterAni then
+
+            local entrySet = Entry.new()
+            self:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+            entrySet:addOnceEntryToQueue(nil, function()
+                for i=1, 6 do
+                    local knight = self._knights[1][tostring(i)]
+                    -- 非主角
+                    if knight and knight:getCardConfig().type ~= 1 then
+                        -- 入场特效固定
+                        local actionJson = BattleFieldConst.action.ENTER_ACTION2
+                        local actionAppear = ActionEntry.new(actionJson, knight, self)
+                        entrySet:addEntryToQueue(actionAppear, actionAppear.updateEntry, nil, knight)
+
+                        entrySet:addOnceEntryToQueue(nil, switchKnightState, nil, knight, knight, true)
+                    end
+                end
+                return true
+            end)
+
+            self:addOnceEntryToQueue(nil, function()
+                self:dispatchEvent(BattleLayer.BATTLE_HERO_ENTER_FINISH, self)
+                return true
+            end)
+
+        end
+
+        -- 人物入场完成，需要发送一个消息
+        self:addEntryToQueue(nil, function()
+            self:dispatchEvent(BattleLayer.BATTLE_ENTER_FINISH, self)
+            return true
+        end)
+        --播放各种入场特效
+        self:_addBattleStartEffect()
+        self:_restartBattle()
+    end
+end
+
+--
+-->>Function
+--  Destription: 播放战斗开始的额外特效，调试时建议注释掉
+function BattleLayer:_addBattleStartEffect( )
+    -- 金宠战前怒吼
+    self:_addPetRoarEntry()
+    -- 金法术战前充能
+    self:_addMagicChargingEntry()
+    -- 添加头衔加成
+    if self._message.pk_type == 2 then
+        self:addOnceEntryToQueue(nil, function()
+            self:_addTitleEntry()
+            return true
+        end)
+    end
+    -- 战宠加成
+      self:_addPetAdditionEntry()
+    -- 神器套装表现
+    self:_addArtifactAdditionEntry()
+    --混沌秘宝
+    self:_addSecretTreasureEntry()
+end
+
+function BattleLayer:_clear()
+
+    -- 清理法阵/护盾
+    self:stopGuardAnimation(1)
+    self:stopGuardAnimation(2)
+
+    -- 清空entry
+    if self._entryQueue then
+        self._entryQueue:releaseEntry()
+        self._entryQueue = Entry.new()
+        self._entryQueue:retainEntry()
+    end
+
+    -- 清理knight
+    for i=1, #self._knights do
+        for k, v in pairs(self._knights[i]) do
+            self:_removeKnight(nil, v)
+        end
+        -- 清理战宠
+        self:_removePet(i)
+        self:_removeLingWu(i)
+    end
+
+     -- 清理星君
+    for i=1, #self._starKnights do
+        for _, cardSprite in pairs(self._starKnights[i]) do
+            self:_removeStarKnight(cardSprite)
+        end
+    end
+    -- 清理召唤物
+    self:_removeSummons()
+
+    self:_clearBuffRoundData()
+    -- G_MemoryUtils:forceGC()
+--    print("RESTART BATTLE LUA VM MEMORY USED: "..collectgarbage("count"))
+
+--    -- 清理特效节点
+    self._buffSpNode:removeAllChildren(true)
+    self._normalSpNode:removeAllChildren(true)
+    self._damageSpNode:removeAllChildren(true)
+    self._superSpNode:removeAllChildren(true)
+    self._movieNode:removeAllChildren(true)
+    self._dataNode:removeAllChildren(true)
+    self._cardDownNode:removeAllChildren(true)
+    self._cardInfoNode:reset()
+
+    -- 战斗是否结束
+    self._isFinish = true
+    self._isPause = false
+    -- 清除所有不可删除特殊状态
+    BattleData.clearSpecialStatusBuff()
+    BattleData.reset()
+end
+
+function BattleLayer:replay()
+    self:_clear()
+    self:_initKnightUnitData()
+    self:_loadDataView()
+
+    self:_loadHero()
+
+    self:play()
+
+end
+
+function BattleLayer:_initKnightUnitData()
+    local round = self._debugData and self._debugData.setRound or 0
+    local attackInd = self._debugData and self._debugData.setAttack or 0
+    self._knightUnitData = require("app.scenes.battle.BattleHelper").createKnightUnitDatas(self._message,round,attackInd)
+end
+
+
+function BattleLayer:_getKnightUnitDataByOrderAndPos(order, pos)
+    for i = 1, #self._knightUnitData do
+        local knightUnitData = self._knightUnitData[i]
+        if knightUnitData.order == order and knightUnitData.pos == pos then
+            return knightUnitData
+        end
+    end
+end
+
+function BattleLayer:isPause() return self._isPause end
+function BattleLayer:pauseBattle()
+    if self._isFinish or self._isPause then return end
+    self._isPause = true
+    self:_stopUpdate()
+end
+
+function BattleLayer:resumeBattle()
+    if self._isFinish or not self._isPause then return end
+    self._isPause = false
+    self:_startUpdate()
+end
+
+function BattleLayer:next()
+    if self._isFinish then return end
+    self:_update(nil, true)
+end
+
+function BattleLayer:isFinish()
+    return self._isFinish
+end
+function BattleLayer:setSkipState(skip)
+    self:assertError(type(skip) == "number" and skip > 0 ,"invalid skipNum")
+    if self._pack then
+        self._pack.skip = skip
+    end
+end
+function BattleLayer:reset(message, skip)
+    -- 清除所有不可删除特殊状态
+    BattleData.clearSpecialStatusBuff()
+    BattleData.reset()
+
+    self:assertError(message, "message could not be nil !!!")
+
+
+    -- 因为此方法可能会在战斗中被误调用，所以为了避免误操作导致的战斗错误问题，这里只允许在战斗一波结束或者没有战报的情况下才可能进行操作
+    if self._message ~= message and self._isFinish then
+
+        self._message = message
+
+        --单独打印战报到文件
+        if DEBUG_FPS then
+            dumpTableToFile("opening_battle_report.lua",nil,message)
+        end
+
+        if CONFIG_BATTLE_DEBUG then
+            uf_eventManager:dispatchEvent("battle_debug_message_update", nil, false, message)
+            -- 这里需要重置调试代码
+            if self._debugData then
+                self._debugData.setRound = 0
+                self._debugData.setAttack = 0
+            end
+        end
+        -- 保存解析好的战报
+        local BattleReportHelper = require "app.scenes.battle.BattleReportHelper"
+        self._battleReportResult = BattleReportHelper.parse(self._message)
+
+        self._pack.msg = message
+        self._pack.skip = skip or self._pack.skip
+
+        --  如果是不一样的战报要把原来的资源清理掉
+        self:_purgeBattleResCached()
+
+        -- 这里之所以重新载入英雄是因为每一波怪的英雄是新的
+        -- 4.6.0，敌方也需要重新加载了，类似于大闹天宫精英模式，敌方是不会死亡的
+
+        for order = 1,2 do
+            -- 先清理Heroknight
+            for _, v in pairs(self._knights[order]) do
+                self:_removeKnight(nil, v)
+            end
+            --清理星君
+            for _, cardSprite in pairs(self._starKnights[order]) do
+                self:_removeStarKnight(cardSprite)
+            end
+            --清理召唤物
+
+            self:_removePet(order)
+            self:_removeLingWu(order)
+        end
+        self:_removeSummons()
+
+        self:_initKnightUnitData()
+        self:_loadHero()
+    end
+end
+
+
+-->>Function
+--  Destription:    统一战斗报错日志
+function BattleLayer:assertError(condition,msg )
+    if type(condition) == "function" then
+        condition = condition()
+    end
+
+    if condition == nil or condition == false then
+        G_Report:addBattleErrorLog(self,msg)
+    end
+end
+
+function BattleLayer:move(insertToTop, hideWave)
+
+    if not self._isFinish then return end
+    if not self._mapManager then return end
+
+    if self._curWave + 1 > 3 then return end
+
+    self._curWave = self._curWave + 1
+
+    -- 切换跑图过程中的所有显示
+    local function switchState(state)
+
+        -- 隐藏/开启 我方全员的血量和怒气等
+        for k, knight in pairs(self._knights[1]) do
+            knight:setHPVisible(state)
+            knight:setNameVisible(state)
+            knight:setStarVisible(state)
+            knight:setAngerVisible(state)
+            knight:setBreathAniEnabled(state)
+            knight:setEnergyVisible(state)
+            knight:setMagicVisible(state)
+            knight:setTalentIconVisible(state)
+            knight:setRuneVisible(state)
+            knight:setGuardVisible(state)
+        end
+
+        -- 隐藏/开启 数据显示层
+        self._dataNode:setVisible(state)
+
+        -- 隐藏/开启 跳过按钮
+        self._skipBtn:setVisible(state and
+            ((self._pack.skip == BattleLayer.SkipConst.SKIP_YES or
+                self._pack.skip == BattleLayer.SkipConst.SKIP_YES_LIMIT) and true or false))
+
+    end
+
+    -- 先关闭该关闭的状态
+    switchState(false)
+
+    self._mapManager:resume()
+    self._mapManager:relocate()
+
+    local bFinish = false
+    self._mapManager:setEventHandler(function(event)
+        bFinish = bFinish or (event == "finish")
+        if bFinish then
+            self._mapManager:pause()
+            self._mapManager:reset()
+
+            switchState(true)
+            self:dispatchEvent(BattleLayer.BATTLE_MOVE_FINISH, self._curWave, self)
+        end
+    end)
+
+    self:addEntryToQueue(nil, function(_, frameIndex)
+        self._mapManager:update()
+        return bFinish
+    end)
+
+end
+
+function BattleLayer:hideSp()
+    self._buffSpNode:setVisible(false)
+    self._normalSpNode:setVisible(false)
+    self._damageSpNode:setVisible(false)
+    self._superSpNode:setVisible(false)
+    self._movieNode:setVisible(false)
+end
+
+function BattleLayer:showSp()
+    self._buffSpNode:setVisible(true)
+    self._normalSpNode:setVisible(true)
+    self._damageSpNode:setVisible(true)
+    self._superSpNode:setVisible(true)
+    self._movieNode:setVisible(true)
+end
+
+function BattleLayer:showUI()
+    self._dataNode:setVisible(true)
+end
+
+function BattleLayer:hideUI()
+    self._dataNode:setVisible(false)
+end
+
+function BattleLayer:hideAllKnightInfo()
+    self._cardInfoNode:setVisible(false)
+end
+
+function BattleLayer:showAllKnightInfo()
+    self._cardInfoNode:setVisible(true)
+end
+
+-- 载入关卡
+function BattleLayer:_loadLevel(bgConfig, curWave)
+
+    -- debug
+    -- bgConfig = "battle/background/sc000014@range_640x1136@noshadow.jpg"
+
+    if string.find(bgConfig, "@range_%d+x%d+") then
+
+        local str = string.match(bgConfig, "@range_%d+x%d+")
+
+        local width, height
+        local nextMatch = string.gmatch(str, "%d+")
+        width = nextMatch()
+        height = nextMatch()
+
+        local backgroundNode = display.newNode()
+        backgroundNode:setCascadeColorEnabled(true)
+        backgroundNode:setCascadeOpacityEnabled(true)
+        self:addToMapNode(backgroundNode)
+
+        local background = display.newSprite(bgConfig)
+        backgroundNode:addChild(background)
+        -- jpg图像被缩小到75%
+        background:setScale(1/0.75)
+
+        -- 兼容原来老的png，未来会去掉
+        if string.find(bgConfig, ".png") then
+            background:setScale(1)
+        end
+
+        -- 实际背景图需要按照屏幕尺寸铺满
+        local size = cc.size(width, height)
+
+        local scaleFactorW = display.width / size.width
+        local scaleFactorH = display.height / size.height
+        local scaleFactor = math.max(scaleFactorW, scaleFactorH)
+
+        backgroundNode:setScale(scaleFactor)
+
+        -- 牛魔王的地图背景还有额外部分，先写死
+        if bgConfig == "battle/background/sc000014@range_640x1136@noshadow.jpg" then
+
+            local sprite = display.newSprite("newui/worldBoss/bg_worldboss/bg_worldboss01.png")
+            sprite:setAnchorPoint(cc.p(0.5, 0.9))
+            sprite:setScale(1 / 0.65)
+
+            local position = LocationFactory.getEnemyPositionByIndex(2)
+            position = self._mapNode:convertToNodeSpace(cc.p(position[1], position[2]))
+            sprite:setPosition(position)
+
+            self:addToMapNode(sprite)
+
+            local sprite = display.newSprite("newui/worldBoss/bg_worldboss/bg_worldboss02.png")
+            sprite:setAnchorPoint(cc.p(0.5, 1))
+            sprite:setPosition(-0.62, -58.35)
+            sprite:setScale(1.15 * 1 / 0.65)
+
+            self:addToMapNode(sprite)
+
+        end
+
+    elseif string.find(bgConfig, ".json") then            -- 创建地图
+
+        local mapManager = require("app.scenes.battle.MapManager").new("battle/tween/"..bgConfig, curWave, self)
+        mapManager:update()
+
+        -- 重置武将的初始状态，因为一开始是第一波战斗
+        mapManager:reset()
+
+        self._mapManager = mapManager
+
+    else
+
+        local background = display.newSprite(bgConfig)
+        self:addToMapNode(background)
+
+        background:setAnchorPoint(cc.p(0.5, 0))
+
+        -- 实际背景图需要按照屏幕尺寸铺满
+        local size = background:getContentSize()
+        local scaleFactorW = display.width / size.width
+        local scaleFactorH = display.height / size.height
+        local scaleFactor = math.max(scaleFactorW, scaleFactorH)
+
+        background:setScale(scaleFactor)
+        -- 根据不同屏幕的分辨率做一下地图的偏移，基本原理是根据高度往下拉
+        background:setPosition(cc.p(0, - display.cy))
+    end
+end
+
+function BattleLayer:_loadSceneEffect()
+
+    if not G_GameSetting:isEffectEnabled() then return true end
+
+    local ConfigHelper = require "app.common.ConfigHelper"
+    local effectInfo = {ConfigHelper.match("scene_effect_info", function(info)
+        return checkbool(self._levelBg:find(info.scene_name))
+    end)}
+
+    -- 一般来讲只有一个
+    effectInfo = effectInfo[1]
+
+    local effects = {}
+
+    if effectInfo then
+        -- 总共5个特效
+        for i=1, 5 do
+            local effect = effectInfo["effect_"..i]
+            if effect ~= "0" then
+                -- 1表示场景特效
+                if effectInfo["effect_btype_"..i] == 1 then
+                    effects[#effects + 1] = effect
+                end
+            end
+        end
+
+        if #effects > 0 then
+
+            -- 资源是否加载完成标识
+            local isFinish = false
+
+            -- 开始加载
+            local identity = G_ResourceManager:addEffectImageAsync(effects, function()
+                isFinish = true
+            end,false,true)
+
+            G_ResourceManager:addAlwayExistLoaderByIdentity(identity)
+            self._loadBattleEffectIdentity = identity
+
+            -- 新增队列检查是否加载完成，加载完成则开始创建EffectNode
+            self:addEntryToNewQueue(nil, function()
+
+                if isFinish then
+
+                    for i=1, #effects do
+                        local effect = effects[i]
+                        local EffectNode = require "app.effect.EffectNode"
+                        local effectNode = EffectNode.new(effect)
+                        local order = effectInfo["effect_type_"..i]
+                        if order == 1 then
+                            self:addToEffectUpNode(effectNode)
+                        elseif order == 2 then
+                            self:addToEffectDownNode(effectNode)
+                        end
+                        effectNode:play()
+
+                        local offset = string.split(effectInfo["effect_position_type_"..i], ",")
+                        effectNode:setPosition(display.cx + (tonumber(offset[1]) or 0), display.cy + (tonumber(offset[2]) or 0))
+                    end
+
+                    return true
+                end
+
+                return false
+            end)
+
+        end
+
+    end
+
+    return true
+
+end
+
+function BattleLayer:_loadDataView(battleType)
+
+    local loadView = function()
+
+        -- 有一些战斗不需要显示顶上的掉落物品信息
+        if battleType == BattleLayer.ARENA_BATTLE or
+            battleType == BattleLayer.THIRTYTHREE_BATTLE or
+            battleType == BattleLayer.FAIRYLAND_BATTLE or
+            battleType == BattleLayer.TEMPLE_BATTLE or
+            battleType == BattleLayer.REALM_BATTLE or
+            battleType == BattleLayer.BE_GOD_BATTLE then
+            return
+        end
+
+        -- ipad及其系列的分辨率，UI调整
+        if GlobalFunc.isIpadPx() then
+            -- 道具
+            local itemBox = display.newSprite(G_Url:getUI_battle("battle_daoju02"))
+            self:addToDataNode(itemBox)
+        --    itemBox:setScale(layer:getContentSize().height / itemBox:getContentSize().height)
+            itemBox:setAnchorPoint(cc.p(0, 1))
+            itemBox:setPosition(cc.p(10, display.height - (itemBox:getContentSize().height*2 + 30)))
+            self._itemBox = itemBox
+
+            -- 道具计数
+            local itemBoxCount = display.newTTFLabel {
+                text = "0",
+                font = G_Path.getBattleLabelFont(),
+                size = 28,
+                color = cc.c3b(0xfe, 0xf6, 0xd8),
+            }
+
+            itemBox:addChild(itemBoxCount)
+            itemBoxCount:enableOutline(cc.c4b(0, 0, 0, 255), 1)
+        --    itemBoxCount:setScale(1 / itemBox:getScale())
+        --    itemBoxCount:setAnchorPoint(cc.p(0, 0.5))
+            itemBoxCount:setPosition(cc.p(itemBoxCount:getContentSize().width/2 + itemBox:getContentSize().width + 9, itemBox:getContentSize().height / 2))
+
+            self._itemBoxCount = itemBoxCount
+
+            -- 卡牌
+            local knightBox = display.newSprite(G_Url:getUI_battle("battle_shenjiang02"))
+            self:addToDataNode(knightBox)
+        --    knightBox:setScale(layer:getContentSize().height / knightBox:getContentSize().height)
+            knightBox:setAnchorPoint(cc.p(0, 1))
+            knightBox:setPosition(cc.p(10, display.height - 10))
+            self._knightBox = knightBox
+
+            -- 卡牌计数
+            local knightBoxCount = display.newTTFLabel {
+                text = "0",
+                font = G_Path.getBattleLabelFont(),
+                size = 28,
+                color = cc.c3b(0xfe, 0xf6, 0xd8),
+            }
+
+            knightBox:addChild(knightBoxCount)
+            knightBoxCount:enableOutline(cc.c4b(0, 0, 0, 255), 1)
+        --    knightBoxCount:setScale(1 / knightBox:getScale())
+        --    knightBoxCount:setAnchorPoint(cc.p(0, 0.5))
+            knightBoxCount:setPosition(cc.p(knightBoxCount:getContentSize().width/2 + knightBox:getContentSize().width + 9, knightBox:getContentSize().height / 2))
+
+            self._knightBoxCount = knightBoxCount
+
+            -- 装备
+            local equipBox = display.newSprite(G_Url:getUI_battle("battle_zhuangbei02"))
+            self:addToDataNode(equipBox)
+        --    equipBox:setScale(layer:getContentSize().height / equipBox:getContentSize().height)
+            equipBox:setAnchorPoint(cc.p(0, 1))
+            equipBox:setPosition(cc.p(10, display.height - (equipBox:getContentSize().height + 20)))
+            self._equipBox = equipBox
+
+            -- 装备计数
+            local equipBoxCount = display.newTTFLabel {
+                text = "0",
+                font = G_Path.getBattleLabelFont(),
+                size = 28,
+                color = cc.c3b(0xfe, 0xf6, 0xd8),
+            }
+
+            equipBox:addChild(equipBoxCount)
+            equipBoxCount:enableOutline(cc.c4b(0, 0, 0, 255), 1)
+        --    goldenBoxCount:setScale(1 / equipBox:getScale())
+        --    goldenBoxCount:setAnchorPoint(cc.p(0, 0.5))
+            equipBoxCount:setPosition(cc.p(equipBoxCount:getContentSize().width/2 + equipBox:getContentSize().width + 9, equipBox:getContentSize().height / 2))
+
+            self._equipBoxCount = equipBoxCount
+
+        else
+
+            -- 道具
+            local itemBox = display.newSprite(G_Url:getUI_battle("battle_daoju02"))
+            self:addToDataNode(itemBox)
+        --    itemBox:setScale(layer:getContentSize().height / itemBox:getContentSize().height)
+            itemBox:setAnchorPoint(cc.p(0, 0.5))
+            itemBox:setPosition(cc.p(10 + display.width * 0.3, display.height - itemBox:getContentSize().height / 2))
+            self._itemBox = itemBox
+
+            -- 道具计数
+            local itemBoxCount = display.newTTFLabel {
+                text = "0",
+                font = G_Path.getBattleLabelFont(),
+                size = 28,
+                color = cc.c3b(0xfe, 0xf6, 0xd8),
+            }
+
+            itemBox:addChild(itemBoxCount)
+            itemBoxCount:enableOutline(cc.c4b(0, 0, 0, 255), 1)
+        --    itemBoxCount:setScale(1 / itemBox:getScale())
+        --    itemBoxCount:setAnchorPoint(cc.p(0, 0.5))
+            itemBoxCount:setPosition(cc.p(itemBoxCount:getContentSize().width/2 + itemBox:getContentSize().width + 9, itemBox:getContentSize().height / 2))
+
+            self._itemBoxCount = itemBoxCount
+
+            -- 卡牌
+            local knightBox = display.newSprite(G_Url:getUI_battle("battle_shenjiang02"))
+            self:addToDataNode(knightBox)
+        --    knightBox:setScale(layer:getContentSize().height / knightBox:getContentSize().height)
+            knightBox:setAnchorPoint(cc.p(0, 0.5))
+            knightBox:setPosition(cc.p(10, display.height - knightBox:getContentSize().height / 2))
+            self._knightBox = knightBox
+
+            -- 卡牌计数
+            local knightBoxCount = display.newTTFLabel {
+                text = "0",
+                font = G_Path.getBattleLabelFont(),
+                size = 28,
+                color = cc.c3b(0xfe, 0xf6, 0xd8),
+            }
+
+            knightBox:addChild(knightBoxCount)
+            knightBoxCount:enableOutline(cc.c4b(0, 0, 0, 255), 1)
+        --    knightBoxCount:setScale(1 / knightBox:getScale())
+        --    knightBoxCount:setAnchorPoint(cc.p(0, 0.5))
+            knightBoxCount:setPosition(cc.p(knightBoxCount:getContentSize().width/2 + knightBox:getContentSize().width + 9, knightBox:getContentSize().height / 2))
+
+            self._knightBoxCount = knightBoxCount
+
+            -- 装备
+            local equipBox = display.newSprite(G_Url:getUI_battle("battle_zhuangbei02"))
+            self:addToDataNode(equipBox)
+        --    equipBox:setScale(layer:getContentSize().height / equipBox:getContentSize().height)
+            equipBox:setAnchorPoint(cc.p(0, 0.5))
+            equipBox:setPosition(cc.p(10 + display.width * 0.15, display.height - equipBox:getContentSize().height / 2))
+            self._equipBox = equipBox
+
+            -- 装备计数
+            local equipBoxCount = display.newTTFLabel {
+                text = "0",
+                font = G_Path.getBattleLabelFont(),
+                size = 28,
+                color = cc.c3b(0xfe, 0xf6, 0xd8),
+            }
+
+            equipBox:addChild(equipBoxCount)
+            equipBoxCount:enableOutline(cc.c4b(0, 0, 0, 255), 1)
+        --    goldenBoxCount:setScale(1 / equipBox:getScale())
+        --    goldenBoxCount:setAnchorPoint(cc.p(0, 0.5))
+            equipBoxCount:setPosition(cc.p(equipBoxCount:getContentSize().width/2 + equipBox:getContentSize().width + 9, equipBox:getContentSize().height / 2))
+
+            self._equipBoxCount = equipBoxCount
+
+        end
+
+    end
+
+    loadView()
+
+    return loadView
+
+end
+
+-- 获取各个宝箱和计数
+function BattleLayer:getItemBox() return self._itemBox end
+function BattleLayer:getItemBoxCount() return self._itemBoxCount end
+
+function BattleLayer:getKnightBox() return self._knightBox end
+function BattleLayer:getKnightBoxCount() return self._knightBoxCount end
+
+function BattleLayer:getEquipBox() return self._equipBox end
+function BattleLayer:getEquipBoxCount() return self._equipBoxCount end
+
+function BattleLayer:getPetSkeleton(identity) return identity == 1 and self._petSkeleton1 or self._petSkeleton2 end
+
+-- 载入英雄
+
+function BattleLayer:_loadHero()
+
+    -- 开始加载英雄，重置英雄加载完成标记位
+    self._heroLoadFinish = false
+
+    local result = self._battleReportResult
+    local cards = result:getKnightInfos()
+
+    -- 开始异步加载英雄的资源
+    if self._firstBattle then
+        -- 第一次才异步加载资源，否则就不加载了
+        -- todo根据数据显示灵武
+        for i=1, 6 do
+            local card = cards[i]
+            --4.5.0神兽将不是读取spine里面，使用sp文件
+            --神兽将类型不读取
+            if card and card.isPetKnight ~= true then
+                local spinePath = nil
+                local pathPrefix = "spine/"
+                if not card.isDress and card.avatar ~= 0 then
+                    local info = require("app.common.AvatarHelper").getAvatarInfo(card.avatar)
+                    spinePath = pathPrefix..info.char
+                else
+                    if card.isDress then
+                        pathPrefix = "dress/"
+                    end
+                    local character_performance = require "app.cfg.character_performance"
+                    local character = character_performance.get(card.res_id)
+                    self:assertError(character, "Could not find the character with id: "..card.res_id)
+
+                    spinePath = pathPrefix..character.fight_character_spine
+                end
+
+                --单独处理时装幻化读取spine的情况
+                if not card.isDress and card.avatar > 1000 then  --据说时装目前id都是1000以上，变身卡字段>1000的都当做时装幻化处理
+                    pathPrefix = "dress/"
+                    local info = require("app.common.AvatarHelper").getAvatarInfo(card.avatar)
+                    spinePath = pathPrefix..info.char
+                end
+
+                local isFinish = false
+                local isLoading = false
+                -- 一个个加载
+                self:addEntryToQueue(nil, function()
+                    if not isLoading then
+                        isLoading = true
+                        local ret = G_SpineCacheManager:addSpineAsync(spinePath, 0.47, function(path)
+                            -- 原则上不会有上阵位置的人资源是一样的
+                            if not isFinish and spinePath == path then
+                                isFinish = true
+                            end
+                        end, self)
+                        self:assertError(ret, "Could not load spine with path: "..tostring(spinePath))
+                    end
+                    return isFinish
+                end)
+            end
+        end
+    end
+
+    -- 这里要先创建英雄，然后再给英雄设置武将的形象
+    local datas = self._knightUnitData or {}--self._message.attack_members
+    local knights = self._knights[1]
+
+    for i=1, #datas do
+        local data = datas[i]
+        if data.order == 1 and data:isKnight() then
+            local pos = data.pos
+            local card = cards[pos]
+
+            local HeroCardSprite = require("app.scenes.battle.HeroCardSprite")
+            if data.isPetKnight then
+                HeroCardSprite = require("app.scenes.battle.PetKnightCardSprite")
+            end
+            local cardSprite = HeroCardSprite.new(card, nil, self._double, self)
+            local position = LocationFactory.getSelfPositionByIndex(data.pos)
+            local scale = LocationFactory.getScaleByPosition(position)
+
+            cardSprite:setPosition(position[1], position[2])
+            cardSprite:setScale(scale)
+
+            self:addToCardNode(cardSprite, position[2]*-1 - data.pos)
+            -- 存储英雄, 根据位置编号, 1表示是我方，2表示是敌方
+            knights[tostring(data.pos)] = cardSprite
+            -- 先隐藏
+            cardSprite:setVisible(false)
+        end
+    end
+
+    -- 战宠
+    local attackPet = rawget(self._message, "attack_pet")
+    if attackPet then
+        local petCard = result:getHeroPetInfos()
+        local petSprite = require("app.scenes.battle.PetSprite").new(petCard, nil, nil, self)
+        self._pets[1] = petSprite
+        petSprite:retain()
+        self:addToPetNode(petSprite)
+        local position = LocationFactory.getSelfPositionByIndex(7)
+        petSprite:pos(position[1],position[2])
+
+    end
+
+    --灵武
+    local attackLingWu = rawget(self._message, "attack_ling_wu_order")
+    if attackLingWu then
+        local lingWuCard = result:getHeroLingWuInfos()
+        local weaponSoulCardSprite = require("app.scenes.battle.weaponSoulCardSprite")
+        local cardSprite = weaponSoulCardSprite.new(lingWuCard, nil, self._double, self)
+        self._lingwus[1] = cardSprite
+        cardSprite:retain()
+        self:addToLingWuNode(cardSprite)
+        local position = LocationFactory.getSelfPositionByIndex(8)
+        cardSprite:setPosition(position[1], position[2])
+        cardSprite:setScale(1)
+    end
+
+
+
+    -- 混沌秘宝
+    local attackSecretTreasureIds = rawget(self._message, "attack_secret_treasure_ids")
+    if attackSecretTreasureIds then
+        self._secretTreasures[1] = attackSecretTreasureIds
+    end
+
+    -- 等资源加载完毕才加载武将的spine动画
+    local function resetCardSpine()
+        for i=1, #datas do
+            local data = datas[i]
+            if data.order == 1 and data:isKnight() then
+                local pos = data.pos
+                local card = cards[pos]
+                -- 创建角色信息部分，并获得返回句柄
+                local infoHandler = self._cardInfoNode:addCardInfo(card,data)
+
+                local knight = knights[tostring(pos)]
+                knight:resetCardSpine(infoHandler)
+                knight:setKnightAllInfoState(false)
+                knight:updateUIByData(data)
+                if data.isDead then
+                    self:_removeKnight(nil,knight)
+                end
+            end
+            -- 神兽
+            if data.order == 1 and data.isPet then
+                self._pets[1]:resetCardSpine()
+                self._pets[1]:updateUIByData(data)
+            end
+            -- 灵武
+            if data.order == 1 and data.isLingWu and self._lingwus[1].resetCardSpine then
+                local list = {}
+                for i = 1,#attackLingWu do
+                    list[#list + 1] = {id = attackLingWu[i],index = i}
+                end
+                self._lingwus[1]:replaceCardSpine(list)
+                self._lingwus[1]:setVisible(true)
+                self._lingwus[1]:update()
+            end
+        end
+
+        -- 英雄加载完成
+        self._heroLoadFinish = true
+    end
+
+    if self._firstBattle then
+        self:addOnceEntryToQueue(nil, function()
+            resetCardSpine()
+            return true
+        end)
+    else
+        resetCardSpine()
+    end
+    -- 加载其他我方单位
+    local loadUnitEntry = Entry.new()
+    self:addEntryToQueue(loadUnitEntry,loadUnitEntry.updateEntry)
+    self:_loadHeroStarKnight(loadUnitEntry)     --星君
+    self:_loadHeroSummon(loadUnitEntry)         --将召唤物拉入战场
+
+end
+
+--加载我方星君
+function BattleLayer:_loadHeroStarKnight(loadUnitEntry)
+
+    -- 开始加载英雄，重置英雄加载完成标记位
+    self._heroStarLoadFinish = false
+
+    local result = self._battleReportResult
+    local cards = result:getKnightInfos()
+
+    local entrySet = Entry.new()
+    loadUnitEntry:addEntryToQueue(entrySet,entrySet.updateEntry)
+    -- 开始异步加载英雄的资源
+    if self._firstBattle then
+        -- 第一次才异步加载资源，否则就不加载了
+        for i=1, 6 do
+            local card = cards[i]
+            if card and type(card.starKnightInfo ) == "table" then
+                --dump(card.starKnightInfo,"_loadHeroStarKnight")
+                --加载星君形象资源
+                local isStarFinish = false
+                local isStarLoading = false
+
+                local pathPrefix = "spine/"
+                local character_performance = require "app.cfg.character_performance"
+                local character = character_performance.get(card.starKnightInfo.res_id)
+                self:assertError(character, "Could not find the character with id: "..card.starKnightInfo.res_id)
+
+                local starSpinePath = pathPrefix..character.fight_character_spine
+                entrySet:addEntryToQueue(nil, function()
+                    if not isStarLoading then
+                        isStarLoading = true
+                        local ret = G_SpineCacheManager:addSpineAsync(starSpinePath, 0.47, function(path)
+                            if not isStarFinish and starSpinePath == path then
+                                isStarFinish = true
+                            end
+                        end, self)
+                        self:assertError(ret, "Could not load spine with path: "..tostring(starSpinePath))
+                    end
+                    return isStarFinish
+                end)
+            end
+        end
+    end
+
+    -- 这里要先创建英雄，然后再给英雄设置武将的形象
+    local datas = self._knightUnitData or {} --self._message.attack_members
+    local knights = self._starKnights[1]
+
+    local StarHeroCardSprite = require "app.scenes.battle.StarHeroCardSprite"
+
+    --创建星君卡牌
+    for i=1, #datas do
+
+        local data = datas[i]
+        if data.order == 1 and data:isStarKnight() then
+
+            local pos = data.pos
+            local card = cards[pos]
+            local starCard = card.starKnightInfo
+            if type(starCard) == "table" then
+                local starCardSprite = StarHeroCardSprite.new(starCard, nil, self._double, self)
+
+                local position = LocationFactory.getSelfPositionByIndex(data.pos)
+                local scale = LocationFactory.getScaleByPosition(position)
+
+                starCardSprite:setPosition(position[1], position[2])
+                starCardSprite:setScale(scale)
+
+                --self:addToCardNode(starCardSprite, position[2]*-1 - data.pos)
+
+                -- 存储英雄, 根据位置编号, 1表示是我方，2表示是敌方
+                knights[tostring(data.pos)] = starCardSprite
+                -- 先隐藏
+                starCardSprite:setVisible(false)
+                --先缓存，不添加到场景中
+                starCardSprite:retain()
+            end
+        end
+    end
+    -- 等资源加载完毕才加载武将的spine动画，创建形象和卡牌信息
+    local function resetCardSpine()
+        for i=1, #datas do
+            local data = datas[i]
+            if data.order == 1 and data:isStarKnight() then
+                local pos = data.pos
+                local card = cards[pos]
+                local starCard = card.starKnightInfo
+                local knight = knights[tostring(pos)]
+                if knight then
+                    -- 创建角色信息部分，并获得返回句柄
+                    local infoHandler = self._cardInfoNode:addCardInfo(starCard,data,true)
+                    knight:resetCardSpine(infoHandler)
+                    knight:setKnightAllInfoState(false)
+                    knight:updateUIByData(data)
+                    if data.isDead then
+                        self:_removeKnight(nil,knight)
+                    end
+                end
+
+            end
+        end
+
+        -- 英雄加载完成
+        self._heroStarLoadFinish = true
+    end
+
+    if self._firstBattle then
+        self:addOnceEntryToQueue(nil, function()
+            resetCardSpine()
+            --单位加载创建完毕后，设置场上显示的单位
+            return true
+        end)
+    else
+        resetCardSpine()
+        --单位加载创建完毕后，设置场上显示的单位
+    end
+
+end
+
+--加载敌方星君
+function BattleLayer:_loadEnemyStarKnight(loadUnitEntry)
+
+    local result = self._battleReportResult
+    local cards = result:getMonsterInfos()
+    local entrySet = Entry.new()
+    loadUnitEntry:addEntryToQueue(entrySet,entrySet.updateEntry)
+    -- 开始异步加载敌方英雄的资源
+    for i=1, 6 do
+        local card = cards[i]
+        if card and type(card.starKnightInfo ) == "table" then
+            --dump(card.starKnightInfo,"_loadEnemyStarKnight")
+
+            local isFinish = false
+            local isLoading = false
+            local character_performance = require "app.cfg.character_performance"
+            local character = character_performance.get(card.starKnightInfo.res_id)
+            local starSpinePath = "spine/"..character.fight_character_spine
+            --加载星君形象资源
+            entrySet:addEntryToQueue(nil, function()
+                if not isLoading then
+                    isLoading = true
+                    local ret = G_SpineCacheManager:addSpineAsync(starSpinePath, (not card.is_boss or card.is_boss == "0") and 0.47 or 1, function(path)
+                        if not isFinish and starSpinePath == path then
+                            isFinish = true
+                        end
+                    end, self)
+                    self:assertError(ret, "Could not load spine with path: "..tostring(starSpinePath))
+                end
+                return isFinish
+            end)
+        end
+    end
+
+    -- 然后才加载敌方星君
+    entrySet:addOnceEntryToQueue(nil, function()
+        -- 获取战斗敌方英雄数据
+        local datas = self._knightUnitData --self._message.defense_members
+
+        local knights = self._starKnights[2]
+        local battleType = self._message.pk_type
+
+        local StarEnemyCardSprite = require "app.scenes.battle.StarEnemyCardSprite"
+
+        -- 绘制星君卡牌
+        for i=1, #datas do
+
+            local data = datas[i]
+            if data.order == 2 and data:isStarKnight() then
+                local pos = data.pos
+                local card = cards[pos]
+
+                local starCard = card.starKnightInfo
+                if type(starCard) == "table" then
+                    -- 创建角色信息部分，并获得返回句柄
+                    local cardInfoNode = self:getCardInfoNode()
+                    local infoHandler = cardInfoNode:addCardInfo(starCard, data, true)
+
+                    local cardSprite = StarEnemyCardSprite.new(starCard, infoHandler, self._double, self)
+
+                    local position = LocationFactory.getEnemyPositionByIndex(data.pos)
+                    local scale = LocationFactory.getScaleByPosition(position)
+
+                    cardSprite:setPosition(position[1], position[2])
+                    cardSprite:setScale(scale)
+
+                    -- 设置order也需要根据实际位置来计算
+                    --self:addToCardNode(cardSprite, position[2]*-1 + data.pos)
+
+                    cardSprite:adjustLocalZorder()
+
+                    -- 存储敌人，根据位置编号
+                    knights[tostring(data.pos)] = cardSprite
+                    --初始隐藏星君
+                    cardSprite:setVisible(false)
+                    --隐藏各信息面板
+                    cardSprite:setKnightAllInfoState(false)
+                    cardSprite:retain()
+                    if data.isDead then
+                        self:_removeKnight(nil,cardSprite)
+                    else
+
+                        cardSprite:updateUIByData(data)
+                    end
+                end
+            end
+        end
+        return true
+    end)
+end
+
+-- 加载我方召唤物
+function BattleLayer:_loadHeroSummon(loadUnitEntry)
+    -- 开始加载召唤物，重置召唤物加载完成标记位
+    self._heroSummonLoadFinish = false
+
+    local result    = self._battleReportResult
+    local cards     = result:getHeroSummonInfos()
+    local entrySet  = Entry.new()
+
+    loadUnitEntry:addEntryToQueue(entrySet,entrySet.updateEntry)
+    -- 开始异步加载资源
+    if self._firstBattle then
+        self:_loadSummonsPre(entrySet,cards)
+    end
+
+    --创建召唤物卡牌
+    local SummonHeroCardSprite  = require("app.scenes.battle.SummonHeroCardSprite")
+
+    local unitDatas = checktable(self._knightUnitData)
+    for _,unitData in pairs(unitDatas) do
+        local masterId  = rawget(unitData.memberData,"master_id") or 0
+        if unitData.order == 1 and unitData.isSummon  or ( unitData.order == 1 and  masterId > 0 and unitData.isSummon)  then
+
+            local pos           = unitData.pos
+            local summonId      = unitData.summonId
+            local summonCard    = cards[summonId]
+
+            if type(summonCard) == "table" then
+                local summonCardSprite  = SummonHeroCardSprite.new(summonCard, nil, self._double, self)
+                local position          = LocationFactory.getSelfPositionByIndex(pos)
+                local scale             = LocationFactory.getScaleByPosition(position)
+
+                summonCardSprite:setPosition(position[1], position[2])
+                summonCardSprite:setScale(scale)
+                -- 存储召唤物, 根据流水iD编号
+                self:_addSummons(summonCardSprite,summonId,pos)
+                summonCardSprite:setSummonBaseId(unitData.baseId)
+                summonCardSprite:setMasterId(masterId)
+                -- 先隐藏
+                summonCardSprite:setVisible(false)
+                --先缓存，不添加到场景中
+                summonCardSprite:retain()
+            end
+        end
+    end
+    -- 等资源加载完毕才加载spine动画，创建形象和卡牌信息
+    local function resetCardSpine()
+        for i=1, #unitDatas do
+            local unitData = unitDatas[i]
+            local masterId  = rawget(unitData,"master_id") or 0
+            if unitData.order == 1 and unitData.isSummon == true  or ( unitData.order == 1 and masterId > 0 and unitData.isSummon) then
+
+                local summonId    = unitData.summonId
+                local summonCard  = cards[summonId]
+                local summon      = self._summons[summonId]
+                -- 创建角色信息部分，并获得返回句柄
+                local infoHandler = self._cardInfoNode:addCardInfo(summonCard, unitData,nil, summon.needShowEnergy)
+                summon:resetCardSpine(infoHandler)
+                summon:setKnightAllInfoState(false)
+                -- 在真正登场的时候会重置这个数据，当前更新的有可能是真实数据，也有可能是上一个神将的数据
+                summon:updateUIByData(unitData)
+                -- 如果还没有在战场上出现过就不管了
+                if unitData.isDead and unitData.isShowBattle then
+                    self:_removeKnight(nil,summon)
+                end
+            end
+        end
+        -- 加载完成
+        self._heroSummonLoadFinish = true
+    end
+
+    if self._firstBattle then
+        self:addOnceEntryToQueue(nil, function()
+            resetCardSpine()
+            --单位加载创建完毕后，设置场上显示的单位
+            self:_showUnitCard(1, false)
+            return true
+        end)
+    else
+        resetCardSpine()
+        --单位加载创建完毕后，设置场上显示的单位
+        self:_showUnitCard(1, false)
+    end
+
+end
+
+-- 加载敌方召唤物
+function BattleLayer:_loadEnemySummons(loadUnitEntry)
+    local result    = self._battleReportResult
+    local cards     = result:getEnemySummonInfos()
+    local entrySet  = Entry.new()
+
+    loadUnitEntry:addEntryToQueue(entrySet,entrySet.updateEntry)
+    self:_loadSummonsPre(entrySet,cards)
+    entrySet:addOnceEntryToQueue(nil, function()
+        -- 获取敌方数据
+
+        local SummonEnemyCardSprite = require("app.scenes.battle.SummonEnemyCardSprite")
+        --创建召唤物卡牌
+        local unitDatas = checktable(self._knightUnitData)
+        for _,unitData in pairs(unitDatas)  do
+            local masterId  = rawget(unitData.memberData,"master_id") or 0
+            if unitData.order == 2 and unitData.isSummon == true or ( unitData.order == 2 and masterId > 0 and unitData.isSummon)  then
+                local summonId          = unitData.summonId
+                local pos               = unitData.pos
+                local summonCard        = cards[summonId]
+                if type(summonCard) == "table" then
+                    local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+                    local summonConfig = G_ConfigHelper.get("summoned_info", summonCard.baseId)
+                    local needShowEnergy = summonConfig.type == BattleFieldConst.cfg.SUMMON_TYPE_KNIGHT
+                    local cardInfoNode      = self:getCardInfoNode()
+                    local infoHandler       = cardInfoNode:addCardInfo(summonCard, unitData, nil, needShowEnergy)
+                    local summonCardSprite  = SummonEnemyCardSprite.new(summonCard, infoHandler, self._double, self)
+                    local position          = LocationFactory.getEnemyPositionByIndex(pos)
+                    local scale             = LocationFactory.getScaleByPosition(position)
+
+                    summonCardSprite:setPosition(position[1], position[2])
+                    summonCardSprite:setScale(scale)
+                    -- 存储召唤物
+                    self:_addSummons(summonCardSprite,summonId,pos)
+                    summonCardSprite:adjustLocalZorder()
+                    summonCardSprite:setSummonBaseId(unitData.baseId)
+                    summonCardSprite:setMasterId(masterId)
+                    --初始隐藏召唤物
+                    summonCardSprite:setVisible(false)
+                    --隐藏各信息面板
+                    summonCardSprite:setKnightAllInfoState(false)
+                    summonCardSprite:retain()
+                    -- 如果还没有在战场上出现过就不管了
+                    if unitData.isDead and unitData.isShowBattle  then
+                        self:_removeKnight(nil,summonCardSprite)
+                    else
+                        -- 在真正登场的时候会重置这个数据，当前更新的有可能是真实数据，也有可能是上一个神将的数据
+                        summonCardSprite:updateUIByData(unitData)
+                    end
+                end
+            end
+        end
+
+        return true
+    end)
+
+    --选择出场的单位
+    self:_showUnitCard(2, true)
+end
+
+-- 加载召唤物
+function BattleLayer:_loadSummonsPre(entrySet,cards)
+
+    -- 异步加载资源
+    for _,card in pairs(cards) do
+        if type(card.summonInfos) == "table" then
+            for _,summonInfo in pairs(card.summonInfos) do
+                --加载召唤物形象资源
+                local isSummonFinish = false
+                local isSummonLoading = false
+
+                local character = G_ConfigHelper.get("character_performance",tonumber(summonInfo.res_id))
+
+                local starSpinePath = "spine/"..character.fight_character_spine
+                entrySet:addEntryToQueue(nil, function()
+                    if not isSummonLoading then
+                        isSummonLoading = true
+                        local ret = G_SpineCacheManager:addSpineAsync(starSpinePath, 1, function(path)
+                            if not isSummonFinish and starSpinePath == path then
+                                isSummonFinish = true
+                            end
+                        end, self)
+                        self:assertError(ret, "Could not load spine with path: "..tostring(starSpinePath))
+                    end
+                    return isSummonFinish
+                end)
+            end
+        end
+    end
+end
+
+-- 载入敌人
+function BattleLayer:_loadEnemy()
+
+    local result = self._battleReportResult
+    local cards = result:getMonsterInfos()
+
+    -- 开始异步加载敌方英雄的资源
+    for i=1, 6 do
+        local card = cards[i]
+        if card then
+            local spinePath = nil
+            local pathPrefix = "spine/"
+
+            if not card.isDress and card.avatar ~= 0 then
+                local info = require("app.common.AvatarHelper").getAvatarInfo(card.avatar)
+                spinePath = pathPrefix..info.char
+            elseif not card.is_boss or card.is_boss == "0" then
+                if card.isDress then
+                    pathPrefix = "dress/"
+                end
+                local character_performance = require "app.cfg.character_performance"
+                local character = character_performance.get(card.res_id)
+                self:assertError(character, string.format("Could not find the character with id: %s,name = %s,id = %s,roleId = %s",card.res_id,card.name,card.id,card.roleId))
+
+                spinePath = pathPrefix..character.fight_character_spine
+            else
+                spinePath = string.format("battle/boss/%s/%s", card.is_boss, card.is_boss)
+            end
+
+            local isFinish = false
+            local isLoading = false
+            -- 一个一个加载
+            self:addEntryToQueue(nil, function()
+                if not isLoading then
+                    isLoading = true
+                    local ret = G_SpineCacheManager:addSpineAsync(spinePath, (not card.is_boss or card.is_boss == "0") and 0.47 or 1, function(path)
+                        -- 原则上不会有上阵位置的人资源是一样的
+                        if not isFinish and spinePath == path then
+                            isFinish = true
+                        end
+                    end, self)
+                    self:assertError(ret, "Could not load spine with path: "..tostring(spinePath))
+                end
+                return isFinish
+            end)
+        end
+    end
+
+    -- 然后才加载敌方英雄
+    self:addOnceEntryToQueue(nil, function()
+
+        -- 获取战斗敌方英雄数据
+        local datas = self._knightUnitData or {}--self._message.defense_members
+
+        local knights = self._knights[2]
+        local battleType = self._message.pk_type
+
+        local EnemyCardSprite = require "app.scenes.battle.EnemyCardSprite"
+        local BossCardSprite = require "app.scenes.battle.BossCardSprite"
+        local petKnightEnemyCardSprite = require "app.scenes.battle.PetKnightEnemyCardSprite"
+
+        -- 绘制
+        for i=1, #datas do
+
+            local data = datas[i]
+            if data.order == 2 and data:isKnight() then
+                local pos = data.pos
+                local card = cards[pos]
+
+                -- 创建角色信息部分，并获得返回句柄
+                local cardInfoNode = self:getCardInfoNode()
+                local infoHandler = cardInfoNode:addCardInfo(card, data)
+
+                --判断对手卡牌类型，boss或者对手或者神兽将类型
+                local enemyCard = EnemyCardSprite
+                if battleType == 1 and card.is_boss ~= "0" then
+                    enemyCard = BossCardSprite
+                else
+                    enemyCard = card.isPetKnight and petKnightEnemyCardSprite or enemyCard
+                end
+                local cardSprite = enemyCard.new(card, infoHandler, self._double, self)
+
+                local position = LocationFactory.getEnemyPositionByIndex(data.pos)
+                local scale = LocationFactory.getScaleByPosition(position)
+
+                cardSprite:setPosition(position[1], position[2])
+                if not (card.is_boss and card.is_boss ~= "0") then
+                    cardSprite:setScale(scale)
+                else
+                    -- boss固定缩放到85%
+                    cardSprite:setScale(0.85)
+                end
+
+                -- 设置order也需要根据实际位置来计算
+                self:addToCardNode(cardSprite, position[2]*-1 + data.pos)
+
+                cardSprite:adjustLocalZorder()
+
+                -- 存储敌人，根据位置编号
+                knights[tostring(data.pos)] = cardSprite
+
+                cardSprite:setVisible(false)
+                cardSprite:setKnightAllInfoState(false)
+                cardSprite:updateUIByData(data)
+                if data.isDead then
+                    self:_removeKnight(nil,cardSprite)
+                end
+            end
+            -- 神兽
+            if data.order == 2 and data.isPet then
+                local attackPet = rawget(self._message, "defense_pet")
+                if attackPet then
+                    local petCard = result:getEnemyPetInfos()
+                    local petSprite = require("app.scenes.battle.PetSprite").new(petCard, nil, nil, self)
+                    self._pets[2] = petSprite
+                    petSprite:retain()
+                    self:addToPetNode(petSprite)
+                    local position = LocationFactory.getEnemyPositionByIndex(7)
+                    local scale = LocationFactory.getScaleByPosition(position)
+                    petSprite:pos(position[1],position[2])
+                    petSprite:setScale(scale)
+                    petSprite:resetCardSpine()
+                    petSprite:updateUIByData(data)
+                end
+            end
+            
+            --灵武addToLingWuNode
+            local attackLingWu = rawget(self._message, "defense_ling_wu_order")
+            if attackLingWu then
+                local lingWuCard = result:getEnemyLingWuInfos()
+                local weaponSoulCardSprite = require("app.scenes.battle.weaponSoulEnemyCardSprite")
+                local cardSprite = weaponSoulCardSprite.new(lingWuCard, nil, self._double, self)
+                self._lingwus[2] = cardSprite
+                cardSprite:retain()
+                self:addToLingWuNode(cardSprite)
+                local position = LocationFactory.getEnemyPositionByIndex(8)
+                cardSprite:setPosition(position[1], position[2])
+                -- cardSprite:setScaleX(-1)
+                local list = {}
+                for i = 1,#attackLingWu do
+                    list[#list + 1] = {id = attackLingWu[i],index = i}
+                end
+                cardSprite:replaceCardSpine(list)
+                cardSprite:setVisible(true)
+                cardSprite:update()
+            end
+        end
+
+        return true
+    end)
+
+    -- 混沌秘宝
+    local defenseSecretTreasureIds = rawget(self._message, "defense_secret_treasure_ids")
+    if defenseSecretTreasureIds then
+        self._secretTreasures[2] = defenseSecretTreasureIds
+    end
+
+    --加载其他敌方单位
+    local loadUnitEntry = Entry.new()
+    self:addEntryToQueue(loadUnitEntry,loadUnitEntry.updateEntry)
+    self:_loadEnemyStarKnight(loadUnitEntry)
+    self:_loadEnemySummons(loadUnitEntry)
+end
+
+--检查显示的单位
+function BattleLayer:_showUnitCard(identity, isAddEntry)
+    -- 这里要先创建单位，然后再给单位设置形象
+    local datas = self._knightUnitData or {}--self._message.attack_members
+
+    if isAddEntry then
+        self:addOnceEntryToQueue(nil, function()
+            self:_checkUnits(datas, identity)
+            return true
+        end)
+    else
+        self:_checkUnits(datas, identity)
+    end
+end
+
+--检查出场的是什么单位（在多波战斗保存阵容或跳过结束等情况，有可能直接上星君，召唤物等）
+function BattleLayer:_checkUnits(datas, identity)
+    if type(datas) ~= "table" then return end
+    local knights = self._knights[identity]
+
+    for i=1, #datas do
+        local data = datas[i]
+        if rawget(data,"order") == identity then
+	        local pos = data.pos
+	        local knight = knights[tostring(pos)]
+
+	        if data.isStar == true then
+	            if knight then
+	                if not knight.isStarKnight then
+	                    self:_removeKnight(nil, knight)
+	                    self:addStarKnightToBattle(identity, pos, true)
+	                end
+	            --如果死亡，但星君未出场，添加星君
+	            else
+                    if not data.isDead then
+	                   self:addStarKnightToBattle(identity, pos, true)
+                    end
+	            end
+            elseif data.isSummon == true then
+                if data.isShowBattle then
+                    if knight then
+                        if not knight.isSummon then
+                            self:_removeKnight(nil, knight)
+                            self:addSummonToBattle(identity, data.summonId, true)
+                        end
+                    else
+                        -- 如果召唤物还存活
+                        if not data.isDead then
+                           self:addSummonToBattle(identity, data.summonId, true)
+                        end
+                    end
+                end
+
+	        elseif knight then
+	        	--self:assertError(data.isDead == false,data.pos)
+	            knight:setVisible(data.isDead == false)
+	            knight:setKnightAllInfoState(data.isDead == false)
+	        end
+	    end
+    end
+end
+
+-- 更新操作
+function BattleLayer:_update(dt, isDebug)
+
+    dt = dt or BattleLayer.BATTLE_DELTA
+
+    self._delta = self._delta or 0
+    self._delta = self._delta + dt
+
+    -- 计算实际上播放具体的一帧需要多少时间，根据倍率不同时间也不同
+    local doubleSpeed = self._doubleOptions[self._double]
+    local doubleMaxFrame = self._doubleMaxFrames[self._double]
+
+    -- 内置加速影响
+    if G_SpeedManager:getSpeedIsOpen() then
+        doubleMaxFrame = 60
+    end
+
+    --战斗调试加速
+    if CONFIG_BATTLE_DEBUG then
+        --是否设置加速度
+        if self._debugData.isAutoSpeed then
+            doubleSpeed = self._debugData.setSpeed
+            doubleMaxFrame = 80
+        end
+    end
+
+    local actualInterval = BattleLayer.BATTLE_DELTA / doubleSpeed
+    -- 计算累计多出来的时间够播多少帧，可能大于1帧
+    local frames = math.floor(self._delta/actualInterval)
+    local realFrames = math.min(frames, doubleMaxFrame)
+
+    -- 记录一下这一次遍历需要走几帧，当前是第几帧
+    self._curFrame, self._totalFrames = 1, realFrames
+
+    for s=1, realFrames do
+
+        self._curFrame = s
+
+        -- 需要扣除每一帧的时间
+        self._delta = self._delta - actualInterval
+
+        -- 更新角色buff
+        for i=1, #self._knights do
+            for _, knight in pairs(self._knights[i]) do
+                -- 更新角色
+                knight:update()
+            end
+        end
+        --更新神兽
+        for _,pet in pairs(self._pets) do
+           pet:update()
+        end
+
+        if not self._isFinish then
+
+            if self._entryQueue:isDone() then
+
+                for i=1, #self._knights do
+                    for key, knight in pairs(self._knights[i]) do
+                        self:_resetKnight(knight)
+                        knight:setBreathAniEnabled(false)
+                        knight:delAllBuffs()
+                    end
+                    if self._pets[i] then
+                        self._pets[i]:reset()
+                    end
+                    if self._lingwus and self._lingwus[i] and self._lingwus[i].reset then
+                        self._lingwus[i]:reset()
+                    end
+                end
+
+                self:stopGuardAnimation(1)
+                self:stopGuardAnimation(2)
+
+                self._isFinish = true
+
+                uf_eventManager:dispatchEvent(BattleLayer.BATTLE_FINISH, nil, false, self)
+
+                -- 调用战斗结束后回调
+                self:dispatchEvent(BattleLayer.BATTLE_FINISH)
+
+                collectgarbage("collect")
+                return
+            end
+
+            -- 更新队列
+            self._entryQueue:updateEntry()
+
+            if self._petSkeleton1 then
+                self._petSkeleton1:updateEntry()
+            end
+
+            if self._petSkeleton2 then
+                self._petSkeleton2:updateEntry()
+            end
+
+            for i=1, 2 do
+                for k, entryList in pairs(self._guardEntry[i]) do
+                    for i=1, #entryList do
+                        local entry = entryList[i]
+                        entry:updateEntry()
+                    end
+                end
+            end
+
+        end
+
+        -- 如果在一帧中暂停了，则直接跳出
+        if self._isPause and not isDebug then
+            break
+        end
+
+    end
+
+end
+
+function BattleLayer:_restartBattle()
+    G_BattleSpFrameQueue:clear()
+    uf_eventManager:dispatchEvent(BattleLayer.BATTLE_START, nil, false, self)
+
+    self:dispatchEvent(BattleLayer.BATTLE_OPENING_FINISH)
+    local bouts = {rounds = self._message.rounds}
+
+    -- 初始化战斗数据（Entry）
+    local BoutEntry = require("app.scenes.battle.entry.BoutEntry")
+
+    local function nextBout()
+        -- 开始战斗需要打开跳过按钮，注意要判断是否可以打开
+        self._skipBtn:setVisible(self._pack.skip == BattleLayer.SkipConst.SKIP_YES or self._pack.skip == BattleLayer.SkipConst.SKIP_YES_LIMIT)
+
+        -- 开始呼吸动画
+        for key, knight in pairs(self._knights[1]) do
+            self:addEntryToNewQueue(nil, function()
+                knight:setBreathAniEnabled(true)
+                return true
+            end)
+        end
+
+        local bout = BoutEntry.new(bouts, self._knights, self, self._message, self._curWave or 1, self._waveCount, self._pack.battleType, self._double, self._pack.roundLimit)
+        self:addEntryToQueue(bout, bout.updateEntry, handler(self, self._onBattleEvent))
+
+        return true
+    end
+
+    self:addOnceEntryToQueue(nil, nextBout)
+
+    self:_startUpdate()
+end
+
+function BattleLayer:_loadResPrevious()
+
+    -- 组装资源列表
+    local BattleResLoadHelper = require "app.scenes.battle.BattleResLoadHelper"
+
+    local plistLoader, openAction = BattleResLoadHelper.loadBattleResPreviou(self._configCache)
+    self._openActionChose = openAction
+
+    local isLoading = false
+    local isFinish = false
+
+    local plists = plistLoader:getList()
+
+    self:addEntryToQueue(nil, function()
+
+        if not isLoading then
+            isLoading = true
+
+            -- 异步添加资源，并添加至常驻列表，战斗后再清理掉
+            local identity = G_ResourceManager:addPlistImageAsync(plists, function()
+                isFinish = true
+            end, true, true)
+            self._loadResIdentity = identity
+
+            G_ResourceManager:addAlwayExistLoaderByIdentity(identity)
+
+        end
+
+        return isFinish
+
+    end)
+
+end
+
+function BattleLayer:_stopUpdate()
+    self:unscheduleUpdate()
+--    if self._updateHandler then
+--        local scheduler = require "framework.scheduler"
+--        scheduler.unscheduleGlobal(self._updateHandler)
+--        self._updateHandler = nil
+--        return true
+--    end
+end
+
+function BattleLayer:_startUpdate()
+    self:scheduleUpdate()
+--    if not self._updateHandler then
+--        local scheduler = require "framework.scheduler"
+--        self._updateHandler = scheduler.scheduleGlobal(handler(self, self._update), CCDirector:sharedDirector():getAnimationInterval())
+--        return true
+--    end
+end
+
+function BattleLayer:_removeKnight(_, knight)
+    --如果不是神将而是其他的单位则标记，防止重复执行destroy
+    if knight.isStarKnight or knight.isSummon then
+        knight.isDestroyed = true
+    end
+
+    local identity = knight:getIdentity()
+    local position = knight:getLocation()
+    knight:destroy()    -- 自定义的清理方法
+    knight:removeFromParent()
+    self._knights[identity][tostring(position)] = nil
+
+    return true
+
+end
+
+--清理缓存星君
+function BattleLayer:_removeStarKnight(knight)
+    local identity = knight:getIdentity()
+    local position = knight:getLocation()
+    if not knight.isDestroyed then
+        knight:destroy()
+    end
+
+    knight:release()
+
+    self._starKnights[identity][tostring(position)] = nil
+end
+
+
+--清理缓存召唤物
+function BattleLayer:_removeSummons()
+    for _, summon in pairs(self._summons) do
+        if not summon.isDestroyed then
+            summon:destroy()
+        end
+        summon:release()
+    end
+    self._summons = {}
+end
+
+function BattleLayer:_removePet(identity)
+
+    if self._pets[identity] then
+
+        local pet = self._pets[identity]
+        pet:destroy()    -- 自定义的清理方法
+        pet:removeFromParent()
+        pet:release()
+        self._pets[identity] = nil
+
+        if identity == 1 and self._petSkeleton1 then
+            self._petSkeleton1:releaseEntry()
+            self._petSkeleton1 = nil
+        elseif identity == 2 and self._petSkeleton2 then
+            self._petSkeleton2:releaseEntry()
+            self._petSkeleton2 = nil
+        end
+
+    end
+
+end
+
+function BattleLayer:_removeLingWu(identity)
+
+    if self._lingwus and self._lingwus[identity] and self._lingwus[identity].destroy then
+
+        local lingwu = self._lingwus[identity]
+        lingwu:destroy()    -- 自定义的清理方法
+        lingwu:removeFromParent()
+        lingwu:release()
+        self._lingwus[identity] = nil
+
+        -- if identity == 1 and self._petSkeleton1 then
+        --     self._petSkeleton1:releaseEntry()
+        --     self._petSkeleton1 = nil
+        -- elseif identity == 2 and self._petSkeleton2 then
+        --     self._petSkeleton2:releaseEntry()
+        --     self._petSkeleton2 = nil
+        -- end
+
+    end
+
+end
+
+function BattleLayer:_resetKnight(knight)
+
+    knight:reset()
+
+    -- 位置
+    local position = LocationFactory.getKnightPositionByIdentityAndIndex(knight:getIdentity(), knight:getLocation())
+    knight:setPosition(cc.p(position[1], position[2]))
+    -- order
+    knight:setLocalZOrder(position[2]*-1 - knight:getLocation()-1)
+
+    if not knight.isBoss then
+        knight:setScale(LocationFactory.getScaleByPosition(position))
+    end
+end
+
+function BattleLayer:dispatchEvent(...)
+    if self._eventHandler then
+        self._eventHandler(...)
+    end
+
+    local params = {...}
+    --一回合后战斗跳过处理
+    if params[1] == "battle_round_update" then
+        local curRound = params[2]
+        if curRound == BattleLayer.SkipConst.SKIP_ROUND then
+            self:_handleSkipOne()
+        end
+    end
+
+    --debug战斗调试处理
+    if CONFIG_BATTLE_DEBUG then
+        if params[1] == "someone_attack" then
+            self._debugData.curAttack = params[2]
+            uf_eventManager:dispatchEvent(params[1], nil, false)
+            if self._debugData.setRound > 0 and self._debugData.setRound == self._debugData.curRound
+                and self._debugData.setAttack > 0 and self._debugData.setAttack == params[2] and self._debugData.isAutoSpeed then
+                self:pauseBattle()
+            end
+        elseif params[1] == "battle_round_update" then
+            self._debugData.curRound = params[2]
+            uf_eventManager:dispatchEvent("battle_debug_round_update", nil, false)
+            if self._debugData.setRound > 0 and self._debugData.setRound == params[2]
+                and self._debugData.setAttack == 0 and self._debugData.isAutoSpeed then
+                self:pauseBattle()
+            end
+        end
+    end
+end
+
+function BattleLayer:_onBattleEvent(event, target, frameIndex)
+
+    self:dispatchEvent(event)
+end
+
+function BattleLayer:getPackParams(key)
+    return self._pack and self._pack[key] or nil
+end
+
+function BattleLayer:isNoShadow()
+    return self._cardNoShodow
+end
+
+function BattleLayer:isLastFrame()
+    return self._curFrame == self._totalFrames
+end
+
+function BattleLayer:setSkipBtnVisible(visible)
+    self._skipBtn:setVisible(visible)
+end
+
+function BattleLayer:unloadResource(spId)
+
+    if CONFIG_BATTLE_DEBUG then return end
+
+    if self._pngIsLoading then
+        -- 如果资源还没有加载完，这时有资源使用完毕，则先缓存下来，等资源加载完毕一并计算
+        self._loadPngsCache[spId] = self._loadPngsCache[spId] or 0
+        self._loadPngsCache[spId] = self._loadPngsCache[spId] + 1
+        return
+    end
+
+    if table.nums(self._loadPngsCache) > 0 then
+
+        for k, v in pairs(self._loadPngsCache) do
+            if self._loadPngs[k] then
+                -- 把之前累积的在还没有创建完资源的情况下累积的使用消耗扣除
+                self._loadPngs[k] = self._loadPngs[k] - v
+            end
+        end
+        self._loadPngsCache = {}
+
+        for k, v in pairs(self._loadPngs) do
+            if v == 0 then
+                for i=1, #self._loadBattleResIdentitys do
+                    local identity = self._loadBattleResIdentitys[i]
+                    G_ResourceManager:cancelSomeoneByIdentity(identity, spId)
+                end
+            end
+        end
+    end
+
+    if not self._loadPngs[spId] then
+        logError("No found spId: ", tostring(spId))
+        return
+    end
+
+    -- self:assertError(self._loadPngs[spId] > 0, string.format("Unload battle resource fail with spId: %s and count: %s", spId, self._loadPngs[spId]))
+
+    -- 某个资源的计数-1
+    self._loadPngs[spId] = self._loadPngs[spId] - 1
+    -- 到0了就删除
+    if self._loadPngs[spId] == 0 then
+        -- 从缓存中删除
+		for i=1, #self._loadBattleResIdentitys do
+			local identity = self._loadBattleResIdentitys[i]
+			G_ResourceManager:cancelSomeoneByIdentity(identity, spId)
+		end
+    elseif self._loadPngs[spId] < 0 then
+        logError(string.format("Warning! spId: %s, ref: %s", spId, self._loadPngs[spId]))
+    end
+
+end
+
+-- 头衔系统
+
+function BattleLayer:_addTitleEntry()
+
+    -- 双方都携带头衔，比较我方增伤和对方减伤，以及我方减伤和敌方增伤
+    -- 如果没有头衔，则直接返回
+
+    local attackerTitle = rawget(self._message, "attack_title")
+    local defenserTitle = rawget(self._message, "defense_title")
+
+    if (not attackerTitle or attackerTitle == 0) and
+        (not defenserTitle or defenserTitle == 0) then
+        return
+    end
+
+    local ConfigHelper = require "app.common.ConfigHelper"
+    local TitleAdditionEntry = require "app.scenes.battle.entry.TitleAdditionEntry"
+    local Entry = require "app.scenes.battle.entry.Entry"
+
+    -- 标记是否播放过头衔压制动画
+    local playTitleShow = false
+    -- 添加动画的方法
+    local function addEntry(targets1, targets2, result1, value1, result2, value2)
+
+        -- 入口集
+        local entrySets = Entry.new()
+
+        if not playTitleShow then
+            -- 标记已播放过
+            playTitleShow = true
+            -- 标记是否到了开始播放每个人的增伤减伤的时机
+            local isReady = false
+            -- 先插入一个等待
+            entrySets:addEntryToQueue(nil, function()
+                return isReady
+            end)
+
+            -- 先播放一个头衔压制动画
+            local TitleShowEntry = require "app.scenes.battle.entry.TitleShowEntry"
+            local showEntry = TitleShowEntry.create(targets1 and 1 or 2, nil, self, function(event)
+                if event == "buff" then
+                    isReady = true
+                end
+            end)
+            entrySets:addEntryToNewQueue(showEntry, showEntry.updateEntry)
+        end
+
+        local entrySet = Entry.new()
+
+        if targets1 and targets2 then
+            for k, knight in pairs(targets1) do
+                local additionEntry = TitleAdditionEntry.create(result1, value1, nil, nil, knight, self)
+                entrySet:addEntryToNewQueue(additionEntry, additionEntry.updateEntry)
+            end
+            for k, knight in pairs(targets2) do
+                local additionEntry = TitleAdditionEntry.create(nil, nil, result2, value2, knight, self)
+                entrySet:addEntryToNewQueue(additionEntry, additionEntry.updateEntry)
+            end
+        elseif targets1 then
+            for k, knight in pairs(targets1) do
+                local additionEntry = TitleAdditionEntry.create(result1, value1, result2, value2, knight, self)
+                entrySet:addEntryToNewQueue(additionEntry, additionEntry.updateEntry)
+            end
+        elseif targets2 then
+            for k, knight in pairs(targets2) do
+                local additionEntry = TitleAdditionEntry.create(result1, value1, result2, value2, knight, self)
+                entrySet:addEntryToNewQueue(additionEntry, additionEntry.updateEntry)
+            end
+        end
+
+        entrySets:addEntryToQueue(entrySet, entrySet.updateEntry)
+        -- 添加至当前队列的顶层，表示马上需要播放
+        self:insertEntryToQueueAtTop(entrySets, entrySets.updateEntry)
+
+    end
+
+    if attackerTitle and attackerTitle > 0 and
+        defenserTitle and defenserTitle > 0 then
+
+        local attackerTitleInfo = ConfigHelper.get("title_info", attackerTitle)
+        local defenserTitleInfo = ConfigHelper.get("title_info", defenserTitle)
+
+        local attrInfo = ConfigHelper.get("attribute_info", attackerTitleInfo.active_type_7)
+        local unit = (attrInfo.type == 1 and 1) or (attrInfo.type == 2 and 10) or 1  -- 1是绝对值，分母为1，2是百分比，分母是10
+
+        -- 我方增伤比对方减伤
+        local result1 = attackerTitleInfo.active_value_7 > defenserTitleInfo.active_value_8
+        -- 大于，飘我方增伤，否则敌方减伤
+        local targets1 = self._knights[result1 and 1 or 2]
+        local value1 = math.abs(attackerTitleInfo.active_value_7 - defenserTitleInfo.active_value_8) / unit
+
+        -- 我方减伤比对方增伤
+        local result2 = attackerTitleInfo.active_value_8 > defenserTitleInfo.active_value_7
+        -- 大于，飘我方增伤，否则敌方减伤
+        local targets2 = self._knights[result2 and 1 or 2]
+        local value2 = math.abs(attackerTitleInfo.active_value_8 - defenserTitleInfo.active_value_7) / unit
+
+        -- 添加动画
+        if value1 > 0 or value2 > 0 then
+            addEntry(result1 and targets1 or nil, not result2 and targets2 or nil, result1, value1, not result2, value2)
+        end
+
+    elseif attackerTitle and attackerTitle > 0 then
+
+        local attackerTitleInfo = ConfigHelper.get("title_info", attackerTitle)
+
+        local attrInfo = ConfigHelper.get("attribute_info", attackerTitleInfo.active_type_7)
+        local unit = (attrInfo.type == 1 and 1) or (attrInfo.type == 2 and 10) or 1  -- 1是绝对值，分母为1，2是百分比，分母是10
+
+        -- 增伤
+        local targets = self._knights[1]
+        local value1 = attackerTitleInfo.active_value_7 / unit
+
+        -- 减伤
+        local value2 = attackerTitleInfo.active_value_8 / unit
+
+        -- 添加动画
+        addEntry(targets, nil, true, value1, false, value2)
+
+    elseif defenserTitle and defenserTitle > 0 then
+
+        local defenserTitleInfo = ConfigHelper.get("title_info", defenserTitle)
+
+        local attrInfo = ConfigHelper.get("attribute_info", defenserTitleInfo.active_type_7)
+        local unit = (attrInfo.type == 1 and 1) or (attrInfo.type == 2 and 10) or 1  -- 1是绝对值，分母为1，2是百分比，分母是10
+
+        -- 增伤
+        local targets = self._knights[2]
+        local value1 = defenserTitleInfo.active_value_7 / unit
+
+        -- 减伤
+        local value2 = defenserTitleInfo.active_value_8 / unit
+
+        -- 添加动画
+        addEntry(nil, targets, false, value1, true, value2)
+
+    end
+
+end
+
+-- 神炼加成
+
+function BattleLayer:_addPetAdditionEntry()
+
+    local entrySet = Entry.new()
+    self:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+    local function addEntry(petData, key, position, scale)
+
+        local PetAdditionEntry = require "app.scenes.battle.entry.PetAdditionEntry"
+        -- 战宠加成特效
+        local petEntry = PetAdditionEntry.create(petData, {pos = cc.p(position[1], position[2]), scale = scale}, self)
+        entrySet:addEntryToNewQueue(petEntry, petEntry.updateEntry, nil, key)
+
+        entrySet:addOnceEntryToQueue(nil, function()
+
+            local ConfigHelper = require "app.common.ConfigHelper"
+            local petInfo = ConfigHelper.get("pet_info", petData.id, petData.rank)
+            local characterInfo = ConfigHelper.get("character_performance", petInfo.res_id)
+
+            local arr = string.split(characterInfo.ui_character, "_")
+            local pet = arr[3]
+
+            local petSp = string.format("sp_zc_%s_light", pet)
+
+            local SkeletonEntry = require "app.scenes.battle.entry.SkeletonEntry"
+            local petSkeleton = SkeletonEntry.new({
+                spId = petSp,
+                x = position[1],
+                y = position[2],
+                scaleX = scale,
+                scaleY = scale
+            }, nil, self, nil, true)
+
+            petSkeleton:jumpToEvent("appear")
+            self:addToPetNode(petSkeleton:getObject())
+
+            if key == "pet1" then
+                self._petSkeleton1 = petSkeleton
+            elseif key == "pet2" then
+                self._petSkeleton2 = petSkeleton
+            end
+
+            petSkeleton:retainEntry()
+
+            return true
+
+        end, nil, key)
+
+    end
+
+    -- 文字效果
+    local function createPetAdditionParams(petCard)
+
+        local ConfigHelper = require "app.common.ConfigHelper"
+        local petInfo = ConfigHelper.get("pet_info", petCard.petId, petCard.rank)
+        local petAdditionInfo = ConfigHelper.get("pet_addition", petInfo.addition_id, petCard.star)
+
+        local params = {}
+        for i=1, 6 do
+            for j=1, 2 do
+                local type1 = petAdditionInfo[string.format("type_%s%s", i, j)]
+                if type1 ~= 0 then
+                    local value1 = petAdditionInfo[string.format("value_%s%s", i, j)]
+                    local key = tostring(i)
+                    params[key] = params[key] or {}
+                    local _, strValue = GlobalFunc.getAttrDesc(type1, value1)
+                    table.insert(params[key], {type = type1, value = strValue})
+                end
+            end
+        end
+        return params
+
+    end
+
+    entrySet:addOnceEntryToQueue(nil, function()
+
+        local PetAdditionNumEntry = require "app.scenes.battle.entry.PetAdditionNumEntry"
+
+        if self._pets[1] then
+            local cardConfig = self._pets[1]:getCardConfig()
+            local params = createPetAdditionParams(cardConfig)
+
+            if table.nums(params) > 0 and cardConfig.addtionActive then
+
+                -- 我方战宠加成特效播放的位置是后排中间人的位置
+                local position = LocationFactory.getSelfPositionByIndex(7)
+                local scale = LocationFactory.getScaleByPosition(position)
+                -- 战宠加成特效
+                addEntry(cardConfig, "pet1", position, scale)
+
+                local entrySet1 = Entry.new()
+                entrySet:addEntryToQueue(entrySet1, entrySet1.updateEntry, nil, "pet1")
+                for pos, param in pairs(params) do
+                    if self._knights[1][pos] then
+                        local entry = PetAdditionNumEntry.create(param, self._knights[1][pos], self)
+                        entrySet1:addEntryToNewQueue(entry, entry.updateEntry)
+                    end
+                end
+            end
+        end
+
+        if self._pets[2] then
+            local cardConfig = self._pets[2]:getCardConfig()
+            local params = createPetAdditionParams(cardConfig)
+
+            if table.nums(params) > 0 and cardConfig.addtionActive then
+
+                -- 我方战宠加成特效播放的位置是后排中间人的位置
+                local position = LocationFactory.getEnemyPositionByIndex(7)
+                local scale = LocationFactory.getScaleByPosition(position)
+                -- 战宠加成特效
+                addEntry(cardConfig, "pet2", position, scale)
+
+                local entrySet1 = Entry.new()
+                entrySet:addEntryToQueue(entrySet1, entrySet1.updateEntry, nil, "pet2")
+                for pos, param in pairs(params) do
+                    if self._knights[2][pos] then
+                        local entry = PetAdditionNumEntry.create(param, self._knights[2][pos], self)
+                        entrySet1:addEntryToNewQueue(entry, entry.updateEntry)
+                    end
+                end
+            end
+        end
+
+        return true
+    end)
+end
+
+-- 神器套装表现
+function BattleLayer:_addArtifactAdditionEntry()
+    local SpEntry = require "app.scenes.battle.entry.SpEntry"
+    local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+    local function addArtifactShowEntry(entrySet, knight, identity, index)
+        local getPosition = identity == 1 and LocationFactory.getSelfPositionByIndex or LocationFactory.getEnemyPositionByIndex
+        local position = getPosition(knight:getLocation())
+        local scale = LocationFactory.getScaleByPosition(position)
+        local ArtifactSp = SpEntry.new({
+                spId = BattleFieldConst.sp.BATTLE_ARTIFACT_SP[index],
+                scaleX = scale * 1.2,
+                scaleY = scale * 1.2,
+                x = position[1],
+                y = position[2],
+            },
+            knight,
+            self,
+            false,
+            true
+        )
+        self:addToNormalSpNode(ArtifactSp:getObject())
+        entrySet:addEntryToNewQueue(ArtifactSp, ArtifactSp.updateEntry)
+    end
+
+    local knights = self._knights
+    -- 先是套装特效
+    local showEntrySet = Entry.new()
+    self:addEntryToQueue(showEntrySet, showEntrySet.updateEntry)
+
+    showEntrySet:addOnceEntryToQueue(nil, function()
+        for _, knight in pairs(knights[1]) do
+            local artifact = knight:getCardConfig().artifact
+            if artifact and artifact.id > 0  then
+                addArtifactShowEntry(showEntrySet, knight, 1, 1)
+            end
+        end
+        for _, knight in pairs(knights[2]) do
+            local artifact = knight:getCardConfig().artifact
+            if artifact and artifact.id > 0 then
+                addArtifactShowEntry(showEntrySet, knight, 2, 1)
+            end
+        end
+        return true
+    end)
+
+    -- 套装属性增益飘字
+    local attrEntrySet = Entry.new()
+    self:addEntryToQueue(attrEntrySet, attrEntrySet.updateEntry)
+
+    attrEntrySet:addOnceEntryToQueue(nil, function()
+        local ArtifactAdditionNumEntry = require "app.scenes.battle.entry.ArtifactAdditionNumEntry"
+        local function addArtifactAttrShow(identity)
+            local subEntrySet = nil
+            for _, knight in pairs(knights[identity]) do
+                local artifact = knight:getCardConfig().artifact
+                if artifact then
+                    local addAttrs = artifact.addAttrs
+                    if table.nums(addAttrs) > 0 then
+                        addArtifactShowEntry(attrEntrySet, knight, identity, 2)
+                        -- 飘字
+                        local txts = {}
+
+                        for k, v in pairs(addAttrs) do
+                            if txts[k] == nil then
+                                txts[k] = {type=k, value=v}
+                            else
+                                txts[k].value = txts[k].value + v
+                            end
+                        end
+
+                        for _, text in pairs(txts) do
+                            local _, strValue = GlobalFunc.getAttrDesc(text.type, text.value)
+                            text.value = strValue
+                        end
+
+                        local ArtifactEntry = ArtifactAdditionNumEntry.create({content = txts, buffType = BattleFieldConst.cfg.ARTIFACT_ADD}, knight, self)
+                        if not subEntrySet then
+                            subEntrySet = Entry.new()
+                            attrEntrySet:addEntryToNewQueue(subEntrySet, subEntrySet.updateEntry)
+                        end
+                        subEntrySet:addEntryToNewQueue(ArtifactEntry, ArtifactEntry.updateEntry)
+                    end
+                end
+            end
+        end
+        addArtifactAttrShow(1)
+        addArtifactAttrShow(2)
+        return true
+    end)
+
+    local descEntrySet = Entry.new()
+    self:addEntryToQueue(descEntrySet, descEntrySet.updateEntry)
+    descEntrySet:addOnceEntryToQueue(nil, function()
+        local ArtifactAdditionNumEntry = require "app.scenes.battle.entry.ArtifactAdditionNumEntry"
+        local function addArtifactAttrShow(identity)
+            local subEntrySet = nil
+            for _, knight in pairs(knights[identity]) do
+                local artifact = knight:getCardConfig().artifact
+                if artifact then
+                    local descAttrs = artifact.descAttrs
+                    if table.nums(descAttrs) > 0 then
+                        addArtifactShowEntry(descEntrySet, knight, identity, 3)
+                        -- 飘字
+                        local txts = {}
+
+                        for k, v in pairs(descAttrs) do
+                            if txts[k] == nil then
+                                txts[k] = {type=k, value=v}
+                            else
+                                txts[k].value = txts[k].value + v
+                            end
+                        end
+
+                        for _, text in pairs(txts) do
+                            local _, strValue = GlobalFunc.getAttrDesc(text.type, text.value)
+                            text.value = strValue
+                        end
+
+                        local ArtifactEntry = ArtifactAdditionNumEntry.create({content = txts, buffType = BattleFieldConst.cfg.ARTIFACT_DESC}, knight, self)
+                        if not subEntrySet then
+                            subEntrySet = Entry.new()
+                            descEntrySet:addEntryToNewQueue(subEntrySet, subEntrySet.updateEntry)
+                        end
+                        subEntrySet:addEntryToNewQueue(ArtifactEntry, ArtifactEntry.updateEntry)
+                    end
+                end
+            end
+        end
+        addArtifactAttrShow(1)
+        addArtifactAttrShow(2)
+        return true
+    end)
+end
+
+function BattleLayer:_addSecretTreasureEntry( ... )
+    local entrySet = Entry.new()
+    self:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+    local function addEntry(position, scale)
+
+        local SecretTreasureEntry = require "app.scenes.battle.entry.SecretTreasureEntry"
+        -- 战宠加成特效
+        local secretEntry = SecretTreasureEntry.new({pos = cc.p(position[1], position[2]), scale = scale}, self)
+        entrySet:addEntryToNewQueue(secretEntry, secretEntry.updateEntry)
+
+    end
+
+    entrySet:addOnceEntryToQueue(nil, function()
+
+        if self._secretTreasures[1] then
+            local position = LocationFactory.getSelfPositionByIndex(7)
+            local scale = LocationFactory.getScaleByPosition(position)
+            addEntry(position, scale)
+        end
+
+        if self._secretTreasures[2] then
+            local positionEnemy = LocationFactory.getEnemyPositionByIndex(7)
+            local scaleEnemy = LocationFactory.getScaleByPosition(positionEnemy)
+            addEntry(positionEnemy, scaleEnemy)
+        end
+
+        return true
+    end)
+end
+
+--金法术战前充能表现
+function BattleLayer:_addMagicChargingEntry()
+
+    local knights = self._knights
+
+    local entrySet = Entry.new()
+    self:addEntryToQueue(entrySet, entrySet.updateEntry)
+
+
+    --法术出现
+    local function addMagicShow(entrySet, knight, identity)
+        local entrySub = Entry.new()
+
+        local MagicReadyEntry = require "app.scenes.battle.entry.MagicReadyEntry"
+        local readyEntry = MagicReadyEntry.create(knight:getCardConfig(), knight, self)
+        entrySub:addEntryToQueue(readyEntry, readyEntry.updateEntry)
+
+        local MagicChargeBeginEntry = require "app.scenes.battle.entry.MagicChargeBeginEntry"
+        local beginEntry = MagicChargeBeginEntry.create(knight:getCardConfig(), knight, self)
+        entrySub:addEntryToQueue(beginEntry, beginEntry.updateEntry)
+
+        entrySet:addEntryToQueue(entrySub, entrySub.updateEntry, nil, knight)
+
+    end
+
+    --背景半透明背景
+    local function addBlackBgEntry( entrySet )
+        local hasGoldMagic = false
+        for k, knight in pairs(knights[1]) do
+            if knight:hasGoldMagic() then
+                hasGoldMagic = true
+            end
+        end
+
+        if not hasGoldMagic then
+            for k, knight in pairs(knights[2]) do
+                if knight:hasGoldMagic() then
+                    hasGoldMagic = true
+                end
+            end
+        end
+
+        if hasGoldMagic then
+            local MagicBackEntry = require "app.scenes.battle.entry.MagicBackEntry"
+            local backEntry = MagicBackEntry.create(nil, nil, self)
+            entrySet:addEntryToQueue(backEntry, backEntry.updateEntry)
+        end
+
+    end
+    --我方、敌方同时添加
+    entrySet:addOnceEntryToQueue(nil, function()
+
+        --背景值添加一次
+        addBlackBgEntry(entrySet)
+
+        -- 倒序添加防止覆盖的问题
+
+        for i = 1, 6 do
+            local knight = knights[1][tostring(i)]
+            if knight and knight:hasGoldMagic() then
+                addMagicShow(entrySet, knight, 1)
+            end
+        end
+
+        for k, knight in pairs(knights[2]) do
+            if knight:hasGoldMagic() then
+                addMagicShow(entrySet, knight, 2)
+            end
+        end
+
+        return true
+    end)
+end
+
+
+-- 播放法阵或护盾
+-- 在AttackEntryHelper.getEnergyBuffSpInfo接口获取表现配置
+function BattleLayer:playGuardAnimation(guardId, identity)
+
+    local BattleFieldConst = require "app.scenes.battle.BattleFieldConst"
+
+    local AttackEntryHelper = require("app.scenes.battle.entry.AttackEntryHelper")
+    --隐藏现在所有的盾和法阵
+    self:setGuardVisible(identity,false)
+
+    local spInfo = AttackEntryHelper.getEnergyBuffSpInfo(guardId)
+    local readyParams = spInfo.ready
+
+    self._guardEntry[identity][guardId] = {}
+    local guardList = self._guardEntry[identity][guardId]
+
+    for i=1, #readyParams do
+        local readyInfo = readyParams[i]
+        if readyInfo.id then
+
+            --盾的层级
+            local readyOrder = readyInfo.order
+
+            local positionParam = identity == 1 and LocationFactory.MINE_MIDDLE or LocationFactory.ENEMY_MIDDLE
+            local position = LocationFactory.getPositionByHeight(positionParam, 2)
+            local scale = LocationFactory.getScaleByPosition(position)
+
+            local SpEntry = require "app.scenes.battle.entry.SpEntry"
+            local spEntry = SpEntry.new(
+                {
+                    spId = readyInfo.id,
+                    x = position[1],
+                    y = position[2] + (readyInfo.y or 0),
+                    scaleX = scale * (readyInfo.scale or 1),
+                    scaleY = scale * (readyInfo.scale or 1),
+                },
+                nil,
+                self
+            )
+
+            spEntry:retainEntry()
+            if readyOrder == 1 then
+                self:addToGuardNode1(spEntry:getObject())
+            else
+                self:addToGuardNode(spEntry:getObject())
+            end
+
+            guardList[#guardList+1] = spEntry
+        end
+    end
+    --记录添加的护盾
+    local guardShowList = self._guardShow[identity]
+    guardShowList[#guardShowList + 1] = guardId
+end
+
+--设置护盾或法阵可见性，3.4.0优化为支持法阵和护罩一起
+function BattleLayer:_setGuardVisible(guardList, visible)
+    if type(guardList) ~= "table" then return end
+    for i=1, #guardList do
+        local entry = guardList[i]
+        entry:setVisible(visible)
+    end
+end
+
+--玄女盾受击表现
+function BattleLayer:playHitGuardAnimation(identity)
+
+    if not self._guardEntry[identity][1] or #(self._guardEntry[identity][1]) == 0 then return end
+
+    local entrySet = Entry.new()
+
+    -- 先隐藏原来的盾
+    entrySet:addOnceEntryToQueue(nil, function()
+        self:_setGuardVisible(self._guardEntry[identity][1], false)
+        return true
+    end)
+    --玄女盾配置
+    local AttackEntryHelper = require("app.scenes.battle.entry.AttackEntryHelper")
+    local spInfo = AttackEntryHelper.getEnergyBuffSpInfo(1)
+    local spId = spInfo.hitId
+
+    local positionParam = identity == 1 and LocationFactory.MINE_MIDDLE or LocationFactory.ENEMY_MIDDLE
+    local position = LocationFactory.getPositionByHeight(positionParam, 2)
+    local scale = LocationFactory.getScaleByPosition(position)
+
+    local SpEntry = require "app.scenes.battle.entry.SpEntry"
+    local spEntry = SpEntry.new(
+        {
+            spId = spId,
+            x = position[1],
+            y = position[2],
+            scaleX = scale * 1.2,
+            scaleY = scale * 1.2,
+        },
+        nil,
+        self
+    )
+
+    self:addToGuardNode1(spEntry:getObject())
+    entrySet:addEntryToQueue(spEntry, spEntry.updateEntry)
+
+    entrySet:addOnceEntryToQueue(nil, function()
+        self:_setGuardVisible(self._guardEntry[identity][1], true)
+        return true
+    end)
+
+    self:addEntryToNewQueue(entrySet, entrySet.updateEntry)
+
+end
+
+--停止1金或紫金全局法阵
+function BattleLayer:stopGuardAnimation(identity, guardId)
+
+    local isAll = not guardId
+
+    for k, entryList in pairs(self._guardEntry[identity]) do
+        if isAll then
+            for i=1, #entryList do
+                local entry = entryList[i]
+                entry:releaseEntry()
+            end
+        elseif k == guardId then
+            for i=1, #entryList do
+                local entry = entryList[i]
+                entry:releaseEntry()
+            end
+            -- 更新法阵显示
+            self:_updateGuardShow(identity, guardId)
+
+            self._guardEntry[identity][k] = nil
+
+            break
+        end
+    end
+
+    if isAll then
+        self._guardEntry[identity] = {}
+        self._guardShow[identity] = {}
+    end
+
+end
+
+function BattleLayer:_updateGuardShow(identity, guardId)
+    local guardShowList = self._guardShow[identity]
+    --不会重复添加护盾，所以列表中保存的都是唯一的
+    --删除当前显示的护盾id
+    local isDeleteCurGuard = false --删除的是否是当前显示的护盾
+    if #guardShowList > 0 then
+        isDeleteCurGuard = guardShowList[#guardShowList] == guardId
+        for i=#guardShowList, 1, -1 do
+            if guardShowList[i] == guardId then
+                table.remove( guardShowList, i)
+                break
+            end
+        end
+    end
+    --替换显示删除后位于队列尾部最近添加的护盾
+    if #guardShowList > 0 and isDeleteCurGuard then
+        local curGuardId = guardShowList[#guardShowList]
+        self:_setGuardVisible(self._guardEntry[identity][curGuardId], true)
+    end
+end
+
+function BattleLayer:_setGuardShow(identity, visible)
+    local guardShowList = self._guardShow[identity]
+    --不会重复添加护盾，所以列表中保存的都是唯一的
+    --替换显示位于队列尾部最近添加的护盾
+    if #guardShowList > 0 then
+        local curGuardId = guardShowList[#guardShowList]
+        self:_setGuardVisible(self._guardEntry[identity][curGuardId], visible)
+    end
+end
+
+function BattleLayer:setGuardVisible(identity, visible, guardId)
+
+    local isAll = not guardId
+    --设置全部可见，改为只显示最近添加的护盾
+    if isAll and visible == true then
+        self:_setGuardShow(identity, visible)
+        return
+    end
+
+    for k, entryList in pairs(self._guardEntry[identity]) do
+        if isAll then
+            self:_setGuardVisible(entryList, visible)
+        elseif k == guardId then
+            self:_setGuardVisible(entryList, visible)
+            break
+        end
+    end
+end
+
+--金神兽战前怒吼表现
+function BattleLayer:_addPetRoarEntry()
+
+    local zeroRound = rawget(self._message, "zero_round")
+    local BattleHelper = require("app.scenes.battle.BattleHelper")
+    if zeroRound then
+        local PetRoarEntry = require "app.scenes.battle.entry.PetRoarEntry"
+        local PetRoarBuffEntry = require "app.scenes.battle.entry.PetRoarBuffEntry"
+        local result = self._battleReportResult
+        local finalEntrySet = require("app.scenes.battle.entry.Entry").new()
+        local rounds = zeroRound.rounds or {}
+        for _, round in ipairs(rounds) do
+            local attackPos = rawget(round, "attack_pos")
+            local petData = nil
+            local data = {}
+            local order, curPos = BattleHelper.getOrderAndPosByIndicate(attackPos.indicate)
+            local isMyself = order == 1
+            --战吼只有正常情况下7号位置生效
+            --4.5.0新增神兽将类型，处理上阵多个神兽表现
+            if isMyself then
+                if curPos == 7 then
+                    petData = result:getHeroPetInfos()
+                else
+                    local knights = result:getKnightInfos()
+                    if knights and knights[curPos] then
+                        petData = knights[curPos]
+                    end
+                end
+                data.tween = "battle/tween/tween_petappear_bule.json"
+            else
+                if curPos == 7 then
+                    petData = result:getEnemyPetInfos()
+                else
+                    local knights = result:getMonsterInfos()
+                    if knights and knights[curPos] then
+                        petData = knights[curPos]
+                    end
+                end
+                data.tween = "battle/tween/tween_petappear_red.json"
+            end
+            --当前神兽将上阵时关闭战吼表现，神将只添加天赋id不显示图标
+            if petData and curPos ~= 7 then
+                local function eventHandler()
+                    local roars = round.roars or {}
+                    for _, roar in ipairs(roars) do
+                        local indicate = roar.member.indicate
+                        local talents = roar.talents or {}
+                        local kOrder, kPos = BattleHelper.getOrderAndPosByIndicate(indicate)
+                        local knight = self:getKnightByIdAndPos(kOrder, kPos)
+                        if knight ~= nil then
+                            for j=1, math.min(2, #talents) do
+                                local talentId = talents[j]
+                                -- 上阵的神兽天赋图标隐藏，只添加天赋id，不显示
+                                knight:addTalentWithoutDisplay(talentId)
+                            end
+                        end
+                    end
+                    return true
+                end
+                finalEntrySet:addEntryToQueue(nil, eventHandler)
+            elseif petData and curPos == 7 then
+                local petId = petData.petId
+                local petRank = petData.rank
+
+                local petInfo = G_ConfigHelper.get("pet_info", petId, petRank)
+                local characterInfo = G_ConfigHelper.get("character_performance", petInfo.res_id)
+                local spId = characterInfo.ui_character
+                data.spId = spId
+
+                local playInfo = G_ConfigHelper.get("goldpet_play_info", petInfo.pre_skill_id,1)
+                data.skillName = isMyself and playInfo.fight_name or playInfo.fight_name + 1
+                local curEntrySet = require("app.scenes.battle.entry.Entry").new()
+                local function eventHandler(event)
+                    if event == "buff" then
+                        local roars = round.roars or {}
+                        local isAdd = {}
+                        for _, roar in ipairs(roars) do
+                            local indicate = roar.member.indicate
+                            local talents = roar.talents or {}
+                            local kOrder, kPos = BattleHelper.getOrderAndPosByIndicate(indicate)
+                            local knight = self:getKnightByIdAndPos(kOrder, kPos)
+                            if knight ~= nil then
+                                local entrySet = require("app.scenes.battle.entry.Entry").new()
+                                --目前最多2个站前怒吼位置，预留1个给金法术
+                                local index = 0
+                                for j=1, math.min(2, #talents) do
+                                    local talentId = talents[j]
+                                    local talentInfo = G_ConfigHelper.get("knight_talent_info", talentId)
+                                    -- 只添加，不显示
+                                    knight:addTalentWithoutDisplay(talentId)
+                                    local curTalentCount = knight:getDisplayTalentCount()
+                                    --神兽站前怒吼一个位置只显示1个icon，策划要求的
+                                    local FileUtils = cc.FileUtils:getInstance()
+                                    local isHaveIcon = FileUtils:isFileExist(FileUtils:fullPathForFilename(G_Url:getText_gpIcon(talentInfo.talent_text)))
+                                    if not isAdd[indicate] and isHaveIcon then
+                                        local tweenData = {
+                                            tween = talentInfo.talent_trigger_type == 2 and "tween_petappear_bule_buff" or "tween_petappear_red_buff",
+                                            icon = talentInfo.talent_text,
+                                            position = cc.p(-90, 160 - (index + curTalentCount) * 60)
+                                        }
+                                        tweenData.tween = string.format("battle/tween/%s.json", tweenData.tween)
+                                        local entry = PetRoarBuffEntry.create(tweenData, tweenData, knight, self, function(event)
+                                            if event == "finish" then
+                                                knight:addTalentDisplay(talentId, tweenData.position)
+                                            end
+                                        end)
+                                        entrySet:addEntryToNewQueue(entry, entry.updateEntry)
+                                        isAdd[indicate] = true
+                                        index = index + 1
+                                    end
+                                end
+                                curEntrySet:addEntryToNewQueue(entrySet, entrySet.updateEntry)
+                            end
+                        end
+                    end
+                end
+                local entry = PetRoarEntry.create(data, data, nil, self, eventHandler)
+                curEntrySet:addEntryToQueue(entry, entry.updateEntry)
+                curEntrySet:addEntryToQueue(nil, function(_, frameIndex)
+                    if frameIndex >= 15 then
+                        return true
+                    end
+                    return false
+                end)
+                finalEntrySet:addEntryToQueue(curEntrySet, curEntrySet.updateEntry)
+            end
+        end
+        self:addEntryToQueue(finalEntrySet, finalEntrySet.updateEntry)
+    end
+end
+
+--星君上阵
+function BattleLayer:addStarKnightToBattle(identity,pos, isShowInfo)
+    if not identity or not pos then return end
+
+    local knights = self._knights[identity]
+    local starKnights = self._starKnights[identity]
+
+    if starKnights and starKnights[tostring(pos)] then
+
+        local cardSprite = starKnights[tostring(pos)]
+        if not cardSprite:getParent() then
+	        if identity == 1 then
+	            local position = LocationFactory.getSelfPositionByIndex(pos)
+	            self:addToCardNode(cardSprite, position[2]*-1 - pos)
+	        elseif identity == 2 then
+	            local position = LocationFactory.getEnemyPositionByIndex(pos)
+	            self:addToCardNode(cardSprite, position[2]*-1 + pos)
+	        end
+	    end
+
+        if knights[tostring(pos)] and knights[tostring(pos)]:isDead() ~= true then
+            self:assertError(nil,"StarKnight pos repeat")
+        end
+
+        knights[tostring(pos)] = cardSprite
+        cardSprite:setVisible(true)
+
+        if isShowInfo then
+            cardSprite:setKnightAllInfoState(true)
+        end
+    end
+end
+
+--召唤物上阵
+function BattleLayer:addSummonToBattle(identity,summonId,isShowInfo)
+
+    if not identity or not summonId then return end
+    local knights       = self._knights[identity]
+    local cardSprite    = self._summons[summonId]
+    self:assertError(cardSprite, string.format("No Summon is BattleLayer->summons,[ID = %s]",summonId))
+
+    local pos,baseId = 0,0
+    local masterId = 0
+    local otherKnight = {}
+    if cardSprite then
+        pos = cardSprite:getSummonPos()
+        baseId = cardSprite:getSummonBaseId()
+        local masterId = cardSprite:getMasterId()
+        if masterId > 0 then
+            identity = cardSprite:getIdentity()
+            knights       = self._knights[identity]
+        end
+        if not cardSprite:getParent() then
+            if identity == 1 then
+                local position = LocationFactory.getSelfPositionByIndex(pos)
+                if masterId > 0 then
+                    otherKnight = self._knights[2]
+                end
+
+                self:addToCardNode(cardSprite, position[2]*-1 - pos)
+            elseif identity == 2 then
+                local position = LocationFactory.getEnemyPositionByIndex(pos)
+                if masterId > 0 then
+                    otherKnight = self._knights[1]
+                end
+                self:addToCardNode(cardSprite, position[2]*-1 + pos)
+            end
+            --dump({identity = identity,pos = pos},"召唤物登场")
+        end
+
+        if masterId<=0 and  knights[tostring(pos)] and knights[tostring(pos)]:isDead() ~= true then
+            self:assertError(nil,"Summon pos repeat")
+        elseif masterId > 0  and  otherKnight[tostring(pos)] and otherKnight[tostring(pos)]:isDead() ~= true then
+            -- self:assertError(nil,"new Summon pos repeat")
+        end
+        knights[tostring(pos)] = cardSprite
+        cardSprite:setVisible(true)
+
+        if isShowInfo then
+            cardSprite:setKnightAllInfoState(true)
+        end
+    end
+    return pos,baseId,identity
+end
+--  Destription:    添加召唤物，封装方法收集错误日志
+function BattleLayer:_addSummons( cardSprite,summonId,pos )
+-->>Function
+    if self._summons[summonId] == nil then
+        self._summons[summonId] = cardSprite
+
+        self:assertError(checknumber(pos) > 0,"Summon pos is Unknown")
+
+        cardSprite:setSummonPos(pos)
+    else
+        self:assertError(nil,string.format("Summons Add repeat summonId = %s",summonId))
+    end
+end
+
+--5.3.0
+--将神将置入战场，目前仅用于神将重生，后续有其他需求继续扩展
+function BattleLayer:addKnightToBattle(identity,pos)
+    if not identity or not pos then return end
+
+    local knights = self._knights[identity]
+    local result = self._battleReportResult
+    local cards = identity == 1 and result:getKnightInfos() or result:getMonsterInfos()
+    local data = self:_getKnightUnitDataByOrderAndPos(identity, pos)
+
+    if data:isKnight() then
+        local card = cards[pos]
+        local HeroCardSprite = identity == 1 and require("app.scenes.battle.HeroCardSprite") or require("app.scenes.battle.EnemyCardSprite")
+        local cardSprite = HeroCardSprite.new(card, nil, self._double, self)
+        local position = identity == 1 and LocationFactory.getSelfPositionByIndex(pos) or LocationFactory.getEnemyPositionByIndex(pos)
+        local scale = LocationFactory.getScaleByPosition(position)
+        cardSprite:setPosition(position[1], position[2])
+        cardSprite:setScale(scale)
+
+        self:addToCardNode(cardSprite, position[2]*-1 - pos)
+        if knights[tostring(pos)] and knights[tostring(pos)]:isDead() ~= true then
+            self:assertError(nil,"rebornKnight pos repeat")
+        end
+        knights[tostring(pos)] = cardSprite
+        cardSprite:setVisible(true)
+
+        local infoHandler = self._cardInfoNode:addCardInfo(card,data)
+        cardSprite:resetCardSpine(infoHandler)
+        cardSprite:setKnightAllInfoState(true)
+        cardSprite:updateUIByData(data)
+        -- if data.isDead then
+        --     self:_removeKnight(nil,cardSprite)
+        -- end
+    end
+end
+
+-->>Function
+--    Destription:    检查后端战报是否异常的方法
+function BattleLayer:checkReportServerError(  )
+
+    if self._battleReportErrorMsg ~= nil then
+        return
+    end
+
+    -- DEBUG模式下自动检查所有战报，如果有问题记录下来
+    local battleReport = self._pack.msg
+    if battleReport then
+        local isPass,errMsg = require("app.scenes.battle.BattleReportCheck").checkReport(battleReport)
+        self._battleReportErrorMsg = isPass and nil or errMsg
+        if DEBUG_FPS and not isPass then
+            dumpTableToFile(tostring(errMsg).."@"..tostring(G_ServerTime:getTime())..".lua",nil,battleReport)
+        end
+    end
+end
+
+--7.8.0
+--灵武更新
+function BattleLayer:updateLingWuInfo(data,playSkill)
+    if data and data[1] and data[1].member then
+        local identity = math.floor(data[1].member.indicate / 100)
+        if self._lingwus[identity] and self._lingwus[identity].updateLingHuos then
+            self._lingwus[identity]:updateLingHuos(data,playSkill)
+        end
+    end
+end
+
+return BattleLayer
+

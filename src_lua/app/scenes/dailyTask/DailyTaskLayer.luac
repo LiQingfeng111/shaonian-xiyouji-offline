@@ -1,0 +1,664 @@
+--[====================[
+    日常任务和成就UI
+    kaka
+]====================]
+local DailyTaskLayer = class("DailyTaskLayer",function()
+    return display.newLayer()
+end)
+
+
+local DailyTaskCell = require ("app.scenes.dailyTask.DailyTaskCell")
+local AchievementCell = require ("app.scenes.dailyTask.DailyAchievementCell")
+
+--宝箱icon名称
+local RewardBoxIconName = {
+    {"baoxiangtong_guan", "baoxiangtong_kai", "baoxiangtong_kong"},
+    {"baoxiangyin_guan", "baoxiangyin_kai", "baoxiangyin_kong"},
+    {"baoxiangjin_guan", "baoxiangjin_kai", "baoxiangjin_kong"},
+    {"baoxiangjinlong_guan", "baoxiangjinlong_kai", "baoxiangjinlong_kong"},
+    {"baoxiangjinlong1_guan", "baoxiangjinlong1_kai", "baoxiangjinlong1_kong"},
+    {"baoxiangjinlong2_guan", "baoxiangjinlong2_kai", "baoxiangjinlong2_kong"}
+}
+
+DailyTaskLayer.MAX_BOX_NUM = 6      --最大5个积分宝箱
+
+DailyTaskLayer.MAX_LAYER_COUNT = 4--最多页签数
+DailyTaskLayer.DAILY_LAYER_INDEX = 1--日常
+DailyTaskLayer.GUILD_LAYER_INDEX = 2--帮派
+DailyTaskLayer.RANDOM_LAYER_INDEX = 3--三界悬赏
+DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX = 4--成就
+
+---=========
+---@initTabTag 首次进入的页签
+---=========
+function DailyTaskLayer:ctor(initTabTag)
+    assert(initTabTag or type(initTabTag) == "number", "invalide initTabTag" .. tostring(initTabTag))
+
+    self._commonLayer = nil
+    --列表数据
+    self._listViewData = {}     --数据列表
+
+    --UI
+    self._csbNode = nil
+    self._btnTabs = {}   --页签
+    self._listView = {}       --ui列表
+    self._layerNodeBoards = {}--页签集合
+    self._curIndex = 1
+    self._curTab = initTabTag or 0--当前页签
+    self._tabIndex = {}
+    self._getAchiAward = false  --是否领取成就奖励
+
+    self._resetDailyAward = false  --是否重置日常任务
+
+    self:_resetTabIndex()
+
+    self:setNodeEventEnabled(true)
+
+end
+
+--优化，设置默认页签
+function DailyTaskLayer:_resetTabIndex( ... )
+    if self._curTab == 0 then
+        --没传页签的话，优先显示有红点的页签
+        if G_Me.achievementData:getNewAward() then
+            self._curTab = DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX
+        elseif G_Me.guildActivityData:hasRewardPoint() then
+            self._curTab = DailyTaskLayer.GUILD_LAYER_INDEX
+        elseif G_Me.randomTaskData:hasRedPoint() then
+            self._curTab = DailyTaskLayer.RANDOM_LAYER_INDEX
+        else
+            self._curTab = DailyTaskLayer.DAILY_LAYER_INDEX
+        end
+    end
+end
+
+function DailyTaskLayer:onEnter()
+    self._getAchiAward = false
+    self._resetDailyAward = false
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_INFO, self._onGetTaskList, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_AWARD, self._getDailyReward, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_ALL_AWARD, self._getAllDailyReward, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_UPDATE, self._updateDailyListView, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DAILY_TASK_UPDATE1, self._updateDailyListView1, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_ACHIEVEMENT_AWARD, self._getAchieveReward,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GET_ACHIEVEMENT_UPDATE, self._updateAchieveListView,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RED_POINT_UPDATE, self._updateRedPoints,self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_ACTIVITY_UPDATE_RED_POINT,self._updateRedPoints , self)
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("DailyTaskMainLayer","dailyTask"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    local bgImg = "bg_mission03"
+    if G_GameSetting:isAppHDTsPackage() then
+        DailyTaskLayer.MAX_BOX_NUM = 4
+        bgImg = "bg_createrole"
+    end
+    local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+    UpdateNodeHelper.updateCommonBackgroundImg(self._csbNode, {imgUrl=bgImg})
+
+    self._commonLayer = self._csbNode:getSubNodeByName("ProjectNode_common_layer")
+    self._commonLayer:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._commonLayer)
+
+    self._commonLayer:getSubNodeByName("ProjectNode_back"):setVisible(false)
+    local randomTaskVis = G_Responder.funcIsOpened(G_FunctionConst.FUNC_RANDOM_TASK)
+    local randomTaskBtn = self._csbNode:getSubNodeByName("Button_random_task")
+    randomTaskBtn:setVisible(false)
+
+    self:_initTabView()
+    --日常任务数据过期
+    if G_Me.dailyTaskData:isExpired() then
+        G_HandlersManager.dailyTaskHandler:sendDailyTaskInfoMsg()
+    end
+    
+    G_HandlersManager.achievementHandler:sendRefreshRechargeGetInfo()
+end
+
+function DailyTaskLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+
+    for k,v in pairs(self._listViewData) do
+        self._listViewData[k] = nil
+    end
+
+    for k,v in pairs(self._listView) do
+        self._listView[k] = nil
+    end
+
+    for k,v in pairs(self._layerNodeBoards) do
+        if v ~= nil then
+            v:removeFromParent(true)
+            self._layerNodeBoards[k] = nil
+        end
+    end
+
+    if(self._csbNode ~= nil)then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+    self._curTab = 0
+end
+
+function DailyTaskLayer:_onTabChange(index)
+    self._curIndex = index
+    index = self._tabIndex[index]
+
+    local listContainer = self._commonLayer:getSubNodeByName("Panel_con")
+    local listSize = listContainer:getContentSize()
+    local listParent = nil
+
+    --创建页签
+    if index == DailyTaskLayer.DAILY_LAYER_INDEX then--日常任务
+        local node = self._layerNodeBoards[index]
+        if nil == node then
+            node = cc.CSLoader:createNode(G_Url:getCSB("DailyTaskBoardLayer","dailyTask"))
+            listContainer:addChild(node)
+            node:setContentSize(listSize.width,listSize.height)
+            ccui.Helper:doLayout(node)
+            self._layerNodeBoards[index] = node
+        end
+        listParent = node:getSubNodeByName("Panel_list")
+    elseif index == DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX then--成就任务
+        local node = self._layerNodeBoards[index]
+        if nil == node then
+            node = cc.Layer:create()
+            listContainer:addChild(node)
+            node:setContentSize(listSize.width,listSize.height)
+            ccui.Helper:doLayout(node)
+            self._layerNodeBoards[index] = node
+        end
+        listParent = node
+    elseif index == DailyTaskLayer.GUILD_LAYER_INDEX then--帮派活跃
+        local node = self._layerNodeBoards[index]
+        if nil == node then
+            node = require("app.scenes.guild.GuildActivityPersonView").new(1,listSize)
+            listContainer:addChild(node)
+            node:setContentSize(listSize.width,listSize.height)
+            ccui.Helper:doLayout(node)
+            self._layerNodeBoards[index] = node
+        else
+            node:updateView()
+        end
+        listParent = node
+    elseif index == DailyTaskLayer.RANDOM_LAYER_INDEX then--三界悬赏
+        local node = self._layerNodeBoards[index]
+        if nil == node then
+            node = require("app.scenes.randomTask.RandomTaskMainLayer").new(false)
+            listContainer:addChild(node)
+            node:setContentSize(listSize.width,listSize.height)
+            ccui.Helper:doLayout(node)
+            node:setPositionY(-160)
+            self._layerNodeBoards[index] = node
+        end
+        listParent = node
+    end
+    self:_updateView(index)
+    --创建任务列表，目前需要处理的只有日常任务和成就任务
+    self:_initListData(index)
+    if not self._listView[index] and self._listViewData[index] and (#self._listViewData[index] > 0) then
+        self:_initListView(index, true,listParent)
+    end
+
+    for key, value in pairs(self._layerNodeBoards) do
+        value:setVisible(key == index)
+    end
+
+    self:_updateRedPoints()
+end
+
+--初始可视对象
+function DailyTaskLayer:_initTabView()
+    local nodeTabButtons = self._commonLayer:getSubNodeByName("ProjectNode_tab_buttons")
+
+    local funcOpen = {}
+    local noOpenTip = {}
+    funcOpen[1], noOpenTip[1]  = G_Responder.funcIsOpened(G_FunctionConst.FUNC_DAILY_TASK)
+    funcOpen[2], noOpenTip[2]  = G_Responder.funcIsOpened(G_FunctionConst.FUNC_GUILD)
+    funcOpen[3], noOpenTip[3]  = G_Responder.funcIsOpened(G_FunctionConst.FUNC_RANDOM_TASK)
+    funcOpen[4], noOpenTip[4]  = G_Responder.funcIsOpened(G_FunctionConst.FUNC_ACHIEVEMENT)
+
+    if funcOpen[2] then
+        local isGuild = G_Me.userData.guild_id > 0
+        funcOpen[2] = isGuild
+        noOpenTip[2] = G_lang.get("chat_gang_not_open")
+    end
+
+
+    --tab页签按钮数组
+    local tabs = {}
+    local tabNum = DailyTaskLayer.MAX_LAYER_COUNT
+    if G_GameSetting:isAppHDTsPackage() then
+        tabNum = 1
+        self._curIndex = 1
+    end
+
+    --HD提审包差异化
+    for i=1, tabNum do
+        if funcOpen[i] then
+            tabs[#tabs + 1] =  {text = G_lang.get("dailytask_tab_text_"..i), noOpen= not funcOpen[i], noOpenTips = noOpenTip[i]}
+            self._tabIndex[#tabs] = i
+            if self._curTab == i then
+                self._curIndex = #tabs
+            end
+        end
+    end
+
+    local params = {
+        tabs = tabs,
+        isBig = true,
+    }
+    self._tabButtons = require("app.common.TabButtonsHelper").updateTabButtons(
+        nodeTabButtons,params,handler(self,self._onTabChange))
+    self._tabButtons.setSelected(self._curIndex)
+
+end
+
+--创建列表
+function DailyTaskLayer:_initListView(index, withAni,listParent)
+    local index = index or DailyTaskLayer.DAILY_LAYER_INDEX
+
+    --没有创建过
+    if not self._listView[index] then
+        local size = listParent:getContentSize()
+        self._listView[index] = require("app.ui.WListView").new(size.width,size.height,586,155)
+        listParent:addChild(self._listView[index])
+        self._listView[index]:setPositionX(27)
+        self._listView[index]:setFirstCellPaddigTop(6)
+        if index == DailyTaskLayer.DAILY_LAYER_INDEX then
+            self._listView[index]:setCreateCell(function(view,idx)
+                return DailyTaskCell.new(handler(self, self._gotoModule),
+                    handler(self, self._sendGetDailyReward))
+            end)
+        elseif index == DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX then
+            self._listView[index]:setCreateCell(function(view,idx)
+                return AchievementCell.new(handler(self, self._gotoModule),
+                    handler(self, self._sendGetAchievementReward))
+            end)
+        end
+
+        self._listView[index]:setUpdateCell(function(view,cell,idx)
+            cell:setInfo(self._listViewData[index][idx+1],index)
+        end)
+    end
+
+    if self._listViewData[index] then
+        local withAni = withAni or false
+        self._listView[index]:setCellNums(#self._listViewData[index], withAni)
+    end
+
+end
+
+
+--更新其他UI
+function DailyTaskLayer:_updateView(index, withAni)
+    local curIndex = self._tabIndex[index or self._curIndex]
+    if curIndex == DailyTaskLayer.DAILY_LAYER_INDEX then
+        self:_updateDailyTaskUI(withAni)
+    end
+    self:_updateRedPoints()
+end
+
+--更新日常活动页签
+function DailyTaskLayer:_updateDailyTaskUI(withAni)
+    local node = self._layerNodeBoards[DailyTaskLayer.DAILY_LAYER_INDEX]
+    if node then
+        node:updateLabel("Text_reset_desc", {
+            text=G_lang.get("dailytask_reset_score"),
+            color=G_Colors.COLOR_SCENE_DESC_NORMAL,
+            outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize=2,
+            fontSize=22})
+
+        node:updateLabel("Text_score_title", {
+            text=G_lang.get("dailytask_current_score"),
+            color=G_Colors.COLOR_SCENE_DESC_NORMAL,
+            outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize=2,
+            fontSize=22})
+
+        self:_updateBoxStates(withAni)
+        require("app.common.UpdateNodeHelper").updateCommonAllGetNode(
+            node:getSubNodeByName("ProjectNode_all_get"),
+            handler(self,self._checkOnKeyVisible),
+            handler(self,self._onOneKeyDailyAwardClick),
+            G_FunctionConst.FUNC_GET_ALL_DAILY_REWARD
+        )
+    end
+end
+
+--刷新积分进度条
+function DailyTaskLayer:_updateScore(score, maxScore, withAni)
+    local node = self._layerNodeBoards[DailyTaskLayer.DAILY_LAYER_INDEX]
+    local scoreText = node:updateLabel("Text_score",{
+        color=G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize=2,
+        fontSize=22})
+    if withAni then
+        scoreText:updateTxtValue(tostring(score))
+    else
+        scoreText:setString(tostring(score))
+    end
+
+    local progressPanel = node:getSubNodeByName("LoadingBar_progress")
+    local score = score > maxScore and maxScore or score
+    progressPanel:setPercent(score/maxScore*100)
+end
+
+
+--更新宝箱状态
+function DailyTaskLayer:_updateBoxStates(withAni)
+    local dailyLayerNode = self._layerNodeBoards[DailyTaskLayer.DAILY_LAYER_INDEX]
+    local boxRewardData = G_Me.dailyTaskData:getBoxRewardDatas()
+    local boxRewardConfigData = G_Me.dailyTaskData:getBoxRewardConfigDatas()
+
+    local currentScore = boxRewardData and boxRewardData.value or 0
+
+    local maxRequireScore = 200   --宝箱中最大积分要求
+    for i = 1, #boxRewardConfigData do
+        local requireScore = tonumber(boxRewardConfigData[i]["require_value"])
+        if requireScore > maxRequireScore then
+            maxRequireScore = requireScore
+        end
+    end
+
+    if G_GameSetting:isAppHDTsPackage() then
+        dailyLayerNode:getSubNodeByName("Image_box5"):setVisible(false)
+        dailyLayerNode:getSubNodeByName("Image_box6"):setVisible(false)
+        maxRequireScore = 200   --宝箱中最大积分要求
+    end
+
+    --更新进度条和当前积分
+    self:_updateScore(currentScore, maxRequireScore, withAni)
+
+    local gotRewardBoxIdList = {}
+
+    --领奖记录
+    if nil ~= boxRewardData and boxRewardData["reward_id"] and #boxRewardData["reward_id"] > 0 then
+        gotRewardBoxIdList = boxRewardData["reward_id"]
+    end
+
+    local progressBar = dailyLayerNode:getSubNodeByName("Image_progress_bg")
+    local progressBarLength = progressBar:getContentSize().width
+    local progressBarUnit = progressBarLength/maxRequireScore
+
+    for i = 1, DailyTaskLayer.MAX_BOX_NUM do
+        local boxImage = dailyLayerNode:getSubNodeByName("Image_box" .. i)
+        boxImage:setVisible(i <= #boxRewardConfigData)
+
+        if i <= #boxRewardConfigData then
+            local boxId = boxRewardConfigData[i]["id"]
+            local requireScore = tonumber(boxRewardConfigData[i]["require_value"])
+            --设置宝箱状态
+            if currentScore < requireScore then
+                boxRewardConfigData[i]["getAward"] = 1 --不能领取
+            else
+                boxRewardConfigData[i]["getAward"] = 2 --可以领取
+                for j = 1, #gotRewardBoxIdList do
+                    if tonumber(boxId) == tonumber(gotRewardBoxIdList[j]) then
+                        boxRewardConfigData[i]["getAward"] = 3 --已领取
+                        break
+                    end
+                end
+            end
+
+            --宝箱积分要求
+            boxImage:updateLabel("Text_score_" .. i, {
+                text=G_lang.get("dailytask_progress_score",{score=requireScore}),
+                color=G_Colors.COLOR_SCENE_DESC_NOTE,
+                outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+                outlineSize=2,
+                fontSize=20
+            })
+
+            local state = boxRewardConfigData[i]["getAward"]
+            local iconName = RewardBoxIconName[i][state]
+
+            local fullPath = G_Url:getUI_icon(iconName)
+            boxImage:ignoreContentAdaptWithSize(false)
+            boxImage:loadTexture(fullPath, ccui.TextureResType.localType)
+            boxImage:removeChildByName("flash_effect")
+            boxImage:setPositionX(progressBarUnit*requireScore+20)
+            boxImage:addClickEventListenerEx(function ( ... )
+                if state == 2 then  --可领取
+                    G_HandlersManager.dailyTaskHandler:sendGetDailyTaskAward(boxRewardConfigData[i].id)
+                    return
+                end
+                G_Popup.newPopupFromTarget(function()
+                    return require("app.scenes.dailyTask.DailyTaskBoxRewardLayer").new(boxRewardConfigData[i])
+                end, boxImage, true)
+
+            end)
+
+            --可领奖状态
+            if 2 == state then
+                self:_addFlashEffect(boxImage)
+            end
+        end
+    end
+
+end
+
+
+--添加可领奖特效
+function DailyTaskLayer:_addFlashEffect(parent)
+    local lightEffect = require("app.effect.EffectNode").new("effect_box_light")
+    lightEffect:setAnchorPoint(0, 0)
+    lightEffect:play()
+    lightEffect:setName("flash_effect")
+    parent:addChild(lightEffect)
+    lightEffect:setPosition(parent:getContentSize().width - 20,parent:getContentSize().height * 0.5)
+end
+
+--更新红点
+function DailyTaskLayer:_updateRedPoints()
+    local updateRedPoint = function (tabIdx,bool)
+        for key, value in pairs(self._tabIndex) do
+            if value == tabIdx then
+                self._tabButtons.updateRedPoint(key,bool)
+                break
+            end
+        end
+    end
+
+    if(self._tabButtons ~= nil)then
+        local bool1 = checkbool(G_Me.dailyTaskData:getNewAward())
+        updateRedPoint(DailyTaskLayer.DAILY_LAYER_INDEX,bool1)
+
+        local bool2 = checkbool(G_Me.guildActivityData:isShowActivityRed())
+        updateRedPoint(DailyTaskLayer.GUILD_LAYER_INDEX,bool2)
+
+        local bool3 = checkbool(G_Me.randomTaskData:hasRedPoint())
+        updateRedPoint(DailyTaskLayer.RANDOM_LAYER_INDEX,bool3)
+
+        local bool4 = checkbool(G_Me.achievementData:getNewAward())
+        updateRedPoint(DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX,bool4)
+    end
+end
+
+--更新数据
+function DailyTaskLayer:_initListData(index)
+    if index == DailyTaskLayer.DAILY_LAYER_INDEX then
+        self._listViewData[index] = {}
+        self._listViewData[DailyTaskLayer.DAILY_LAYER_INDEX] = G_Me.dailyTaskData:getDailyTaskDatas(1)
+    elseif index == DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX then
+        self._listViewData[index] = {}
+        self._listViewData[DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX] = G_Me.achievementData:getAchievementListData(1)
+    end
+end
+
+function DailyTaskLayer:_updateDailyListView1()--更新刷冲特权的展示
+    self._listViewData[DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX] = {}
+    self._listViewData[DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX] = G_Me.achievementData:getAchievementListData(1)
+    self:_updateAchieveListView(nil)
+    self:_updateRedPoints()
+end
+
+
+-- --获取日常data 日常任务重置时需要
+function DailyTaskLayer:_onGetTaskList(data)
+    local curTab = self._tabIndex[self._curIndex]
+    --当前是日常任务页签 或 日常任务页签初始化过
+    if curTab == DailyTaskLayer.DAILY_LAYER_INDEX or self._listView[DailyTaskLayer.DAILY_LAYER_INDEX] then
+        self:_initListData(DailyTaskLayer.DAILY_LAYER_INDEX)
+        self:_initListView(DailyTaskLayer.DAILY_LAYER_INDEX, self._resetDailyAward)
+        self._resetDailyAward = false
+        self:_updateView(DailyTaskLayer.DAILY_LAYER_INDEX)
+    end
+    self:_updateRedPoints()
+end
+
+--更新日常任务进度
+function DailyTaskLayer:_updateDailyListView(data)
+    --没有创建过没必要更新
+    if self._listView[DailyTaskLayer.DAILY_LAYER_INDEX] then
+        self:_initListData(DailyTaskLayer.DAILY_LAYER_INDEX)
+        self._listView[DailyTaskLayer.DAILY_LAYER_INDEX]:setCellNums(#self._listViewData[DailyTaskLayer.DAILY_LAYER_INDEX], false)
+        self:_updateView(nil,true)
+    end
+end
+
+--更新成就列表进度
+function DailyTaskLayer:_updateAchieveListView(data)
+    if self._listView[DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX] then
+        if self._getAchiAward then
+            G_Me.achievementData:setDataIsDirty(true)
+            self._getAchiAward = false
+        end
+
+        self:_initListData(DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX)
+        self._listView[DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX]:setCellNums(#self._listViewData[DailyTaskLayer.ACHIEVEMENT_LAYER_INDEX], false)
+        self:_updateView()
+    else
+        --print("------------------------------ meiyou chuangjian")
+    end
+end
+
+--领奖返回
+function DailyTaskLayer:_getDailyReward(data)
+    if type(data) ~="table" then return end
+
+    if data.awards then
+        if rawget(data, "id") then
+            local DailyTaskData = require("app.data.DailyTaskData")
+            local DailyRewardInfo = require("app.cfg.daily_reward_info")
+            local rewardInfoType = DailyRewardInfo.get(data.id).require_type
+            --积分宝箱类型奖励 二级奖励弹窗
+            if DailyTaskData.DIALY_PROGRESS_TYPE == rewardInfoType then
+                G_Popup.awardTips(data.awards)
+                self:_updateView(1, true)
+                return  --不用刷新列表
+            else
+                G_Popup.awardTips(data.awards, function()
+
+                end)  --三级奖励弹窗
+
+                --让升级马上弹出
+                G_Responder.isLevelUp()
+            end
+        end
+    end
+end
+
+--领奖成就奖励返回
+function DailyTaskLayer:_getAchieveReward(data)
+    if type(data) ~="table" then return end
+
+    if data.awards then
+        G_Popup.awardTips(data.awards)
+    end
+end
+
+--一键领奖成就奖励返回
+function DailyTaskLayer:_getAllDailyReward(data)
+    if type(data) ~="table" then return end
+
+    if data.awards then
+        G_Popup.awardSummary(data.awards,nil,nil,function (  )
+            G_Responder.isLevelUp()
+        end)
+    end
+    self:_updateRedPoints()--需要更新红点
+    self._csbNode:getSubNodeByName("Panel_get_all"):hide()
+end
+
+--跳转场景
+function DailyTaskLayer:_gotoModule(funcId)
+    assert(type(funcId) == "number" and funcId > 0, "  DailyTaskLayer:_gotoModule funcId error ="..funcId)
+
+    if type(funcId) ~= "number" or funcId == 0  then return end
+
+    local params = nil
+
+    if funcId == G_FunctionConst.FUNC_FRIEND then
+        params = {1}  --好友列表
+    end
+
+    G_Responder.funcIsOpened(funcId, function()
+        local jumpFunc, isLayer, isPop = G_ModuleEntranceHelper.getEntranceByFuncId(funcId,params)
+        if isPop then
+            G_Popup.newPopup(jumpFunc)
+        else
+            G_ModuleDirector:pushModule(funcId, function ()
+                return jumpFunc()
+            end, isLayer)
+        end
+    end)
+end
+
+function DailyTaskLayer:_sendGetDailyReward(awardId)
+    --过期重置
+	if G_Me.dailyTaskData:isExpired() then
+		G_Popup.tip(G_lang.get("dailytask_txt_award_refreshed"))
+		self._resetDailyAward = true
+		G_HandlersManager.dailyTaskHandler:sendDailyTaskInfoMsg()
+	elseif type(awardId) == "number" then
+    	G_HandlersManager.dailyTaskHandler:sendGetDailyTaskAward(awardId)
+	elseif type(awardId) == "table" then
+        G_HandlersManager.dailyTaskHandler:sendGetDailyTaskAllAward(awardId)
+    end
+end
+
+function DailyTaskLayer:_sendGetAchievementReward(awardId)
+    if type(awardId) ~= "number" then return end
+
+    self._getAchiAward = true
+    if awardId == G_Me.achievementData.CONST_NUM_199991 then--领取奖励时，单独处理一下
+        local RechargeConst = require("app.const.RechargeConst")
+        local isForeverCard = G_Me.monthCardData:hasMothCardByType(RechargeConst.FOREVER_CARD_KIND)--判断是否拥有永久卡
+        if isForeverCard == true then
+            G_HandlersManager.achievementHandler:sendRefreshRechargeGetAward(awardId - G_Me.achievementData.CONST_NUM_199990)
+        else
+            G_Popup.tip(G_lang.get("lang_text_had_forevercard_get"))
+        end
+    elseif awardId == G_Me.achievementData.CONST_NUM_199992 then
+        G_HandlersManager.achievementHandler:sendRefreshRechargeGetAward(awardId - G_Me.achievementData.CONST_NUM_199990)
+    else
+        G_HandlersManager.achievementHandler:sendAchievementReward(awardId)
+    end
+end
+
+-->>Function
+--  Destription:    一键领取的可见性
+function DailyTaskLayer:_checkOnKeyVisible()
+    local bool = false
+    bool = bool or G_Me.dailyTaskData:hasAnyRewardCanGet(G_Me.dailyTaskData.DIALY_TASK_TYPE) > 0
+    return bool
+end
+
+-->>Function
+--  Destription:    一键领取
+function DailyTaskLayer:_onOneKeyDailyAwardClick()
+    local idList = {}
+    for _,taskData in pairs(self._listViewData[1]) do
+        if  tonumber(taskData["value"]) >= tonumber(taskData["require_value"]) then
+            idList[#idList + 1] = taskData.id
+        end
+    end
+    self:_sendGetDailyReward(idList)
+end
+
+return DailyTaskLayer

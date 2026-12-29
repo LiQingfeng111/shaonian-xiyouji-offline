@@ -1,0 +1,226 @@
+--[[
+	大地图
+]]
+
+local BigMapLayer = class("BigMapLayer", function()
+	return ccui.Layout:create()
+end)
+
+BigMapLayer.BUILD_TYPE_BLOCK_TMX = 1 --分块创建方式
+BigMapLayer.BLOCK_VISIBLE_SPACE = 560 --用于分块提前加载，防止黑块
+
+
+function BigMapLayer:ctor(mapSize)
+	self._scrollView = nil
+
+	self._mapSize = mapSize or cc.size(display.width,display.height)
+
+	self._mapViews = {}
+
+	self._buildType = 0
+
+	self._tmxFilePreName = nil
+	self._rows = 0
+	self._cols = 0
+	self._curPos = cc.p(0,0)
+
+	self:registerScriptHandler(function(event)
+        if event == "enter" then
+            self:onEnter()
+        elseif event == "exit" then
+            self:onExit()
+        elseif event == "cleanup" then
+        	self:onCleanup()
+        end
+    end)
+end
+
+function BigMapLayer:onEnter()
+	if self._scrollView ~= nil then return end
+
+	local scrollView = ccui.ScrollView:create()
+	self._scrollView = scrollView
+	scrollView:setBounceEnabled(false)
+	scrollView:setNodeEventEnabled(true)
+	scrollView:setAnchorPoint(cc.p(0,0))
+	self._scrollView:setDirection(ccui.ScrollViewDir.both)
+    self:addChild(scrollView)
+    local contentSize = self:getContentSize()
+    scrollView:setContentSize(contentSize.width,contentSize.height)
+    self._scrollView:setInnerContainerSize(self._mapSize)
+    self:_initMap()
+
+    scrollView:addTouchEventListenerEx(function(sender,event)
+  		if event == ccui.TouchEventType.moved then
+        	self:_onScollViewTouchMove(sender,event)
+        end
+    end)
+end
+
+function BigMapLayer:_onScollViewTouchMove(sender,event)
+	if self._buildType == BigMapLayer.BUILD_TYPE_BLOCK_TMX then
+		self:loadingMapInBlockTileTMXFile()
+	end
+end
+
+function BigMapLayer:_initMap()
+	if self._buildType == BigMapLayer.BUILD_TYPE_BLOCK_TMX then
+		self:loadingMapInBlockTileTMXFile()
+	end
+end
+
+--清理地图
+function BigMapLayer:cleanMap()
+	if self._scrollView then
+		self._scrollView:removeAllChildren()
+	end
+	self._mapViews = {}
+end
+
+--设置当前地图位置
+function BigMapLayer:setCurPos(curPos)
+	if type(curPos) ~= "table" then return end
+
+	if self._buildType == BigMapLayer.BUILD_TYPE_BLOCK_TMX then
+		self:loadingMapInBlockTileTMXFileByPos(curPos.x,curPos.y)
+		self._scrollView:getInnerContainer():setPosition(self._curPos)
+	end
+end
+
+--获取地图块
+function BigMapLayer:getMapViewByIndex(mapName)
+	return self._mapViews[mapName]
+end
+
+--[[
+	fileDir = tmxfile所在文件目录
+	rows = 地图由几行组成
+	cols = 地图由几列组成
+	curPos = 当前位置
+]]
+function BigMapLayer:buildMapByBlockTileTMXFile(tmxFilePreName,rows,cols,curPos)
+	self._buildType = BigMapLayer.BUILD_TYPE_BLOCK_TMX
+	self._tmxFilePreName = tmxFilePreName
+	self._cols = cols or 1
+	self._rows = rows or 1
+	self._cellWidth = self._mapSize.width / self._cols
+	self._cellHeight = self._mapSize.height / self._rows
+	if curPos then
+		self._curPos.x = curPos.x
+		self._curPos.y = curPos.y
+	end
+
+	self._scrollView:getInnerContainer():setPosition(self._curPos)
+
+	self:cleanMap()
+	self:loadingMapInBlockTileTMXFile()
+end
+
+--加载地图块，只加载可见的地图块
+function BigMapLayer:loadingMapInBlockTileTMXFile()
+	local posx,posy = self._scrollView:getInnerContainer():getPosition()
+	self:loadingMapInBlockTileTMXFileByPos(posx,posy)
+end
+
+function BigMapLayer:loadingMapInBlockTileTMXFileByPos(posx,posy)
+	if self._tmxFilePreName == nil then return end
+
+	local oldCurPos = self._curPos
+	self._curPos.x = posx or 0
+	self._curPos.y = posy or 0
+
+	local oldSx1,oldSx2,oldSy1,oldSy2 = self:_getIndexByPos(oldCurPos.x,oldCurPos.y)
+	local sx1,sx2,sy1,sy2 = self:_getIndexByPos(posx,posy)
+
+	--将原来可见的地图块设置不可见
+	for i = oldSy1,oldSy2 do
+		for j = oldSx1,oldSx2 do
+			local mapKey = (j - 1).."_"..(self._rows - i)
+			if self._mapViews[mapKey] then
+				self._mapViews[mapKey]:setVisible(false)
+			end
+		end
+	end
+
+	--设置可见的地图块，没有加载的先加载
+	local startX = 0
+	local startY = (sy1 - 1) * self._cellHeight
+	local preFileName = self._tmxFilePreName
+	local loadingMapList = nil
+
+	local fu = cc.FileUtils:getInstance()
+	local midCol = math.floor((sy1 + sy2) / 2)
+	local midRow = math.floor((sx1 + sx2) / 2)
+
+	for i = sy1,sy2 do
+		startX = (sx1 - 1) * self._cellWidth
+		for j = sx1,sx2 do
+			local mapKey = (j - 1).."_"..(self._rows - i)
+			if self._mapViews[mapKey] then
+				self._mapViews[mapKey]:setVisible(true)
+			else
+				local mapName = preFileName.."_"..mapKey..".tmx"
+				local mapNode
+				if fu:isFileExist(mapName) then
+					mapNode = ccexp.TMXTiledMap:create(mapName)
+				else
+					mapNode = display.newNode()
+				end
+				mapNode:setPosition(startX,startY)
+				self._scrollView:addChild(mapNode)
+				self._mapViews[mapKey] = mapNode
+
+				if loadingMapList == nil then
+					loadingMapList = {}
+				end
+				loadingMapList[#loadingMapList + 1] = {
+					mapKey = mapKey,
+					diff = math.abs(i - midCol) + math.abs(j - midRow)
+				}
+			end
+			startX = startX + self._cellWidth
+		end
+		startY = startY + self._cellHeight
+	end
+
+	if loadingMapList then
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_BIG_MAP_BLOCK_CREATE, nil, false,loadingMapList)
+	else
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_BIG_MAP_UPDATE, nil, false)
+	end
+end
+
+--根据位置返回可见的地图块区间
+function BigMapLayer:_getIndexByPos(posx,posy)
+	local visibleSpace = BigMapLayer.BLOCK_VISIBLE_SPACE
+	local scale = self._scrollView:getInnerContainer():getScale()
+
+	local sx1 = math.ceil((- posx - visibleSpace) / (self._cellWidth * scale))
+	local sx2 = math.ceil(( - posx + display.width + visibleSpace) / (self._cellWidth * scale))
+	sx1 = sx1 < 1 and 1 or sx1
+	sx2 = sx2 > self._cols and self._cols or sx2
+
+	local sy1 = math.ceil((- visibleSpace - posy) / (self._cellHeight * scale))
+	local sy2 = math.ceil((- posy + display.height + visibleSpace) / (self._cellHeight * scale))
+	sy1 = sy1 < 1 and 1 or sy1
+	sy2 = sy2 > self._rows and self._rows or sy2
+
+	return sx1,sx2,sy1,sy2
+end
+
+function BigMapLayer:getScrollView()
+	return self._scrollView
+end
+
+function BigMapLayer:onExit()
+	
+end
+
+function BigMapLayer:onCleanup()
+	self._scrollView = nil
+	self._mapViews = {}
+	self:removeAllChildren()
+end
+
+
+return BigMapLayer

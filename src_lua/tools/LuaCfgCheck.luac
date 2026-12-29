@@ -1,0 +1,419 @@
+--[[
+	Author:			Mol
+	Date:			2019.04.26
+	Description:	Lua表检查工具
+
+
+	自动读取tools/cfgCheck目录下的所有.lua文件
+	文件格式
+	@check_表名：function		需要执行的检查函数，外部已经提供了遍历方法，内部函数只需要处理一条数据
+	@checkList：table			检查的列表，一个模块可以检查多张表
+]]
+local LuaCfgCheck = {}
+--是否打印检查日志
+LuaCfgCheck.LOG_DUMP = true
+
+cc.enable_global(function()
+    require "lfs"
+end)
+LuaCfgCheck.rootPath = device.writablePath
+
+LuaCfgCheck.cfgErrorAll = ""
+
+--资源使用次数，用于检查音效等资源用度
+-- [cfgName] = {
+-- 	resName = useNum
+-- }
+LuaCfgCheck.resUsage = {}
+
+function LuaCfgCheck.clearResUsage()
+	LuaCfgCheck.resUsage = {}
+end
+
+
+function LuaCfgCheck.check(  )
+	LuaCfgCheck.clearResUsage()
+    local checkList = require("tools.cfgCheck.CfgCheckList")
+	table.walk(checkList, function(file, k)
+		xpcall(function ()
+			local checkModule = require("tools.cfgCheck."..file)
+    		local errorMsg = nil
+			if checkModule.specialCheck then
+				--特殊检查，针对一些特殊遍历方式表
+				errorMsg = checkModule.specialCheck(LuaCfgCheck)
+				if errorMsg ~= nil then
+					logError(errorMsg)
+					LuaCfgCheck.cfgErrorAll = LuaCfgCheck.cfgErrorAll.."\n"..errorMsg
+				end
+			end
+			local errorList = LuaCfgCheck.map(checkModule)
+			for moduleName,errorCount in pairs(errorList) do
+				local tip = moduleName..": "..errorCount.." 处"
+				if errorMsg == nil then
+					errorMsg =  tip
+				else
+					errorMsg = errorMsg .. "\n".. tip
+				end
+			end
+			if errorMsg ~= nil then
+				LuaCfgCheck.cfgErrorAll = LuaCfgCheck.cfgErrorAll.."\n"..errorMsg
+			end
+		end,function ( msg )
+			local tip = "表检查lua函数错误【"..tostring(file).."】\n"..msg
+			logError(tip)
+			device.showAlert("表检查lua函数错误",tip)
+		end)
+	end)
+
+	if LuaCfgCheck.cfgErrorAll ~= "" then
+		device.showAlert("表检查完成，共发现错误：", LuaCfgCheck.cfgErrorAll.."\n\n具体请参考日志窗口")
+		LuaCfgCheck.cfgErrorAll = ""
+	end
+
+	logSendMsg("-------------配表检查结束-------------")
+end
+
+-->>Function
+--	Destription:	统一报错处理
+function LuaCfgCheck.errorLog( errorModle,errorMsg )
+	device.showAlert(errorModle, errorMsg)
+end
+
+
+--[[
+	<<--Function-->>
+	@floder			检查的目录，比如res
+	@url			检查文件的url
+]]
+--	Destription:	提供文件检查
+function LuaCfgCheck.fileExists(floder,url )
+	if not RES_EXIST_CHECK then return true end
+    local path = floder ~= nil and LuaCfgCheck.rootPath.."/"..floder.."/"..url or LuaCfgCheck.rootPath.."/"..url
+    if io.exists(path) then
+    	return true
+    else
+    	return false
+    end
+end
+
+function LuaCfgCheck.checkResExists(cfgInfo,name,errorDesc,...)
+	if cfgInfo[name] ~= "0" and cfgInfo[name] ~= 0 and cfgInfo[name] ~= "" then
+		return LuaCfgCheck.checkResExistsWithOut0(cfgInfo,name,errorDesc,...)
+	end
+	return errorDesc
+end
+
+function LuaCfgCheck.checkResExistsWithOut0(cfgInfo,name,errorDesc,ortherDesc,getUrlFunc)
+	local res = getUrlFunc(cfgInfo[name])
+	if not LuaCfgCheck.fileExists("res",res) then
+		return errorDesc.."缺失美术资源【"..res.."】, 报错"..ortherDesc.."（"..name.."字段）".."\n"
+	end
+	return errorDesc
+end
+
+
+
+function LuaCfgCheck.checkAudioExists(cfgInfo,name,errorDesc,ortherDesc,getUrlFunc)
+	if cfgInfo[name] ~= "0" and cfgInfo[name] ~= "" and cfgInfo[name] ~= 0 then
+		local res = getUrlFunc(cfgInfo[name])
+		if not LuaCfgCheck.fileExists(nil,res) then
+			return errorDesc.."缺失音效资源【 "..res.."】, 报错"..ortherDesc.."（"..name.."字段）".."\n"
+		end
+	end
+	return errorDesc
+end
+
+function LuaCfgCheck.checkResUsage(cfgInfo, name, cfgName, errorDesc, getUrlFunc, maxNum, excludeList)
+	if cfgInfo[name] ~= "0" and cfgInfo[name] ~= "" and cfgInfo[name] ~= 0 then
+		local resName = getUrlFunc(cfgInfo[name])
+		if type(LuaCfgCheck.resUsage[cfgName]) ~= "table" then
+			LuaCfgCheck.resUsage[cfgName] = {}
+		end
+		if LuaCfgCheck.resUsage[cfgName][resName] == nil then
+			LuaCfgCheck.resUsage[cfgName][resName] = 1
+		else
+			LuaCfgCheck.resUsage[cfgName][resName] = LuaCfgCheck.resUsage[cfgName][resName] + 1
+		end
+		if LuaCfgCheck.resUsage[cfgName][resName] > maxNum then
+			local excludes = type(excludeList) == "table" and excludeList or {}
+			local matches = string.split(cfgInfo[name],".")
+			if excludes[matches[1]] == nil and not string.match(matches[1], "xiaoguai") and not string.match(matches[1], "fabao")
+				and not string.match(matches[1], "nanzhu") and not string.match(matches[1], "nvzhu") then
+				return errorDesc.."-"..resName.."配置数量超过设定值"..maxNum
+			end
+		end
+	end
+	return errorDesc
+end
+
+--[[
+	<<--Function-->>
+	@cfg			传入cfg的名
+	@mapFunc		遍历表的方法
+]]
+--	Destription:	检查一个模块
+function LuaCfgCheck.map( checkModule)
+
+	--打印检查的内容
+	local errorList = {}
+	for _,cfgName in pairs(checkModule.checkList) do
+		if LuaCfgCheck.LOG_DUMP then
+			-- logWarn("-------开始检查前端表",cfgName)
+		end
+		local cfg = require("app.cfg."..cfgName)
+		local errorCount = 0
+		for i = 1,cfg.getLength() do
+			local cfgInfo = cfg.indexOf(i)
+			local errorMsg = nil
+			xpcall(function()
+				errorMsg = checkModule["check_"..cfgName](cfgInfo,LuaCfgCheck)
+			end, function ( msg )
+				local tip = "前端lua报错，【"..tostring(cfgName).."】,\n"..msg
+				logError(tip)
+				device.showAlert("表检查lua函数错误", tip)
+			end)
+			if errorMsg then
+				if LuaCfgCheck.LOG_DUMP then
+					logError(cfgName.."配置错误："..errorMsg)
+				end
+				-- LuaCfgCheck.errorLog(cfgName,errorMsg )
+				errorCount = errorCount + 1
+			end
+		end
+		if LuaCfgCheck.LOG_DUMP then
+			if errorCount == 0  then
+				-- logSendMsg("没有异常")
+			else
+				logError(cfgName.."检查完毕，共发现问题 ： "..errorCount.."处")
+				logWarn("-----------------------------------------------------------")
+			end
+		end
+		if errorCount > 0 then
+			errorList[cfgName] = errorCount
+		end
+	end
+	if checkModule.clearAll then
+		checkModule.clearAll()
+	end
+	return errorList
+end
+
+--[[
+	<<--Function-->>
+	@_type：number||table
+	@_value：number||nil
+	@_size：number||nil， nil不检查
+	@needNew:是否需要判断这是一个最新的道具，默认为true
+	@return:bool
+]]
+--	Destription:	根据type value 判断这是否是一个配表中存在的东西
+
+function LuaCfgCheck.checkTypeValue(_type, _value, _size, needNew)
+	if type(_type) == "table" then
+		_type = _type.type or 0
+		_value = _type.value or 0
+		_size = _type.size or nil
+	end
+	local TypeConverter = require("app.common.TypeConverter")
+	local item = require("app.cfg.resource_manage").get(_type)
+	if item == nil or _size == 0 then
+	    logError("配置错误: _type = "..tostring(_type).."  size = "..tostring(_size))
+		return false
+	end
+	local itemConfig = item.relative_table  -- 配置表的名称
+    local config = require("app.cfg."..itemConfig)
+    local extraParam = 0
+
+	--根据类型判断
+	if itemConfig == "other_resource" then
+        _value = _type
+    elseif _type == TypeConverter.TYPE_KNIGHT then
+        extraParam =  0
+    elseif _type == TypeConverter.TYPE_EQUIPMENT then
+        extraParam = 1   --默认从1开始
+    elseif _type == TypeConverter.TYPE_STAR_KNIGHT then
+		extraParam = 0
+	elseif _type == TypeConverter.TYPE_ARTIFACT then
+        extraParam = 0
+    end
+
+    local info = nil
+    if _type == TypeConverter.TYPE_EQUIPMENT or
+       _type == TypeConverter.TYPE_PET or
+	   _type == TypeConverter.TYPE_STAR_KNIGHT or
+	   _type == TypeConverter.TYPE_ARTIFACT
+    then
+        info = config.get(_value, extraParam)
+    elseif _type == TypeConverter.TYPE_ITEM then
+    	info = config.get(_value)
+    	if info == nil then
+    		logError("配置错误：type = "..tostring(_type)..", value = "..tostring(_value))
+    		return false
+    	end
+    	if needNew ~= false then
+	    	local bool,newId = LuaCfgCheck.checkItemIsNew( _value )
+	    	if bool == false then
+	    		logError("配置错误：存在同名道具，这里是否需要配置新道具，newId = "..newId)
+	    		return bool,newId
+	    	end
+	    end
+    else
+        info = config.get(_value)
+    end
+
+    if info == nil then
+	    logError("配置错误: _type = ".._type.."  value = ".._value)
+    	return false
+    end
+end
+
+
+--[[
+	<<--Function-->>
+	@params			value（item id）
+	@return			bool，｛ids｝返回是否是最新的以及重名ID
+]]
+--	Destription:	判断道具表中的一个道具是不是最新的，
+
+function LuaCfgCheck.checkItemIsNew( value )
+    local cfg = require("app.cfg.item_info")
+    local name = cfg.get(value).name
+    local infos = G_ConfigHelper.find("item_info","name",name,true)
+    local newId = 0
+    for _,info in pairs(infos) do
+    	newId = math.max(newId,info.id)
+    end
+    if newId == value then
+    	return true
+    else
+    	return false,newId
+    end
+end
+
+--	Destription:	判断前端对该功能ID是否可达
+function LuaCfgCheck.checkFuncIsArrive( func_id )
+	if G_ConfigHelper.tryGet("function_level_info",func_id) == nil then
+		return false
+	end
+
+	if G_ModuleEntranceHelper.getEntranceByFuncId(func_id,nil,true) == nil then
+			return false
+	end
+	return true
+end
+
+--[[
+	<<--Function-->>
+	@type：number||table
+	@value：number||nil
+	@return:bool
+]]
+--	Destription:	根据type value 判断该物品是否配置了获取途径（允许是暂无）
+
+function LuaCfgCheck.checkTypeValueGuider(_type,_value)
+	if type(_type) == "table" then
+		_type = _type.type
+		_value = _type.value
+	end
+	local wayInfo = require("app.cfg.way_type_info").get(_type,_value)
+	if wayInfo == nil then
+		return false
+	end
+	local wayFunc = string.split(wayInfo.way_id,";")
+	for _,v in pairs(wayFunc) do
+		local id = tonumber(v)
+		if id > 0 then
+			if require("app.cfg.way_function_info").get(id) == nil then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+-- 检查DropInfo的某个ID内容是否异常
+function LuaCfgCheck.checkDropInfo(dropId,errMsg )
+
+	local cfgInfo = G_ConfigHelper.tryGet("drop_info",dropId)
+	local commonConst = require("app.const.CommonConst")
+	if cfgInfo == nil then
+		return errMsg.."\ndrop_info找不到ID"..tostring(dropId)
+	end
+	--奖励是存在的
+	for i = 1,commonConst.COMMON_CONST_DROP_ITEM_MAX do
+		if cfgInfo["type_"..i] == 1000 then
+			local err = LuaCfgCheck.checkDropInfo(cfgInfo["value_"..i],"")
+			if err ~= "" then
+				return errMsg.."\n"..err
+			end
+		elseif cfgInfo["type_"..i] ~= 0 then
+			if LuaCfgCheck.checkTypeValue(cfgInfo["type_"..i],cfgInfo["value_"..i]) == false then
+				return errMsg.."\n"..( string.format("警告,【%s(id = %s)】的掉落内容未知: type=%d, value=%d", cfgInfo.name,cfgInfo.id,cfgInfo["type_"..i],cfgInfo["value_"..i]))
+			end
+		end
+	end
+
+	return errMsg
+end
+
+--[[
+	<<--Function-->>
+	@params			cfgInfo表，name字段，errorDesc错误描述,波数pack波数默认1
+	@return			errorDesc描述信息
+]]
+--	Destription:	判断检查怪物组id是否存在，且配置的怪物是否正确
+function LuaCfgCheck.checkTeamMonsterIsTrue(cfgInfo,name,errorDesc,pack,callback)
+	local teamId = cfgInfo[name]
+	pack = pack == 2 and pack or 1 --波数目前只有1和2,当前99%都是波数1
+	if type(teamId) == "number" and teamId > 0 then
+		local teamInfo = require("app.cfg.monster_team").get(teamId,pack)
+		--因拆分新怪物组表，所以此处查找两次怪物组列表
+		if teamInfo == nil then
+			teamInfo = require("app.cfg.monster_team_new").get(teamId,pack)
+		end
+		if teamInfo == nil then
+			return errorDesc.."怪物组表monster_team未找到【 "..teamId.."】, 报错id："..cfgInfo.id
+		end
+		--查找6个阵位的怪物配置是否正确
+		for i=1,6 do
+			local monsterId = teamInfo["monster_"..i]
+			if monsterId > 0 then
+				--查找两次怪物信息
+				local monsterInfo = require("app.cfg.monster_info").get(monsterId)
+				if monsterInfo == nil then
+					monsterInfo = require("app.cfg.monster_info_new").get(monsterId)
+				end
+				if monsterInfo == nil then
+					monsterInfo = require("app.cfg.monster_info_new1").get(monsterId)
+				end
+				if monsterInfo == nil then
+					return errorDesc.."怪物配置表内未找到【 "..monsterId.."】, 报错monster_team中id："..teamInfo.id
+				end
+				--是否有回调函数处理，若有则处理怪物信息，并且接受返回值
+				if type(callback) == "function" then
+					local ret = callback(monsterInfo)
+					errorDesc = errorDesc..(type(ret) == "string" and ret or "")
+				end
+			end
+		end
+	end
+	return errorDesc
+end
+
+function LuaCfgCheck.checkAttr(attrType,attrValue)
+	if attrType > 0 then
+		if require("app.cfg.attribute_info").get(attrType) == nil then
+			return "配置了属性不存在"..attrType
+		end
+		if attrValue == 0 then
+			return "属性值不能为0"
+		end
+	end
+	return nil
+end
+
+function LuaCfgCheck.checkCharacter(id)
+	return require("app.cfg.character_performance").get(id) ~= nil
+end
+
+return LuaCfgCheck

@@ -1,0 +1,205 @@
+--
+-- Author: Mol
+-- Date: 2020-07-17 17:26:18
+-- 地点人物详情弹框
+
+local ThreeGroupConst = require("app.const.ThreeGroupConst")
+local ThreeGroupMapUserInfoPop = class("ThreeGroupMapUserInfoPop",function()
+	return display.newNode("ThreeGroupMapUserInfoPop")
+end)
+
+function ThreeGroupMapUserInfoPop:ctor(mapType,cell,posFuncHandler)
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+
+	self._cell				= cell
+	self._mapType			= mapType
+	self._listView			= nil
+	self._dataList 			= nil
+	self._posFuncHandler 	= posFuncHandler()
+	self._lastAtkTime 		= 0
+end
+--
+function ThreeGroupMapUserInfoPop:onEnter()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_ATTACK_RES_USER,self._onAttack,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_3G_RESOURCE_USER_INFO,self._onGetUserInfo,self)
+	self:_initUI()
+end
+--
+function ThreeGroupMapUserInfoPop:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ThreeGroupMapUserInfoPop","threeGroup"))
+	self:addChild(self._csbNode)
+	self:center()
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	UpdateNodeHelper.updateCommonFullPop(self, G_lang.get("lang_3g_map_res_user_info_title"))
+	self:_requestData()
+	self:_initCountDown()
+
+	local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+	UpdateButtonHelper.updateNormalButton(self._csbNode:getSubNodeByName("ProjectNode_refresh"), {
+		desc = G_lang.get("common_btn_to_refresh"),
+		state = UpdateButtonHelper.STATE_NORMAL,
+		callback = handler(self,self._requestData),
+	})
+end
+
+--[[
+	<<--Function-->>
+	Destription:	CD定时器
+]]
+function ThreeGroupMapUserInfoPop:_initCountDown()
+	local label = self._csbNode:getSubNodeByName("Text_tip")
+	local updateCDtime = function (  )
+		if G_ServerTime:getTime() >= self._lastAtkTime then
+			label:setString(G_lang.get("lang_3g_map_res_atk_tip"))
+		else
+			label:setString(G_lang.get("lang_3g_map_res_atk_cd_tip",{
+				sec = G_ServerTime:getLeftDHMSFormat(self._lastAtkTime)
+			}))
+		end
+	end
+
+	self._timeHandler = GlobalFunc.addTimer(1,updateCDtime)
+	updateCDtime()
+end
+
+--[[
+	<<--Function-->>
+	Destription:	请求对应界面的数据
+]]
+function ThreeGroupMapUserInfoPop:_requestData()
+	-- 没有的情况下请求(延迟0.1)
+	local resId = self._cell.sData and rawget(self._cell.sData,"id")
+	self:performWithDelay(function()
+        G_HandlersManager.threeGroupHandler:sendThreeGroupGetResourceUser(resId or 0)
+    end, 0.1)
+end
+
+--[[
+	<<--Function-->>
+	Destription:	收到服务器返回的排行数据
+]]
+function ThreeGroupMapUserInfoPop:_onGetUserInfo( decodeBuffer )
+
+
+	local lastAtkTime = rawget(decodeBuffer,"last_attack_time") or 0
+	self._lastAtkTime = lastAtkTime + ThreeGroupConst.receive_attack_cd
+
+	local rankList 	= rawget(decodeBuffer, 	"users") or {}
+	local dataList = {}
+	for i,rankUser in pairs(rankList) do
+		local simpleUser = GlobalFunc.parseSimpleUser(rawget(rankUser, "simple_user") or {})
+		local userInfo = {
+			group 		= rawget(rankUser, "group_id") or 0,
+			simpleUser  = simpleUser,
+			isAllServer = true,
+		}
+		dataList[#dataList + 1] = userInfo
+	end
+
+	table.sort(dataList,function ( a,b )
+		return a.simpleUser.power > b.simpleUser.power
+	end)
+
+	self._dataList = dataList
+	self:_updateListView()
+end
+
+--[[
+	<<--Function-->>
+	Destription:	更新显示列表
+]]
+function ThreeGroupMapUserInfoPop:_updateListView()
+
+	--根据cell的类和单元格高度创建列表
+	local list = self._listView
+	local data = self._dataList
+	if list == nil then
+		local panel = self._csbNode:getSubNodeByName("Panel_list")
+		local panelSize = panel:getContentSize()
+		list = require("app.ui.WListView").new(
+			panelSize.width,
+			panelSize.height-10,
+			546,
+			140
+		)
+		list:setFirstCellPaddigTop(8)
+
+		panel:addChild(list)
+		list:setCreateCell(function ( view, idx )
+		return require("app.scenes.threeGroup.ThreeGroupMapUserInfoPopCell").new(handler(self,self._onUserAttackClick))
+		end)
+		self._listView = list
+		list:setUpdateCell(function ( view, cell, idx )
+			cell:updataData(data[idx + 1],idx)
+		end)
+	end
+	list:setCellNums(#data)
+	self._csbNode:updateLabel("Text_no_data_tip", {
+		text = G_lang.get("lang_3g_map_res_user_info_tip"),
+		visible = #data == 0,
+	})
+
+end
+
+function ThreeGroupMapUserInfoPop:_onUserAttackClick(uid)
+
+	-- 对于阵营地图而言要判断是否是自己的阵营
+	local typeExcute = G_Me.threeGroupData:getIsCanExcuteInMap( self._mapType )
+
+	if typeExcute ~= ThreeGroupConst.EXCUTE_OK then
+		G_Popup.langTip("lang_3g_map_excute_error"..typeExcute)
+		return
+	end
+
+	if self._posFuncHandler.isMoving() then
+		G_Popup.langTip("lang_3g_map_move_moving_error")
+	elseif self._posFuncHandler.isCollecting() then
+		G_Popup.langTip("lang_3g_map_move_collecting_error")
+	elseif not self._posFuncHandler.isAtPos(self._cell) then
+		G_Popup.langTip("lang_3g_map_move_atpos_error3")
+		G_HandlersManager.threeGroupHandler:sendMove(self._mapType,self._cell)
+		self:removeSelf()
+	elseif G_ServerTime:getTime() >= self._lastAtkTime then
+		local resId = self._cell.sData and rawget(self._cell.sData,"id")
+		G_HandlersManager.threeGroupHandler:sendThreeGroupAttackResourceUser(resId,uid)
+	else
+		G_Popup.langTip("lang_3g_map_res_atk_cd_tip2")
+	end
+
+end
+
+function ThreeGroupMapUserInfoPop:_onAttack(decodeBuffer)
+
+	local lastAtkTime = rawget(decodeBuffer,"last_attack_time") or 0
+	self._lastAtkTime = lastAtkTime + ThreeGroupConst.receive_attack_cd
+
+	local battleReport = rawget(decodeBuffer, "battle_report")
+    --有战报进入战斗
+    if battleReport then
+
+        G_ModuleDirector:pushModuleWithAni(nil, function()
+            return require("app.scenes.threeGroup.ThreeGroupBattleResPkScene").new(decodeBuffer,self._cell.sData)
+        end)
+    end
+
+end
+
+function ThreeGroupMapUserInfoPop:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+
+	if self._timeHandler ~= nil then
+		GlobalFunc.removeTimer(self._timeHandler)
+		self._timeHandler = nil
+	end
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._listView 		= nil
+	self._dataList 		= nil
+end
+--
+return ThreeGroupMapUserInfoPop

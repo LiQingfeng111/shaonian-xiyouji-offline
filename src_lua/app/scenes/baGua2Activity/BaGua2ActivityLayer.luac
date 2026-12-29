@@ -1,0 +1,880 @@
+--[====================[
+
+	新八卦祈福（时装转盘）
+
+]====================]
+
+local BaGua2ActivityLayer=class("BaGua2ActivityLayer",function()
+	return cc.Layer:create()
+end)
+
+local BaGuaActivityHelper = require("app.scenes.baGuaDress.BaGuaDressHelper")
+local SceneEffectHelper = require("app.common.SceneEffectHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ItemConst = require "app.const.ItemConst"
+local BaGuaActivityConst = require("app.const.BaGuaActivityConst")
+
+--金时装转盘活动类型
+BaGua2ActivityLayer.ACTIVITY_TYPES = {
+	[BaGuaActivityConst.ACT_TYPE_GOLD] = 6,
+	[BaGuaActivityConst.ACT_TYPE_PURPLE] = 7,
+}
+
+--八卦背景图
+BaGua2ActivityLayer.BAGUA_BG_URLS = {
+	[BaGuaActivityConst.ACT_TYPE_GOLD] = "bg_baguaactivity_c",
+	[BaGuaActivityConst.ACT_TYPE_PURPLE] = "bg_baguaactivity_d",
+}
+
+BaGua2ActivityLayer.BAGUA_TITLE_URLS = {
+	[BaGuaActivityConst.ACT_TYPE_GOLD] = "txt_sys_title_qifu",
+	[BaGuaActivityConst.ACT_TYPE_PURPLE] = "txt_sys_title_qifu02",
+}
+
+function BaGua2ActivityLayer:ctor()
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+	self._infoPanel = nil
+	self._panelMiddle = nil
+	self._wheelPage = nil    --圆形挂盘
+	self._wheelItems = nil   --八个挂盘
+	self._baGuaRotateEffect = nil --八卦转动效果类
+	self._movingEffect = nil --移动特效，祈福好了后，积分跳动表现
+	self._sceneEffectNode = nil	--八卦祈福场景特效
+	self._intervalTime = 0 --时间更新间隔 1秒更新一次
+	self._awards = {} 	--缓存的奖励信息，用于显示
+	self._layerColor = nil --锁屏layer，防止播放动画时玩家点击
+	self._endIndex = 8-- 八卦结束指针位置
+
+	self._allGoods = {} --八卦转盘奖励
+
+	self._lastScore = G_Me.baGua2ActivityData:getScore() --用于积分飘动刷新功能
+	self._lastPrayTimes = 0  --上次祈福次数
+end
+
+
+function BaGua2ActivityLayer:onEnter()
+
+	self:_initGoodsInfo()
+
+	self:_initUI()
+
+
+	self:scheduleUpdateWithPriorityLua(handler(self,self.onUpdate), 0)
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_RESULT,	self._onBuyRes, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BAGUA_ACTIVITY_INFO, self._onGetInfo, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BAGUA_ACTIVITY_BUY_GOOD, self._onBuyGood, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BAGUA_ACTIVITY_GET_RANK, self._onGetRank, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BAGUA_ACTIVITY_GOLD_NUM, self._onGoldUpdate, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BAGUA_ACTIVITY_RED_POINT_UPDATE,self._onRedPointUpdate, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BAGUA_REWARD_LAYER_CLOSE, self._onRewardLayerClose,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_BAGUA_MOVEING_EFFECT_CLOSE,	self._onUpdateScore, self)
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_GET_TASK_ALL_AWARD, self._updateRewardRedPoint, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_GET_TASK_AWARD, self._updateRewardRedPoint, self)
+	--每次进游戏拉下，充值额度可能变化
+	G_HandlersManager.baGua2ActivityHandler:sendGetPrayInfo()
+
+	--是否过期
+	if G_Me.baGua2ActivityData:needRequestData() then
+		G_HandlersManager.baGua2ActivityHandler:sendGetDailyTaskInfo()
+	end
+
+end
+
+function BaGua2ActivityLayer:onExit()
+
+	G_widgets:getTopBar():resumeWidget(true)
+
+	self:unscheduleUpdate()
+
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self:_clearAll()
+
+	if self._movingEffect ~= nil then
+		self._movingEffect:removeFromParent()
+		self._movingEffect = nil
+	end
+
+	--清理祈福特效
+	if self._sceneEffectNode then
+		self._sceneEffectNode:removeFromParent(true)
+        self._sceneEffectNode = nil
+	end
+
+	--清理csb文件
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+	self._awards = {}
+	self._allGoods = {}
+
+	if self._layerColor then
+		self._layerColor:removeFromParent(true)
+        self._layerColor = nil
+	end
+end
+
+
+function BaGua2ActivityLayer:onUpdate(dt)
+	if self._intervalTime > 1 then
+		self:_updateTimeInfo()
+		self._intervalTime = 0
+	end
+	self._intervalTime = self._intervalTime + dt
+end
+
+
+--初始化八卦奖励数据
+function BaGua2ActivityLayer:_initGoodsInfo( )
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+
+	local rewardList = ConfigHelper.pack("activity_random_info")
+
+	local baGuaActType = G_Me.baGua2ActivityData:getActType()
+	local actType = BaGua2ActivityLayer.ACTIVITY_TYPES[baGuaActType]
+	for i, rewardInfo in pairs(rewardList) do
+		if rewardInfo.activity_type == actType then
+			if rewardInfo.percent > 0 then
+				--奖励池数据需要特殊处理
+				local goodInfo = {
+					id = rewardInfo.id,
+					type = TypeConverter.TYPE_GOLD, --元宝类型
+					value = 0,
+					size = G_Me.baGua2ActivityData:getPrayGoldPool(),
+					percent = rewardInfo.percent,
+				}
+				table.insert(self._allGoods,goodInfo)
+			else
+				table.insert(self._allGoods,rewardInfo)
+			end
+		end
+	end
+
+end
+
+--初始化UI
+function BaGua2ActivityLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("BaGua2ActivityMainLayer","baGua2Activity") )
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._infoPanel = self._csbNode:getSubNodeByName("Panel_info")
+	self._infoPanel:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	--返回按钮
+	local nodeBack = self._csbNode:getSubNodeByName("ProjectNode_back")
+	local btnBack = nodeBack:getSubNodeByName("Button_back")
+	btnBack:addClickEventListenerEx(function(sender)
+		G_ModuleDirector:popModule()
+	end)
+
+	-- 按钮监听
+	self._btnReward = self._csbNode:updateButton("Button_award", handler(self, self._onRewardBtn))
+	self._btnRank = self._csbNode:updateButton("Button_rank", handler(self, self._onRankBtn))
+	self._csbNode:updateButton("Button_tip", handler(self, self._onTipsBtn))
+
+	self._btnHelp = self._csbNode:getSubNodeByName("ProjectNode_help"):getSubNodeByName("Button_help")
+	self._btnHelp:addClickEventListenerEx(handler(self,self._onHelpBtn))
+
+	local exchangeBtn = self._csbNode:updateButton("Button_exchange", handler(self, self._onExchangeBtn))
+	exchangeBtn:updateLabel("Text_button_title", {text = G_lang.get("common_btn_exchange"), color = G_Colors.COLOR_POPUP_SPECIAL_NOTE, outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_tips1", {outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	-- 文字描边
+	self._btnReward:updateLabel("Text_button_title", {text = G_lang.get("lang_orange_dress_task_time_tip"), color = G_Colors.COLOR_POPUP_SPECIAL_NOTE, outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._btnRank:updateLabel("Text_button_title", {text = G_lang.get("common_title_rank"), color = G_Colors.COLOR_POPUP_SPECIAL_NOTE, outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+	self._csbNode:updateLabel("Text_one_free", {text = "",outlineColor = G_Colors.COLOR_SCENE_OUTLINE})
+
+	-- 购买1次
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_btn_one"), {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("lang_bagua_activity_drop_one"),
+		callback = handler(self,self._onBuyOneClick)
+	})
+
+	-- 购买10次
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_btn_ten"), {
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("lang_bagua_activity_drop_ten"),
+		callback = handler(self,self._onBuyTenClick)
+	})
+
+	local nodeShop = self._csbNode:getSubNodeByName("ProjectNode_shop")
+	UpdateNodeHelper.updateUIBigButton(nodeShop,
+	{
+		texture = G_Url:getUI_icon("icon_lv1_dress_shop"),
+		text = G_ConfigHelper.getShopNameById(require("app.const.ShopConst").DRESS_SHOP),
+		callback = handler(self,self._onShopClick),
+	})
+	nodeShop:setVisible(G_Me.baGua2ActivityData:isShowShop())
+
+
+	--顶部信息
+	self:_initTopInfo()
+
+	self:_initWheelPage()
+
+	--加入mask层级，播放动画时，可以锁屏
+	self:_addMaskLayer()
+
+end
+
+---初始化八卦转盘
+function BaGua2ActivityLayer:_initWheelPage()
+
+	self._end = 8 				--初始化指针位置
+	self._intervalTime = 0 		--倒计时时间间隔
+
+	self._panelMiddle = self._csbNode:getSubNodeByName("Panel_middle")
+
+	--初始化八卦8个node信息
+	self._wheelPage = self._panelMiddle:getSubNodeByName("Panel_wheel_page")
+	self._wheelItems = {}
+	for i=1, BaGuaActivityHelper.ITEM_MAX_NUM do
+		local node = self._wheelPage:getSubNodeByName("ProjectNode_item"..tostring(i))
+		local item = require("app.scenes.common.baGua.BaGuaWheelItem").new(i, node, nil)
+		self._wheelItems[i] = item
+        self._wheelItems[i]:setVisible(false)
+	end
+
+	local baguaPanel = self._panelMiddle:getSubNodeByName("Panel_middle_bagua")
+	local baGuaActType = G_Me.baGua2ActivityData:getActType()
+	local bgURL = G_Url:getUI_activity(BaGua2ActivityLayer.BAGUA_BG_URLS[baGuaActType])
+	self._wheelPage:updateImageView("Image_wheel_bg_1",bgURL)
+	self._wheelPage:updateImageView("Image_wheel_bg_2",bgURL)
+
+	--将八卦指针方在最上位置
+	local BaGuaActivityRotateEffect = require("app.scenes.common.baGua.BaGuaRotateEffect")
+	self._baGuaRotateEffect = BaGuaActivityRotateEffect.new(baguaPanel, 2)
+	self._baGuaRotateEffect:initBagua()
+	self:_updateWheelPage()
+	--添加特效
+	self:_addBaguaEffect()
+	--播放八卦反转效果
+	self:_playRefreshAnimation()
+end
+
+--初始化积分排名等信息
+function BaGua2ActivityLayer:_initTopInfo( ... )
+	local baGuaActType = G_Me.baGua2ActivityData:getActType()
+	local rankDesc
+	if baGuaActType == BaGuaActivityConst.ACT_TYPE_GOLD then
+		rankDesc = G_lang.get("lang_bagua_activity_luxury_Rank")
+	else
+		rankDesc = G_lang.get("lang_bagua_activity_allRank")
+	end
+	local allRankText = self._csbNode:updateLabel("Text_allRank",rankDesc)
+	local cSize = allRankText:getContentSize()
+	local allRankTextPosX = allRankText:getPositionX()
+	self._csbNode:getSubNodeByName("Text_allRankNum"):setPositionX(allRankTextPosX + cSize.width + 2)
+
+	self._csbNode:updateLabel("Text_score", G_lang.get("lang_bagua_activity_allScore"))
+	self._csbNode:updateLabel("Text_dailyScore", G_lang.get("lang_bagua_activity_dailyScore"))
+
+	local baGuaActType = G_Me.baGua2ActivityData:getActType()
+	local titleURL = G_Url:getText_system(BaGua2ActivityLayer.BAGUA_TITLE_URLS[baGuaActType])
+	self._csbNode:updateImageView("Image_top_title",titleURL)
+end
+
+function BaGua2ActivityLayer:_onRotateEnd(index)
+	self._endIndex = index
+
+	if self._movingEffect ~= nil then
+		self._movingEffect:removeFromParent()
+		self._movingEffect = nil
+	end
+
+	-- 展示
+	local function delayShowReward()
+		self:_awardSummaryEx()
+		G_widgets:getTopBar():resumeWidget(true)
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_BAGUA_REWARD_LAYER_CLOSE,nil,false)
+	end
+	self._panelMiddle:performWithDelay(delayShowReward, 0.25)
+
+end
+
+
+
+--将确定按钮取消，显示两个按钮， 并且两个按钮的callBack
+function BaGua2ActivityLayer:_awardSummaryEx()
+    --1.调用老的奖励弹窗界面
+    local rootNode = G_Popup.awardSummary(self._awards, nil, nil, nil,nil,#self._awards > 5,true)
+    --2.删除确定按钮
+    local nodeConfirm = rootNode:getChildByName("Node_btn_confirm")
+    if nodeConfirm then
+        nodeConfirm:removeFromParent(true)
+        nodeConfirm = nil
+    end
+
+	local topLine = rootNode:getSubNodeByName("ImageComTopLine")
+	local bottomLine = rootNode:getSubNodeByName("ImageComBottomLine")
+	-- 背景框的高度
+    local height = topLine:getPositionY() - bottomLine:getPositionY()
+    -- 拉伸后的高度
+    local scaleHeight = height * 10
+	local dstPosition = topLine:convertToWorldSpaceAR(cc.p(0, 0))
+
+	local btnY = dstPosition.y - scaleHeight - 70 - math.floor(#self._awards/5)*30
+    --3. 加入抽1次， 与抽10次按钮
+	local btnNode1 = cc.CSLoader:createNode(G_Url:getCSB("CommonButtonBigNode", "common"))
+	rootNode:addChild(btnNode1)
+	btnNode1:setPosition(display.width/2 - 130, btnY)
+
+	UpdateButtonHelper.updateBigButton(btnNode1, {
+		state = UpdateButtonHelper.STATE_NORMAL,
+		desc = G_lang.get("common_btn_sure"),
+		callback = function()
+			rootNode:removeFromParent()
+        end
+	})
+
+	local btnNode2 = cc.CSLoader:createNode(G_Url:getCSB("CommonButtonBigNode", "common"))
+	rootNode:addChild(btnNode2)
+	btnNode2:setPosition(display.width/2 + 130 , btnY)
+
+	UpdateButtonHelper.updateBigButton(btnNode2, {
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = self._lastPrayTimes == 1 and G_lang.get("lang_bagua_activity_drop_one") or G_lang.get("lang_bagua_activity_drop_ten"),
+		callback = function()
+			if self._lastPrayTimes == 1 then
+				self:_onBuyOneClick()
+			else
+				self:_onBuyTenClick()
+			end
+			rootNode:removeFromParent()
+        end
+	})
+
+end
+
+
+function BaGua2ActivityLayer:_onRewardLayerClose()
+	local endPos = self._infoPanel:convertToWorldSpace(cc.p(130,50))
+	local addScore = G_Me.baGua2ActivityData:getScore() - self._lastScore
+
+	local effect = SceneEffectHelper.getNewResEffectByPos(
+		cc.p(display.cx,display.cy),endPos,addScore,
+		function ( ... )
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_BAGUA_MOVEING_EFFECT_CLOSE,nil,false)
+		end)
+	self:addChild(effect)
+	self._movingEffect = effect
+
+end
+
+function BaGua2ActivityLayer:_onUpdateScore()
+	self:_updateScore(true)
+	self:_updateMiddleGold(false)
+	self:_updateWheelPage()
+	self._layerColor:setTouchEnabled(false)
+end
+
+
+--清除UI动作
+function BaGua2ActivityLayer:_clearAll()
+    for i,v in ipairs(self._wheelItems) do
+        v:destroy()
+    end
+    self._wheelPage:stopAllActions()
+	self._panelMiddle:stopAllActions()
+end
+
+
+----添加透明遮罩，防止开挂盘点的太快
+function BaGua2ActivityLayer:_addMaskLayer()
+    self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+    self._layerColor:setContentSize(display.width, display.height)
+    self._layerColor:setAnchorPoint(0.5,0.5)
+    self:addChild(self._layerColor)
+
+    self._layerColor:setTouchEnabled(false)
+    self._layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    self._layerColor:registerScriptTouchHandler(function(event)
+        return true
+    end)
+end
+
+-- function BaGua2ActivityLayer:_updateWheelItems()
+-- 	for j=1, #self._wheelItems do
+-- 		self._wheelItems[j]:setVisible(true)
+-- 		self._wheelItems[j]:updateGoodInfo(self._allGoods[j])
+-- 	end
+-- end
+
+--刷新物品
+function BaGua2ActivityLayer:_playRefreshAnimation()
+
+	--禁止重复多次点击
+    --self._layerColor:setTouchEnabled(true)
+
+    --打开所有挂盘
+    for j=1, #self._wheelItems do
+		--取默认的位置物品
+		self._wheelItems[j]:setVisible(true)
+		self._wheelItems[j]:updateGoodInfo(self._allGoods[j])
+		self._wheelItems[j]:playOpen(true)
+	end
+
+end
+
+function BaGua2ActivityLayer:_sendPray( times )
+	--是否过期
+	if G_Me.baGua2ActivityData:needRequestData() then
+		G_HandlersManager.baGua2ActivityHandler:sendGetPrayInfo()
+		G_HandlersManager.baGua2ActivityHandler:sendGetDailyTaskInfo()
+		return
+	end
+
+	self._lastPrayTimes = times
+
+	G_widgets:getTopBar():pauseWidget(true)
+	G_HandlersManager.baGua2ActivityHandler:sendPrayBuyGood(times)
+
+end
+
+--购买逻辑 times祈福次数
+function BaGua2ActivityLayer:_callBuyBaGuaRotate(times)
+
+	local price, freeTime = G_Me.baGua2ActivityData:getCurrentPrice(times)
+	--剩余免费次数足够
+	if freeTime >= times then
+		self:_sendPray(times)
+		return
+	end
+
+	--先判断消耗物品够不够
+	local costType = TypeConverter.TYPE_ITEM
+	local costValue = ItemConst.ITEM_TYPE_BAGUA_TOTEN
+	local ShopUtils = require("app.scenes.shopCommon.ShopUtils")
+	ShopUtils.checkCostEnough(costType,costValue,price,function()
+
+		--满足条件了不需要提示
+		local isQualify = G_Me.baGua2ActivityData:canEnterRank()
+		if isQualify then
+			self:_sendPray(times)
+			return
+		end
+
+		--local data
+		local data = G_Me.userBehaviorData:getBagua2ActivitySetting()
+		local startTime,endTime = G_Me.baGua2ActivityData:getTimeInfo()
+		local recordEndTime = data.endTime or 0
+		if recordEndTime < endTime then
+			data.endTime = endTime
+			data.notTips = false
+			G_Me.userBehaviorData:setBagua2ActivitySetting(data)
+		end
+
+		--没有提示过
+		if data.notTips == false then
+			G_Popup.newPopup(function ( ... )
+				return require("app.scenes.baGua2Activity.BaGua2ActivityTipsPopup").new(function ( ... )
+					self:_sendPray(times)
+				end)
+			end,nil, nil, true)
+		else
+			self:_sendPray(times)
+		end
+	end)
+
+end
+
+--点击购买按钮
+function BaGua2ActivityLayer:_onBuyOneClick(sender)
+	self:_callBuyBaGuaRotate(1)
+end
+
+function BaGua2ActivityLayer:_onBuyTenClick(sender)
+	self:_callBuyBaGuaRotate(10)
+end
+
+function BaGua2ActivityLayer:_onShopClick()
+	local ShopConst = require("app.const.ShopConst")
+	G_ModuleDirector:pushModule(G_FunctionConst.FUNC_DRESS_SHOP, function()
+		return require("app.scenes.shopCommon.ShopCommonScene").new(ShopConst.DRESS_SHOP)
+	end)
+end
+
+--更新排行榜信息
+function BaGua2ActivityLayer:_updateRankScore()
+
+	local rankNum = G_Me.baGua2ActivityData:getRank()
+	self._csbNode:updateLabel("Text_allRankNum", {
+		text = rankNum == 0 and G_lang.get("common_text_no") or tostring(rankNum),
+    })
+
+	local totalScoreTxt = G_Me.baGua2ActivityData:getTotalScore()
+	self._csbNode:updateLabel("Text_scoreNum", tostring(totalScoreTxt))
+
+	local scoreTxt = G_Me.baGua2ActivityData:getScore()
+	self._csbNode:updateLabel("Text_dailyScoreNum", tostring(scoreTxt))
+
+end
+
+--更新时间
+function BaGua2ActivityLayer:_updateTimeInfo()
+
+	local isReward = false
+    --活动结束时间
+    self._csbNode:updateLabel("Text_time", {
+        text= G_lang.get("activity_text_close_count_down"),
+    })
+
+    local startTime, endTime, rewardTime = G_Me.baGua2ActivityData:getTimeInfo()
+
+    local timeText = isReward and G_ServerTime:getDateMDHFormat(rewardTime) or
+        (G_ServerTime:getLeftSecondsString(endTime))
+
+    if G_Me.baGua2ActivityData:isOver() then
+    	timeText = G_lang.get("activity_text_is_over")
+    end
+
+    self._csbNode:updateLabel("Text_timeNum", timeText)
+
+    local timeLable = self._csbNode:getSubNodeByName("Text_time")
+    self._csbNode:getSubNodeByName("Text_timeNum"):setPositionX(
+    	timeLable:getPositionX() + timeLable:getContentSize().width + 3)
+
+end
+
+
+-- 更新积分
+function BaGua2ActivityLayer:_updateScore( withAni)
+	local score = G_Me.baGua2ActivityData:getScore()
+	if withAni then
+		self._csbNode:getSubNodeByName("Text_dailyScoreNum"):updateTxtValue(score)
+	else
+		self._csbNode:updateLabel("Text_dailyScoreNum", score)
+	end
+
+	self._lastScore = score
+
+end
+
+--更新八卦令
+function BaGua2ActivityLayer:_updateResNode( withoutAni )
+	local resType = TypeConverter.TYPE_ITEM
+	local resValue = ItemConst.ITEM_TYPE_BAGUA_TOTEN
+	local resSize = G_Responder.getNumByTypeAndValue(resType, resValue)
+	UpdateNodeHelper.updateCommonSysResNode1(self._infoPanel,resType,resValue,resSize, withoutAni)
+end
+
+--更新轮盘view
+function BaGua2ActivityLayer:_updateWheelPage()
+    self:_updateMiddleGold(true)
+	self:_updateRankScore()
+	self:_updateBuyButtonInfo()
+	self:_updateRewardRedPoint()
+	self:_updateResNode(true)
+end
+
+--使用八卦特效
+function BaGua2ActivityLayer:_addBaguaEffect()
+
+	--换了八卦背景图，特效
+	-- if not G_GameSetting:isEffectEnabled() then
+	-- 	return
+	-- end
+
+	-- --八卦周边修饰特效，循环
+	-- if self._sceneEffectNode then
+	-- 	self._sceneEffectNode:removeFromParent(true)
+ --        self._sceneEffectNode = nil
+	-- end
+
+	-- local yOffset = -15
+	-- local xOffset = 0
+	-- local effectName = "effect_seniorr_roulette" --"effect_junior_roulette"
+
+	-- self._sceneEffectNode = require("app.effect.EffectNode").new(effectName)
+
+	-- local contentSize = self._wheelPage:getContentSize()
+
+ --  	local position = cc.p(contentSize.width*0.5+xOffset,contentSize.height*0.5+ yOffset)
+ --    self._sceneEffectNode:play()
+ --    self._sceneEffectNode:setAutoRelease(true)
+ --    self._sceneEffectNode:setPosition(position)
+
+ --    self._wheelPage:addChild(self._sceneEffectNode,100,100)
+end
+
+function BaGua2ActivityLayer:_updateTipInfo()
+	local levelRank = G_Me.baGua2ActivityData:getNeedLevelRank()
+	local money = G_Me.baGua2ActivityData:getNeedRechargeMoney()
+	local actType = G_Me.baGua2ActivityData:getActType()
+	self._csbNode:updateLabel("Text_tips1", G_lang.get("lang_bagua2_activity_txt_tips"..actType,{rank=levelRank, money=money}))
+end
+
+--更新中间的奖励池元宝数据
+function BaGua2ActivityLayer:_updateMiddleGold(withOutAni)
+
+    --刷新消耗
+    local prayGoldPool = G_Me.baGua2ActivityData:getPrayGoldPool()
+    --刷新按钮显示文字
+    local goldDesc = G_lang.get("lang_bagua_activity_gold_desc")
+
+    self._csbNode:updateLabel("Text_gold_pool_desc",{
+        text = goldDesc,
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+	local textRes = self._csbNode:getSubNodeByName("Text_gold_pool")
+	if textRes then
+		if withOutAni == true then
+			textRes:setString(tostring(prayGoldPool))
+		else
+			textRes:updateTxtValue(tostring(prayGoldPool))
+		end
+	end
+
+    self._csbNode:updateLabel("Text_gold_pool",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+end
+
+--更新购买按钮信息
+function BaGua2ActivityLayer:_updateBuyButtonInfo( ... )
+
+	-- 购买1次
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_btn_one"), {
+		redPoint = false,
+	})
+	-- 购买10次
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_btn_ten"), {
+		redPoint = false,
+	})
+
+	-- 计算一下当前的价格
+	local onePriceType, tenPriceType = self:_getPrice()
+
+	-- 购买1次（有可能是免费）
+	if onePriceType then
+		if onePriceType.freeTimes > 0 then
+			self._csbNode:updateLabel("Text_one_free", {
+				text =  G_lang.get("lang_bagua_activity_drop_one_desc", {num = onePriceType.freeTimes}),
+				visible = true,
+			})
+
+			self._csbNode:updatePanel("Node_res_one", {visible = false})
+		else
+			self._csbNode:updatePanel("Node_res_one", {visible = true})
+			self._csbNode:updateLabel("Text_one_free", {visible = false })
+
+			UpdateNodeHelper.updateCommonResNode(
+				self._csbNode:getSubNodeByName("Node_res_one"),
+				onePriceType
+			)
+		end
+	end
+
+	-- 购买10次
+	UpdateNodeHelper.updateCommonResNode(
+		self._csbNode:getSubNodeByName("Node_res_ten"),
+		tenPriceType
+	)
+
+end
+
+
+function BaGua2ActivityLayer:_getPrice()
+	-- 两种抽法的消耗
+	local onePriceType = nil
+	local priceOne,freeTimes = G_Me.baGua2ActivityData:getCurrentPrice(1)
+	local itemNum = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_ITEM, ItemConst.ITEM_TYPE_BAGUA_TOTEN)
+	onePriceType = {
+		type = TypeConverter.TYPE_ITEM,
+		value = ItemConst.ITEM_TYPE_BAGUA_TOTEN,
+		size = priceOne,
+		amountColor =  itemNum>=priceOne and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2,
+		freeTimes = freeTimes or 0
+	}
+
+	-- 10个的单价
+	local priceTen = G_Me.baGua2ActivityData:getCurrentPrice(10)
+	-- 购买10次
+	local tenPriceType = {
+		type = TypeConverter.TYPE_ITEM,
+		value = ItemConst.ITEM_TYPE_BAGUA_TOTEN,
+		size = priceTen,
+		amountColor =  itemNum>=priceTen and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE,
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+		outlineSize = 2
+	}
+
+	return onePriceType, tenPriceType
+
+end
+
+
+-- 每日奖励按钮
+function BaGua2ActivityLayer:_onRewardBtn( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.baGua2Activity.BaGua2ActivityRewardPopup").new()
+	end)
+end
+
+-- 排行榜按钮
+function BaGua2ActivityLayer:_onRankBtn( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.baGua2Activity.BaGua2ActivityRankPopup").new()
+	end)
+end
+
+-- 提示按钮
+function BaGua2ActivityLayer:_onTipsBtn( ... )
+	G_Popup.newPopup(function ( ... )
+		return require("app.scenes.baGua2Activity.BaGua2ActivityTipsPopup").new()
+	end,nil, nil, true)
+end
+
+-- 帮助按钮
+function BaGua2ActivityLayer:_onHelpBtn( ... )
+	local baGuaActType = G_Me.baGua2ActivityData:getActType()
+	local subtitles = {
+		G_lang.get("lang_bagua_activity_help_subtitle_1"),
+		G_lang.get("lang_bagua_activity_help_subtitle_2"),
+		G_lang.get("lang_bagua_activity_help_subtitle_3"),
+	}
+	local contents = {
+		G_lang.get("lang_bagua2_activity_help_content_"..baGuaActType.."1"),
+		G_lang.get("lang_bagua2_activity_help_content_"..baGuaActType.."2"),
+		G_lang.get("lang_bagua2_activity_help_content_3"),
+	}
+	G_Popup.newHelpPopupWithSubTitle(nil, subtitles, contents)
+end
+
+-- 兑换按钮
+function BaGua2ActivityLayer:_onExchangeBtn( ... )
+	G_Popup.newExchangePop(G_FunctionConst.FUNC_BAGUA_ACTIVITY)
+end
+
+-- 红点更新
+function BaGua2ActivityLayer:_updateBtnRedPoint( btn, redShow )
+	btn:updateImageView("Image_red_dot", {visible = redShow})
+end
+
+-- 奖励按钮红点更新
+function BaGua2ActivityLayer:_updateRewardRedPoint( ... )
+	self:_updateBtnRedPoint(self._btnReward, G_Me.baGua2ActivityData:isRewardRed())
+end
+
+---收到服务端的红点刷新消息
+function BaGua2ActivityLayer:_onRedPointUpdate()
+	self:_updateRewardRedPoint()
+end
+
+
+
+function BaGua2ActivityLayer:_onGoldUpdate()
+	--刷新中间奖池元宝
+	--只有在非锁屏状态下刷新有效
+	if self._layerColor:isTouchEnabled() == false then
+		self:_updateMiddleGold(false)
+	end
+end
+
+
+function BaGua2ActivityLayer:_getGoodItemByIdList(goodIdList)
+	local retList = {}
+	local function getIndex(goodId)
+		local index = 8
+		for i,item in ipairs(self._wheelItems) do
+			if item:getGoodId() == goodId then
+				index = i
+				break
+			end
+		end
+		return index
+	end
+	for i, goodId in ipairs(goodIdList) do
+		local retIndex = getIndex(goodId)
+		table.insert(retList, retIndex)
+	end
+
+
+	return retList
+end
+
+
+function BaGua2ActivityLayer:_getGoodItemById(goodId)
+	local index = 8
+	for i,item in ipairs(self._wheelItems) do
+        if item:getGoodId() == goodId then
+			index = i
+			break
+		end
+    end
+
+	return index
+end
+
+function BaGua2ActivityLayer:_onGetInfo()
+	--用户信息获取后，刷新八卦页面
+	self:_updateWheelPage()
+	self:_updateTipInfo()
+	self:_updateTimeInfo()
+end
+
+-- 获取排名，刷新积分和排名
+function BaGua2ActivityLayer:_onGetRank( ... )
+	self:_updateRankScore()
+end
+
+--购买返回逻辑处理
+function BaGua2ActivityLayer:_onBuyGood(decodeBuf)
+
+	if decodeBuf.ret ~= G_NetMsgError.RET_OK then
+		G_widgets:getTopBar():resumeWidget(true)
+		return
+	end
+
+	local goodList = {}
+	local buyIdList = rawget(decodeBuf,"buy_id") or {}
+	for i, good in ipairs(buyIdList) do
+		table.insert(goodList, good)
+	end
+	local awards = rawget(decodeBuf,"awards") or {}
+
+	--购买一个
+	if #goodList == 1 then
+		local goodListIndex = self:_getGoodItemByIdList(goodList)
+		--播放八卦旋转效果，并锁屏
+		self._baGuaRotateEffect:playAnimation(goodListIndex,self._endIndex,handler(self,self._onRotateEnd),1)
+		self._layerColor:setTouchEnabled(true)
+	--购买8个
+	elseif #goodList == 10 then
+		--随即播放
+	    local goodListIndex = self:_getGoodItemByIdList(goodList)
+		--播放八卦旋转效果，并锁屏
+		self._baGuaRotateEffect:playAnimation(goodListIndex,self._endIndex,handler(self,self._onRotateEnd),2)
+		self._layerColor:setTouchEnabled(true)
+	end
+
+	--缓存奖励信息，用于显示
+	self._awards = awards
+end
+
+function BaGua2ActivityLayer:_onBuyRes( ... )
+	self:_updateBuyButtonInfo()
+	self:_updateResNode()
+end
+
+return BaGua2ActivityLayer

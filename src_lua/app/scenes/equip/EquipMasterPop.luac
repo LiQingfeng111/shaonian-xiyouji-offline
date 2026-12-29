@@ -1,0 +1,1172 @@
+--EquipMasterPop.lua
+
+--[====================[
+
+    装备强化大师
+    作者：kaka
+    
+]====================]
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local TypeConverter = require("app.common.TypeConverter")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+
+local SLOT_KEY = "slot_"    --与teamdata里定义一致
+
+local EquipMasterPop = class("EquipMasterPop",function()
+	return cc.Node:create()
+end)
+
+--装备强化、装备升品、装备觉醒、宝物强化、宝物精炼对应功能
+local MasterFuncID = {
+	G_FunctionConst.FUNC_EQUIPMENT_ENHANCE,
+	G_FunctionConst.FUNC_EQUIPMENT_UPRANK,
+	G_FunctionConst.FUNC_EQUIPMENT_AWAKEN,
+	G_FunctionConst.FUNC_TREASURE_ENHANCE,
+	G_FunctionConst.FUNC_TREASURE_REFINE,
+	G_FunctionConst.FUNC_TREASURE_AWAKEN,
+	--G_FunctionConst.FUNC_TREASURE_QUENCH,
+	--G_FunctionConst.FUNC_TREASURE_REDGOLD,
+}
+
+--posIndex 阵位信息 
+--fromType 跳转来源 1：装备养成   2宝物养成  
+--tabIndex 页签位置 
+--enhanceOnekey 是否引导一键强化
+function EquipMasterPop:ctor( posIndex, fromType, tabIndex, enhanceOnekey, ... )
+	self._posIndex = posIndex
+	self._fromType = fromType or 0  --默认是阵容跳转过来
+
+    assert(posIndex and posIndex > 0, "EquipMasterPop:posIndex error")
+
+	self._tabIndex = tabIndex or EquipCommon.MASTER_EQUIP_ENHANCE
+
+	self._enhanceOnekey = enhanceOnekey or false
+
+	self._csbNode = nil
+
+	self._itemNodes = {} 
+
+	self._oneKeyBtn = nil        --一键强化按钮
+	self._itemEnhanceDatas = {}  --当前装备强化数据
+	self._enhanceTargetLevel = 0 --强化目标等级
+	self._enhanceCostAll = 0     --强化总消耗
+	self._enhanceIndex = 0       --当前强化的序号
+	self._lastMasterLevel = 0    --上一次强化大师等级
+	self._lastPower = 0
+
+	self._itemUprankDatas = {}   	--当前装备升品数据
+	self._itemUprankInitDatas ={}	--装备升品一键初始数据
+	self._itemUprankPos = 0 	 	--装备升品策略位置(按顺序遍历)
+	self._lastUprankMasterLevel = 0	--上一次升品大师等级
+	self._curUprankEquipId = 0 		--当前升品装备id
+
+	self._itemAwakenDatas = {}   	--当前装备觉醒数据
+	self._itemAwakenInitDatas ={}	--装备觉醒一键初始数据
+	self._itemAwakenPos = 0 	 	--装备觉醒策略位置(按顺序遍历)
+	self._lastAwakenMasterLevel = 0	--上一次觉醒大师等级
+	self._curAwakenEquipId = 0 		--当前觉醒装备id
+
+	self._isOneKeyActing = false  --当前是否一键觉醒执行中(升品、觉醒使用)
+	self._isOneKeyAskStop = false --一键请求停止(升品、觉醒使用)
+
+	self._itemCount = 4  --最多4项
+	self:setNodeEventEnabled(true)
+
+end
+
+
+function EquipMasterPop:_initRichText()
+
+	local extraTip = self._csbNode:getSubNodeByName("Text_extraTip")
+    extraTip:setString("")
+    extraTip:setVisible(false)
+    -- self._richTextTip = ccui.RichText:create()
+    -- self._richTextTip:setContentSize(extraTip:getContentSize())
+    -- self._richTextTip:setPosition(cc.p(0, 0))
+    -- --self._richTextTip:ignoreContentAdaptWithSize(true)
+    -- extraTip:addChild(self._richTextTip)
+
+end
+
+
+function EquipMasterPop:_initUI( ... )
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("EquipMasterPop","equip"))
+    self:addChild(self._csbNode)
+    ccui.Helper:doLayout(self._csbNode)
+	self:setPosition(display.cx,display.cy)
+
+	UpdateNodeHelper.updateCommonFullPop(self,G_lang.get("equip_master_title"))
+
+	--底图隐藏
+	--self._csbNode:updateImageView("Image_1", {visible=false})  
+
+	self:_initRichText()
+
+	--Item Node
+	self._itemNodes = {} 
+    for i=1, 4 do
+        self._itemNodes[i] = require("app.scenes.equip.EquipMasterItem").new(
+        	self._fromType,
+            self._csbNode:getSubNodeByName("ProjectNode_item"..i), 
+            handler(self, self._onTouchItem))
+    end
+
+    --一键强化按钮
+	self._oneKeyBtn = self._csbNode:getSubNodeByName("Button_onekey")
+	local _,isOneKeyOpen,_ = EquipCommon.getOneKeyState(self._tabIndex)
+	UpdateButtonHelper.updateNormalButton(self._oneKeyBtn,{
+		visible = isOneKeyOpen,
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = self:_getEquipOneKeyStr(self._tabIndex),
+		callback = handler(self,  self._onEquipOneKey),
+	})
+
+	if self._enhanceOnekey and isOneKeyOpen then
+		RoundEffectHelper.addNormalBtnRoundEffect(self._oneKeyBtn)
+	end
+
+	local funcOpen = {}
+	local noOpenTip = {}
+
+	--tab页签按钮数组
+    local tabs = {}
+
+    for i=1, EquipCommon.MASTER_TAB_MAX do
+    	funcOpen[i], noOpenTip[i] = G_Responder.funcIsOpened(MasterFuncID[i])
+
+    	--宝物
+		if i == EquipCommon.MASTER_TREASURE_ENHANCE or i == EquipCommon.MASTER_TREASURE_REFINE  then
+			if not G_Me.teamData:isAllResOn(self._posIndex, 2) then
+				funcOpen[i], noOpenTip[i] = false, G_lang.get("equip_master_no_open_tip")
+			end
+		end
+
+		if i == EquipCommon.MASTER_TREASURE_AWAKEN then
+			if not G_Me.teamData:isAllResOn(self._posIndex, 2) then
+				funcOpen[i], noOpenTip[i] = false, G_lang.get("equip_master_no_open_tip")
+			elseif not G_Me.treasureData:isEquipedTreasureSameColor(self._posIndex, 7) then
+				funcOpen[i], noOpenTip[i] = false, G_lang.get("equip_master_not_awaken_tip")
+			end
+		end
+
+        tabs[i] =  {text = G_lang.get("equip_master_tab_"..i), noOpen= not funcOpen[i],  noOpenTips = noOpenTip[i]}
+    end
+
+    local nodeTabButtons = self._csbNode:getSubNodeByName("ProjectNode_tab_buttons")
+	local buttonTabX, buttonTabY = nodeTabButtons:getPosition()
+
+    local params = {
+        tabs = tabs,
+        isBig = false,
+        scrollRect = cc.rect(20, 0, 538, 0)
+    }
+    
+    self._tabButtons = require("app.common.TabButtonsHelper").updateTabButtons(
+    	nodeTabButtons,params,handler(self,self._onTabBtnChange))
+	self._tabButtons.setSelected(self._tabIndex)
+
+	--页签位置调整
+	nodeTabButtons:setPositionY(buttonTabY - 15)
+
+	local imageTabBg = nodeTabButtons:getSubNodeByName("Image_tab_bg")
+	local imageTabBgSize = imageTabBg:getContentSize()
+	imageTabBg:setContentSize(cc.size(imageTabBgSize.width, imageTabBgSize.height+15))
+	imageTabBg:setPositionY(imageTabBg:getPositionY() + 14)
+
+	-- nodeTabButtons:getSubNodeByName("Node_tabs_con"):setPositionY(1)
+
+	--宝物精炼
+	if self._tabIndex == EquipCommon.MASTER_TREASURE_REFINE then
+		self:performWithDelay(function ( ... )
+			self._tabButtons.setScrollPercent(100)		
+		end, 0.25)
+	end
+end
+
+--获得当前可升品的装备id
+function EquipMasterPop:_getCanUprankEquipId()
+	local equipId = self:_getUprankEquipIdByPos(self._itemUprankPos + 1,4)
+	if equipId == 0 then
+		equipId = self:_getUprankEquipIdByPos(1,self._itemUprankPos)
+	end
+	return equipId
+end
+
+function EquipMasterPop:_getUprankEquipIdByPos(startPos,endPos)
+	local equipId = 0
+	local itemData = nil
+	for i=startPos, endPos do
+		itemData = self._itemUprankDatas[i] or nil
+		if itemData and not G_Me.equipData:isUpRankLimited(itemData, true)
+			and not G_Me.equipData:isUpRankBreaked(itemData, true) then
+			local isMaterialEnough = true
+			local isMoneyEnough = false
+			local costMoney = tonumber(itemData.cfgData.advance_cost)
+			if G_Me.userData.money >= costMoney then
+				isMoneyEnough = true
+			end
+			for j = 1, EquipCommon.UPRANK_MATERIAL_MAX_NUM do
+				local material_type = itemData.cfgData["material_type_"..j] --equipment_info表
+				if type(material_type) == "number" and material_type > 0 then
+					local material_value = itemData.cfgData["material_value_"..j]
+					local material_size = itemData.cfgData["material_size_"..j]
+					local itemNum = G_Me.propsData:getPropItemNum(material_value)
+					if itemNum < material_size then
+						isMaterialEnough = false
+						break
+					end
+				end
+			end
+			if isMoneyEnough and isMaterialEnough then
+				equipId = itemData.serverData.id
+				self._itemUprankPos = i
+				break
+			end
+		end
+	end
+	return equipId
+end
+
+--获得当前可觉醒的装备id
+function EquipMasterPop:_getCanAwakenEquipId()
+	local equipId = self:_getAwakenEquipIdByPos(self._itemAwakenPos + 1,4)
+	if equipId == 0 then
+		equipId = self:_getAwakenEquipIdByPos(1,self._itemAwakenPos)
+	end
+	return equipId
+end
+
+function EquipMasterPop:_getAwakenEquipIdByPos(startPos,endPos)
+	local equipId = 0
+	local itemData = nil
+	for i=startPos, endPos do
+		itemData = self._itemAwakenDatas[i] or nil
+		if itemData and not G_Me.equipData:isAwakenLimited(itemData, true) and
+				not G_Me.equipData:isAwakenBreaked(itemData, true) then
+			local isMaterialEnough = true
+			local isMoneyEnough = false
+			local costMoney = tonumber(itemData.awakenData.cost_silver)
+			if G_Me.userData.money >= costMoney then
+				isMoneyEnough = true
+			end
+			for j = 1, EquipCommon.AWAKEN_MATERIAL_MAX_NUM do
+				local material_type = itemData.awakenData["material_type_"..j]--equipment_awaken_info表
+				if type(material_type) == "number" and material_type > 0 then
+					local material_value = itemData.awakenData["material_value_"..j]
+					local material_size = itemData.awakenData["material_size_"..j]
+					local itemNum = G_Me.propsData:getPropItemNum(material_value)
+					if itemNum < material_size then
+						isMaterialEnough = false
+						break
+					end
+				end
+			end
+			
+			--添加一个是否是皓金装备的判断
+			local greenid = itemData.serverData.greenGoldEquipId or 0
+			if itemData.serverData.star > 24 and greenid > 0 or itemData.serverData.star <= 24 then
+				if isMoneyEnough and isMaterialEnough then
+					equipId = itemData.serverData.id
+					self._itemAwakenPos = i
+					break
+				end
+			end
+		end
+	end
+	return equipId
+end
+
+--判断能否强化
+function EquipMasterPop:_checkCanEnhance()
+
+	local totalCost = 0 
+	local targetLevel = 0
+
+    local minLevel = 0
+
+    --先算出最小等级
+	for i=1, self._itemCount do
+		local itemData = self._itemEnhanceDatas[i] or nil
+		if itemData ~= nil then
+    		local level = itemData.serverData.level
+    		if minLevel == 0 or level < minLevel then
+    			minLevel = level
+    		end
+		end
+	end
+
+	--从最小等级的下一级开始升
+	targetLevel = minLevel + 1
+
+	local EquipmentEnhanceInfo = require("app.cfg.equipment_enhance_info")
+
+	--计算升到targetLevel需要消耗的银两
+	local function getEnhanceCost(itemData, targetLevel)
+		local cost = 0
+		local startLevel = itemData.serverData.level
+		local consume_id = itemData.cfgData.enhance_consume_id
+		for level=startLevel, targetLevel-1 do
+			local enhanceCostInfo = EquipmentEnhanceInfo.get(consume_id, level)
+		    if enhanceCostInfo then
+		        cost = cost + enhanceCostInfo.silver
+		    end
+		end
+		-- print("cccccccccccccost ="..cost.."  consume_id="..consume_id.." tolevel="..targetLevel)
+		return cost
+	end
+
+	--强化只消耗银两
+	local ownMoney = G_Me.userData.money
+
+	local maxEnhanceLevel = G_Me.equipData:getMaxEnhanceLevel()
+
+	while totalCost <= ownMoney and targetLevel <= maxEnhanceLevel do
+		totalCost = 0
+		for i=1, self._itemCount do
+			local itemData = self._itemEnhanceDatas[i] or nil
+			if itemData ~= nil then
+				local level = itemData.serverData.level 
+				if level < targetLevel then
+	    			totalCost = totalCost + getEnhanceCost(itemData, targetLevel)
+	    		end
+			end
+		end
+		-- print("cccccccccccccost total ="..totalCost.."   tolevel="..targetLevel)
+		if totalCost <= ownMoney then
+			self._enhanceTargetLevel = targetLevel
+			self._enhanceCostAll = totalCost
+			targetLevel = targetLevel + 1
+		end
+	end
+
+	return targetLevel > minLevel+1
+
+
+end
+
+--一键强化按钮
+function EquipMasterPop:_onEquipOneKey()
+	local _,isOpen,errMsg = EquipCommon.getOneKeyState(self._tabIndex)
+	if not isOpen then
+		G_Popup.tip(errMsg)
+		return
+	end
+	if self._isOneKeyActing then
+		self._isOneKeyAskStop = true
+		return
+	end
+	local funcId = EquipCommon.getOneKeyFunc(self._tabIndex)
+	if funcId == G_FunctionConst.FUNC_EQUIPMENT_ENHANCE_ONEKEY then --一键强化
+		self:_equipEnhanceHandle()
+	elseif funcId == G_FunctionConst.FUNC_EQUIPMENT_UPRANK_ONEKEY then --一键升品
+		self:_equipUprankHandle()
+	elseif funcId == G_FunctionConst.FUNC_EQUIPMENT_AWAKEN_ONEKEY then --一键觉醒
+		self:_equipAwakenHandle()
+	end
+end
+
+function EquipMasterPop:_equipEnhanceHandle()
+	--判断是否都达到满级了
+	local isLimited = true
+	for i=1, self._itemCount do
+		local itemData = self._itemEnhanceDatas[i] or nil
+		if itemData ~= nil then
+    		if not G_Me.equipData:isEnhanceLimited(itemData, true) then
+    			isLimited = false
+    			break
+    		end
+		end
+	end
+	if isLimited then
+		G_Popup.tip(G_lang.get("equip_enhance_onekey_limited"))
+		return
+	end
+
+	local canEnhance = self:_checkCanEnhance()
+
+	--不足以升1级,提示获取银两
+	if not canEnhance then 
+		G_Popup.newPopup(function()
+            return require("app.scenes.common.guiderPop.ItemGuiderPop").new(TypeConverter.TYPE_MONEY,0,false)
+        end)
+		return 
+	end
+
+	local costMoney = self._enhanceCostAll
+	local strRich = G_lang.get("equip_enhance_onekey_tips",{num = costMoney})
+	require("app.common.ConfirmAlert").createConfirmRichText(nil,strRich,function()
+    	local _, _, masterLevel = G_Me.teamData:getEquipMasterTargetLevel(1, self._posIndex)
+		self._enhanceIndex = 1
+    	self._lastMasterLevel = masterLevel
+    	self._lastPower = G_Me.userData.power
+		self:_sendEnhance()
+	end,nil, true)
+end
+
+function EquipMasterPop:_equipUprankHandle()
+	--判断是否有满足可升品装备
+	local isLimited = true
+	for i=1, self._itemCount do
+		local itemData = self._itemUprankDatas[i] or nil
+		if itemData ~= nil then
+			--isUpRankBreaked判断其实策划目前都配置1级没有做限制，判断保护保留以防后面改动
+			if not G_Me.equipData:isUpRankLimited(itemData, true) and not G_Me.equipData:isUpRankBreaked(itemData, true) then
+				isLimited = false
+				break
+			end
+		end
+	end
+	if isLimited then
+		G_Popup.tip(G_lang.get("equip_uprank_onekey_limited"))
+		return
+	end
+	self._itemUprankPos = 0
+	self._curUprankEquipId = self:_getCanUprankEquipId()
+	if self._curUprankEquipId == 0 then
+		G_Popup.tip(G_lang.get("equip_onekey_lack_good"))
+		return
+	end
+	--初始化升品前属性
+	self._itemUprankInitDatas = self:_initEquipDataBeforeOneKey()
+	local tipStr = G_lang.get("equip_uprank_onekey_tips")
+	require("app.common.ConfirmAlert").createConfirmText(nil,tipStr,function()
+		local _, _, masterLevel = G_Me.teamData:getEquipMasterTargetLevel(EquipCommon.EQUIP_MASTER_TYPE_UPRANK, self._posIndex)
+		self._lastUprankMasterLevel = masterLevel
+		self._lastPower = G_Me.userData.power
+		self:_setOneKeyActing(true)
+		self:_sendUprank()
+	end,nil, true)
+end
+
+function EquipMasterPop:_setOneKeyActing(val)
+	self._isOneKeyActing = val
+	--跟新一键按钮文字
+	UpdateButtonHelper.updateNormalButton(self._oneKeyBtn,{
+		desc = self:_getEquipOneKeyStr(self._tabIndex)
+	})
+	if val == false then
+		self._isOneKeyAskStop = false
+	end
+end
+
+function EquipMasterPop:_equipAwakenHandle()
+	--判断是否有满足可觉醒装备
+	local isLimited = true
+	for i=1, self._itemCount do
+		local itemData = self._itemAwakenDatas[i] or nil
+		if itemData ~= nil then
+			--isAwakenBreaked判断其实策划目前玩家等级配置1级，判断保护保留以防后面改动
+			if not G_Me.equipData:isAwakenLimited(itemData, true) and not G_Me.equipData:isAwakenBreaked(itemData, true) then
+				isLimited = false
+				break
+			end
+		end
+	end
+	if isLimited then
+		G_Popup.tip(G_lang.get("equip_awaken_onekey_limited"))
+		return
+	end
+	self._itemAwakenPos = 0
+	self._curAwakenEquipId = self:_getCanAwakenEquipId()
+	if self._curAwakenEquipId == 0 then
+		G_Popup.tip(G_lang.get("equip_text_not_green_gold_awaken1"))
+		return
+	end
+	--初始化觉醒前属性
+	self._itemAwakenInitDatas = self:_initEquipDataBeforeOneKey()
+	local tipStr = G_lang.get("equip_awaken_onekey_tips")
+	require("app.common.ConfirmAlert").createConfirmText(nil,tipStr,function()
+		local _, _, masterLevel = G_Me.teamData:getEquipMasterTargetLevel(EquipCommon.EQUIP_MASTER_TYPE_AWAKEN, self._posIndex)
+		self._lastAwakenMasterLevel = masterLevel
+		self._lastPower = G_Me.userData.power
+		self:_setOneKeyActing(true)
+		self:_sendAwaken()
+	end,nil, true)
+end
+
+--触摸事件
+function EquipMasterPop:_onTouchItem(itemData, mType)
+	if self._isOneKeyActing then
+		return
+	end
+	if mType == EquipCommon.MASTER_EQUIP_ENHANCE then
+		G_ModuleDirector:pushModule(G_FunctionConst.FUNC_EQUIPMENT_ENHANCE,function ()
+			return require("app.scenes.equip.EquipDevelopScene").new(itemData.serverData.id, 1)
+		end)
+	elseif mType == EquipCommon.MASTER_EQUIP_UPRANK then
+		G_ModuleDirector:pushModule(G_FunctionConst.FUNC_EQUIPMENT_UPRANK,function ()
+			return require("app.scenes.equip.EquipDevelopScene").new(itemData.serverData.id, 2)
+		end)
+	elseif mType == EquipCommon.MASTER_EQUIP_AWAKEN then
+		G_ModuleDirector:pushModule(G_FunctionConst.FUNC_EQUIPMENT_AWAKEN,function ()
+			return require("app.scenes.equip.EquipDevelopScene").new(itemData.serverData.id, 3)
+		end)
+	elseif mType == EquipCommon.MASTER_TREASURE_ENHANCE then
+		G_ModuleDirector:pushModule(G_FunctionConst.FUNC_TREASURE_ENHANCE,function ()
+			return require("app.scenes.treasure.TreasureDevelopScene").new(itemData.id, 1)
+		end)
+
+	elseif mType == EquipCommon.MASTER_TREASURE_REFINE then
+		G_ModuleDirector:pushModule(G_FunctionConst.FUNC_TREASURE_REFINE,function ()
+			return require("app.scenes.treasure.TreasureDevelopScene").new(itemData.id, 2)
+		end)
+	elseif mType == EquipCommon.MASTER_TREASURE_AWAKEN then
+		G_ModuleDirector:pushModule(G_FunctionConst.FUNC_TREASURE_REFINE,function ()
+			return require("app.scenes.treasure.TreasureDevelopScene").new(itemData.id, 4)
+		end)
+	end
+end
+
+
+--初始化tab按钮
+function EquipMasterPop:_onTabBtnChange(index)
+	self._tabIndex = index
+	--取消自动执行中
+	self:_setOneKeyActing(false)
+	--更新UI
+	self:_updateView()
+	local _,isOneKeyOpen,_ = EquipCommon.getOneKeyState(index)
+	--仅装备强化页签显示
+	self._oneKeyBtn:setVisible(isOneKeyOpen)
+end
+
+function EquipMasterPop:_getEquipOneKeyStr(tabIndex)
+	local result = EquipCommon:getEquipOneKeyStr(tabIndex)
+	if self._isOneKeyActing then
+		result = G_lang.get("common_txt_one_key_auto_stop")
+	end
+	return result
+end
+
+--获得强化大师有新属性增加的道具需要达到的等级
+--@masterTypeId 类型：装备强化、升品、觉醒、宝物升级、精炼等
+--@curAttrNum 当前大师级别影响的属性个数
+--@curLevel 当前道具等级
+--返回:
+--@newAttrsLevel 有新属性对应大师级别需要达到的道具等级
+function EquipMasterPop:_getNewAttrsLevel(masterTypeId, curAttrNum, curLevel)
+
+	curAttrNum = curAttrNum or 1
+	curLevel = curLevel or 1
+
+    local nextTargetLevel = G_Me.teamData:getMasterTargetLevel(masterTypeId, curLevel)
+
+	local attrs = EquipCommon.getMasterAttrsDescription(masterTypeId, nextTargetLevel, true)
+	local attrNum = table.nums(attrs)
+	--dump(attrs)
+
+	--nextTargetLevel 返回0 说明所有精炼等级影响的属性个数是一样的 
+	
+	while attrNum > 0 and attrNum <= curAttrNum do
+		nextTargetLevel = G_Me.teamData:getMasterTargetLevel(masterTypeId, nextTargetLevel)
+		attrs = {}
+		attrs = EquipCommon.getMasterAttrsDescription(masterTypeId, nextTargetLevel, true)
+		attrNum = table.nums(attrs)
+		if attrNum == EquipCommon.MASTER_ATTR_NUM then
+			break
+		end
+	end
+
+	return nextTargetLevel
+
+end
+
+
+--更新属性面板，返回属性个数
+function EquipMasterPop:_updateAttributePanel( masterTypeId, level, panelType )
+
+	local attrs = EquipCommon.getMasterAttrsDescription(masterTypeId, level, false)
+
+	local attrNum = table.nums(attrs)
+
+    local maxValueWidth = 0
+
+	--最多四项属性加成
+    for i=1, EquipCommon.MASTER_ATTR_NUM do
+
+        self._csbNode:updateLabel("Text_"..panelType.."_add"..i,
+            { text = attrNum >= i and attrs[i].type..attrs[i].type_suffix or "", 
+             visible = (attrNum >= i),
+             color=G_Colors.COLOR_POPUP_DESC_NORMAL, fontSize=20})
+
+        local addValue = attrNum >= i and tostring(attrs[i].value..attrs[i].value_suffix) or 0
+        if attrNum >= i and attrs[i].isSpecial then
+        	addValue = "+"..addValue
+        end
+
+        self._csbNode:updateLabel("Text_"..panelType.."_addvalue"..i,
+            { text = addValue, 
+              visible = attrNum >= i,
+              color=  panelType == "next" and G_Colors.COLOR_POPUP_ADD_PROPERTY 
+              	or G_Colors.COLOR_POPUP_DESC_NOTE, 
+              fontSize=20})
+
+        local addText = self._csbNode:getSubNodeByName("Text_"..panelType.."_addvalue"..i)
+
+        if addText:getContentSize().width > maxValueWidth then
+            maxValueWidth = addText:getContentSize().width
+        end
+
+        if panelType == "next" then
+	        --self._csbNode:updateImageView("Image_next_add"..i, {visible = attrNum >= i})  --箭头
+            local arrowImage = self._csbNode:getSubNodeByName("Image_next_add"..i)
+            arrowImage:setVisible(attrNum >= i)
+	        arrowImage:stopAllActions()
+	        TeamUtils.playBlinkEffect(arrowImage)
+    	end
+    end
+
+    if panelType == "next" then
+	    --调整箭头位置
+	    for i=1, EquipCommon.MASTER_ATTR_NUM do
+
+	        local addText = self._csbNode:getSubNodeByName("Text_next_addvalue"..i)
+	        local arrowImage = self._csbNode:getSubNodeByName("Image_next_add"..i)
+	        arrowImage:setPositionX(addText:getPositionX()+maxValueWidth+10) 
+	    end
+	end
+
+    return attrNum, attrs
+
+end
+
+--更新强化大师属性信息
+function EquipMasterPop:_updateAttributeInfo( resInfo )
+
+	if not resInfo then return end
+
+	local curMinLevel = 10000
+	local itemDatas = {}
+	local checkLevel = 0
+
+	local masterTypeId = self._tabIndex
+	--最多4件
+	for i=1, self._itemCount do
+		local itemId = resInfo[SLOT_KEY..i] or 0
+		if self._tabIndex == EquipCommon.MASTER_EQUIP_ENHANCE then
+			itemDatas[i] = G_Me.equipData:getEquipInfoByID(itemId)
+			checkLevel = itemDatas[i] and itemDatas[i].serverData.level or 0
+			self._itemEnhanceDatas[i] = clone(itemDatas[i])
+			masterTypeId = EquipCommon.EQUIP_MASTER_TYPE_ENHANCE
+		elseif self._tabIndex == EquipCommon.MASTER_EQUIP_UPRANK then
+			itemDatas[i] = G_Me.equipData:getEquipInfoByID(itemId)
+			checkLevel = itemDatas[i] and itemDatas[i].serverData.rank or 0
+			self._itemUprankDatas[i] = clone(itemDatas[i])
+			masterTypeId = EquipCommon.EQUIP_MASTER_TYPE_UPRANK
+		elseif self._tabIndex == EquipCommon.MASTER_EQUIP_AWAKEN then
+			itemDatas[i] = G_Me.equipData:getEquipInfoByID(itemId)
+			checkLevel = itemDatas[i] and itemDatas[i].serverData.star or 0
+			self._itemAwakenDatas[i] = clone(itemDatas[i])
+			masterTypeId = EquipCommon.EQUIP_MASTER_TYPE_AWAKEN
+		elseif self._tabIndex == EquipCommon.MASTER_TREASURE_ENHANCE then
+			itemDatas[i] = G_Me.treasureData:getTreasureByID(itemId)
+			checkLevel = itemDatas[i] and itemDatas[i].level or 0
+			masterTypeId = EquipCommon.TREASURE_MASTER_TYPE_ENHANCE
+		elseif self._tabIndex == EquipCommon.MASTER_TREASURE_REFINE then
+			itemDatas[i] = G_Me.treasureData:getTreasureByID(itemId)
+			checkLevel = itemDatas[i] and itemDatas[i].refine_level or 0
+			masterTypeId = EquipCommon.TREASURE_MASTER_TYPE_REFINE
+		elseif self._tabIndex == EquipCommon.MASTER_TREASURE_AWAKEN then
+			itemDatas[i] = G_Me.treasureData:getTreasureByID(itemId)
+			checkLevel = itemDatas[i] and itemDatas[i].awaken_level or 0
+			masterTypeId = EquipCommon.TREASURE_MASTER_TYPE_AWAKEN
+		elseif self._tabIndex == EquipCommon.MASTER_TREASURE_QUENCH then
+			itemDatas[i] = G_Me.treasureData:getTreasureByID(itemId)
+			checkLevel = itemDatas[i] and itemDatas[i].quenchLevel or 0
+			masterTypeId = 7
+		elseif self._tabIndex == EquipCommon.MASTER_TREASURE_REDGOLD then
+			itemDatas[i] = G_Me.treasureData:getTreasureByID(itemId)
+			checkLevel = itemDatas[i] and itemDatas[i].redGoldLevel or 0
+			masterTypeId = 8
+		end
+
+		if checkLevel < curMinLevel then
+			curMinLevel = checkLevel
+		end
+	end
+
+
+    local nextTargetLevel, lastTargetLevel, targetMasterLevel = G_Me.teamData:getMasterTargetLevel(masterTypeId, curMinLevel)
+    --print("----- targetMasterLevel="..targetMasterLevel.."  lastTargetLevel="..lastTargetLevel.." nextTargetLevel="..nextTargetLevel)
+
+	--更新装备items
+	for i=1, 4 do
+		if i > self._itemCount then
+			self._itemNodes[i]:setVisible(false)
+		else
+			self._itemNodes[i]:setVisible(true)
+			self._itemNodes[i]:updateData(itemDatas[i], self._tabIndex, nextTargetLevel)
+		end
+    end
+
+    --装备觉醒特殊处理
+	local targetLevelDesc = nextTargetLevel
+
+	if self._tabIndex == EquipCommon.MASTER_EQUIP_AWAKEN then
+		local stage, star = EquipCommon.getAwakenStarDesc(nextTargetLevel)
+		targetLevelDesc = stage..tostring(star)
+	elseif self._tabIndex == EquipCommon.MASTER_TREASURE_AWAKEN then
+		local TreasureCommon = require("app.scenes.treasure.TreasureCommon")
+		local stage, star = TreasureCommon.getAwakenStarDesc(nextTargetLevel)
+		targetLevelDesc = stage..tostring(star)	
+	elseif self._tabIndex == EquipCommon.MASTER_TREASURE_QUENCH then
+		local Info = require("app.cfg.treasure_purplegold_info")
+		local len = Info.getLength()
+		for i = 1,len do
+			local cfg = Info.indexOf(i)
+			if cfg.level == nextTargetLevel then
+				targetLevelDesc = cfg.node_name
+				break
+			end
+		end
+	end
+
+
+    --更新描述信息
+    self._csbNode:updateLabel("Text_notReach", 
+		{text = G_lang.get("equip_master_tip_"..self._tabIndex, {
+			level = targetLevelDesc}),
+		 visible = lastTargetLevel == 0,
+		 color=G_Colors.COLOR_POPUP_NOTE, fontSize=20})
+
+    self._csbNode:updateLabel("Text_reachMax", 
+		{text=G_lang.get("common_text_next_not_open"),
+         outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+         outlineSize=2,
+         visible = nextTargetLevel == 0,
+         color = G_Colors.COLOR_SCENE_TIP,
+         fontSize=34})
+
+    self._csbNode:updatePanel("Panel_cur", 
+		{ visible = lastTargetLevel > 0})
+
+    self._csbNode:updatePanel("Panel_next", 
+		{ visible = nextTargetLevel > 0})
+
+    self._csbNode:updateLabel("Text_enhanceTitle", 
+		{ text = G_lang.get("equip_master_type", {name = G_lang.get("equip_master_tab_"..self._tabIndex),
+			level = targetMasterLevel}),
+			color=G_Colors.COLOR_POPUP_TITLE_TINY, fontSize=24 })
+
+    --print("targetMasterLeveltargetMasterLeveltargetMasterLeveltargetMasterLevel="..targetMasterLevel)
+  --   self._csbNode:updateLabel("Text_enhanceTitle", 
+		-- 	{ text = G_lang.get("equip_master_type", {name = G_lang.get("equip_master_tab_"..self._tabIndex)}) }
+		-- )
+
+	-- self._csbNode:updateLabel("Text_cur_level",
+ --            { text = G_lang.get("equip_master_cur_level_"..(self._tabIndex>2 and (self._tabIndex-2) 
+ --            	or self._tabIndex) , {level = lastTargetLevel})})
+
+	self._csbNode:updateLabel("Text_cur_level",
+        { text = G_lang.get("equip_master_type", {name = G_lang.get("equip_master_tab_"..self._tabIndex),
+			level = targetMasterLevel}),
+        color=G_Colors.COLOR_POPUP_DESC_NOTE, fontSize=20})
+
+	-- self._csbNode:updateLabel("Text_next_level",
+ --            { text = G_lang.get("equip_master_next_level_"..(self._tabIndex>2 and (self._tabIndex-2) 
+ --            	or self._tabIndex) , {level = nextTargetLevel})})
+
+
+	self._csbNode:updateLabel("Text_next_level",{ 
+		text = G_lang.get("equip_master_type", {name = G_lang.get("equip_master_tab_"..self._tabIndex),
+			level = targetMasterLevel+1}).."\n"..G_lang.get("equip_master_next_level_".. self._tabIndex, {
+			level = targetLevelDesc}),
+          color=G_Colors.COLOR_POPUP_DESC_NOTE, fontSize=20,
+          visible = nextTargetLevel > 0  })
+
+	local lastAttrsNum = 0
+	local cur_attrs = {}
+	local next_attrs = {}
+
+
+	--更新当前属性加成面板
+	if lastTargetLevel > 0 then
+		lastAttrsNum, cur_attrs = self:_updateAttributePanel(masterTypeId, lastTargetLevel, "cur")	
+	end
+
+	local nextAttrsNum = 0
+
+	--更新下级属性加成面板
+   	if nextTargetLevel > 0 then
+		nextAttrsNum, next_attrs = self:_updateAttributePanel(masterTypeId, nextTargetLevel, "next")	
+	end
+
+	local newAttrsLevel = nextTargetLevel
+
+	--原则上不会出现 低等级大师影响属性 多于 高等级大师影响属性
+	if lastAttrsNum == EquipCommon.MASTER_ATTR_NUM then
+		newAttrsLevel = 0
+	elseif lastAttrsNum == nextAttrsNum then
+		newAttrsLevel = self:_getNewAttrsLevel(masterTypeId, nextAttrsNum, nextTargetLevel)
+	end
+
+	--可能需要隐藏箭头  比如怒气不增加的情况
+    for i=1, EquipCommon.MASTER_ATTR_NUM do
+    	local arrowImage = self._csbNode:getSubNodeByName("Image_next_add"..i)
+    	arrowImage:setVisible(nextAttrsNum>=i)
+    	if lastAttrsNum >= i and nextAttrsNum >= i  and cur_attrs[i].value == next_attrs[i].value then
+    		arrowImage:setVisible(false)
+    	end
+    end
+
+
+	--更新有新属性等级提示
+	-- self._richTextTip:setVisible(newAttrsLevel > 0)
+	-- self._richTextTip:clearRichElement()
+	-- if newAttrsLevel > 0 then
+	-- 	self._richTextTip:setRichTextWithJson(G_lang.get("equip_master_new",
+	-- 		{name = G_lang.get("equip_master_tab_"..self._tabIndex),
+	-- 		 level = newAttrsLevel})
+	-- 	)
+	-- end
+
+
+end
+
+function EquipMasterPop:_updateView( )
+
+	local resInfo = nil
+
+	self._itemCount = 4  --默认4件
+	self._itemEnhanceDatas = {}
+	self._enhanceTargetLevel = 0
+	self._enhanceCostAll = 0
+
+	--print("-------------------------- index="..self._tabIndex)
+	--装备
+	if self._tabIndex == EquipCommon.MASTER_EQUIP_ENHANCE
+		or self._tabIndex == EquipCommon.MASTER_EQUIP_UPRANK
+		or self._tabIndex == EquipCommon.MASTER_EQUIP_AWAKEN then
+		----获取装备列表
+		resInfo = G_Me.teamData:getPosResourcesByFlag(self._posIndex, 1) 
+		
+		--dump(resInfo)
+	--宝物
+	elseif self._tabIndex == EquipCommon.MASTER_TREASURE_ENHANCE or 
+		self._tabIndex == EquipCommon.MASTER_TREASURE_REFINE or 
+		self._tabIndex == EquipCommon.MASTER_TREASURE_AWAKEN or 
+		self._tabIndex == EquipCommon.MASTER_TREASURE_QUENCH or
+		self._tabIndex == EquipCommon.MASTER_TREASURE_REDGOLD then
+		resInfo = G_Me.teamData:getPosResourcesByFlag(self._posIndex, 2)
+		self._itemCount = 2
+	else
+		self._itemCount = 0
+		return
+	end
+	
+	self._csbNode:updateLabel("Text_enhanceProgress", 
+		{text = G_lang.get("equip_master_jindu_"..self._tabIndex),
+		  color=G_Colors.COLOR_POPUP_TITLE_TINY, fontSize=24})
+	self._csbNode:updateLabel("Text_enhanceTip", 
+		{text = G_lang.get("equip_master_goto_"..self._tabIndex),
+		color=G_Colors.COLOR_POPUP_DESC_NORMAL, fontSize=20,
+		visible = self._fromType == 0})
+	
+	
+	self:_updateAttributeInfo(resInfo)
+	
+end
+
+function EquipMasterPop:_initEquipDataBeforeOneKey()
+	local result = {}
+	local resInfo = G_Me.teamData:getPosResourcesByFlag(self._posIndex, 1)
+	local itemData = nil
+	for i=1, self._itemCount do
+		local itemId = resInfo[SLOT_KEY..i] or 0
+		itemData = G_Me.equipData:getEquipInfoByID(itemId)
+		if itemData then
+			result[i] = clone(itemData)
+		end
+	end
+	return result
+end
+
+function EquipMasterPop:_finishEnhance(withAni)
+
+	RoundEffectHelper.removeRoundEffect(self._oneKeyBtn)
+
+	if withAni then
+		self:_playEnhanceEffect()
+	else
+		self:_updateView()
+	end
+
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EQUIPMENT_STRENGTHEN_ONEKEY_FINISH, nil, false)
+end
+
+function EquipMasterPop:_sendUprank()
+	G_HandlersManager.equipHandler:sendUpRank(self._curUprankEquipId)
+end
+
+function EquipMasterPop:_sendAwaken()
+	G_HandlersManager.equipHandler:sendAwaken(self._curAwakenEquipId)
+end
+
+function EquipMasterPop:_sendEnhance()
+
+	--一个一个依次强化到目标等级
+	for i=self._enhanceIndex, self._itemCount do
+		local itemData = self._itemEnhanceDatas[i]
+		if itemData.serverData.level < self._enhanceTargetLevel then
+			-- print("eeeeeeeeeeeeeeeenhance index = "..self._enhanceIndex)
+			self._enhanceIndex = i + 1
+			G_HandlersManager.equipHandler:sendFastEnhance(itemData.serverData.id, self._enhanceTargetLevel)
+			return
+		end
+	end
+
+	--没有需要强化的了
+	self:_finishEnhance(true)
+
+end
+
+function EquipMasterPop:_showTextSummary(summaryList,typeId,tabIndex)
+	summaryList = summaryList or {}
+	--战斗力增加飘字
+	local nowPower = G_Me.userData.power
+	G_Popup.newPowerAddEffect(nowPower-self._lastPower, display.height*0.6, 0.5)
+	local _, _, masterLevel = G_Me.teamData:getEquipMasterTargetLevel(typeId, self._posIndex)
+	--升品大师等级提升
+	if masterLevel > self._lastMasterLevel then
+		table.insert(summaryList, {
+			content = G_lang.get("equip_master_new_level",{ name=G_lang.get("equip_master_tab_"..tabIndex), level=masterLevel}),
+			group = tabIndex
+		})
+	end
+	G_Popup.textSummary(summaryList)
+end
+
+
+--强化特效
+function EquipMasterPop:_playEnhanceEffect()
+	-- body
+
+	local itemPanel = self._csbNode:getSubNodeByName("Panel_top")
+	local showEffect = false
+
+	local summaryList = {}
+
+	for i=1, self._itemCount do
+		local itemData = self._itemEnhanceDatas[i]
+		local curItemData = G_Me.equipData:getEquipInfoByID(itemData.serverData.id)
+		--等级有变化
+		if itemData.serverData.level < curItemData.serverData.level then
+
+			--"XXX强化至X级"
+			local itemName = itemData.cfgData.name
+
+			local nameColor = G_Colors.colorToNumber(G_Colors.getColor(itemData.cfgData.color))
+			local summary = G_lang.get("equip_enhance_oneykey_upgrade",{name=itemName,
+																		color=nameColor,level=curItemData.serverData.level})
+			--先添加到summaryList
+			table.insert(summaryList, {content = summary, group = EquipCommon.MASTER_EQUIP_ENHANCE})
+
+			local itemNode = self._csbNode:getSubNodeByName("ProjectNode_item"..i)
+			TeamUtils.playEffect("effect_fbqh_sj",{x=itemNode:getPositionX()-80,y=itemNode:getPositionY()},
+					itemPanel,"finish",function()
+						if not showEffect then
+							showEffect = true
+							self:_showTextSummary(summaryList,EquipCommon.EQUIP_MASTER_TYPE_ENHANCE,EquipCommon.MASTER_EQUIP_ENHANCE)
+							self:_updateView()
+						end
+					end, 0.4)
+		end
+	end
+end
+
+--一键强化
+function EquipMasterPop:_onRecvEnhance(msg)
+	--都强化过了
+	if self._enhanceIndex > self._itemCount then
+		self:_finishEnhance(true)
+	else
+		self:_sendEnhance()
+	end
+end
+
+--强化出错
+function EquipMasterPop:_onEnhanceError(msg)
+	self:_finishEnhance()
+end
+
+function EquipMasterPop:_onRecvUprank()
+	self:_playEffectOnePos(EquipCommon.EQUIP_MASTER_TYPE_UPRANK,function() --播放单个提升特效
+		self:_updateView()
+		if not self._isOneKeyActing then
+			self:_showUprankTextSummary()
+		else
+			if self._isOneKeyAskStop then
+				self:_setOneKeyActing(false)
+				self:_showUprankTextSummary()
+			else
+				self._curUprankEquipId = self:_getCanUprankEquipId()
+				if self._curUprankEquipId == 0 then --已没有可再升品的装备了,显示数值总变化
+					self:_setOneKeyActing(false)
+					self:_showUprankTextSummary()
+				else --升品处理(在自动执行状态中继续处理，否则弹总结算飘字效果)
+					if self._isOneKeyActing == true then
+						self:_sendUprank()
+					else
+						self:_showUprankTextSummary()
+					end
+				end
+			end
+		end
+	end)
+end
+
+function EquipMasterPop:_onRecvAwaken()
+	self:_playEffectOnePos(EquipCommon.EQUIP_MASTER_TYPE_AWAKEN,function() --播放单个提升特效
+		self:_updateView()
+		if not self._isOneKeyActing then
+			self:_showAwakenTextSummary()
+		else
+			if self._isOneKeyAskStop then
+				self:_setOneKeyActing(false)
+				self:_showAwakenTextSummary()
+			else
+				self._curAwakenEquipId = self:_getCanAwakenEquipId()
+				if self._curAwakenEquipId == 0 then --已没有可再觉醒的装备了,显示数值总变化
+					self:_setOneKeyActing(false)
+					self:_showAwakenTextSummary()
+				else --觉醒处理(在自动执行状态中继续处理，否则弹总结算飘字效果)
+					if self._isOneKeyActing then
+						self:_sendAwaken()
+					else
+						self:_showAwakenTextSummary()
+					end
+				end
+			end
+		end
+	end)
+end
+
+function EquipMasterPop:_playEffectOnePos(typeId,callBack)
+	local itemPanel = self._csbNode:getSubNodeByName("Panel_top")
+	local oldVal = 0
+	local curVal = 0
+    local itemData = nil
+    local curItemData = nil
+	for i=1, self._itemCount do
+		if typeId == EquipCommon.EQUIP_MASTER_TYPE_UPRANK then
+            itemData = self._itemUprankDatas[i]
+            curItemData = G_Me.equipData:getEquipInfoByID(itemData.serverData.id)
+			oldVal = itemData.serverData.rank
+			curVal = curItemData.serverData.rank
+		elseif typeId == EquipCommon.EQUIP_MASTER_TYPE_AWAKEN then
+            itemData = self._itemAwakenDatas[i]
+            curItemData = G_Me.equipData:getEquipInfoByID(itemData.serverData.id)
+			oldVal = itemData.serverData.star
+			curVal = curItemData.serverData.star
+		end
+		if oldVal < curVal then
+			local itemNode = self._csbNode:getSubNodeByName("ProjectNode_item"..i)
+			TeamUtils.playEffect("effect_fbqh_sj",{x=itemNode:getPositionX()-80,y=itemNode:getPositionY()},
+					itemPanel,"finish",callBack, 0.4)
+			break
+		end
+	end
+end
+
+function EquipMasterPop:_showUprankTextSummary()
+	local summaryList = {}
+	for i=1, self._itemCount do
+		local itemData = self._itemUprankInitDatas[i]
+		local curItemData = G_Me.equipData:getEquipInfoByID(itemData.serverData.id)
+		--等级有变化
+		if curItemData and itemData.serverData.rank < curItemData.serverData.rank then
+			--"XXX升品至XXX"
+			local itemName1 = itemData.cfgData.name
+			local nameColor1 = G_Colors.colorToNumber(G_Colors.getColor(itemData.cfgData.color))
+			local itemName2 = curItemData.cfgData.name
+			local nameColor2 = G_Colors.colorToNumber(G_Colors.getColor(curItemData.cfgData.color))
+			local summary = G_lang.get("equip_uprank_oneykey_upgrade",{name1=itemName1, color1=nameColor1,name2=itemName2,color2=nameColor2})
+			--添加到summaryList
+			table.insert(summaryList, {content = summary, group = EquipCommon.EQUIP_MASTER_TYPE_UPRANK})
+		end
+	end
+	self:_showTextSummary(summaryList,EquipCommon.MASTER_EQUIP_UPRANK,EquipCommon.EQUIP_MASTER_TYPE_UPRANK)
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EQUIPMENT_ONEKEY_FINISH, nil, false)
+end
+
+function EquipMasterPop:_showAwakenTextSummary()
+	local summaryList = {}
+	if #self._itemAwakenInitDatas > 0 then
+		for i=1, self._itemCount do
+			local itemData = self._itemAwakenInitDatas[i]
+			local curItemData = G_Me.equipData:getEquipInfoByID(itemData.serverData.id)
+			--等级有变化
+			if curItemData and itemData.serverData.star < curItemData.serverData.star then
+				--"XXX觉醒至XXX星"
+				local itemName = itemData.cfgData.name
+				local nameColor = G_Colors.colorToNumber(G_Colors.getColor(itemData.cfgData.color))
+				local summary = G_lang.get("equip_awaken_oneykey_upgrade",{name=itemName, color=nameColor,star=curItemData.serverData.star})
+				--添加到summaryList
+				table.insert(summaryList, {content = summary, group = EquipCommon.EQUIP_MASTER_TYPE_AWAKEN})
+			end
+		end
+		self:_showTextSummary(summaryList,EquipCommon.MASTER_EQUIP_AWAKEN,EquipCommon.EQUIP_MASTER_TYPE_AWAKEN)
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EQUIPMENT_ONEKEY_FINISH, nil, false)
+	end
+end
+
+function EquipMasterPop:_onRecvError()
+	self:_setOneKeyActing(false)
+	self:_showStrongTextSummary()
+end
+
+function EquipMasterPop:_showStrongTextSummary()
+	if self._tabIndex == EquipCommon.MASTER_EQUIP_UPRANK then
+		self:_showUprankTextSummary()
+	elseif self._tabIndex == EquipCommon.MASTER_EQUIP_AWAKEN then
+		self:_showAwakenTextSummary()
+	end
+end
+
+function EquipMasterPop:onEnter( ... )
+	G_Me.equipData:setIsInMasterPop(true)
+	self:hideChatFloat()
+	self:_initUI()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_STRENGTHEN_ONEKEY, self._onRecvEnhance, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_STRENGTHEN_ONEKEY_ERROR, self._onEnhanceError,self)
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_UPRANK, self._onRecvUprank, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_AWAKEN, self._onRecvAwaken, self)
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_EQUIPMENT_STRENGTHEN_ERROR, self._onRecvError,self)
+end
+
+function EquipMasterPop:hideChatFloat()
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAT_FLOAT_SET_VISIBLE, nil, false, false)
+end
+
+function EquipMasterPop:recoverChatFloat()
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAT_FLOAT_SET_VISIBLE, nil, false, G_Me.chatData:getShowFloating())
+end
+
+function EquipMasterPop:onExit( ... )
+	self:recoverChatFloat()
+	G_Me.equipData:setIsInMasterPop(false)
+	if self._isOneKeyActing then--本次新增的升品、觉醒一键强化处理
+		self:_setOneKeyActing(false)
+		self:_showStrongTextSummary()
+	else
+		display.getRunningScene():clearTextSummary() --旧的逻辑机制保留(一键强化处理)
+	end
+	uf_eventManager:removeListenerWithTarget(self)
+	self._itemEnhanceDatas = {}
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+	uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EQUIPMENT_MASTER_POP_CLOSE,nil,false)
+end
+
+return EquipMasterPop

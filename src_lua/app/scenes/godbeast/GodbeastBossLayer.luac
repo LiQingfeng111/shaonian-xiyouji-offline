@@ -1,0 +1,353 @@
+--[[
+	Author:			shuihuo
+	Data:			2019年10月16日
+	Description:	异兽来袭boss
+	Version:		4.3.0
+]]
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local GodbeastHelper = require("app.scenes.godbeast.GodbeastHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TextHelper = require("app.common.TextHelper")
+local BattleSummaryLayer    = require "app.scenes.battle.summary.BattleSummaryLayer"
+
+local GodbeastBossLayer = class("GodbeastBossLayer",function()
+	return display.newLayer()
+end)
+
+function GodbeastBossLayer:ctor(stageId, bossId) 
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._handler = nil
+	self._progressEffect = nil
+	self._progressBar = nil
+	self._nodeBoss = nil
+	self._subtitleView = nil --弹幕信息
+	self._bossData = nil
+	self._topNode = nil
+	self._stageId = stageId
+	self._bossId = bossId
+end
+
+function GodbeastBossLayer:onEnter()
+	-- body
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODBEAST_GET_FLOOR_INFO,self._updateGetInfo,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODBEAST_SMALL_BOSS_RANK, self._onGeCommonBossRank, self)
+	self:_addEventMsg()
+	self:_initUI()
+	G_HandlersManager.godbeastHandler:sendGodBeastGetFloorInfo(self._stageId)
+end
+
+function GodbeastBossLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	G_HandlersManager.godbeastHandler:sendGodBeastLeaveFloor(self._stageId)
+	if self._nodeBoss ~= nil then
+		self._nodeBoss:setGray(false)
+		self._nodeBoss = nil
+	end
+	if self._subtitleView ~= nil then
+		self._subtitleView:removeFromParent()
+		self._subtitleView = nil
+	end
+	if self._csbNode then
+		self._csbNode:removeFromParent(true)
+	    self._csbNode = nil
+	end
+	self._progressEffect = nil
+	self._progressBar = nil
+end
+
+function GodbeastBossLayer:_addEventMsg()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODBEAST_ATTACK_SMALL_BOSS,self._onBattleSmallBoss,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODBEAST_SMALL_BOSS_NOTIFY,self._updateSmallBoss,self)
+end
+
+function GodbeastBossLayer:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GodbeastBossLayer","godbeast"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	UpdateNodeHelper.addFuncImageTitle(self._csbNode,"txt_sys_title_godbeast02",false)--5.8.0优化，使用代码创建-异兽来袭普通boss
+	self._csbNode:getSubNodeByName("Image_title_bg"):setVisible(false)
+	self._csbNode:getSubNodeByName("Image_title_text"):setVisible(false)
+
+	UpdateNodeHelper.addBgAndEffect(self._csbNode, {
+		imgUrl="bg_godbeast03",
+		alignType=display.CENTER,
+		effect = "effect_godbeast_bg",
+	})
+	self._topNode = self._csbNode:getSubNodeByName("Node_top_info")
+	self._topNode:setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Panel_progress"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:updateLabel("Text_damage_tag",G_lang.get("lang_godbeast_boss_damage_tag"))
+	self._csbNode:updateLabel("Text_stage_rank_tag",G_lang.get("lang_godbeast_boss_rank_tag"))
+	self._csbNode:updateLabel("Text_end_time_tag",{
+		text = G_lang.get("lang_godbeast_boss_end_time"),
+		visible = false
+	})
+	self._csbNode:getSubNodeByName("Text_end_time"):hide()
+	self._csbNode:getSubNodeByName("Panel_progress"):hide()
+	self._csbNode:updateLabel("Text_boss_condition_tip", {
+		text = G_lang.get("lang_godbeast_small_boss_battle_tip"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+	local nodeEnemy = self._csbNode:getSubNodeByName("Node_enemy")
+    nodeEnemy:removeAllChildren(true)
+    local TypeConverter = require("app.common.TypeConverter")
+    local cfg = GodbeastHelper.getBossStageInfo(self._stageId)
+    local param = {spineId = cfg.boss_res, spineType = TypeConverter.TYPE_PET}
+    nodeEnemy:setScale(1.3)
+    self._nodeBoss = UpdateNodeHelper.updateCommonSpineImg(nodeEnemy, param)
+
+	local checkBox = self._csbNode:getSubNodeByName("CheckBox_tip")
+    checkBox:setSelected(G_Me.userBehaviorData:getLocalCommonCheck("godbeast_boss_skip_setting"))
+	checkBox:addEventListener(function()
+		G_Me.userBehaviorData:setLocalCommonCheck("godbeast_boss_skip_setting",checkBox:isSelected())
+	end)
+	checkBox:setVisible(G_Responder.funcIsVisible(G_FunctionConst.FUNC_GOD_BEAST_SKIP))
+	self._csbNode:getSubNodeByName("Text_tip"):setVisible(G_Responder.funcIsVisible(G_FunctionConst.FUNC_GOD_BEAST_SKIP))
+
+    -- 创建弹幕
+    local bottomPosY = display.height - 470
+    local fromHeight = display.cy - 180
+	fromHeight = fromHeight > bottomPosY and bottomPosY or fromHeight
+    self._subtitleView = require("app.scenes.chat.ChatSubtitleView").new(fromHeight, display.height-350)
+	self:addChild(self._subtitleView)
+
+	local panelAttack = self._csbNode:getSubNodeByName("Panel_attack")
+	panelAttack:addTouchEventListenerEx({
+		resultObj = self._nodeBoss,
+		callback = handler(self,self._onBossClick)
+	})
+    self:_showBossName()
+	self:_initButton()
+	self:_initBloodInfo()
+	GodbeastHelper.showTopLeftNumInfo(self._csbNode:getSubNodeByName("Node_top_info"))
+end
+
+--血条信息
+function GodbeastBossLayer:_initBloodInfo()
+	self._progressBar = self._csbNode:getSubNodeByName("LoadingBar_blood")
+    self._progressEffect = require("app.effect.EffectNode").new("effect_guildboss_shengji")
+    self._progressEffect:play()
+    self._progressEffect:setPosition(-28,15)
+    self._progressBar:addChild(self._progressEffect)
+    self._progressEffect:hide()
+end
+
+function GodbeastBossLayer:_updateBloodInfo()
+	if self._bossData == nil then return end
+	self._progressEffect:show()
+	local hp = self._bossData.hp
+	local maxHp = self._bossData.max_hp
+	local percent = math.div(hp,maxHp) * 100
+	self._progressBar:setPercent(percent)
+    local barWidth = self._progressBar:getContentSize().width
+    self._progressEffect:setPositionX(percent/100*barWidth-30)
+    local hpStr = TextHelper.getAmountText(hp).."/"..TextHelper.getAmountText(maxHp)
+    self._csbNode:updateLabel("Text_hp_percent",hpStr)
+
+    if hp <= 0 then
+    	self._nodeBoss:setGray(true)
+		self._nodeBoss:stopAnimation()
+		self._progressEffect:hide()
+    end
+end
+
+function GodbeastBossLayer:_initButton()
+	self._csbNode:updateButton("Button_back", function()
+		G_ModuleDirector:popModule()
+	end)
+	self._csbNode:updateButton("Button_help",function()
+		self:_showHelpInfo()
+	end)
+
+	local nodeRank = self._csbNode:getSubNodeByName("ProjectNode_rank")
+	UpdateNodeHelper.updateUIBigButton(nodeRank,{
+		texture = G_Url:getUI_icon("icon_lv1_rank"),
+		callback = handler(self, self._openRankPopup),
+		text = G_lang.get("common_title_rank"),
+	})
+	UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("ProjectNode_challenge"),{
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		desc = G_lang.get("common_btn_challenge"),
+		callback = handler(self, self._onBossClick)
+	})
+end
+
+function GodbeastBossLayer:_updateChallengeBtnState()
+	local btnChallenge = self._csbNode:getSubNodeByName("ProjectNode_challenge")
+	local num = self:_getAttackNum()
+
+	local hasAttack = self._bossData and self._bossData.damage > 0
+	local state = UpdateButtonHelper.STATE_ATTENTION
+	if hasAttack or num < 1 then
+		state = UpdateButtonHelper.STATE_GRAY
+	end
+	UpdateButtonHelper.updateBigButton(btnChallenge,{state = state})
+end
+
+function GodbeastBossLayer:_showBossName()
+	local smallName = G_lang.get("lang_godbeast_boss_small_name")
+	local nodeName = self._csbNode:getSubNodeByName("Text_boss_name")
+	local cfg = GodbeastHelper.getBossStageInfo(self._stageId)
+	local color = cfg and cfg.color or 2
+	UpdateNodeHelper.updateQualityLabel(nodeName, color, smallName)
+end
+
+function GodbeastBossLayer:_getAttackNum()
+	return G_Me.godbeastData:getAttackSmallBossNum()
+end
+
+function GodbeastBossLayer:_updateBossTopInfo()
+	if self._bossData then
+		local damage = rawget(self._bossData, "damage") or 0
+		local myRank = rawget(self._bossData, "my_rank") or 0
+		local strRank = myRank == 0 and G_lang.get("common_text_no_rank") or tostring(myRank)
+		self._csbNode:updateLabel("Text_damage",TextHelper.getAmountText(damage))
+		self._csbNode:updateLabel("Text_stage_rank",strRank)
+	end
+end
+
+--更新boss数据信息
+function GodbeastBossLayer:_updateBossData(bossData)
+	if bossData.id == self._bossId then
+		self._bossData = bossData
+		self:_updateBossTopInfo()
+		self:_updateBloodInfo()
+	end
+end
+
+--显示弹幕
+function GodbeastBossLayer:_showSubtitleView()
+	if self._bossData then
+		self._subtitleView:clearAllSubtitles()
+		local rankList = rawget(self._bossData, "top_user") or {}
+		local GodbeastConst = require("app.const.GodbeastConst")
+		local sumNum = math.min(#rankList, GodbeastConst.GODBEAST_TALK_NUM)
+	    for i=1,sumNum do
+	    	local rankData = rankList[i]
+	        local simpleUser = rawget(rankData, "simple_user") or {}
+	        local damage = rankData.damage
+	        local color = G_ConfigHelper.get("knight_info",rawget(simpleUser, "base_id") or 1).color or 2
+	        local params = {
+	        	name = simpleUser.name, 
+	        	server = GlobalFunc.getServerShowIDByServerId(nil,rawget(simpleUser,"sid")),
+	            damage = TextHelper.getAmountText(damage),
+	            rankImg = G_Url:getUI_common("icon_com_ranking0"..i),
+	            color = G_Colors.colorToNumber(G_Colors.getColor(color)),
+	            outlineColor = G_Colors.colorToNumber(G_Colors.getColorOutline(color)),
+	        }
+	        local jsonKey = i <= 3 and "lang_godbeast_boss_attack_json1" or "lang_godbeast_boss_attack_json2"
+	        local strJson = G_lang.get(jsonKey,params)
+	        self._subtitleView:pushByRichJson(json.decode(strJson))
+	    end
+	end
+end
+-------------------------消息返回----------------------------------
+-- Destription:更新最新信息
+function GodbeastBossLayer:_updateGetInfo(data)
+	self:_updateSmallBoss(data)
+	self:_showSubtitleView()
+	self:_updateChallengeBtnState()
+
+	--5.7.0新增快捷挑战，导致没有场景切换不重走onEnter更新，所以要主动更新一次
+	GodbeastHelper.showTopLeftNumInfo(self._csbNode:getSubNodeByName("Node_top_info"))
+end
+
+--	Destription:挑战回调
+function GodbeastBossLayer:_onBattleSmallBoss(data)
+	data = data or {}
+	self:_updateBossData(rawget(data,"small_boss") or {})
+	self:_updateChallengeBtnState()
+	local report = rawget(data,"battle_report")
+	if report == nil then return end
+	--进入战斗场景
+	local cfg = GodbeastHelper.getBossStageInfo(self._stageId)
+	local damage = rawget(data,"damage") or 0
+	local initHP = GodbeastHelper.getInitHp(cfg)
+	local toDamage = require("app.common.TextHelper").getAmountText(math.floor(initHP * cfg.min_damage / 1000))
+	local isWin = rawget(data,"is_valid") == true
+	local damageStr = require("app.common.TextHelper").getAmountText(damage)
+	local extPararm = {
+		winStr = G_lang.get("lang_godbeast_battle_small_tip1",{damage=damageStr}),
+		failStr = G_lang.get("lang_godbeast_battle_fail",{damage=damageStr,toDamage=toDamage}),
+		isWin = isWin,
+	}
+
+	local isSkipBattle = G_Me.userBehaviorData:getLocalCommonCheck("godbeast_boss_skip_setting")
+	if isSkipBattle then
+		--跳过战斗
+		local battleResultLayer  = BattleSummaryLayer.new(BattleSummaryLayer.TYPE_GODBEAST_BATTLE,{
+			isWin       = extPararm.isWin,
+			awards      = rawget(data, "awards") or {}, 
+			desc        = {{content = extPararm.winStr}},
+			tips        = {extPararm.failStr},
+			report      = report
+		},
+		function(node)
+			--这里是战斗完成后，要在发送一次请求boss最新结果信息
+			node:removeFromParent()
+			G_HandlersManager.godbeastHandler:sendGodBeastGetFloorInfo(self._stageId)
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_SUMAMARY_FINISH,nil,false)
+		end)
+		G_Popup.newPopup(function()
+			return battleResultLayer
+		end,nil,0)
+	else
+		G_ModuleDirector:pushModuleWithAni(nil, function()
+			return require("app.scenes.godbeast.GodbeastBattleScene").new(data, extPararm)
+		end)
+	end
+end
+
+--	Destription:更新boss信息
+function GodbeastBossLayer:_updateSmallBoss(data)
+	data = data or {}
+	local bossInfo = rawget(data, "small_boss") or {}
+	for i=1,#bossInfo do
+		if bossInfo[i].id == self._bossId then
+			self:_updateBossData(bossInfo[i])
+			break
+		end
+	end
+end
+
+----------按钮触发类函数----------------
+--排行榜
+function GodbeastBossLayer:_openRankPopup()
+	G_Popup.newPopup(function ()
+		return require("app.scenes.godbeast.GodbeastRankPop").new(self._stageId, self._bossId)
+	end)
+end
+
+function GodbeastBossLayer:_showHelpInfo()
+	G_Popup.newHelpPopup(nil, G_lang.get("lang_godbeast_help3_content1"))
+end
+
+--点击boss挑战
+function GodbeastBossLayer:_onBossClick()
+	local leftNum = self:_getAttackNum()
+	if leftNum <= 0 then
+		G_Popup.tip(G_lang.get("lang_godbeast_boss_no_challenge"))
+		return
+	end
+
+	if self._bossData and self._bossData.hp <= 0 then
+		G_Popup.tip(G_lang.get("lang_godbeast_boss_has_die"))
+		return
+	end
+
+	if self._bossData and self._bossData.damage > 0 then
+		G_Popup.tip(G_lang.get("lang_godbeast_boss_has_attack"))
+		return
+	end
+
+	if GodbeastHelper.checkConditionOk(true) then
+		G_HandlersManager.godbeastHandler:sendGodBeastAttackSmallBoss(self._stageId, self._bossId)
+	end
+end
+
+return GodbeastBossLayer

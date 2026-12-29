@@ -1,0 +1,289 @@
+--
+-- Author: hedl
+-- Date: 2016-9-02 14:10:45
+-- 帮派活跃- 个人页签
+
+local MAX_SCORE = 200
+local MINI_SCORE_ICON = "icon_huoyue"
+local CommonProcessScoreNode = require("app.common.CommonProcessScoreNode")
+
+local GuildActivityTaskCell = require ("app.scenes.guild.GuildActivityTaskCell")
+
+local LayerBase = require("app.common.LayerBase")
+local GuildActivityPersonView=class("GuildActivityPersonView",LayerBase)
+
+function GuildActivityPersonView:ctor(tabIndex,conSize)
+
+	self:setNodeEventEnabled(true)
+
+	self._tabIndex = tabIndex
+	self._conSize = conSize
+	self._csbNode = nil
+	self._commonScoreNode = nil 	--积分进度node
+	self._listViewData = {} 		--任务列表数据
+	self._getRewardType = 0  		--领取奖励类型
+end
+
+function GuildActivityPersonView:onEnter()
+    if G_Me.guildActivityData:needRequestData() == true then
+		G_HandlersManager.guildActivityHandler:sendGetGuildDailyTaskInfo()
+	end
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_ACTIVITY_INFO_NOTIFY,self._onReceiveData, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GUILD_ACTIVITY_GET_REWARD, self._onMsgDailyReward,self)
+
+	self:_initUI()
+	self:updateView(true)
+	self:updateRewardBox(false)
+end
+
+function GuildActivityPersonView:onExit()
+	if self._commonScoreNode ~= nil then
+		self._commonScoreNode:removeFromParent(true)
+		self._commonScoreNode = nil
+	end
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function GuildActivityPersonView:_initUI()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GuildActivityPersonView", "guild"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(self._conSize.width,self._conSize.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._panelList = self._csbNode:getSubNodeByName("Panel_list")
+	self._panelTop = self._csbNode:getSubNodeByName("Panel_top")
+
+	--积分进度条初始化
+	local resConstType = G_Me.guildActivityData:getResTypeConst()
+	local commonScoreNode = CommonProcessScoreNode.new(MAX_SCORE, handler(self,self.onClickBoxReward) , resConstType,"CommonProcessScoreNode1")
+	local conSize = self._panelTop:getContentSize()
+
+	commonScoreNode:setPosition(cc.p(conSize.width * 0.5, conSize.height*0.5))
+	self._panelTop:addChild(commonScoreNode)
+	--更新积分进度条文字描述
+	local strScoreReset = G_lang.get("lang_guild_activity_score_reset")
+	local strScoreDesc = G_lang.get("lang_guild_activity_score")
+
+	commonScoreNode:updateProgressBox(strScoreReset,strScoreDesc)
+	self._commonScoreNode = commonScoreNode
+	self:_initListView(false)
+
+	--4.0.0增加一键领取
+    require("app.common.UpdateNodeHelper").updateCommonAllGetNode(
+        self._csbNode:getSubNodeByName("ProjectNode_all_get"),
+        handler(self,self._checkOnKeyVisible),
+        handler(self,self._onOneKeyDailyAwardClick),
+        G_FunctionConst.FUNC_GET_ALL_GUILD_ACTIVITY
+	)
+
+	local nodeInvite = self._csbNode:getSubNodeByName("ProjectNode_invite")
+	require("app.common.UpdateNodeHelper").updateUIBigButton(nodeInvite,{
+		texture = G_Url:getUI_icon("icon_guild01"),
+		text = G_lang.get("lang_guild_activity_tab4"),
+		callback = function()
+			G_ModuleDirector:pushModule(nil, function()
+				return require("app.scenes.guild.GuildActivityScene").new(2)
+			end)
+		end
+	})
+end
+
+--更新宝箱奖励状态
+function GuildActivityPersonView:updateRewardBox(playAnimation)
+	playAnimation = playAnimation or false
+	local boxRewardData = G_Me.guildActivityData:getBoxRewardDatas()
+	local boxRewardConfigData = G_Me.guildActivityData:getBoxRewardConfigDatas()
+	local currentScore = boxRewardData and boxRewardData.value or 0
+	self._commonScoreNode:updateBoxStates(boxRewardData,boxRewardConfigData,currentScore)
+	self._commonScoreNode:updateScore(currentScore,playAnimation)
+end
+
+function GuildActivityPersonView:updateView(withAni)
+    self._listViewData = G_Me.guildActivityData:getDailyTaskDatas(false)
+	self._listView:setCellNums(#self._listViewData, withAni ~= false)
+
+	require("app.common.UpdateNodeHelper").updateCommonAllGetNode(
+        self._csbNode:getSubNodeByName("ProjectNode_all_get"),
+        handler(self,self._checkOnKeyVisible),
+        nil,
+        G_FunctionConst.FUNC_GET_ALL_GUILD_ACTIVITY
+    )
+
+end
+
+--创建列表
+function GuildActivityPersonView:_initListView()
+
+    local listParent = self._panelList
+
+	local listSize = listParent:getContentSize()
+	self._listView = require("app.ui.WListView").new(listSize.width,listSize.height,listSize.width,155)
+	listParent:addChild(self._listView)
+
+	self._listView:setPositionX(27)
+	self._listView:setFirstCellPaddigTop(6)
+	self._listView:setCreateCell(function(view,idx)
+			return GuildActivityTaskCell.new(handler(self, self._gotoModule),
+				handler(self, self._sendGetDailyReward))
+	 end)
+
+	self._listView:setUpdateCell(function(view,cell,idx)
+		cell:setInfo(self._listViewData[idx+1],1)
+	end)
+end
+
+
+--1帮派技能，2帮派副本，3大殿，4帮派捐献，5帮派商店
+--跳转场景
+function GuildActivityPersonView:_gotoModule(funcId,funcId2)
+
+    assert(type(funcId) == "number" and funcId > 0, "  GuildActivityPersonView:_gotoModule funcId error ="..funcId)
+
+    if type(funcId) ~= "number" or funcId == 0  then return end
+
+    local params = nil
+
+	local function checkCanGuildJump()
+		if funcId == G_FunctionConst.FUNC_GUILD then
+			if funcId2 ~= nil then
+				params = {funcId2}
+				--帮派副本与帮派技能需要帮派等级为2才开启
+				if funcId2 == 2 or funcId2 == 1 then
+					local GuildUtils = require("app.scenes.guild.GuildUtils")
+					if GuildUtils.isGungeonOpen() == false then
+						return false
+					end
+				end
+			end
+		end
+		return true
+	end
+
+	--检查公会内部跳转的等级限制条件
+	if checkCanGuildJump() == false then
+		return
+	end
+
+    if funcId == G_FunctionConst.FUNC_FRIEND then
+        params = {1}  --好友列表
+    end
+
+    G_Responder.funcIsOpened(funcId, function()
+        local jumpFunc, isLayer = G_ModuleEntranceHelper.getEntranceByFuncId(funcId,params)
+		if jumpFunc == nil then
+			return
+		end
+
+        if isLayer then
+            G_Popup.newPopup(jumpFunc)
+        else
+            G_ModuleDirector:pushModule(funcId, function ()
+                return jumpFunc()
+            end)
+        end
+    end)
+end
+
+
+--收到服务器帮派活跃任务
+function GuildActivityPersonView:_onReceiveData( ... )
+	self:updateView(true)
+	self:updateRewardBox(true)
+end
+
+--领奖返回
+function GuildActivityPersonView:_onMsgDailyReward(data)
+
+	--积分宝箱类型奖励 二级奖励弹窗
+	if self._getRewardType == G_Me.guildActivityData.GET_BOX_REWAR then
+		if data.awards then
+			G_Popup.awardTips(data.awards)
+		end
+		self:updateRewardBox(true)
+
+	else
+		local resConstType = G_Me.guildActivityData:getResTypeConst()
+		local TypeConverter = require("app.common.TypeConverter")
+
+		local rewards = {}
+		if rawget( data , "awards") ~= nil then
+			local rewardData = rawget( data , "awards")
+			for i, v in ipairs(rewardData) do
+				table.insert(rewards, v)
+			end
+		end
+
+		--local rewards = data.awards or {}
+		--帮派活跃积分特殊显示, 因为服务器没走newRes表格数据，客户端需要特殊处理
+		if data.active and data.active > 0 then
+			table.insert(rewards, {
+				type = TypeConverter.TYPE_NEW_RES,
+				value = resConstType,
+				size = data.active
+			})
+		end
+
+		--领单个奖励和一键领取区分下
+		if self._getRewardType == G_Me.guildActivityData.GET_SIMPLE_REWARD then
+			G_Popup.awardTips(rewards)
+		else
+			G_Popup.awardSummary(rewards)
+		end
+
+		self:updateRewardBox(true)
+		self:updateView(false)
+	end
+end
+
+--点击领取宝箱奖励
+function GuildActivityPersonView:onClickBoxReward(rewardId)
+	if rewardId and rewardId >0 then
+		self._getRewardType = G_Me.guildActivityData.GET_BOX_REWARD
+		self:_sendGetAllRewards({rewardId})
+	end
+end
+
+
+--领取任务奖励
+function GuildActivityPersonView:_sendGetDailyReward(awardId)
+	self._getRewardType = G_Me.guildActivityData.GET_SIMPLE_REWARD
+	self:_sendGetAllRewards({awardId})
+end
+
+--一键领取
+function GuildActivityPersonView:_sendGetAllRewards(awardIds)
+    if type(awardIds) ~= "table" then return end
+
+	--过期重置
+	if G_Me.guildActivityData:isExpired() then
+		G_Popup.tip(G_lang.get("lang_guild_activity_refresh"))
+		G_HandlersManager.guildActivityHandler:sendGetGuildDailyTaskInfo()
+	else
+    	G_HandlersManager.guildActivityHandler:sendGetActivityTaskAward(awardIds)
+	end
+end
+
+-->>Function
+--  Destription:    一键领取的可见性
+function GuildActivityPersonView:_checkOnKeyVisible()
+    local bool = false
+    bool = bool or G_Me.guildActivityData:isShowActivityRed()
+    return bool
+end
+-->>Function
+--  Destription:    一键领取
+function GuildActivityPersonView:_onOneKeyDailyAwardClick()
+    local idList = G_Me.guildActivityData:getAllCanGetAwardList()
+	if #idList > 0 then
+		self._getRewardType = G_Me.guildActivityData.GET_ALL_REWARD
+		self:_sendGetAllRewards(idList)
+	end
+end
+
+return GuildActivityPersonView

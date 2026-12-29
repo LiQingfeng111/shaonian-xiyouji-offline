@@ -1,0 +1,212 @@
+--[[
+    debug.hook分析器
+    date:2018.5.31
+    li_j
+    desc:利用lua内置debug的sethook钩子监控函数的调用，函数开始调用处会回调钩子onProfilieCall
+    函数结束返回会回调钩子onProfilieReturn，从而统计函数调用消耗的时间
+    问题：hook函数会偶尔监控不到返回，所以会偶尔导致运行次数与总消耗时间不对
+    时间分析：通过单次最长时间maxOnceTime作为主要指标来判断哪个函数比较耗时
+
+    使用说明：在需要检测时间消耗的模块内创建一个分析实例比如下，在开始检测处调用onStart开启检测
+    function TeamViewerPop:ctor( battleUser )
+	-- body
+	    self._profiler = require("tools.profiler").new()
+        self._profiler:onStart("TeamViewerPop")
+        ...
+    end
+    在需要停止的地方调用profiler:onStop即可，比如：
+    function TeamViewerPop:onExit( ... )
+        ...
+        self._profiler:onStop()
+    end
+
+    分析文件TeamViewerPop_profile_xx时间戳.lua保存在根目录develop下，内容已经过maxOnceTime字段排序
+]]
+
+local profiler = class("profiler")
+
+function profiler:ctor()
+    self._resultReports = {}
+    self._reportsByTitle = {}
+    self._startTime = 0
+    self._stopTime = 0
+    self._modeName = ""
+end
+
+-- 获取函数的标题信息包含名称、行信息
+function profiler:getFuncTitle(funcinfo)
+    assert(funcinfo)
+
+    -- 函数名字，没记录默认为anonymous
+    local name = funcinfo.name or 'anonymous'
+
+    -- 函数所在行
+    local line = string.format("%d", funcinfo.linedefined or 0)
+
+    -- 函数类型
+    local source = funcinfo.short_src or 'C_FUNC'
+
+    return string.format("%-30s: %s: %s", name, source, line)
+end
+
+-- 获取函数分析报告@funcinfo:hook返回的函数信息
+function profiler:getFuncReport(funcinfo)
+
+    -- 获取函数名字、行信息
+    local title = self:getFuncTitle(funcinfo)
+
+    -- 根据title获取该函数report
+    local index = self._reportsByTitle[title]
+
+    if not index then
+        -- 不存在则创建该函数分析报告
+        local newReport = {
+            ["函数信息"]                = self:getFuncTitle(funcinfo),  --函数信息标题
+            ["调用次数"]                = 0, --总共运行次数
+            ["总共消耗用时"]            = 0, --总共运行时间
+            ["开始调用时间"]            = 0, --调用开始时间
+            ["单次运行最长时间"]        = 0  --单次运行最长时间
+        }
+        self._resultReports[#self._resultReports+1] = newReport
+        index = #self._resultReports
+        self._reportsByTitle[title] = index
+    end
+
+    local report = self._resultReports[index]
+
+    return report
+end
+
+-- 函数调用派发调用事件回调
+function profiler:onProfilieCall(funcinfo)
+
+    -- 得到保存的report信息
+    local report = self:getFuncReport(funcinfo)
+
+    assert(report)
+
+    -- 保存调用开始时间戳
+    report["开始调用时间"]    = os.clock()
+
+    -- 更新调用次数
+    report["调用次数"]   = report["调用次数"] + 1
+end
+
+
+
+-- 函数返回出派发返回事件回调
+function profiler:onProfilieReturn(funcinfo)
+
+    -- get the stoptime
+    local stoptime = os.clock()
+    -- get the function report
+    local report = self:getFuncReport(funcinfo)
+
+    assert(report)
+
+    -- update the total time
+    if report["开始调用时间"] and report["开始调用时间"] > 0 then
+        --运行时间
+        local excuteTime = stoptime - report["开始调用时间"]
+		report["总共消耗用时"] = report["总共消耗用时"] + (stoptime - report["开始调用时间"])
+        report["开始调用时间"] = 0
+        local funcName = funcinfo.name or "anonymous"
+        if report["单次运行最长时间"] < excuteTime then
+            --logWarn(funcName.."_________profiler:onProfilieReturn________once = "..report["单次运行最长时间"].."__excute = "..excuteTime.."__total = "..report["总共消耗用时"])
+            report["单次运行最长时间"] = excuteTime
+        end
+	end
+end
+
+-- 跟踪分析回调
+function profiler:onProfileHandler(hooktype)
+    -- 获取函数信息
+    local funcinfo = debug.getinfo(2, 'nS')
+
+    -- 跟踪事件回调
+    if hooktype == "call" then
+        self:onProfilieCall(funcinfo)
+    elseif hooktype == "return" then
+        self:onProfilieReturn(funcinfo)
+    end
+end
+
+-- 堆栈跟踪
+function profiler:onTraceHandler(hooktype)
+    -- 获取函数信息
+    local funcinfo = debug.getinfo(2, 'nS')
+    --只打印调用的函数
+    if hooktype == "call" then
+
+        local name = funcinfo.name
+        local source = funcinfo.short_src or 'C_FUNC'
+
+        if name and string.find(source, "%.lua") then--profiler.isfile(source) then
+
+            -- 函数行
+            local line = string.format("%d", funcinfo.linedefined or 0)
+            -- 打印
+            logWarn("%-30s: %s: %s", name, source, line)
+        end
+    end
+end
+
+-- 开始分析@mode:分析模式
+function profiler:onStart(modeName,mode)
+    self._modeName = modeName
+    self._startTime = os.clock()
+
+    if mode and mode == "trace" then
+        debug.sethook(handler(self,self.onTraHandler), 'cr')
+    else
+        logWarn("<----------------profiler:onStart----------开始时间："..self._startTime)
+        debug.sethook(handler(self,self.onProfileHandler), 'cr')
+    end
+end
+
+-- 停止分析
+function profiler:onStop(mode)
+    -- trace
+    if mode and mode == "trace" then
+        debug.sethook()
+    else
+        -- 保存停止时刻
+        self._stopTime = os.clock()
+
+        -- 停止检测
+        debug.sethook()
+
+        -- 计算分析器总运行时间
+        local totaltime = self._stopTime - self._startTime
+        logWarn("<-----profiler:onStop----->结束时间："..self._stopTime.."s___".."总运行时间 = "..totaltime.."s")
+        --计算平均单次运行时间
+        for i=1,#self._resultReports do
+            local report = self._resultReports[i]
+            if report["调用次数"] > 0 then
+                report["平均单次运行消耗"] = report["总共消耗用时"]/report["调用次数"]
+            else
+                report["平均单次运行消耗"] = 0
+            end
+        end
+        -- 按单次平均运行时间排序
+        table.sort(self._resultReports, function(a, b)
+            return a["平均单次运行消耗"] > b["平均单次运行消耗"]
+        end)
+
+        local filePrefix = self._modeName
+        local fileSuffix = os.date("%Y%m%d%H%M%S",os.time())
+        dumpTableToFile(string.format("%s_profile_%s.lua",filePrefix, fileSuffix),nil,self._resultReports)
+
+    end
+
+    self:clear()
+end
+
+function profiler:clear( ... )
+    self._resultReports = {}
+    self._reportsByTitle = {}
+    self._startTime = 0
+    self._stopTime = 0
+end
+
+return profiler

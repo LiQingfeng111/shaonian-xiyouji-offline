@@ -1,0 +1,311 @@
+--[[
+	通用滑动球组件(改自仙灵)
+	au:567
+	date:2020/05/12
+	ver:5.6.5
+]]
+
+local CommonActiveSlide = class("CommonActiveSlide",function()
+	return display.newNode("CommonActiveSlide")
+end)
+
+function CommonActiveSlide:ctor( width, height, callback, clickFunc, params )
+	-- body
+	self:setNodeEventEnabled(true)
+	self:addNodeEventListener(cc.NODE_ENTER_FRAME_EVENT,handler(self,self._onEnterFrame))
+
+	self._w = width
+	self._h = height
+	self._callback = callback
+	self._clickFunc = clickFunc
+	params = params or {}
+	self._posList = params.posList or {{x = 150,y=-110},{x=50,y=20},{x=150,y=150},{x=50,y=280},{x=150,y=410},{x=50,y=540},{x = 150,y = 670}}
+	self._horizon = params.horizon ~= false
+	self._topAlign = params.topAlign or false
+	self._activeUrl = params.activeUrl or ""
+	self._unActiveUrl = params.unActiveUrl or ""
+	self._createBallFunc = params.createBallFunc
+
+	self._ballList = {}
+	self._lineList = {}
+	self._panelLine = nil
+	self._nodeLine = nil
+	self._moveValue = 0
+	self._moving = false
+	self:_initUI()
+end
+
+function CommonActiveSlide:_initUI( ... )
+	self:_initLine()
+	self:_initBall()
+end
+
+--线加了但是目前没用到。。更新也要再加一下
+function CommonActiveSlide:_initLine( ... )
+	--线段所在的面板（遮罩用）
+	local panelLine = ccui.Layout:create()
+	panelLine:setTouchEnabled(false)
+	panelLine:setContentSize(self._w, self._h)
+	panelLine:setAnchorPoint(0,0)
+	panelLine:setClippingEnabled(true)
+	self:addChild(panelLine)
+	self._panelLine = panelLine
+
+	self._nodeLine = display.newNode()
+	self._panelLine:addChild(self._nodeLine)
+
+	for i=1,#self._posList do
+		local currP = self._posList[i]
+		local nextP = self._posList[i+1]
+
+		if nextP == nil then break end
+		local centerPosX = currP.x + (nextP.x - currP.x)/2
+		local centerPosY = currP.y + (nextP.y - currP.y)/2
+		local angle = - math.deg(math.atan2(nextP.y - currP.y, nextP.x - currP.x))
+		local lineW = math.sqrt((currP.y - nextP.y)*(currP.y - nextP.y) + (currP.x - nextP.x)*(currP.x - nextP.x))
+		local line = require("app.scenes.common.CommonActiveLine").new(lineW, currP, nextP, self._activeUrl, self._unActiveUrl)
+		line:setRotation(angle)
+		line:setPosition(centerPosX,centerPosY)
+		self._nodeLine:addChild(line)
+		self._lineList[#self._lineList + 1] = line
+	end
+end
+
+function CommonActiveSlide:_initBall( ... )
+	local startPos = self._posList[1]
+	--球所在的面板 也是触摸区域
+	local panelBall = ccui.Layout:create()
+	panelBall:setContentSize(self._w, self._h)
+	panelBall:setAnchorPoint(0,0)
+	panelBall:setClippingEnabled(false)
+	panelBall:setTouchEnabled(true)
+	self:addChild(panelBall)
+
+	if self._createBallFunc and type(self._createBallFunc) == "function" then
+		local callbackFunc = self._horizon and handler(self,self._calcBallPosY) or handler(self,self._calcBallPosX)
+		self._ballList = self._createBallFunc(startPos, self._posList, callbackFunc)
+		for i = 1, #self._ballList do
+			panelBall:addChild(self._ballList[i])	
+		end
+	end
+	
+	panelBall:addTouchEventListenerEx(handler(self,self._onTouchEvent))
+
+	self:scheduleUpdate()
+	if self._topAlign then
+		local centerNum = math.ceil(#self._posList / 2)
+		local limitValue = self._horizon and self._posList[centerNum].x or self._posList[centerNum].y
+		local ball = self._ballList[#self._ballList]
+		local x,y = ball:getCurrPos()
+		local value = self._horizon and x or y
+		local offsetValue = limitValue - value
+		self:_moveBalls(offsetValue, true)
+		self:_doCallBack(false)
+	end
+end
+
+
+--监听每帧事件，并做动画
+function CommonActiveSlide:_onEnterFrame( dt )
+	-- -- body
+	for i = 1, #self._ballList do
+		local ball = self._ballList[i]
+		ball:onEnterFrame(dt, self._horizon)
+		ball:updateMovingState(self._moving, self._horizon)
+	end
+
+	--TODOLIST
+	--添加背景线的支持
+
+end
+
+--触摸事件
+function CommonActiveSlide:_onTouchEvent( sender,state )
+	if state == ccui.TouchEventType.began then
+		self._moveValue = self._horizon and sender:getTouchBeganPosition().x or sender:getTouchBeganPosition().y
+		self._moving = true
+		return true
+	elseif state == ccui.TouchEventType.moved then
+		local newMoveValue = self._horizon and sender:getTouchMovePosition().x or sender:getTouchMovePosition().y
+		local deltaValue = newMoveValue - self._moveValue
+		self._moveValue = newMoveValue
+		self:_moveBalls(deltaValue/2,true)
+		self:_validateLineStatus()
+	elseif state == ccui.TouchEventType.ended or state == ccui.TouchEventType.canceled then
+		self._moving = false
+		local newMoveValue = self._horizon and sender:getTouchEndPosition().x or sender:getTouchEndPosition().y
+		local originMoveValue = self._horizon and sender:getTouchBeganPosition().x or sender:getTouchBeganPosition().y
+		local deltaValue = newMoveValue - originMoveValue
+		local targetOffset = self:_getTargetOffset(deltaValue <= 0)
+		self:_moveBalls(targetOffset)
+		self:_validateLineStatus()
+		-- self:_doCallBack(true)
+	end
+end
+
+--所有的球按偏移量移动
+function CommonActiveSlide:_moveBalls( offset,withOutAni )
+	-- body
+	local len = #self._ballList
+	local firstBall = self._ballList[1]
+	local centerNum = math.ceil(#self._posList / 2)
+	local x,y = firstBall:getTargetPos()
+	local value = self._horizon and x or y
+	local limitValue = self._horizon and self._posList[centerNum].x or self._posList[centerNum].y
+
+	if value + offset >= limitValue then
+		offset = limitValue - value
+	end
+
+	local lastBall = self._ballList[len]
+	x,y = lastBall:getTargetPos()
+	value = self._horizon and x or y
+	--这里取#self._posList的话往上移会有问题（不会横向偏移，所以-1）
+	limitValue = self._horizon and self._posList[centerNum].x or self._posList[#self._posList - 1].y
+	if value + offset <= limitValue then
+		offset = limitValue - value
+	end
+
+	for i=1,len do
+		local ball = self._ballList[i]
+		local ballX, ballY = ball:getTargetPos()
+		local targetX = 0
+		local targetY = 0
+		if self._horizon then
+			targetX = ballX + offset
+			targetY = self:_calcBallPosY(targetX)
+		else
+			targetY = ballY + offset
+			targetX = self:_calcBallPosX(targetY)
+		end
+		ball:setTargetPos(targetX,targetY,withOutAni)
+	end
+end
+
+--触摸结束后根据移动方向决定最后的偏移量是多少
+function CommonActiveSlide:_getTargetOffset( isOpposite )
+	-- body
+	local targetOffset = 0
+	local centerNum = math.ceil(#self._posList / 2)
+	local preNum = math.max(1, centerNum - 1)
+	local nextNum = math.min(#self._ballList, centerNum + 1)
+	local centerValue = self._horizon and self._posList[centerNum].x or self._posList[centerNum].y
+	local prevValue = self._horizon and self._posList[preNum].x or self._posList[preNum].y
+	local nextValue = self._horizon and self._posList[nextNum].x or self._posList[nextNum].y
+
+	for i = 1,#self._ballList do
+		local ball = self._ballList[i]
+		local posX, posY = ball:getTargetPos()
+		local posValue = self._horizon and posX or posY
+		if posValue > prevValue and posValue < centerValue then
+			if isOpposite then
+				targetOffset = prevValue - posValue
+			else
+				targetOffset = centerValue - posValue
+			end
+			break
+		end
+
+		if posValue > centerValue and posValue < nextValue then
+			if isOpposite then
+				targetOffset = centerValue - posValue
+			else
+				targetOffset = nextValue - posValue
+			end
+			break
+		end
+	end
+
+	return targetOffset
+end
+
+function CommonActiveSlide:_doCallBack( isDelay )
+	self:stopAllActions()
+	if isDelay then
+		self:performWithDelay(function()
+			if self._callback ~= nil then
+				self._callback()
+			end
+		end, 0.3)
+	else
+		if self._callback ~= nil then
+			self._callback()
+		end
+	end
+end
+
+function CommonActiveSlide:_validateLineStatus( ... )
+	for i=1,#self._lineList do
+		local line = self._lineList[i]
+		local isActive = self:_isLineCurrBallsActive(line)
+		line:setActive(isActive)
+	end
+end
+
+--根据球的x坐标获取对应的Y坐标
+function CommonActiveSlide:_calcBallPosY( x )
+
+	local targetY = 0
+	local k = 1
+	local b = 0
+	if x <= self._posList[1].x then
+		return self._posList[1].y
+	elseif x > self._posList[#self._posList].x then
+		return self._posList[#self._posList].y
+	end
+	for i = 1, #self._posList - 1 do
+		if  x > self._posList[i].x and x <= self._posList[i + 1].x then
+			k = (self._posList[i].y - self._posList[i + 1].y)/(self._posList[i].x - self._posList[i + 1].x)
+			b = self._posList[i].y - k* self._posList[i].x
+		end
+	end
+
+	targetY = k*x + b
+
+	return targetY
+end
+
+--根据球的x坐标获取对应的Y坐标
+function CommonActiveSlide:_calcBallPosX( y )
+
+	local targetX = 0
+	local k = 1
+	local b = 0
+	if y <= self._posList[1].y then
+		return self._posList[1].x
+	elseif y > self._posList[#self._posList].y then
+		return self._posList[#self._posList].x
+	end
+	for i = 1, #self._posList - 1 do
+		if  y > self._posList[i].y and y <= self._posList[i + 1].y then
+			k = (self._posList[i].y - self._posList[i + 1].y)/(self._posList[i].x - self._posList[i + 1].x)
+			b = self._posList[i].y - k* self._posList[i].x
+		end
+	end
+
+	targetX = (y - b)/k
+
+	return targetX
+end
+
+--暂时没用
+function CommonActiveSlide:_isLineCurrBallsActive( line )
+	--TODOLIST
+	--添加水平垂直的区分
+	local bool = true
+	local startPosX = line:getStartPos().x
+	local endPosX = line:getEndPos().x
+	for i=1,#self._ballList do
+		local ball = self._ballList[i]
+		local x,y = ball:getCurrPos()
+		if x >= startPosX and x <= endPosX then
+			local status = ball:getStatus()
+			if status == 0 then
+				bool = false
+			end
+		end
+	end
+	return bool
+end
+
+return CommonActiveSlide

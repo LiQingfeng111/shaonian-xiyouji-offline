@@ -22,6 +22,9 @@ function tolua.getcfunction() return function() end end
 function tolua.cast(u) return u end
 function tolua.type() return 'userdata' end
 function tolua.isnull() return false end
+-- DOM 桥接钩子：未挂载舞台时为 noop，LuaDomBridge.attach 时接管
+__orig_dom_sync = __orig_dom_sync or function() end
+__orig_dom_register = __orig_dom_register or function() end
 function cc.Node:create()
   return setmetatable({children = {}, parent = nil, name = '', visible = true,
     x = 0, y = 0, sx = 1, sy = 1, opacity = 255, tag = 0, z = 0,
@@ -38,6 +41,8 @@ function cc.Node:removeFromParent() if self.parent then self.parent:removeChild(
 function cc.Node:removeAllChildren() for _, c in ipairs(self.children or {}) do c.parent = nil end self.children = {} end
 function cc.Node:getChildren() return self.children or {} end
 function cc.Node:getParent() return self.parent end
+function cc.Node:isRunning() return self.__running ~= false end
+function cc.Node:sortAllChildren() return self end
 function cc.Node:seekNodeByName(n)
   if self.name == n then return self end
   for _, c in ipairs(self.children or {}) do
@@ -49,7 +54,7 @@ end
 function cc.Node:getSubNodeByName(n) return self:seekNodeByName(n) end
 function cc.Node:getChildByName(n) return self:seekNodeByName(n) end
 function cc.Node:setPosition(x, y) if type(x) == 'table' then self.x, self.y = x.x or 0, x.y or 0 else self.x, self.y = x or 0, y or 0 end return self end
-function cc.Node:getPosition() return {x = self.x or 0, y = self.y or 0} end
+function cc.Node:getPosition() return self.x or 0, self.y or 0 end
 function cc.Node:setPositionX(x) self.x = x or 0 return self end
 function cc.Node:setPositionY(y) self.y = y or 0 return self end
 function cc.Node:setAnchorPoint(a, b) if type(a) == 'table' then self.ax, self.ay = a.x or 0, a.y or 0 else self.ax, self.ay = a or 0, b or 0 end return self end
@@ -70,9 +75,27 @@ function cc.Node:getColorOffset() return self._colorOffset or cc.c4f(0, 0, 0, 0)
 function cc.Node:setColorOffset(c) self._colorOffset = c return self end
 function cc.Node:setContentSize(w, h) if type(w) == 'table' then self.width, self.height = w.width or 0, w.height or 0 else self.width, self.height = w or 0, h or 0 end return self end
 function cc.Node:getContentSize() return {width = self.width or 0, height = self.height or 0} end
+function cc.Node:getVirtualRendererSize() return {width = self.width or 0, height = self.height or 0} end
+function cc.Node:convertToWorldSpace(p)
+  return {x = (p and p.x or 0) + (self.x or 0), y = (p and p.y or 0) + (self.y or 0)}
+end
+function cc.Node:convertToNodeSpace(p)
+  return {x = (p and p.x or 0) - (self.x or 0), y = (p and p.y or 0) - (self.y or 0)}
+end
+function cc.Node:getContentOffset() return {x = 0, y = 0} end
+function cc.Node:getPage(i) return nil end
+function cc.Node:getCreatedCells() return {} end
+cc.TEXT_ALIGNMENT_LEFT = 0
+cc.TEXT_ALIGNMENT_CENTER = 1
+cc.TEXT_ALIGNMENT_RIGHT = 2
 function cc.Node:setTag(t) self.tag = t or 0 return self end
 function cc.Node:getTag() return self.tag or 0 end
 function cc.Node:setLocalZOrder(z) self.z = z or 0 return self end
+function cc.Node:getLocalZOrder() return self.z or 0 end
+function cc.Node:setTouchMode(m) self.touchMode = m return self end
+function cc.Node:registerScriptTouchHandler(fn) self.touchHandler = fn return self end
+cc.TOUCHES_ONE_BY_ONE = cc.TOUCHES_ONE_BY_ONE or 0
+cc.TOUCH_ALL_AT_ONCE = cc.TOUCH_ALL_AT_ONCE or 1
 function cc.Node:setNodeEventEnabled() return self end
 function cc.Node:registerScriptHandler() return self end
 -- 原版 NodeExtend / UpdateNodeHelper 常用的 Label/Widget 样式方法
@@ -83,6 +106,8 @@ for _, __m in ipairs({
   'setTitleFontName','setTitleFontSize','setScale9Enabled','setCapInsets',
   'setBackGroundImage','setPressedState','setDisabledState','loadTexture','setSpriteFrame',
   'setPercent','setTouchEnabled','setSwallowTouches','addTouchEventListener',
+  'loadTextureNormal','loadTexturePressed','loadTextureDisabled','setBrightStyle',
+  'setContentSize',
   'addClickEventListener','addEventListener','setChecked','setSelected','setBright',
   'setLayoutParameter','setLayoutType','setClippingEnabled','setScrollBarEnabled',
   'setBounceEnabled','setDirection','setInnerContainerSize','setItemMargin',
@@ -92,6 +117,12 @@ for _, __m in ipairs({
   'getCapInsets','ignoreContentAdaptWithSize','setFlipX','setFlipY',
   'setCascadeOpacityEnabled','setCascadeColorEnabled','setOpacityModifyRGB',
   'setAdditionalTransform','setNormalizedPosition','setPhysicsBody',
+  'clearRichElement','pushBackElement','removeAllElements','setPropagateTouchEvents',
+  'setVerticalSpace','removeAllPages','addPage','insertPage','goToPage',
+  'scrollToPercentHorizontal','scrollToPercentVertical',
+  'setTextAreaSize','setCustomScrollThreshold','setUsingCustomScrollThreshold','setTouchMode',
+  'setWidth','setHeight','setContentOffset','setContentOffsetInDuration','setClippingRegion',
+  'setLineBreakWithoutSpace','setHorizontalAlignment','setVerticalAlignment',
   'retain','release','autoretain','autorelease','getReferenceCount',
   'scheduleUpdate','unscheduleUpdate','schedule','unschedule','scheduleOnce'
 }) do
@@ -101,8 +132,86 @@ cc.Scene = cc.Scene or setmetatable({}, {__index = cc.Node})
 function cc.Scene:create() return cc.Node.create(self) end
 cc.Layer = cc.Layer or setmetatable({}, {__index = cc.Node})
 function cc.Layer:create() return cc.Node.create(self) end
+cc.LayerColor = cc.LayerColor or setmetatable({}, {__index = cc.Layer})
+function cc.LayerColor:create(color, w, h)
+  local n = cc.Node.create(self)
+  n.class = 'LayerColor'
+  if type(color) == 'table' then
+    n.color = color
+    n.opacity = color.a ~= nil and (color.a > 1 and color.a or color.a * 255) or 255
+  end
+  n.width, n.height = w or 640, h or 1138
+  return n
+end
+function cc.Node:setTouchSwallowEnabled(v) self.swallow = v return self end
+function cc.Node:setTexture(p) self.texture = p return self end
+-- 原版 TabButtonsHelper:updateTabButtons 用 btnTemplate:clone() 复制页签模板
+function cc.Node:clone()
+  local function copy(n)
+    local c = setmetatable({}, getmetatable(n) or {__index = cc.Node})
+    for k, v in pairs(n) do
+      if k ~= 'parent' and k ~= 'children' and k ~= '__byName' then c[k] = v end
+    end
+    c.children = {}
+    for _, ch in ipairs(n.children or {}) do
+      local cc2 = copy(ch); cc2.parent = c; c.children[#c.children + 1] = cc2
+    end
+    return c
+  end
+  return copy(self)
+end
+-- 原版 WListView / TableView 标准引擎类与常量
+cc.size = cc.size or function(w, h) return {width = w or 0, height = h or 0} end
+cc.SCROLLVIEW_DIRECTION_NONE = 0
+cc.SCROLLVIEW_DIRECTION_HORIZONTAL = 1
+cc.SCROLLVIEW_DIRECTION_VERTICAL = 2
+cc.TABLEVIEW_FILL_TOPDOWN = 0
+cc.TABLEVIEW_FILL_BOTTOMUP = 1
+cc.TABLECELL_TOUCHED = 1
+cc.TABLECELL_SIZE_FOR_INDEX = 2
+cc.TABLECELL_SIZE_AT_INDEX = 3
+cc.NUMBER_OF_CELLS_IN_TABLEVIEW = 4
+cc.TableView = cc.TableView or setmetatable({}, {__index = cc.Node})
+function cc.TableView:create(size)
+  local n = cc.Node.create(self)
+  n.width, n.height = (size and size.width) or 0, (size and size.height) or 0
+  return n
+end
+function cc.TableView:setDelegate() return self end
+function cc.TableView:setVerticalFillOrder(o) self.fillOrder = o return self end
+function cc.TableView:registerScriptHandler(fn, h) self['handler_' .. tostring(h)] = fn return self end
+function cc.TableView:reloadData()
+  local fn = self['handler_' .. cc.NUMBER_OF_CELLS_IN_TABLEVIEW]
+  if fn then self._cellCount = fn(self) or 0 end
+  return self
+end
+-- 离线单机：原版 cc.XMLHttpRequest 网关探活不发真实网络请求
+cc.XMLHTTPREQUEST_RESPONSE_STRING = 0
+cc.XMLHttpRequest = cc.XMLHttpRequest or {}
+function cc.XMLHttpRequest:new()
+  local o = { readyState = 0, status = 0, response = '' }
+  return setmetatable(o, {__index = cc.XMLHttpRequest})
+end
+function cc.XMLHttpRequest:open() return self end
+function cc.XMLHttpRequest:send() return self end
+function cc.XMLHttpRequest:registerScriptHandler(fn) self.handler = fn return self end
 cc.Sprite = cc.Sprite or setmetatable({}, {__index = cc.Node})
-function cc.Sprite:create() return cc.Node.create(self) end
+function cc.Sprite:create(filename)
+  local n = cc.Node.create(self)
+  if type(filename) == 'string' and filename ~= '' then
+    n.texture = string.sub(filename, 1, 1) == '#' and string.sub(filename, 2) or filename
+    n.width, n.height = 640, 1138
+  elseif type(filename) == 'table' and filename.path then
+    n.texture = filename.path
+    n.width, n.height = 640, 1138
+  end
+  return n
+end
+function cc.Sprite:createWithSpriteFrameName(name)
+  local n = cc.Node.create(self)
+  n.texture = name
+  return n
+end
 cc.SpriteLighten = cc.SpriteLighten or setmetatable({}, {__index = cc.Sprite})
 function cc.SpriteLighten:createWithSpriteFrameName(name)
   local n = cc.Node.create(self); n.frameName = name; return n
@@ -128,6 +237,10 @@ function cc.SimpleAudioEngine:playEffect() return 0 end
 function cc.SimpleAudioEngine:stopEffect() end
 function cc.SimpleAudioEngine:playBackgroundMusic() end
 function cc.SimpleAudioEngine:stopBackgroundMusic() end
+function cc.SimpleAudioEngine:playMusic() end
+function cc.SimpleAudioEngine:stopMusic() end
+function cc.SimpleAudioEngine:isMusicPlaying() return false end
+function cc.SimpleAudioEngine:setMusicVolume(v) self.musicVolume = v end
 cc.Sprite = cc.Sprite or {}
 cc.SpriteFrameCache = cc.SpriteFrameCache or {}
 function cc.SpriteFrameCache:getInstance() return self end
@@ -175,6 +288,22 @@ function ccui.Widget:setEnabled(v) self.enabled = v return self end
 function ccui.Widget:setTitleText(t) self.title = t return self end
 function ccui.Widget:setString(t) self.text = t return self end
 function ccui.Widget:loadTexture(p) self.texture = p return self end
+-- 原版 RichTextExtend 依赖的 ccui.RichElement* 标准类
+ccui.RichElementText = ccui.RichElementText or {}
+function ccui.RichElementText:create(tag, color, opacity, text, fontName, fontSize, ...)
+  return setmetatable({tag = tag, color = color, opacity = opacity, text = text,
+    fontName = fontName, fontSize = fontSize}, {__index = ccui.RichElementText})
+end
+ccui.RichElementImage = ccui.RichElementImage or {}
+function ccui.RichElementImage:create(tag, color, opacity, path, ...)
+  return setmetatable({tag = tag, color = color, opacity = opacity, texture = path},
+    {__index = ccui.RichElementImage})
+end
+ccui.RichElementCustomNode = ccui.RichElementCustomNode or {}
+function ccui.RichElementCustomNode:create(tag, color, opacity, node, ...)
+  return setmetatable({tag = tag, color = color, opacity = opacity, node = node},
+    {__index = ccui.RichElementCustomNode})
+end
 ufhelper = ufhelper or setmetatable({}, {
   __index = function() return function() return 0 end end
 })
@@ -214,10 +343,31 @@ function cc.Application:getTargetPlatform() return cc.PLATFORM_OS_ANDROID end
 function cc.Application:getCurrentLanguage() return 'zh' end
 cc.Director = cc.Director or {}
 function cc.Director:getInstance() return self end
+function cc.Director:getRunningScene()
+  if not self.__runningScene then self.__runningScene = cc.Scene:create() end
+  return self.__runningScene
+end
 function cc.Director:setDisplayStats() end
-function cc.Director:getTextureCache() return self end
+cc.TextureCache = cc.TextureCache or {}
+function cc.TextureCache:addImage(path)
+  return setmetatable({path = path}, {__index = cc.TextureCache})
+end
+function cc.TextureCache:getContentSize() return {width = 640, height = 1138} end
+function cc.TextureCache:addImageAsync(path, cb)
+  local tex = cc.TextureCache:addImage(path)
+  if cb then cb(tex) end
+  return tex
+end
+function cc.Director:getTextureCache() return cc.TextureCache end
 function cc.Director:getCachedTextureInfo() return '' end
 function cc.Director:getScheduler() return self end
+function cc.Director:setTimeScale(s) self.timeScale = s or 1 end
+function cc.Director:getTimeScale() return self.timeScale or 1 end
+function cc.Director:getNotificationNode()
+  if not self.__notificationNode then self.__notificationNode = cc.Node:create() end
+  return self.__notificationNode
+end
+cc.Scene.NOTIFY_LEVEL_TIPS = cc.Scene.NOTIFY_LEVEL_TIPS or 999
 function cc.Director:scheduleScriptFunc() end
 function cc.Director:unscheduleScriptEntry() end
 function cc.Director:getActionManager() return self end
@@ -282,6 +432,81 @@ package.preload["uf.pbc.protobuf"] = function()
   return { decode = function() return nil end, encode = function() return '' end,
            register = function() end, clear = function() end }
 end
+-- 原版 cc.Action 构造器：保留 Cocos 同名同参 API，生成动作描述符交给 CocosAction 解释器
+__orig_dom_sync = __orig_dom_sync or function() end
+__orig_run_action = __orig_run_action or function() end
+__orig_stop_actions = __orig_stop_actions or function() end
+__lua_callfuncs = __lua_callfuncs or {}
+__lua_callfunc_idx = __lua_callfunc_idx or 0
+local function __act(t, ...)
+  local o = { __actionType = t, __actionArgs = { ... } }
+  o.setTag = function(self, tag) self.__tag = tag; return self end
+  o.getTag = function(self) return self.__tag end
+  o.retain = function(self) return self end
+  o.release = function(self) return self end
+  return o
+end
+cc.Action = cc.Action or {}
+for __name in ([[Sequence Spawn Repeat RepeatForever DelayTime CallFunc
+  MoveTo MoveBy ScaleTo ScaleBy RotateTo RotateBy SkewTo SkewBy
+  FadeIn FadeOut FadeTo TintTo Blink Show Hide RemoveSelf Place
+  BezierTo BezierBy JumpTo ProgressFromTo
+  EaseSineIn EaseSineOut EaseSineInOut EaseExponentialIn EaseExponentialOut
+  EaseExponentialInOut EaseBackIn EaseBackOut EaseBackInOut
+  EaseBounceOut EaseBounceIn EaseBounceInOut EaseElasticOut EaseElasticIn
+  EaseIn EaseOut EaseInOut]]):gmatch('%S+') do
+  cc[__name] = { create = function(self, ...)
+    if __name == 'CallFunc' then
+      local fn = select(1, ...)
+      if type(fn) == 'function' then
+        __lua_callfunc_idx = __lua_callfunc_idx + 1
+        __lua_callfuncs[__lua_callfunc_idx] = fn
+        return __act('CallFunc', __lua_callfunc_idx)
+      end
+    end
+    return __act(__name, ...)
+  end }
+end
+cc.EaseLinear = { create = function(a) return a end }
+function cc.Node:runAction(a)
+  if a then __orig_dom_sync(self); __orig_run_action(self, a) end
+  return a
+end
+function cc.Node:stopAllActions()
+  __orig_dom_sync(self)
+  __orig_stop_actions(self)
+  return self
+end
+function cc.Node:stopAction(a) return self end
+function cc.Node:stopActionByTag(t) return self end
+function cc.Node:getActionByTag(t) return nil end
+function cc.Node:getNumberOfRunningActions() return 0 end
+function cc.Node:runActionWithCallback(a, fn) return self:runAction(a) end
+-- 包装 cc.Node 常用 setter，使原版 Lua 的节点操作实时同步到 DOM
+for _, __m in ipairs({
+  'setName','setPosition','setPositionX','setPositionY','setAnchorPoint','setScale',
+  'setScaleX','setScaleY','setVisible','setOpacity','setContentSize','addChild',
+  'removeChild','removeFromParent','removeAllChildren','setTag','setLocalZOrder'
+}) do
+  local __orig = cc.Node[__m]
+  if __orig then
+    cc.Node[__m] = function(self, ...)
+      local __r = __orig(self, ...)
+      __orig_dom_sync(self)
+      return __r
+    end
+  end
+end
+for _, __m in ipairs({'setString','setText','setTitleText','loadTexture','setEnabled','setTouchEnabled'}) do
+  local __orig = ccui.Widget[__m]
+  if __orig then
+    ccui.Widget[__m] = function(self, ...)
+      local __r = __orig(self, ...)
+      __orig_dom_sync(self)
+      return __r
+    end
+  end
+end
 TopLevelLayer = TopLevelLayer or {}
 function TopLevelLayer:getInstance() return self end
 function TopLevelLayer:getTopLevelNode() return cc.Node:create() end
@@ -332,10 +557,20 @@ end
 
   function create(opts) {
     opts = opts || {};
-    const base = opts.base || '../src_lua/';
+    const base = opts.base !== undefined ? opts.base : '../src_lua/';
     const L = lauxlib.luaL_newstate();
     lualib.luaL_openlibs(L);
-    const stats = { modulesLoaded: 0, modulesFailed: 0, errors: [], bridgeCalls: [], loadedModules: [] };
+    const stats = { modulesLoaded: 0, modulesFailed: 0, errors: [], bridgeCalls: [], loadedModules: [], missingNodes: [] };
+    // CSB 节点名审计：资源版本差异导致找不到节点时记入 stats，返回安全空节点保证不崩
+    const missingCb = (L) => {
+      const a = lua.lua_isstring(L, 1) ? to_jsstring(lua.lua_tolstring(L, 1)) : '';
+      const b = lua.lua_isstring(L, 2) ? to_jsstring(lua.lua_tolstring(L, 2)) : '';
+      const k = a + ':' + b;
+      if (!stats.missingNodes.includes(k)) stats.missingNodes.push(k);
+      return 0;
+    };
+    lua.lua_pushcfunction(L, missingCb);
+    lua.lua_setglobal(L, to_luastring('__orig_missing_node'));
 
     function doString(src, label) {
       const st = lauxlib.luaL_dostring(L, to_luastring(src));
@@ -524,6 +759,9 @@ end
       const o = n.options || {};
       const w = o.widgetOptions || o.nodeOptions || o;
       const pos = w.position || {}, sz = w.size || {}, sc = w.scale || {};
+      const anc = w.anchorPoint || {}, rot = w.rotationSkew || {};
+      const fd = o.fileNameData || o.normalData || o.textureData || o.backGroundImageData || {};
+      const lo = w.labelOptions || {};
       const name = w.name || '';
       const kids = (n.children || []).map(c => nodeToLua(c, depth + 1));
       // Cocos Studio ProjectNode：递归展开外链 CSB（原版 MainCity/TopRoleInfo 等均依赖）
@@ -537,6 +775,12 @@ end
         ',x=' + (pos.x || 0) + ',y=' + (pos.y || 0) +
         ',width=' + (sz.width || 0) + ',height=' + (sz.height || 0) +
         ',sx=' + (sc.scaleX == null ? 1 : sc.scaleX) + ',sy=' + (sc.scaleY == null ? 1 : sc.scaleY) +
+        ',ax=' + (anc.scaleX || 0) + ',ay=' + (anc.scaleY || 0) +
+        ',rotation=' + (rot.rotationSkewX || 0) +
+        ',alpha=' + (w.alpha == null ? 255 : w.alpha) +
+        ',texture=' + JSON.stringify(fd.path || '') +
+        ',text=' + JSON.stringify(lo.text || w.text || '') +
+        ',fontSize=' + (lo.fontSize || 20) +
         ',visible=' + (w.visible !== false) +
         ',children={' + kids.join(',') + '}}';
     }
@@ -556,7 +800,14 @@ end
           'local __byName = {}\n' +
           'local function __walk(n) if n.name ~= "" then __byName[n.name] = n end for _, c in ipairs(n.children or {}) do setmetatable(c, {__index = ccui.Widget}); c.parent = n; __walk(c) end end\n' +
           '__walk(__n)\n' +
-          'function __n:getSubNodeByName(k) return __byName[k] end\n' +
+          'local __missing = {}\n' +
+          'function __n:getSubNodeByName(k) ' +
+          'local n = __byName[k]; if n then return n end ' +
+          'if not __missing[k] then ' +
+          '  local s = cc.Node:create(); s.name = k; s.width, s.height = 0, 0; __missing[k] = s ' +
+          '  if __orig_missing_node then __orig_missing_node(__n.name or "", k) end ' +
+          'end return __missing[k] end\n' +
+          '__orig_dom_register(__n)\n' +
           'return __n';
         csbCache.set(key, code);
       }
@@ -572,6 +823,77 @@ end
     lua.lua_pushcfunction(L, csLoader);
     lua.lua_setglobal(L, to_luastring('__orig_cs_loader'));
     doString('cc.CSLoader = cc.CSLoader or {}; function cc.CSLoader:createNode(p) return __orig_cs_loader(self, p) end');
+
+    // 原版 Lua cc.Action 描述符 -> CocosAction 解释器：让原版 runAction 直接驱动 DOM 动画
+    function nodeUid(idx) {
+      if (!global.__orig_dom_uid_key) return 0;
+      const a = lua.lua_absindex(L, idx);
+      lua.lua_pushlightuserdata(L, global.__orig_dom_uid_key);
+      lua.lua_rawget(L, a);
+      const u = lua.lua_isnumber(L, -1) ? lua.lua_tonumber(L, -1) : 0;
+      lua.lua_pop(L, 1);
+      return u || 0;
+    }
+    function luaToAction(idx, depth) {
+      if (depth > 24 || !global.CocosAction) return null;
+      const a = lua.lua_absindex(L, idx);
+      if (!lua.lua_istable(L, a)) return null;
+      lua.lua_getfield(L, a, to_luastring('__actionType'));
+      const type = lua.lua_isstring(L, -1) ? to_jsstring(lua.lua_tolstring(L, -1)) : '';
+      lua.lua_pop(L, 1);
+      const CA = global.CocosAction;
+      if (!type || !CA[type]) return null;
+      const args = [];
+      lua.lua_getfield(L, a, to_luastring('__actionArgs'));
+      if (lua.lua_istable(L, -1)) {
+        const t = lua.lua_absindex(L, -1);
+        lua.lua_pushnil(L);
+        while (lua.lua_next(L, t) !== 0) {
+          const v = lua.lua_absindex(L, -1);
+          const vt = lua.lua_type(L, v);
+          if (vt === lua.LUA_TNUMBER) args.push(lua.lua_tonumber(L, v));
+          else if (vt === lua.LUA_TSTRING) args.push(to_jsstring(lua.lua_tolstring(L, v)));
+          else if (vt === lua.LUA_TBOOLEAN) args.push(lua.lua_toboolean(L, v) === true);
+          else if (vt === lua.LUA_TTABLE) args.push(luaToAction(v, depth + 1));
+          lua.lua_pop(L, 1);
+        }
+      }
+      lua.lua_pop(L, 1);
+      if (type === 'CallFunc') {
+        const id = args[0];
+        return CA.CallFunc(() => {
+          lua.lua_getglobal(L, to_luastring('__lua_callfuncs'));
+          lua.lua_rawgeti(L, -1, id);
+          if (lua.lua_isfunction(L, -1)) {
+            const st = lua.lua_pcall(L, 0, 0, 0);
+            if (st !== lua.LUA_OK) {
+              console.error('[CocosAction CallFunc]', lua.lua_isstring(L, -1) ? to_jsstring(lua.lua_tolstring(L, -1)) : 'error');
+              lua.lua_pop(L, 1);
+            }
+          }
+          lua.lua_pop(L, 1);
+        });
+      }
+      return CA[type](...args);
+    }
+    const runActionCb = (L) => {
+      try {
+        const el = global.__orig_dom_doms && global.__orig_dom_doms.get(nodeUid(1));
+        const tree = luaToAction(2, 0);
+        if (!tree) console.error('[runActionCb] no tree for', lua.lua_type(L, 2));
+        if (el && tree) global.CocosAction.run(el, tree);
+      } catch (e) { console.error('[runActionCb]', e.stack || e); }
+      return 0;
+    };
+    const stopActionsCb = (L) => {
+      const el = global.__orig_dom_doms && global.__orig_dom_doms.get(nodeUid(1));
+      if (el && global.CocosAction) global.CocosAction.stopAll(el);
+      return 0;
+    };
+    lua.lua_pushcfunction(L, runActionCb);
+    lua.lua_setglobal(L, to_luastring('__orig_run_action'));
+    lua.lua_pushcfunction(L, stopActionsCb);
+    lua.lua_setglobal(L, to_luastring('__orig_stop_actions'));
 
     function requireModule(name) {
       const code = 'local ok, m = pcall(require, ' + JSON.stringify(name) + '); if ok then return type(m) else return "ERR:" .. tostring(m) end';

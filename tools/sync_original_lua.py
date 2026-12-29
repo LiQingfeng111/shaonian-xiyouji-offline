@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""按需同步原版明文 Lua 入仓（P1）。
-依赖清单由 `node tools/lua_probe.js --scan` 从完整启动链 + 369 入口场景 +
-主城构造的真实 require 闭包导出到 .local/lua_deps.json。
-只同步真正被原版代码加载的模块，不整包塞入 128MB 源码。
+"""同步原版明文 Lua 入仓（P1/P2）。
+默认按依赖闭包同步；`--all` 同步解包目录全部明文 Lua（约 60MB），
+避免运行时按需 require 时因闭包遗漏出现模块不存在。
 """
 import json
 import os
 import shutil
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = r'E:/桌面/少年西游记/rea_work/extracted'
@@ -14,7 +14,32 @@ DST = os.path.join(ROOT, 'src_lua')
 DEPS = os.path.join(ROOT, '.local/lua_deps.json')
 
 
+def sync_one(src, dst):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if not os.path.isfile(dst) or os.path.getsize(dst) != os.path.getsize(src):
+        shutil.copyfile(src, dst)
+        return 1
+    return 0
+
+
+def sync_all():
+    n = 0
+    total = 0
+    for root, _, files in os.walk(SRC):
+        for fn in files:
+            if not fn.endswith('.luac'):
+                continue
+            total += 1
+            src = os.path.join(root, fn)
+            dst = os.path.join(DST, os.path.relpath(src, SRC))
+            n += sync_one(src, dst)
+    print(f'ALL synced={n} total={total}')
+    return 0
+
+
 def main():
+    if '--all' in sys.argv:
+        return sync_all()
     with open(DEPS, encoding='utf-8') as f:
         modules = json.load(f)
     n = 0
@@ -31,10 +56,7 @@ def main():
         if not os.path.isfile(src):
             missing.append(mod)
             continue
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        if not os.path.isfile(dst) or os.path.getsize(dst) != os.path.getsize(src):
-            shutil.copyfile(src, dst)
-            n += 1
+        n += sync_one(src, dst)
     print(f'synced={n} total={len(modules)} missing={len(missing)}')
     if missing:
         print('missing sample', missing[:10])

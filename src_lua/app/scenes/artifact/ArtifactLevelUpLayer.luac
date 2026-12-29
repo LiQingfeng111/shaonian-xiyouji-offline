@@ -1,0 +1,807 @@
+--
+-- 神器养成升级页面
+-- by StarX
+-- 2019.08.08
+--
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local ArtifactUIHelper = require("app.scenes.artifact.ArtifactUIHelper")
+local PetUIHelper = require("app.scenes.pet.PetUIHelper")
+local EffectNode = require("app.effect.EffectNode")
+local TypeConverter = require("app.common.TypeConverter")
+local ArtifactConst = require("app.const.ArtifactConst")
+
+local ArtifactLevelUpLayer = class("ArtifactLevelUpLayer", function()
+    return display.newLayer("ArtifactLevelUpLayer")
+end)
+
+function ArtifactLevelUpLayer:ctor(id)
+    self:setNodeEventEnabled(true)
+
+    self._id = id
+    self._csbNode = nil
+    self._artifactUnit = nil
+    self._level = 0      --神器当前等级
+    self._exp = 0        --神器当前的经验
+    self._addLevel = 0   --增加的等级
+    self._addExp = 0     --增加的经验
+    self._costNums = {0,0,0} --本次吃经验消耗的道具数量
+    self._eatItemNode = nil  --吃道具的特效文件
+    self._isFastLvUpOpen = false --一键升级是否开启
+    self._isCanEatExp = true
+    self._baseAttrNode = nil
+    self._bottomNode = nil
+    self._lastPower = 0
+    self._progressNode = nil
+end
+
+function ArtifactLevelUpLayer:onEnter()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ArtifactLevelUpLayer", "artifact"))
+    local contentSize = self:getParent():getContentSize()
+    self._csbNode:setContentSize(contentSize)
+    self:addChild(self._csbNode)
+    ccui.Helper:doLayout(self._csbNode)
+
+    local artifactUnit = G_Me.artifactData:getArtifactUnitById(self._id)
+    self._level = artifactUnit:getLevel()
+    self._exp   = artifactUnit:getExp()
+    self._lastPower = G_Me.userData.power
+    self._artifactUnit = artifactUnit
+    self._isFastLvUpOpen = G_Responder.funcIsOpened(G_FunctionConst.FUNC_ARTIFACT_DEVELOP)
+
+    self:_initView()
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ARTIFACT_LEVEL_UP, self._onLeveUp, self)
+end
+
+function ArtifactLevelUpLayer:_initView()
+    local csbLayer = self._csbNode
+    self._baseAttrNode = csbLayer:getSubNodeByName("ProjectNode_base_attr")
+    self._bottomNode = csbLayer:getSubNodeByName("Node_bottom")
+    self._progressNode = self._bottomNode:getSubNodeByName("Image_progress_bg")
+
+    ArtifactUIHelper.initAttributeLabel(self._baseAttrNode)
+
+    self:_initText()
+
+    self:_initBottom()
+
+    self:_updateBaseAttrNode()
+
+    self:_updateBottom()
+
+    self:_playStartAni()
+end
+
+function ArtifactLevelUpLayer:_initText()
+    local csbLayer = self._csbNode
+    csbLayer:updateLabel("Text_title_left",{
+        text = G_lang.get("lang_magic_cultivate_lv_cur_title"),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    csbLayer:updateLabel("Text_title_right",{
+        text = G_lang.get("lang_magic_cultivate_lv_next_title"),
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    csbLayer:updateLabel("Text_tip",{
+        text = G_lang.get("lang_artifact_lv_tip"),
+        color = G_Colors.COLOR_SCENE_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    -- local eatTipImage = csbLayer:getSubNodeByName("Image_eat_tip")
+    -- eatTipImage:setVisible(false)
+    -- eatTipImage:updateLabel("Text_eat_tip",{
+    --     text = G_lang.get("lang_artifact_lv_eat_tip"),
+    --     color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+    --     outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    --     outlineSize = 2
+    -- })
+end
+
+--刷新属性文字
+function ArtifactLevelUpLayer:_updateBaseAttrNode()
+    local level = self._level
+    local artifactUnit = self._artifactUnit
+
+    local curAttrs  = artifactUnit:getBaseAttr()
+
+    local nextAttrs = nil
+    local addLevel = self._addLevel > 0 and self._addLevel or 1
+    nextAttrs = artifactUnit:getBaseAttr(artifactUnit:getLevel() + addLevel)
+
+    local noOpentip = G_lang.get("lang_magic_cultivate_no_open")
+    ArtifactUIHelper.updateAttributeLabel(self._baseAttrNode,curAttrs,nextAttrs,noOpentip)
+
+    self._csbNode:updateLabel("Text_title_right", {visible = self._level < self._artifactUnit:getMaxLevel()})
+end
+
+function ArtifactLevelUpLayer:_initBottom()
+    local bottomNode = self._bottomNode
+
+    bottomNode:getSubNodeByName("Node_level"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+    for i = 1,3 do
+        local costNode = bottomNode:getSubNodeByName("Node_cost"..i)
+        costNode:updateLabel("Text_add_title",{
+            text = G_lang.get("lang_pet_exp"),
+            color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize = 2,
+        })
+        costNode:updateLabel("Text_add_num",{
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+            outlineSize = 2,
+        })
+
+        costNode:updateButton("Button_sub",{
+            callback = function(sender)
+                if self._isCanEatExp == true then 
+                    self:_onClickSubButton(sender,i)
+                end
+            end,
+            visible  = self._costNums[i] > 0,
+            delay = 10
+        })
+
+        local itemId = ArtifactConst["ARTIFACT_LV_ITEM_ID_"..i]
+        local params = {
+            type  = TypeConverter.TYPE_ITEM,
+            value = itemId,
+            disableTouch = true
+        }
+        self:_addTouchListenerToItemCost(costNode,params,i)
+    end
+
+    local leveUpNode = bottomNode:getSubNodeByName("Node_level_up")
+    leveUpNode:setVisible(false)
+    UpdateButtonHelper.updateNormalButton(bottomNode:getSubNodeByName("ProjectNode_level_up"),{
+        desc  = G_lang.get("common_btn_upgrade"),
+        state = UpdateButtonHelper.STATE_NORMAL,
+        callback = function()
+            self:_onLvClick()
+        end
+    })
+
+    local fastLvBtn = bottomNode:getSubNodeByName("ProjectNode_fast_lvup")
+    UpdateButtonHelper.updateNormalButton(fastLvBtn,{
+        desc  = G_lang.get("common_txt_one_key_lvup"),
+        state = UpdateButtonHelper.STATE_ATTENTION,
+        callback = function()
+            self:_onFastLvClick()
+        end
+    })
+    fastLvBtn:setVisible(self._isFastLvUpOpen)
+
+    -- bottomNode:updateLabel("Text_silver_num",{
+    --     color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+    --     outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+    --     outlineSize  = 2
+    -- })
+
+    self:_updateExpBarProgress()
+end
+
+function ArtifactLevelUpLayer:_updateBottom()
+    local bottomNode = self._bottomNode
+
+    local level = self._level
+    bottomNode:getSubNodeByName("Text_level"):updateTxtValue(level)
+    local lvItems = G_Me.artifactData:getLevelItemInfo()
+    for i = 1,#lvItems do
+        local costNode = bottomNode:getSubNodeByName("Node_cost"..i)
+       
+        local params = lvItems[i]
+        UpdateNodeHelper.updateCommonCircleItemNode(costNode,params)
+
+        local cParams = TypeConverter.convert(params)
+        costNode:updateLabel("Text_add_num",{
+            text = G_lang.get("lang_pet_add_exp",{num = cParams.cfg.item_value}),
+            color = G_Colors.getColor(cParams.cfg.color)
+        })
+
+        costNode:getSubNodeByName("Button_sub"):setVisible(self._costNums[i] > 0)
+    end
+    self._bottomNode:getSubNodeByName("ProjectNode_fast_lvup"):setVisible(self._isFastLvUpOpen and self._addExp <= 0)
+    self:_updateAddLevel()
+    self:_updateExpBarProgress()
+end
+
+--银币消耗
+function ArtifactLevelUpLayer:_updateCostSilverText()
+    -- local costSilver = self._addExp * G_Me.artifactData:getLvUpSilverCostRate()
+    -- local silverNumStr = require("app.common.TextHelper").getAmountText(costSilver)
+
+    -- local isEnoughSilver = costSilver <= G_Me.userData.money
+
+    -- self._bottomNode:updateLabel("Text_silver_num",{
+    --     text  = silverNumStr,
+    --     color = isEnoughSilver and G_Colors.COLOR_SCENE_DESC_NORMAL or G_Colors.COLOR_POPUP_NOTE
+    -- })
+    -- self._bottomNode:getSubNodeByName("Node_level_up"):setVisible(costSilver > 0)
+    local showFast = self._isFastLvUpOpen and self._addExp <= 0
+    self._bottomNode:getSubNodeByName("Node_level_up"):setVisible(not showFast)
+    self._bottomNode:getSubNodeByName("ProjectNode_fast_lvup"):setVisible(showFast)
+end
+
+--经验进度
+function ArtifactLevelUpLayer:_updateExpBarProgress()
+    local artifactUnit = self._artifactUnit
+    local needExp = artifactUnit:getLvlUpNeedExp()
+    if needExp ~= nil then
+        local percent = self._exp * 100 / needExp
+        local progressNode = self._progressNode
+        local str = G_lang.get("lang_pet_cultivate_exp",{
+            num   = self._exp,
+            total = needExp
+        })
+        local expProgressText = progressNode:updateLabel("Text_progress_exp",str)
+        progressNode:getSubNodeByName("LoadingBar_progress"):setPercent(percent)
+        progressNode:getSubNodeByName("LoadingBar_preview"):setPercent(percent)
+    else
+        local progressNode = self._progressNode
+        local str = G_lang.get("lang_pet_cultivate_exp",{
+            num   = 0,
+            total = 0
+        })
+        local expProgressText = progressNode:updateLabel("Text_progress_exp",str)
+        progressNode:getSubNodeByName("LoadingBar_progress"):setPercent(100)
+        progressNode:getSubNodeByName("LoadingBar_preview"):setPercent(100)
+    end
+end
+
+--道具消耗
+function ArtifactLevelUpLayer:_addTouchListenerToItemCost(node,params,i)
+    local itemIcon = node:getSubNodeByName("Image_icon_icon")
+    local cParams = TypeConverter.convert(params)
+    local addExp = cParams.cfg.item_value
+    --local costRate = G_Me.artifactData:getLvUpSilverCostRate()
+
+    local eatFunction = function()
+        --道具不足
+        local haveNum = G_Me.propsData:getPropItemNum(params.value)
+        local itemNum = self._costNums[i]
+        if itemNum + 1 > haveNum then
+            --isContinue = false
+            return false
+        end
+
+        -- local costSilver = self._addExp * costRate
+        -- if costSilver > G_Me.userData.money then
+        --     G_Popup.tip(G_lang.get("lang_magic_sivler_not_enough"))
+        --     return false
+        -- end 
+        
+        --判断是否吃一个就满级
+        if not self:_continueEatExp(addExp) then
+            --isContinue = false
+            return false         
+        end
+
+        self:_updateInAddExp(addExp)
+
+        itemNum = itemNum + 1
+        self._costNums[i] = itemNum
+        --慢慢加速，直到最大速度
+        if self._eatItemNode then 
+            local speed = itemNum + 6
+            local maxSpeed = ArtifactConst.EAT_MAX_SPEED
+            speed = speed > maxSpeed and maxSpeed or speed
+            self._eatItemNode:setDouble(speed)
+        end
+
+        node:updateLabel("Text_num",haveNum.."/"..itemNum)
+        node:updateImageView("Image_black", {
+            visible = haveNum == itemNum
+        })
+        G_AudioManager:playSoundById(9129)  --吃果子，循环播放
+        self:_addMoveImageEffectToItemNode(node,cParams.icon)
+        return true
+    end
+
+     itemIcon:addTouchEventListener(function(sender,state)
+        if state == ccui.TouchEventType.began then
+            PetUIHelper.removeBlinkEffect(self._bottomNode:getSubNodeByName("LoadingBar_preview"))
+
+            if not self._isCanEatExp then
+                return false
+            end
+            --开始就吃
+            local isContinue = eatFunction()
+            --
+            if isContinue then
+               local eventFunction = function(eventName)
+                    if eventName == "forever" then
+                        if not isContinue then
+                            if self._eatItemNode then
+                                self._eatItemNode:stop()
+                                self._eatItemNode:setVisible(false)
+                            end
+                        else 
+                            isContinue = eatFunction()
+                        end
+                    end
+                end
+                -- local eatTipImage = self._csbNode:getSubNodeByName("Image_eat_tip")
+                -- eatTipImage:stopAllActions()
+                -- eatTipImage:setVisible(true)
+                -- eatTipImage:setOpacity(255)
+                -- eatTipImage:runAction(cc.FadeOut:create(3))
+
+                self._bottomNode:getSubNodeByName("Node_level_up"):setVisible(true)
+                self:_addEatEffectToIconNode(node,eventFunction)
+            else
+                G_Responder.enoughGood(params)
+            end
+            return true
+        elseif state == ccui.TouchEventType.ended or state ==  ccui.TouchEventType.canceled then
+            self:_removeEatEffect()
+            node:getSubNodeByName("Button_sub"):setVisible(self._costNums[i] > 0)
+            PetUIHelper.playBlinkEffect(self._bottomNode:getSubNodeByName("LoadingBar_preview"))
+        end
+     end)
+end
+
+--减号按钮响应
+function ArtifactLevelUpLayer:_onClickSubButton(sender,index)
+    local lvItems = G_Me.artifactData:getLevelItemInfo()
+    local itemParam = lvItems[index]
+
+    local cParams = TypeConverter.convert(itemParam)
+    local addExp = cParams.cfg.item_value
+
+    self._addExp = self._addExp - addExp
+    local addLevel,exp = self._artifactUnit:eatExp(self._addExp)
+    self._addLevel = addLevel
+    self._exp = exp
+
+    self._costNums[index] = self._costNums[index] - 1
+
+    local numStr = itemParam.size
+    if self._costNums[index] > 0 then
+        numStr = numStr.."/"..self._costNums[index]
+    end
+
+    sender:getParent():updateLabel("Text_num",numStr)
+    sender:setVisible(self._costNums[index] > 0)
+    sender:getParent():updateImageView("Image_black", {
+        visible = itemParam.size == self._costNums[index]
+    })
+    if self._addLevel > 0 then
+        self:_updateExpBarInAddExp()
+    else
+        local artifactUnit = self._artifactUnit
+        local curExp = artifactUnit:getExp()
+        local needExp = self._artifactUnit:getLvlUpNeedExp()
+        local percent = curExp * 100 / needExp
+        self._progressNode:getSubNodeByName("LoadingBar_progress"):setPercent(percent)
+        local str = G_lang.get("lang_pet_cultivate_exp",{
+            num   = curExp,
+            total = needExp
+        })
+        local expProgressText = self._progressNode:updateLabel("Text_progress_exp",str)
+
+        local perviewPercent = self._exp * 100 / needExp
+        self._progressNode:getSubNodeByName("LoadingBar_preview"):setPercent(perviewPercent)
+    end
+    self:_updateAddLevel()
+    self:_updateCostSilverText()
+    self:_updateBaseAttrNode()
+end
+
+--涨经验刷新UI
+function ArtifactLevelUpLayer:_updateInAddExp(addExp)
+    self:_updateExpBarInAddExp()
+    self:_updateAddLevel()
+    self:_addEffectToBar()
+    self:_addMoveTextEffectToBar(addExp)
+    self:_updateCostSilverText()
+    self:_updateBaseAttrNode()
+end
+
+--点击特效
+function ArtifactLevelUpLayer:_addEatEffectToIconNode(node,eventFunc)
+    local itemIcon = node:getSubNodeByName("Image_icon_icon")
+    self:_removeEatEffect()
+
+    self._eatItemNode = EffectNode.new("effect_ssyc_a",eventFunc)
+    self._eatItemNode:play()
+    self._eatItemNode:setDouble(3)
+    local iconSize = itemIcon:getContentSize()
+    self._eatItemNode:setPosition(iconSize.width / 2,iconSize.height / 2)
+    itemIcon:addChild(self._eatItemNode)
+end
+
+function ArtifactLevelUpLayer:_removeEatEffect()
+    if self._eatItemNode then
+        self._eatItemNode:removeFromParent()
+        self._eatItemNode = nil
+    end
+end
+
+function ArtifactLevelUpLayer:_continueEatExp(addExp)
+    local level   = self._level + self._addLevel
+
+    if not self:_isCanLevelUp(level) then
+        return false
+    end
+
+    self._addExp = self._addExp + addExp
+    local addLevel,exp = self._artifactUnit:eatExp(self._addExp)
+   
+    self._addLevel =  addLevel
+    self._exp = exp
+    
+
+    return true
+end
+
+function ArtifactLevelUpLayer:_isCanLevelUp(level)
+    -- --不能超过主角等级
+    -- if level >= G_Me.userData.level then
+    --     G_Popup.tip(G_lang.get("lang_magic_cultivate_lv_limit_tip"))
+    --     return false
+    -- end
+
+    --到达满级
+    
+    local _, isFull = self._artifactUnit:getNextLevelArtifactAttr(self._addLevel)
+    if isFull then
+       G_Popup.tip(G_lang.get("lang_artifact_full_lv_tip"))
+       return false
+    end
+
+    return true
+end
+
+--icon移动动画
+function ArtifactLevelUpLayer:_addMoveImageEffectToItemNode(node,url)
+    local imageView = ccui.ImageView:create(url)
+    local rPos = node:convertToWorldSpace(cc.p(0, 0))
+    local progressNode = self._progressNode
+    local sPos = progressNode:convertToWorldSpace(cc.p(0, 0))
+    sPos.x = sPos.x + progressNode:getContentSize().width / 2
+
+    imageView:setPosition(rPos)
+    imageView:setScale(0.75)
+    local scaleAction  = cc.ScaleTo:create(0.3,0.5)
+    local moveAction   = cc.EaseSineIn:create(cc.MoveTo:create(0.3,sPos))
+    local fadeOutAction  = cc.EaseSineIn:create(cc.FadeOut:create(0.3))
+    local removeAction  = cc.RemoveSelf:create()
+    local action = cc.Sequence:create(cc.Spawn:create(scaleAction,fadeOutAction,moveAction),removeAction)
+    self:addChild(imageView,999)
+    imageView:runAction(action)
+end
+
+function ArtifactLevelUpLayer:_addMoveTextEffectToBar(value)
+    local progressNode = self._progressNode
+    local size = progressNode:getContentSize()
+
+    local posX = size.width / 2
+    local posY = size.height
+
+    local createNode = function(upValue)
+        local node = display.newNode()
+        local addTxt = display.newTTFLabel({text = "+" .. tostring(upValue),
+            font = G_Path.getNormalFont(),
+            size = 20,
+            color = G_Colors.COLOR_POPUP_ADD_PROPERTY
+        })
+        addTxt:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+        node:addChild(addTxt)
+        return node
+    end
+    local node = createNode(value)
+    node:setPosition(posX,posY)
+    local spawnAction = cc.Spawn:create(cc.MoveBy:create(0.5,cc.p(0,80)),cc.FadeOut:create(0.5))
+    local action = cc.Sequence:create(spawnAction,cc.RemoveSelf:create())
+    node:runAction(action)
+
+    progressNode:addChild(node)
+end
+
+function ArtifactLevelUpLayer:_updateExpBarInAddExp()
+    local needExp = self._artifactUnit:getLvlUpNeedExp(self._addLevel)
+    local percent = self._exp * 100 / needExp
+
+    local progressNode = self._progressNode
+
+    local previewBarNode = progressNode:getSubNodeByName("LoadingBar_preview")
+    previewBarNode:setPercent(percent)
+    local str = G_lang.get("lang_pet_cultivate_exp",{
+        num   = self._exp,
+        total = needExp
+    })
+    local expProgressText = progressNode:updateLabel("Text_progress_exp",str)
+
+    if self._addLevel > 0 then
+        progressNode:getSubNodeByName("LoadingBar_progress"):setPercent(0) 
+    end
+end
+
+function ArtifactLevelUpLayer:_updateAddLevel()
+    local bottomNode = self._bottomNode
+    local addLevelText = bottomNode:getSubNodeByName("Text_level_add")
+    addLevelText:setVisible(self._addLevel > 0)
+    if self._addLevel > 0 then
+        addLevelText:setString("+"..self._addLevel)
+        PetUIHelper.playBlinkEffect(addLevelText)
+    else 
+        addLevelText:removeAllChildren()
+    end
+end
+
+--播放开场动画
+function ArtifactLevelUpLayer:_playStartAni()
+    ArtifactUIHelper.addEffctionToAttrNode(self._baseAttrNode)
+end
+
+
+function ArtifactLevelUpLayer:_onLvClick()
+    local costItems = {}
+    for i = 1,3 do
+        local num = self._costNums[i]
+        if num > 0 then
+            costItems[#costItems + 1] = {
+                type  = TypeConverter.TYPE_ITEM,
+                value = ArtifactConst["ARTIFACT_LV_ITEM_ID_"..i],
+                size  = num 
+            }
+        end
+    end
+
+    --隐藏减号按钮
+    local hideSubButton = function ()
+        for i = 1,3 do
+            local costNode = self._bottomNode:getSubNodeByName("Node_cost"..i)
+            costNode:getSubNodeByName("Button_sub"):setVisible(false)
+        end
+    end
+
+    if #costItems > 0 then
+        G_HandlersManager.artifactHandler:sendLevelUpArtifact(self._id,costItems)
+        self._bottomNode:getSubNodeByName("Node_level_up"):setVisible(false)
+        hideSubButton()
+    else 
+        self._bottomNode:getSubNodeByName("Node_level_up"):setVisible(false)
+        hideSubButton()
+    end
+end
+
+function ArtifactLevelUpLayer:_onFastLvClick()
+    if not self:_isCanLevelUp(self._level) then
+        return false
+    end
+    local artifactUnit = self._artifactUnit
+    local id = self._id
+    local expItems = {}
+    local maxCount = 0
+    local needExps = artifactUnit:getNeedExpToMaxLvUp()
+
+    -- if needExps >= G_Me.userData.money then
+    --     needExps = G_Me.userData.money
+    -- end
+
+    local isHaveExpItem = false
+    for i = 1,3 do
+        local itemId = ArtifactConst["ARTIFACT_LV_ITEM_ID_"..i]
+        local num = G_Me.propsData:getPropItemNum(itemId)
+        if num > 0 then
+            isHaveExpItem = true
+        end
+        local item = {
+            type = TypeConverter.TYPE_ITEM,
+            value = itemId,
+            size = num,
+            exp = require("app.common.ConfigHelper").get("item_info",itemId).item_value
+        }
+        expItems[#expItems + 1] = item
+        if needExps > 0 then
+            local cParams = TypeConverter.convert(item)
+            local iExp = cParams.cfg.item_value
+            if (needExps / iExp) > num then
+                maxCount = maxCount + num
+                needExps = needExps - num * iExp
+            else
+                maxCount = maxCount + math.ceil(needExps / iExp)
+                needExps = 0
+            end
+        end
+    end
+    local CommonFastLevelUp = require("app.common.CommonFastLevelUp")
+
+    local baseId = artifactUnit:getBaseId()
+    local config = artifactUnit:getConfig()
+   
+    local params = {
+        expItems = expItems,
+        curLevel = artifactUnit:getLevel(),
+        name = config.name,
+        color = config.color,
+        moneyFactor = 0,
+        maxCount = maxCount,
+        createSpineNodeFunc = function()
+            local artifactImg = require("app.common.ArtifactImage").new(baseId)
+            artifactImg:setScale(0.5)
+            artifactImg:playIdle(true)
+            return artifactImg
+        end,
+        fastName = G_lang.get("common_pop_artifact_page_2"),
+        costName = G_lang.get("lang_artifact_lvlup_stone"),
+        callBack = function(costItems, addExp)
+            local addLevel = artifactUnit:eatExp(addExp)
+            self._addLevel = addLevel
+            self._addExp = addExp
+            if #costItems > 0 then
+                G_HandlersManager.artifactHandler:sendLevelUpArtifact(id,costItems)
+            end
+        end,
+        calLevelFunc = function(addExp)
+            local addLevel = artifactUnit:eatExp(addExp)
+            return artifactUnit:getLevel() + addLevel
+        end
+    }
+    if isHaveExpItem then
+        G_Popup.newPopup(function()
+            return CommonFastLevelUp.new(params)
+        end)
+    else
+        G_Popup.tip(G_lang.get("lang_artifact_no_exp_item"))
+    end
+end
+
+function ArtifactLevelUpLayer:_fastLevelUp(costItems, addExp)
+    local id = self._id
+    local addLevel,exp = self._artifactUnit:eatExp(addExp)
+    self._addLevel = addLevel
+    self._addExp = addExp
+
+    if #costItems > 0 then
+        G_HandlersManager.artifactHandler:sendLevelUpArtifact(id,costItems)
+    end
+end
+
+--接收到升级信息处理
+function ArtifactLevelUpLayer:_onLeveUp(data)
+    local artifactUnit = G_Me.artifactData:getArtifactUnitById(self._id)
+    self._artifactUnit = artifactUnit
+    self._level = artifactUnit:getLevel()
+    self._exp   = artifactUnit:getExp()
+    if self._addLevel > 0 then
+        self:_addFinishEffectToArtifact()
+    end
+    self:_showAttrsChangeTips()
+    self._addLevel = 0
+    self._addExp = 0
+    self._costNums = {0,0,0}
+    self:_updateBottom()
+end
+
+--Bar的特效
+function ArtifactLevelUpLayer:_addEffectToBar()
+    local progressNode = self._progressNode
+    local effect = EffectNode.new("effect_ssyc_b",function(eventName)
+        if eventName == "finish" then
+            
+        end
+    end)
+    effect:play()
+    effect:setName("effect_ssyc_b")
+    effect:setDouble(3)
+    effect:setAutoRelease(true)
+    local size = progressNode:getContentSize()
+    effect:setPosition(size.width / 2,size.height / 2)
+    progressNode:addChild(effect,20)
+end
+
+--升级给神器加特效
+function ArtifactLevelUpLayer:_addFinishEffectToArtifact()
+   local effect = EffectNode.new("effect_ssyc_c",function(eventName)
+        if eventName == "finish" then
+           
+        end
+    end)
+    effect:play()
+    effect:setScale(1.2)
+    --effect:setOpacity(200)
+    effect:setAutoRelease(true)
+    effect:setPosition(display.cx,display.height * 0.45)
+    self:addChild(effect,20)
+    --升级音效
+    G_AudioManager:playSoundById(9130)
+end
+
+--飘字
+function ArtifactLevelUpLayer:_showAttrsChangeTips()
+    local attrs = {} 
+    self._isCanEatExp = false
+    local artifactUnit = self._artifactUnit
+    local addLevel = self._addLevel
+    self._addLevel = 0
+    if addLevel > 0 then
+        attrs = self._artifactUnit:getAddAttrsByLevel(self._level - addLevel, self._level)
+    end
+
+    local textTitle = G_lang.get("lang_magic_level_up_success")
+    local attrNode = self._baseAttrNode
+    local pos = attrNode:convertToWorldSpace(cc.p(attrNode:getSubNodeByName("Panel_attr_lf"):getPositionX(), 0))
+    --属性变化飘字
+    local extendParams = {}
+    local otherContents = {}
+    for attrType,attrValue in pairs(attrs) do
+        local bAttr, bValue = GlobalFunc.getAttrDesc(attrType,attrValue)
+
+        otherContents[#otherContents + 1] = {
+            text  = G_lang.get("lang_starknight_txt_attr_add",{attrName = bAttr,attrValue = bValue}),
+            dstPos = pos,
+            group = 2,
+            callback = handler(self,self._updateBaseAttrNode)
+        }
+    end
+
+    --经验
+    if self._addExp > 0 then
+        local progressNode = self._progressNode
+        local sPos = progressNode:convertToWorldSpace(cc.p(progressNode:getContentSize().width / 2, 0))
+        otherContents[#otherContents + 1] = 
+        {
+            text     = G_lang.get("lang_pet_txt_exp_add",{exp = self._addExp}),
+            dstPos   = sPos,
+            group    = 2,
+            callback = function()
+
+                PetUIHelper.removeBlinkEffect(self._bottomNode:getSubNodeByName("LoadingBar_preview"))
+                
+                self:_updateExpBarProgress()
+                
+                self._addExp = 0
+
+                self:_updateBottom()
+
+                self._isCanEatExp = true
+            end
+        }
+    end
+
+    extendParams.otherContent = otherContents
+    local endY = PetUIHelper.showAddAttrsTips(textTitle,extendParams,cc.p(0,110))
+    local nowPower = G_Me.userData.power
+    local difPower = nowPower - self._lastPower
+    self._lastPower = nowPower
+    if difPower > 0 then
+        G_Popup.newPowerAddEffect(difPower,endY + 150)
+    end
+    
+end
+
+function ArtifactLevelUpLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    display:getRunningScene():clearTextSummary()
+    if self._csbNode then
+        self._csbNode:removeFromParent()
+        self._csbNode = nil 
+    end
+
+    self._addLevel = 0
+
+    self._addExp = 0     
+
+    self._costNums = {0,0,0}
+
+    self:_removeEatEffect()
+
+    self._isCanEatExp = true
+
+    self._bottomNode = nil
+
+    self._baseAttrNode = nil
+
+end
+
+return ArtifactLevelUpLayer

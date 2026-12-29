@@ -1,0 +1,619 @@
+--EquipDevelopBaseLayer.lua
+
+--[====================[
+
+    装备养成基类
+    作者：kaka
+    
+]====================]
+
+local EquipDevelopBaseLayer = class("EquipDevelopBaseLayer",function()
+    return cc.Layer:create()
+end)
+
+local EquipmentInfo = require("app.cfg.equipment_info")
+local EquipCommon = require("app.scenes.equip.EquipCommon")
+local TeamUtils = require("app.scenes.team.TeamUtils")
+local RoundEffectHelper = require("app.common.RoundEffectHelper")
+
+local EQUIP_IMAGE_NAME = "equip_image"
+
+function EquipDevelopBaseLayer:ctor(equipId, posId)
+
+    self:setNodeEventEnabled(true)
+
+    --初始化参数
+    self._isPlaying = false
+
+    self._equipId = equipId
+
+    assert(self._equipId and self._equipId > 0, "EquipDevelopBaseLayer:equipId error")
+    
+    self._equipData = nil           -- 装备数据
+    self._equipImage = nil          -- 装备图片
+    self._equipImagePanel = nil     -- 装备图片父节点
+
+    self._posId = posId or 0    --装备阵容位
+
+    self._curPageIndex = 0
+    self._pageEquipIds = {}      --装备id数组
+    --self._isJumpToPage = false   --是否强制翻页
+
+    self._lastMasterLevel = 0  --当前强化大师等级
+    self._lastTargetLevel = 0  --上级强化大师目标等级
+    self._nextTargetLevel = 0  --下级强化大师目标等级
+
+    self._lastAttrTable = {}         --养成影响战斗力属性表
+    self._lastMasterAttrTable = {}   --强化大师影响战斗力属性表
+
+    self._masterResultNode = nil  --大师达成结果
+
+    self._parentLayer = nil      --develop layer
+    self._csbNode = nil
+
+    self._btnEffectNode = nil  --按钮特效
+
+    self._costMoney = 0      -- 消耗银两
+
+end
+
+function EquipDevelopBaseLayer:initUI(csbFile)
+
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB(csbFile,"equip"))
+    self:addChild(self._csbNode)
+    self._csbNode:setContentSize(display.width,display.height)
+    ccui.Helper:doLayout(self._csbNode)
+
+    self._equipImagePanel = self._csbNode:getSubNodeByName("Panel_equip")
+
+    self:addStaticEffects()
+
+    self:initDevelopBtns(true)
+
+    self:_initEquipPageView()
+
+end
+
+function EquipDevelopBaseLayer:_initEquipPageView( ... )
+    -- body
+
+    self._curPageIndex = 0
+
+    self._pageEquipIds = {} 
+
+     --装备page
+    --------------------------
+    self._pageView = self:getSubNodeByName("PageView_item")
+    self._pageView:setTouchEnabled(true)
+    self._pageView:setCustomScrollThreshold(60)
+    self._pageView:setUsingCustomScrollThreshold(true)
+    self._pageView:removeAllPages()
+
+    local pageSize = self._pageView:getContentSize()
+
+    local equipNum = 0
+
+    --所有阵位上的装备都加载进来
+    for pos=1, 6 do
+
+        local resourceData =  G_Me.teamData:getPosResourcesByFlag(pos, 1)
+
+        if resourceData then
+            for i = 1, 4 do
+                
+                local equipId = resourceData["slot_"..i] or 0
+
+                --可能为nil
+                if equipId and equipId > 0 then
+
+                    equipNum = equipNum + 1
+
+                    table.insert(self._pageEquipIds, equipId)
+
+                    if equipId == self._equipId and pos == self._posId then
+                        self._curPageIndex = equipNum
+                    end
+
+                    local page = self:createEquipPage(equipId, pageSize)
+                    self._pageView:addPage(page)
+                end
+            end
+        end
+    end
+    self._pageView:addEventListener(handler(self,self._onPageChange))
+    self._pageView:goToPage(self._curPageIndex-1)
+end
+
+--创建equip page
+function EquipDevelopBaseLayer:createEquipPage( equipId, pageSize )
+    -- body
+    local page = ccui.Layout:create()
+    page:setContentSize(pageSize.width, pageSize.height)
+
+    local equipData = G_Me.equipData:getEquipInfoByID(equipId)
+
+    if equipData then
+        local imageUrl = G_Url:getImage_equip(equipData.awakenData.res_id)
+        local equipImage = ccui.ImageView:create(imageUrl)
+        equipImage:setScale(EquipCommon.EQUIP_NORMAL_SCALE)
+        equipImage:setAnchorPoint(cc.p(0.5, 0.5))
+        equipImage:setPosition(cc.p(pageSize.width*0.5,pageSize.height*0.6))
+        equipImage:setTouchEnabled(true)
+        equipImage:addClickEventListenerEx(function ( ... )
+            if self._parentLayer then
+                self._parentLayer:onClickBack()
+            end
+        end)
+
+        EquipCommon.playFloatEffect(equipImage)
+        equipImage:setName(EQUIP_IMAGE_NAME)
+        page:addChild(equipImage)
+        -- EquipCommon.commonPlayIconEffect(equipImage,equipData.serverData,1)
+    end
+
+    return page
+
+end
+
+--获取page上的装备image
+function EquipDevelopBaseLayer:_getPageEquip( ... )
+    -- body
+    if not self._pageView then return end
+
+    local page = self._pageView:getPage(self._curPageIndex-1)
+    local equipImage = page:getSubNodeByName(EQUIP_IMAGE_NAME)
+    return equipImage
+end
+
+function EquipDevelopBaseLayer:_getPageEquipPos( ... )
+    -- body
+    if not self._pageView then return end
+
+    local page = self._pageView:getPage(self._curPageIndex-1)
+    local pageSize = page:getContentSize()
+    return cc.p(pageSize.width*0.48,pageSize.height*0.6)
+end
+
+--翻页事件
+function EquipDevelopBaseLayer:_onPageChange( sender,eventType )
+    -- body
+    if not self._pageView then return end
+
+    if eventType == ccui.PageViewEventType.turning then
+        local newPageIndex = self._pageView:getCurPageIndex()
+        local targetPos = newPageIndex + 1
+        if(targetPos ~= self._curPageIndex)then
+            self:_scrollToPage(targetPos)
+        end
+    end
+end
+
+--滚动
+function EquipDevelopBaseLayer:_scrollToPage( page )
+    self._curPageIndex = page
+    self:updateView(self._pageEquipIds[self._curPageIndex])
+    local posIndex = math.ceil(page/4)
+    --每个阵位4件装备  需要切换神将了
+    if posIndex > self._posId then
+        self._posId = posIndex 
+        if self._parentLayer then 
+            self._parentLayer:switchKnightPage(self._posId, self._equipId, false)
+        end
+    else
+        self._posId = posIndex
+        if self._parentLayer then 
+            self._parentLayer:switchKnightPage(self._posId, self._equipId, true)
+        end
+    end
+end
+
+--跳转
+function EquipDevelopBaseLayer:jumpToPage( page, forceJump )
+    if not self._pageView then return end
+    if self._curPageIndex ~= page then
+        --避免快速翻过多页造成视觉不爽的感觉
+        if forceJump or math.abs(self._curPageIndex - page) > 1 then
+            self._pageView:goToPage(page-1)
+        else
+            self._pageView:scrollToPage(page-1)
+        end
+
+        self._curPageIndex = page
+
+        self._posId = math.ceil(page/4)
+
+        self:updateView(self._pageEquipIds[self._curPageIndex])
+    else
+        self:updateView()
+    end
+end
+
+
+function EquipDevelopBaseLayer:setParent(parent)
+    -- body
+    self._parentLayer = parent or nil
+end
+
+--清理特效和动作
+function EquipDevelopBaseLayer:clearEffect( ... )
+    -- body
+
+end
+
+--导入数据，添加事件监听器
+function EquipDevelopBaseLayer:onEnter()
+
+    self._equipData = G_Me.equipData:getEquipInfoByID(self._equipId)
+
+    assert(type(self._equipData) == "table", "EquipDevelopBaseLayer: equip data error~~~~~~")
+
+    self:initUI()
+
+end
+
+--移除事件监听器
+function EquipDevelopBaseLayer:onExit()
+
+    uf_eventManager:removeListenerWithTarget(self)
+
+    if self._pageView ~= nil then
+        self._pageView:removeAllPages()
+        self._pageView:removeFromParent(true)
+        self._pageView = nil
+    end
+
+    if self._equipImagePanel then
+        self._equipImagePanel:removeAllChildren()  --移除特效
+        self._equipImagePanel:removeFromParent(true)
+        self._equipImagePanel = nil
+    end
+
+    if self._masterResultNode then
+        self._masterResultNode:removeFromParent(true)
+        self._masterResultNode = nil
+    end
+    
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent(true)
+        self._csbNode = nil
+    end
+
+end
+
+--更新装备
+function EquipDevelopBaseLayer:_updateEquipView()
+
+    if not self._equipData then return end
+
+    self:_getPageEquip():setOpacity(255)
+    self:_getPageEquip():setScale(EquipCommon.EQUIP_NORMAL_SCALE)
+
+    local equipImage = self:_getPageEquip()
+
+    local imageUrl = G_Url:getImage_equip(self._equipData.awakenData.res_id)
+    equipImage:loadTexture(imageUrl)
+    equipImage:setScale(EquipCommon.EQUIP_NORMAL_SCALE)
+
+    EquipCommon.commonPlayIconEffect(equipImage,self._equipData.serverData,1)
+end
+
+
+--加载动画展示
+function EquipDevelopBaseLayer:addStaticEffects()
+
+    --EquipCommon.playFloatEffect(self._equipImage)
+
+    --属性箭头动画
+    for i=1, EquipCommon.ENHANCE_ATTR_NUM do
+        local arrowImage = self._csbNode:getSubNodeByName("Image_arrow"..i)
+        TeamUtils.playBlinkEffect(arrowImage)
+    end
+
+    local equipBgImage = self._csbNode:getSubNodeByName("Image_equip_bg")
+    equipBgImage:setScale(1.1)
+
+    local parentSize = equipBgImage:getContentSize()
+
+    TeamUtils.playEffect("effect_qhzb_tuz", {x=parentSize.width*0.37,y=parentSize.height*0.82}, 
+        equipBgImage)
+
+    local huoluxing = TeamUtils.playEffect("effect_qhzb_xing", {x=parentSize.width*0.61,y=parentSize.height*0.42}, 
+        equipBgImage)
+    huoluxing:setRotation(90)
+    huoluxing:setOpacity(100)
+    huoluxing:setScaleY(0.3)
+
+end
+
+
+--更新按钮状态
+function EquipDevelopBaseLayer:initDevelopBtns(enable)
+
+
+end
+
+--按钮动画
+function EquipDevelopBaseLayer:_playButtonEffect(btnNode, isPlay)
+
+    if not btnNode then return end
+
+    isPlay = isPlay or false
+
+    if self._btnEffectNode == nil and isPlay then 
+        self._btnEffectNode = RoundEffectHelper.addBigBtnRoundEffect(btnNode)
+    elseif self._btnEffectNode and not isPlay then
+        self._btnEffectNode:removeFromParent(true)
+        self._btnEffectNode = nil
+    end
+end
+
+--更新升级前属性
+function EquipDevelopBaseLayer:updateLeftAttrsLable( attrs, showAni, isEnhance, curLevel )
+    -- body
+
+    local level = curLevel or self._equipData.serverData.level  
+
+    local maxLevel = G_Me.equipData:getMaxEnhanceLevel(self._equipData)
+ 
+    local attrs = attrs  or {} 
+    local attrNum = math.min(table.nums(attrs),EquipCommon.ENHANCE_ATTR_NUM)
+
+    self._csbNode:updateLabel("Text_title_curLevel", {
+        text = G_lang.get("common_text_level"),
+        color = G_Colors.COLOR_SCENE_TIP,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        visible = isEnhance or false 
+    })
+
+    --当前等级
+    local curLevelLabel = self._csbNode:getSubNodeByName("Text_curLevel")
+
+    self._csbNode:updateLabel("Text_curLevel", {
+        text = tostring(level.."/"..maxLevel),
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        visible = isEnhance or false })
+
+    self:_playNumberScaleAni(curLevelLabel, false)
+    self:_playNumberScaleAni(curLevelLabel, showAni)
+
+
+    for i=1, EquipCommon.ENHANCE_ATTR_NUM do
+        self._csbNode:updateLabel("Text_add"..i,
+        { 
+            text = attrNum >= i and attrs[i].type..attrs[i].type_suffix or "", 
+            visible = attrNum >= i,
+            color = G_Colors.COLOR_SCENE_TIP,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        })
+        self._csbNode:updateLabel("Text_addValue"..i,
+        { 
+            text = attrNum >= i and tostring(0) or "", 
+            visible = attrNum >= i,
+            color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+            outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        })
+
+        if attrNum >= i then
+            local addValueLable = self._csbNode:getSubNodeByName("Text_addValue"..i)
+            self:_playNumberScaleAni(addValueLable, false)
+            self:_playNumberScaleAni(addValueLable, showAni)
+
+            if showAni then
+                addValueLable:updateTxtValue(
+                    tostring(attrs[i].value)..attrs[i].value_suffix)
+            else
+                addValueLable:stopUpdateSchedule()
+                --停止缩放动作
+                addValueLable:stopAllActions()
+                addValueLable:setScale(1)
+                addValueLable:setString(tostring(attrs[i].value..attrs[i].value_suffix))               
+            end
+            --addValueLable:setString(tostring(attrs[i].value))
+
+        end
+
+    end
+
+end
+
+
+--更新升级后属性
+function EquipDevelopBaseLayer:updateRightAttrsLable(attrs, nextAttrs, showAni, isEnhance, nextLevel )
+
+    -- body
+    local level = self._equipData.serverData.level
+    local maxLevel = G_Me.equipData:getMaxEnhanceLevel(self._equipData)
+ 
+    local nextLevel = nextLevel or G_Me.equipData:getNextEnhanceLevel(self._equipData)
+    local nextMaxLevel = maxLevel
+
+    --当前属性
+    local attrs = attrs  or {} 
+    local attrNum = math.min(table.nums(attrs),EquipCommon.ENHANCE_ATTR_NUM)
+
+    --下级属性
+    local nextAttrs = nextAttrs  or {} 
+    local nextAttrNum = math.min(table.nums(nextAttrs),EquipCommon.ENHANCE_ATTR_NUM)
+
+    self._csbNode:updateLabel("Text_title_nextLevel", {   
+        text = G_lang.get("common_text_level"),
+        color =  G_Colors.COLOR_SCENE_TIP,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        visible = isEnhance or false  
+    })
+
+    self._csbNode:updateLabel("Text_nextLevel", {   
+        text = tostring(nextLevel.."/"..nextMaxLevel), 
+        color = nextLevel > nextMaxLevel and G_Colors.COLOR_POPUP_NOTE or G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        visible = isEnhance or false  
+    })
+
+    local maxValueWidth = 0
+
+    --更新升级后属性
+    for i=1, EquipCommon.ENHANCE_ATTR_NUM do
+        
+        local attr_value = 0
+        if attrNum >= i then
+            attr_value = attrs[i].value
+        end
+
+        self._csbNode:updateLabel("Text_nextAdd"..i,
+            { text = nextAttrNum >= i and nextAttrs[i].type..nextAttrs[i].type_suffix or "", 
+              visible = nextAttrNum >= i,
+              color = G_Colors.COLOR_SCENE_TIP,
+              outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+              outlineSize = 2 })
+        self._csbNode:updateLabel("Text_nextAddValue"..i,
+            { text = nextAttrNum >= i and tostring(nextAttrs[i].value)..nextAttrs[i].value_suffix or "", 
+              visible = nextAttrNum >= i,
+              color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+              outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+              outlineSize = 2 })
+
+        self._csbNode:updateLabel("Text_nextAddNum"..i,
+            { outlineColor = G_Colors.COLOR_SCENE_OUTLINE,outlineSize = 2, 
+              text = nextAttrNum >= i and "+"..tostring(nextAttrs[i].value-attr_value)..nextAttrs[i].value_suffix
+                or "",
+              visible = nextAttrNum >= i})
+
+        self._csbNode:updateImageView("Image_arrow"..i, {visible = nextAttrNum >= i})  --箭头
+
+        local addText = self._csbNode:getSubNodeByName("Text_nextAddValue"..i)
+
+        if addText:getContentSize().width > maxValueWidth then
+            maxValueWidth = addText:getContentSize().width
+        end
+
+    end
+
+    --调整增加属性和箭头位置
+    for i=1, EquipCommon.ENHANCE_ATTR_NUM do
+
+        local addText = self._csbNode:getSubNodeByName("Text_nextAddValue"..i)
+        local addNumText = self._csbNode:getSubNodeByName("Text_nextAddNum"..i)
+        local arrowImage = self._csbNode:getSubNodeByName("Image_arrow"..i)
+        arrowImage:setPositionX(addText:getPositionX()+maxValueWidth+10) 
+        addNumText:setPositionX(arrowImage:getPositionX()+10)
+
+    end
+
+end
+
+
+--更新属性 分：强化和升品两种情况  
+--isEnhance 是否是强化
+function EquipDevelopBaseLayer:updateNotFinishAttrsLable( attrs, showAni, isEnhance )
+    
+    local attrNum = math.min(table.nums(attrs),EquipCommon.ENHANCE_ATTR_NUM)
+
+    -- body
+    local level = self._equipData.serverData.level
+    local maxLevel = G_Me.equipData:getMaxEnhanceLevel(self._equipData)
+ 
+    local nextLevel = G_Me.equipData:getNextEnhanceLevel(self._equipData)
+    --local nextMaxLevel = maxLevel
+
+      --下级属性
+    local nextAttrs = {} 
+
+    nextLevel = nextLevel > level and nextLevel or level
+    --print("nnnnnnnnnnnnnnnnnnnnnext -------------------"..nextLevel)
+
+    if isEnhance then
+        nextAttrs = EquipCommon.getAttrsDescription(self._equipId, "enhance", nextLevel)
+    else
+        local nextRankEquipInfo = EquipmentInfo.get(self._equipData.serverData.base_id, self._equipData.serverData.rank+1)
+        if nextRankEquipInfo then
+            --计算下一rank的属性
+            nextAttrs = EquipCommon.getAttrsDescription(self._equipId, "enhance", level,nextRankEquipInfo)
+            --nextMaxLevel = nextRankEquipInfo.enhance_maxlevel
+        end
+    end
+
+    --更新升级前属性
+    self:updateLeftAttrsLable(attrs, showAni, isEnhance)
+
+    --更新升级后属性
+    self:updateRightAttrsLable(attrs, nextAttrs, showAni, isEnhance)
+
+end
+
+--更新属性
+function EquipDevelopBaseLayer:updateFinishAttrsLable( attrs, showAni, isEnhance )
+    
+   self:updateLeftAttrsLable(attrs, showAni, isEnhance)
+
+end
+
+--更新属性
+function EquipDevelopBaseLayer:updateAttrLabels( showAni )
+
+    
+end
+
+--属性缩放效果
+function EquipDevelopBaseLayer:_playNumberScaleAni(node, isPlay )
+
+    if isPlay then
+        EquipCommon.runScaleAnimation(node)
+    else
+        node:stopAllActions()
+        node:setScale(1)
+    end
+
+end
+
+
+--每次属性发生变动就需要修改一次
+function EquipDevelopBaseLayer:updateView(equipId)
+
+    if type(equipId) == "number" and equipId ~= self._equipId then
+        --print("_-------------- equipId="..equipId.."   oldEuipId="..self._equipId)
+        self._equipId = equipId
+    end
+
+    self._equipData = G_Me.equipData:getEquipInfoByID(self._equipId)
+
+    --assert(type(self._equipData) == "table", "EquipDevelopBaseLayer: updateView data error~~~~~~")
+
+    self:updatePanel("Panel_container", {visible = self._equipData ~= nil})
+
+    if not self._equipData then 
+        return
+    end 
+
+    self:_updateEquipView()
+   
+    self:updateAttrLabels(false)
+
+end
+
+
+--清掉所有action
+function EquipDevelopBaseLayer:_finishDevelop( ... )
+
+    -- body
+    self._isPlaying = false
+
+    --self._isJumpToPage = false
+
+    self:stopAllActions()
+
+    --删除各种特效
+    self._equipImagePanel:removeAllChildren()
+
+    -- local equipImage = self:_getPageEquip()
+    -- equipImage:setPosition(self:_getPageEquipPos())
+                        
+    self:initDevelopBtns(true)
+
+    --self:updateView()
+
+end
+
+
+
+return EquipDevelopBaseLayer

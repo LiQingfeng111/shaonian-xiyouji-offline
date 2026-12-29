@@ -1,0 +1,294 @@
+--[[
+	通用直购弹框
+	au:567
+	date:2020/03/13
+	ver:4.6.6
+]]
+
+local CommonRechargePop = class("CommonRechargePop",function()
+	return display.newNode("CommonRechargePop")
+end)
+
+local CommonRechargePopConst = require("app.const.CommonRechargePopConst")
+
+-- cfgTable:配表
+-- rechargeType:直购类型
+-- checkFunc:自定义条件拦截
+-- exParams:其他参数{
+--						title:弹窗名
+--						exchangeCount:兑换次数，或可充值次数
+-- 					}
+function CommonRechargePop:ctor(cfgTable, rechargeType, checkFunc, goldFunc, exParams)
+	-- body
+	self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._listView = nil
+	self._dataList = nil
+	self._exchangeList = nil
+	self._rechargeType = rechargeType or 0
+	self._checkFunc = checkFunc or nil
+	self._goldFunc = goldFunc or nil
+	self._exParams = exParams or {}
+	self._buyData = nil
+
+	self:_initData(cfgTable)
+end
+
+function CommonRechargePop:_initData(cfgTable)
+	self._dataList = {}
+	self._cfgTable = cfgTable or require("app.cfg.direct_purchase_info")
+	local len = self._cfgTable.getLength()
+	for i=1,len do
+		local exchangeInfo = self._cfgTable.indexOf(i)
+		if self._cfgTable.hasKey("event_type") then
+			if exchangeInfo.event_type == self._rechargeType then
+				table.insert(self._dataList, exchangeInfo)
+			end
+		else
+			table.insert(self._dataList, exchangeInfo)
+		end
+	end
+
+	self._exchangeList = {}
+	if self._exParams.itemExchange and self._exParams.itemExchangeParams and type(self._exParams.itemExchangeParams) == "table" then
+		local ItemExchangeInfo = require("app.cfg.item_exchange_info")
+		for i = 1, ItemExchangeInfo.getLength() do
+			local exchangeInfo = ItemExchangeInfo.indexOf(i)
+			if exchangeInfo.function_id == self._exParams.itemExchangeParams.funcId then
+				local data = {
+					itemExchange = true,
+					cfgData = exchangeInfo,
+				}
+				table.insert(self._exchangeList, data)
+			end
+		end
+	end
+end
+
+function CommonRechargePop:_initUI()
+	-- body
+	self:setPosition(display.cx, display.cy)
+	self._csbNode = cc.CSLoader:createNode("csb/common/CommonFullPop.csb")
+	self:addChild(self._csbNode)
+	
+	local title = G_lang.get("common_title_exchange")
+	if #self._dataList > 0 then
+		title = self._exParams.title or G_lang.get("common_title_ticket_title")
+	end
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	UpdateNodeHelper.updateCommonFullPop(self,title)
+
+	local panelList = self._csbNode:getSubNodeByName("Panel_list")
+	local listSize = panelList:getContentSize()
+	self._listView = require("app.ui.WListView").new(listSize.width,listSize.height,listSize.width,140)
+	self._listView:setCreateCell(function(view,idx)
+		local cellClass = self:_getRechargeCell()
+		local cell = cellClass.new(handler(self, self._onRechargeClick), self:getRewardNum())
+		return cell
+	end)
+	self._listView:setUpdateCell(function(view,cell,idx)
+		local list = {}
+		for i = 1, #self._dataList do
+			local exchangeInfo = self._dataList[i]
+			list[i] = {cfgData = exchangeInfo}
+		end
+		for i = 1, #self._exchangeList do
+			local exchangeInfo = self._exchangeList[i]
+			local order = exchangeInfo.cfgData.order
+			for j = #list, order, -1 do
+				list[j + 1] = clone(list[j])
+				if j == order then
+					list[order] = exchangeInfo
+				end
+			end
+		end
+
+		local params = {}
+		params.itemExchange = list[idx + 1].itemExchange
+		if list[idx + 1].itemExchange then
+			params.maxCount = list[idx + 1].cfgData.times
+			local usedCount = G_Me.commonFuncExchangeData:getDataById(list[idx + 1].cfgData.id)
+			params.leftCount = params.maxCount - usedCount
+		else
+			params.maxCount = list[idx + 1].cfgData.times
+			local usedCount = 0
+			local directInfo = list[idx + 1].cfgData
+			--这里要注意，数据格式为：{itemId = Key, buyTimes = Value}，设计的不好
+			if type(self._exParams.exchangeCount) == "table" then
+				local exchangeCount = self._exParams.exchangeCount[directInfo.id]
+				usedCount = exchangeCount and exchangeCount.buyTimes or 0
+			--暂时只支持单冲
+			elseif type(self._exParams.exchangeCount) == "function" and 
+				directInfo.cost_type == CommonRechargePopConst.COST_TYPE_COMMON_RECHARG then
+				usedCount = self._exParams.exchangeCount(directInfo.id)
+			else
+				usedCount = self._buyData and self._buyData[directInfo.id] or 0
+			end
+			params.leftCount = params.maxCount - usedCount
+		end
+		cell:updateCell(list[idx + 1], idx, params)
+	end)
+	panelList:addChild(self._listView)
+
+	if self._exParams.bottomTip ~= nil and type(self._exParams.bottomTip) == "string" then
+		self._csbNode:updateLabel("Text_BottomTipInfo",{
+			text = self._exParams.bottomTip,
+			visible = true
+		})
+	end
+end
+
+function CommonRechargePop:_getRechargeCell( )
+	return require("app.scenes.common.CommonRechargeCell")
+end
+
+--这里要求配表安装reward_type1、reward_type2这种命名配奖励
+function CommonRechargePop:getRewardNum( )
+	for i = 1, CommonRechargePopConst.MAX_REWARD_NUM do
+		if not self._cfgTable.hasKey("reward_type" .. i) then
+			return i - 1
+		end
+	end
+end
+
+function CommonRechargePop:_onRechargeClick( directData )
+	if not self:_checkExtraCondition() then return end
+	--兑换
+	if directData.itemExchange then
+		G_HandlersManager.commonHandler:sendItemExchange(directData.cfgData.id , 1)
+	else
+		--直购
+		if directData.cfgData.cost_type == CommonRechargePopConst.COST_TYPE_RECHARGE then
+			if not G_PlatformProxy:isSupportRechagePartion() then
+				G_Popup.tip(G_lang.get("levelprize_txt_old_client"))
+				return
+			end
+			local buyId = directData.cfgData.id
+			local extraParam = {
+				price = directData.cfgData.cost,
+				extraType = self._rechargeType,
+				param = buyId
+			}
+			require("app.common.CommonSimpleRechargeHelper").create(extraParam)
+		--元宝兑换
+		elseif directData.cfgData.cost_type == CommonRechargePopConst.COST_TYPE_GOLD then
+			if self._goldFunc ~= nil and type(self._goldFunc) == "function" then
+				self._goldFunc(directData.cfgData.id)
+			end
+		--普通单冲，每个功能可能不一样，先充值再领奖
+		elseif directData.cfgData.cost_type == CommonRechargePopConst.COST_TYPE_COMMON_RECHARGE then
+			self:onRechargeResult(directData)
+		end
+	end
+end
+
+
+--注意：该方法需要继承类实现， 否则只能充值不能领奖
+function CommonRechargePop:onRechargeResult( directData )
+	local functionId = G_FunctionConst.FUNC_RECHARGE
+	G_ModuleEntranceHelper.enterEntranceByFuncId(functionId)
+end
+
+-- 其他自定义条件拦截
+function CommonRechargePop:_checkExtraCondition( ... )
+	if self._checkFunc then
+		if type(self._checkFunc) == "function" then
+			return self._checkFunc()
+		else
+			return false
+		end
+	else
+		return true
+	end
+end
+
+function CommonRechargePop:_onExchangeOk( data )
+	-- body
+	if type(data) ~= "table" then return end
+
+	local awards = rawget(data,"awards") or {}
+	G_Popup.awardTips(awards)
+
+	self:_updateView(false)
+end
+
+function CommonRechargePop:_updateView( withAni )
+	-- body
+	local len = self._dataList ~= nil and #self._dataList or 0
+	len = len + (self._exchangeList ~= nil and #self._exchangeList or 0)
+	if withAni then
+		self._listView:setCellNums(len,true)
+	else
+		self._listView:updateCellNums(len)
+	end	
+end
+
+function CommonRechargePop:onEnter( ... )
+	-- body
+	self:_initUI()
+	if self._buyData == nil and self._rechargeType >= require("app.const.RechargeConst").RECHARGE_LINK_AGE_STREET then
+		G_HandlersManager.directPurchaseHandler:sendDirectPurchaseGetInfo()
+	else
+		self:_updateView(true)
+	end
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_RESULT,self._onExchangeOk ,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIRECR_PURCHASE_GET_INFO,self._onGetInfo ,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIRECR_PURCHASE_BUY,self._onBuyOk ,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_DIRECR_PURCHASE_GOLD_BUY,self._onBuyOk ,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_ITEM_EXCHANGE,self._onItemExchangeOk ,self)
+
+	--5.4.0 单冲成功要更新列表， 用于接收后端推送的数据更新协议，如S2C_FourYearGridReceiveCountNotify， 
+	--其他协议也可以dispatch这个消息
+	--考虑到用充值红包的情况，需要监听
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_RECHARGE_SUCCESS,self._onRechargeOk ,self)
+end
+
+function CommonRechargePop:_onGetInfo(data)
+	local buyData = {}
+	local serData = rawget(data,"infos") or {}
+	for i = 1,#serData do
+		buyData[serData[i].Key] = serData[i].Value
+	end
+	self._buyData = buyData
+	self:_updateView(true)
+end
+
+function CommonRechargePop:_onBuyOk(data)
+	local awards = rawget(data,"awards") or {}
+	G_Popup.awardTips(awards)
+	local id = rawget(data,"id") or 0
+	local buyCount = rawget(data, "buy_count") or 1
+	if self._buyData and id > 0 then
+		local count = self._buyData[id] or 0
+		self._buyData[id] = count + buyCount
+	end
+	self:_updateView(false)
+end
+
+function CommonRechargePop:_onItemExchangeOk( data )
+	-- body
+	if type(data) ~= "table" then return end
+
+	local awards = rawget(data, "awards") or {}
+	G_Popup.awardTips(awards)
+
+	self:_updateView(false)
+end
+
+function CommonRechargePop:_onRechargeOk( withAni )
+	--默认有动画效果
+	self:_updateView(withAni ~= false)
+end
+
+function CommonRechargePop:onExit( ... )
+	-- body
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+	self._listView = nil
+end
+
+return CommonRechargePop

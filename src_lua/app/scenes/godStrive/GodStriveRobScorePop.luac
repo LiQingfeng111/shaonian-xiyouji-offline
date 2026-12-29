@@ -1,0 +1,259 @@
+--[====================[
+    诸神争霸抢夺积分
+	kaka
+]====================]
+
+local GodStriveRobScorePop = class("GodStriveRobScorePop", function ( ... )
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+function GodStriveRobScorePop:ctor( ... )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+	self._listView = nil
+	self._dataList = {}
+	self._refreshTimer = nil    --刷新计时器
+	self._robTimer = nil    	--抢夺计时器
+	self._lastRefreshTime = 0   --上次刷新列表时间 服务器给的
+	self._robCD = 0     		--抢夺CD  配置表
+	self._protectCD = 0         --保护CD  配置表
+	self._refreshCD = 0         --刷新CD  配置表
+	self._robUser = nil         --被抢夺玩家
+	self._bottomNode = nil
+end
+
+function GodStriveRobScorePop:onEnter( ... )
+
+	local ConfigHelper = require("app.common.ConfigHelper")
+	local robInfo = ConfigHelper.get("parameter_info", 1265)
+	self._robCD = tonumber(robInfo.content)
+	local protectInfo = ConfigHelper.get("parameter_info", 1266)
+	self._protectCD = tonumber(protectInfo.content)
+	local refreshInfo = ConfigHelper.get("parameter_info", 1282)
+	self._refreshCD = tonumber(refreshInfo.content)
+
+	self:_initUI()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_GET_ROB_USERS, self._onGetUsers, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GODSTRIVE_ROB_USER,	self._onRobUser, self)
+
+	self:performWithDelay(function()
+		G_HandlersManager.godStriveHandler:sendGetRobList()
+	end, 0.1)
+
+end
+
+function GodStriveRobScorePop:onExit( ... )
+	uf_eventManager:removeListenerWithTarget(self)
+
+	self:_removeRefreshTimer()
+	self:_removeRobTimer()
+	self._dataList = {}
+
+	if self._listView ~= nil then
+		self._listView:removeFromParent()
+		self._listView = nil
+	end
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+end
+
+--获取下一个刷新时间
+function GodStriveRobScorePop:_getNextRefreshTime()
+	return self._lastRefreshTime + self._refreshCD
+end
+
+--刷新计时器
+function GodStriveRobScorePop:_addRefreshTimer( )
+
+	self:_removeRefreshTimer()
+
+	local endTime = self:_getNextRefreshTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+	if leftSeconds > 0 then
+		self._refreshTimer = GlobalFunc.addTimer(1, handler(self, self._updateRefreshState))
+	end
+	
+	self:_updateRefreshState()
+
+end
+
+function GodStriveRobScorePop:_removeRefreshTimer()
+    if self._refreshTimer then
+        GlobalFunc.removeTimer(self._refreshTimer)
+        self._refreshTimer = nil
+    end
+end
+
+
+--获取下一个可抢夺时间
+function GodStriveRobScorePop:_getNextRobTime()
+	return G_Me.godStriveData:getLastRobTime() + self._robCD
+end
+
+--抢夺计时器
+function GodStriveRobScorePop:_addRobTimer( )
+
+	self:_removeRobTimer()
+
+	local endTime = self:_getNextRobTime()
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+	if leftSeconds > 0 then
+		self._robTimer = GlobalFunc.addTimer(1, handler(self, self._updateRobCD))
+	end
+	
+	self:_updateRobCD()
+
+end
+
+function GodStriveRobScorePop:_removeRobTimer()
+    if self._robTimer then
+        GlobalFunc.removeTimer(self._robTimer)
+        self._robTimer = nil
+    end
+end
+
+
+function GodStriveRobScorePop:_initUI( ... )
+	self:center()
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("GodStriveRobScorePop","godStrive"))
+	self:addChild(self._csbNode)
+	UpdateNodeHelper.updateCommonFullPop(self, G_lang.get("lang_godstrive_rob_score_title"))
+
+	self._bottomNode = self._csbNode:getSubNodeByName("Panel_bottom")
+	self._bottomNode:updateLabel("Text_refresh_time",{visible=false})  --暂时隐藏
+	self._bottomNode:updateLabel("Text_refresh_title",{visible=false})
+
+	self:_initListView()
+	self:_updateScore()
+end
+
+
+function GodStriveRobScorePop:_initListView( )
+
+	local panel = self._csbNode:getSubNodeByName("Panel_list")
+	local panelSize = panel:getContentSize()
+	self._listView = require("app.ui.WListView").new(panelSize.width, panelSize.height, 548, 144)
+	self._listView:setFirstCellPaddigTop(5)
+	self._listView:setCreateCell(function ( view, idx )
+		return require("app.scenes.godStrive.GodStriveRobScoreCell").new(self._protectCD, handler(self, self._onBtnClick))
+	end)
+	panel:addChild(self._listView)
+	self._listView:setUpdateCell(function ( view, cell, idx )
+		if idx < #self._dataList then
+			cell:updateCell(self._dataList[idx + 1], idx)
+		end
+	end)
+
+end
+
+-- 更新列表
+function GodStriveRobScorePop:_updateListView( )
+	if self._listView then
+		self._listView:setCellNums(#self._dataList)
+	end
+end
+
+-- 更新积分信息
+function GodStriveRobScorePop:_updateScore()
+	local preBattleInfo = G_Me.godStriveData:getPreBattleInfo()
+	if not preBattleInfo then return end
+
+	self._bottomNode:updateLabel("Text_score",{text=preBattleInfo.myScore})
+end
+
+-- 更新抢夺CD
+function GodStriveRobScorePop:_updateRobCD()
+	local endTime = self:_getNextRobTime()
+	local timeString = G_ServerTime:getLeftMSFormat(endTime,true)
+	self._bottomNode:updateLabel("Text_cd_time",timeString)
+
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+    if leftSeconds <= 0 then
+    	self:_removeRobTimer()
+    end
+end
+
+-- 刷新状态
+function GodStriveRobScorePop:_updateRefreshState()
+	local endTime = self:_getNextRefreshTime()
+	local timeString = G_ServerTime:getLeftMSFormat(endTime,true)
+	self._bottomNode:updateLabel("Text_refresh_time",timeString)
+	local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+    if leftSeconds <= 0 then
+    	self:_removeRefreshTimer()
+		G_HandlersManager.godStriveHandler:sendGetRobList()  --重新请求
+    end
+end
+
+--获取比赛结束时间
+function GodStriveRobScorePop:_getEndTime()
+    local _,_,_,endTime = G_Me.godStriveData:getStageTime()
+	return endTime
+end
+
+--cell按钮点击回调
+function GodStriveRobScorePop:_onBtnClick(cellValue, protectEndTime)
+	if not cellValue then return end
+
+	local nowTime = G_ServerTime:getTime()
+	local endTime = self:_getEndTime()
+	local nextRobTime = self:_getNextRobTime()
+
+	--比赛结束不能再抢了
+	if nowTime >= endTime then
+		G_Popup.tip(G_lang.get("lang_godstrive_rob_score_end"))
+	--自己抢夺CD
+	elseif nowTime < nextRobTime then
+		G_Popup.tip(G_lang.get("lang_godstrive_rob_score_in_cd"))
+	--判断是否处于保护CD
+	elseif  nowTime < protectEndTime then
+		G_Popup.tip(G_lang.get("lang_godstrive_rob_score_in_protect"))
+	else
+		self._robUser = cellValue.user
+		G_HandlersManager.godStriveHandler:sendRobUser(self._robUser.uid)
+	end
+
+end
+
+-----------------------网络回调-----------------------------
+
+-- message S2C_GodStriveGetRobUser {
+-- 	required uint32 ret = 1;
+-- 	repeated GodStrivePreBattleUser rob_users = 2;//抢夺列表
+-- }
+-- 收到抢夺玩家列表
+function GodStriveRobScorePop:_onGetUsers( data )
+
+	if type(data) ~= "table" then return end
+
+	self._dataList = {}
+	self._dataList = rawget(data,"rob_users") or {}
+	self:_updateListView()
+
+	self._lastRefreshTime = rawget(data, "last_refresh_time") or G_ServerTime:getTime()
+	self:_addRefreshTimer()
+	self:_addRobTimer()
+end
+
+--抢夺返回
+function GodStriveRobScorePop:_onRobUser( data )
+	if type(data) ~= "table" then return end
+	
+	if rawget(data, "report") then
+		G_ModuleDirector:pushModuleWithAni(nil, function()
+			local robUser = self._robUser
+			self:removeFromParent()
+	        return require("app.scenes.godStrive.GodStrivePreBattleScene").new(data, robUser, true)
+	    end)
+	end
+end
+
+
+return GodStriveRobScorePop

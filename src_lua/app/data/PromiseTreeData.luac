@@ -1,0 +1,410 @@
+
+--[[
+	Author:			Mol
+	Data:			2018.09.17
+	Description:	灵狐祈愿数据类
+	Version:		3.2.5
+]]
+
+local BaseData = require("app.data.BaseData")
+local PromiseTreeData = class("PromiseTreeData", BaseData)
+
+function PromiseTreeData:ctor()
+	PromiseTreeData.super.ctor(self)
+	self:_initData()
+end
+
+function PromiseTreeData:_initData()
+
+	self._isRecvData 			= false 	--收到数据了？
+
+	self._promiseValue 			= 0			--许愿进度
+	self._taskGetDict			= {} 		--任务的奖励领取状态
+	self._taskValueDict 		= {} 		--任务进度
+	self._fruitDataList			= {}		--果实的数据
+	self._rechargePromiseCoin	= 0 		--充值许愿币
+	self._promiseCoinLimit		= nil 		--许愿币上限
+	self._version 				= 0			--活动版本号 
+end
+
+--	>>Function
+--	Destription:	是否可以执行任务
+function PromiseTreeData:isCanTask()
+	local now = G_ServerTime:getTime()
+	return now >= self._startTime and now < self._endTime
+end
+
+--	>>Function
+--	Destription:	是否可以领取奖励
+function PromiseTreeData:isCanAward()
+	local now = G_ServerTime:getTime()
+	return now >= self._startTime and now < self._viewEndTime
+end
+
+--	>>Function
+--	Destription:	获取已经充值的许愿币的数量
+function PromiseTreeData:getRechargePromiseCoinAmount( )
+	return self._rechargePromiseCoin
+end
+
+--	>>Function
+--	Destription:	已购买的刷新次数
+function PromiseTreeData:getBuyRefreshCount( )
+	return self._buyRefreshCount
+end
+
+--	>>Function
+--	Destription:	是否显示红点
+function PromiseTreeData:isShowRed( )
+	if not self:isCanAward() then
+		return false
+	else
+		local cfg = G_ConfigHelper.get("promise_tree_info",self._version)
+		return self:getFruitShowRed() or self:getTaskShowRed() 
+			or G_Responder.getNumByTypeAndValue(
+				cfg.wish_type,
+				cfg.wish_value
+			) > 0 
+	end
+end
+
+--	>>Function
+--	Destription:	是否领取果实奖励的红点
+function PromiseTreeData:getFruitShowRed( )
+
+	local PromiseTreeConst = require "app.const.PromiseTreeConst"
+	for k,fruitData in pairs(self._fruitDataList) do
+		if fruitData and fruitData.state == PromiseTreeConst.FRUIT_STATE_NOT_GET_AWARD then
+			return true
+		end
+	end
+	return false
+end
+
+--	>>Function
+--	Destription:	是否领取任务奖励的红点
+function PromiseTreeData:getTaskShowRed( )
+	local taskDict 		   = self:_getTasks()
+
+	for requireType,curTaskList in pairs(taskDict) do
+		local value  = self._taskValueDict[requireType] or 0
+		for i = 1,#curTaskList do
+			local task = curTaskList[i]
+			if not self._taskGetDict[task.id] and task.value <= value then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+--	>>Function
+--	Destription:	获取任务列表的cfg数据（检索复杂缓存到data里面）
+function PromiseTreeData:_getTasks( )
+	if self._taskDict == nil then
+		local taskDict = {}
+		local taskCfg  = require("app.cfg.promise_tree_task_info")
+		local length   = taskCfg.getLength()
+
+		for i = 1,length do
+			local cfg = taskCfg.indexOf(i)
+			if cfg.version == self._version then
+				local list = taskDict[cfg.require_type]
+				if list == nil then
+					list = {}
+					taskDict[cfg.require_type] = list
+				end
+
+				list[#list + 1] = {
+					id = cfg.id,
+					value = cfg.require_value
+				}
+			end
+		end
+		--按任务达到条件值排序
+		for _,taskSeqList in pairs(taskDict) do
+			table.sort(taskSeqList,function(t1,t2)
+				return t1.value < t2.value
+			end)
+		end
+		self._taskDict = taskDict
+	end
+	return self._taskDict
+end
+
+
+-->>Function
+--	Destription:	设置服务器发回来的基础信息
+function PromiseTreeData:setBaseInfo( decodeBuffer )
+	self:reset()
+	self._startTime 			= rawget(decodeBuffer,"start_time") or 0 	--活动开始时间
+	self._endTime 				= rawget(decodeBuffer,"end_time") or 0 		--活动结束时间
+	self._viewEndTime 			= rawget(decodeBuffer,"reward_time") or 0 	--活动发奖时间
+	self._promiseValue 			= rawget(decodeBuffer,"cur_recharge") or 0 	--许愿进度
+	self._rechargePromiseCoin 	= rawget(decodeBuffer,"sum_coin") or 0 		--已经充值的许愿币
+	local version = rawget(decodeBuffer,"version")
+	self._version = version
+
+	--拉协议前清除这些记录
+	self._taskGetDict			= {} 		--任务的奖励领取状态
+	self._taskValueDict 		= {} 		--任务进度
+	self._fruitDataList			= {}		--果实的数据
+
+	self:updateFruitData(decodeBuffer)
+	self:updateTaskData(decodeBuffer)
+	self._isRecvData = true
+end
+
+-->>Function
+--	Destription:	获取任务信息
+function PromiseTreeData:getAllTaskInfo()	
+	local PromiseTreeConst = require("app.const.PromiseTreeConst")
+	local taskDict 		   = self:_getTasks()
+	local taskList 		   = {}
+
+	for requireType,curTaskList in pairs(taskDict) do
+		local value  = self._taskValueDict[requireType] or 0
+		local id 	 = 0
+		local state  = PromiseTreeConst.TASK_STATE_NOT_REACH--未达到条件
+		local num 	 = #curTaskList
+		for i = 1,num do
+			local task = curTaskList[i]
+			id = task.id
+
+			if self._taskGetDict[id] == true then
+				state = PromiseTreeConst.TASK_STATE_FINISH --已领取
+			else
+				--1是未达到条件，0是达到条未领取
+				state = task.value <= value and 
+						PromiseTreeConst.TASK_STATE_NOT_GET_AWARD or 
+						PromiseTreeConst.TASK_STATE_NOT_REACH
+				break
+			end
+		end
+
+		local finishNum = 0
+		local num = #curTaskList
+		for i = 1,num do
+			local task = curTaskList[i]
+			if self._taskGetDict[task.id] == true then
+				finishNum = finishNum + 1
+			end
+		end
+		local remainCount = #curTaskList - finishNum
+		local cfg = G_ConfigHelper.get("promise_tree_task_info",id)
+		local awards = {}
+		for i = 1,PromiseTreeConst.TASK_AWARD_MAX_NUM do
+			local aType = cfg["award_type"..i]
+			local aValue = cfg["award_value"..i]
+			if aType > 0 then
+				awards[#awards + 1] = {
+					type = aType,
+					value = cfg["award_value"..i],
+					size = cfg["award_size"..i]
+				}
+			end
+		end
+
+		--功能开启才显示
+		if G_Responder.funcIsOpened(cfg.level_function_id) then
+			taskList[#taskList + 1] = {
+				id = id,
+				name = cfg.name,
+				functionId = cfg.level_function_id,
+				awards = awards,
+				state = state,
+				reqValue = cfg.require_value,
+				curValue = value,
+				order = cfg.order,
+				remainCount = remainCount
+			}
+		end
+	end
+
+	table.sort( taskList, function(task1,task2)
+		if task1.state ~= task2.state then
+			return task1.state < task2.state
+		end
+		return task1.order < task2.order
+	end )
+	return taskList
+end
+
+
+-->>Function
+--	Destription:	更新果实状态
+function PromiseTreeData:updateFruitData( decodeBuffer )
+	local fruitDatas = rawget(decodeBuffer,"node_info") or {}
+	for key,fruitData in pairs(fruitDatas) do
+		self:updateSingleFruitData(fruitData)
+	end
+end
+
+function PromiseTreeData:updateSingleFruitData(fruitData)
+	local PromiseTreeConst = require("app.const.PromiseTreeConst")
+	local id = rawget(fruitData,"id") or 0 --唯一ID
+	if id ~= 0 then
+		local isGet		= rawget(fruitData,"is_get") or false 	--是否已领取
+		local tarValue 	= rawget(fruitData,"max_recharge") or 0 	--成熟额度
+		local state 	= PromiseTreeConst.FRUIT_STATE_NOT_REACH
+		if isGet then
+			state = PromiseTreeConst.FRUIT_STATE_FINISH
+		elseif self._promiseValue >= tarValue then
+			state = PromiseTreeConst.FRUIT_STATE_NOT_GET_AWARD
+		end
+		self._fruitDataList[id] = {
+			awards 		= rawget(fruitData,"award") or {}, 				--奖励内容
+			tarValue 	= tarValue, 									--需要额度
+			state  		= state, 										--果实状态
+			id          = id
+		}
+	end
+end
+
+-->>Function
+--	Destription:	更新任务
+function PromiseTreeData:updateTaskData(decodeBuffer)
+
+	local taskInfoList = rawget(decodeBuffer,"tasks") or {} 	--活动每日任务
+
+	self:_getTasks()
+	for key,taskInfo in pairs(taskInfoList) do
+		self:updateSingleTaskData(taskInfo)
+	end
+end
+
+function PromiseTreeData:updateSingleTaskData(taskInfo)
+	local taskMaps 		= rawget(taskInfo,"task_info") or {}
+	for i = 1,#taskMaps do
+		local taskMap = taskMaps[i]
+		local taskType 		= rawget(taskMap,"Key")  or 0 	--任务类型
+		local taskvalue 	= rawget(taskMap,"Value") or 0 	--任务值
+	
+		if taskType ~= 0 then
+			self._taskValueDict[taskType] = taskvalue
+		end
+		
+	end
+	local rewardIdList  = rawget(taskInfo,"reward_id")  or {} 	--已领奖的任务id集合
+	for key,taskId in pairs(rewardIdList) do
+		self._taskGetDict[taskId] = true
+	end
+end
+
+
+-->>Function
+--	Destription:	获取当前的许愿进度
+--  当传入limti的时候，返回的值不会超过它，用于果实成熟度的判断
+function PromiseTreeData:getPromiseValue( limit )
+	if type(limit) == "number" then
+		return math.min(self._promiseValue,limit)
+	else
+		return self._promiseValue
+	end 
+end
+
+-->>Function
+--	Destription:	获取当前果实的数据
+function PromiseTreeData:getFruitData(index)
+	return self._fruitDataList[index] or {}
+end
+
+function PromiseTreeData:getFruitDataList()
+	local dataList = {}
+	for id,fruitData in pairs(self._fruitDataList) do
+		dataList[#dataList + 1] = fruitData
+	end
+	table.sort(dataList,function(data1,data2)
+		if data1.tarValue ~= data2.tarValue then
+			return data1.tarValue < data2.tarValue
+		end
+		return data1.id < data2.id
+	end)
+	return dataList
+end
+-->>Function
+--	Destription:	获取货币的获取上限
+function PromiseTreeData:getPromiseCoinLimit()
+	if self._promiseCoinLimit == nil then
+		local max = 0 
+		for k,v in pairs(self._fruitDataList) do
+			max = math.max(max,v.tarValue)
+		end
+		self._promiseCoinLimit = max
+	end
+	return self._promiseCoinLimit or 0
+end
+
+-->>Function
+--	Destription:	获取活动的所有时间节点
+function PromiseTreeData:getTime()
+	return self._startTime,self._endTime,self._viewEndTime
+end
+
+-->>Function
+--	Destription:	设置领取果实
+function PromiseTreeData:setFruitGet(decodeBuffer)
+	local id = rawget(decodeBuffer,"id") or 0
+	if id ~= 0 then
+		self._fruitDataList[id].state = require("app.const.PromiseTreeConst").FRUIT_STATE_FINISH
+	end
+end
+
+-->>Function
+--	Destription: 	设置领取任务奖励
+function PromiseTreeData:setTaskComplete(decodeBuffer)
+	local id = rawget(decodeBuffer,"id") or 0
+	if id ~= 0 then
+		self._taskGetDict[id] = true
+	end
+end
+
+-->>Function
+--	Destription: 	更新充值获得的许愿币
+function PromiseTreeData:updateRechargeRes(sumCoin)
+	sumCoin = sumCoin or 0
+	if sumCoin >= 0 then
+		self._rechargePromiseCoin = sumCoin
+	end
+end
+
+-->>Function
+--	Destription: 	设置许愿结果奖励
+function PromiseTreeData:setPromiseResult(decodeBuffer)
+	local increaseValue = rawget(decodeBuffer,"count") or 0
+	if increaseValue ~= 0 then
+		self._promiseValue = self._promiseValue + increaseValue
+
+		local PromiseTreeConst = require("app.const.PromiseTreeConst")
+
+		for key,fruitData in pairs(self._fruitDataList) do
+			if fruitData.state == PromiseTreeConst.FRUIT_STATE_NOT_REACH then
+				if self._promiseValue >= fruitData.tarValue then
+					fruitData.state = PromiseTreeConst.FRUIT_STATE_NOT_GET_AWARD
+				end
+			end
+		end
+	end
+end
+
+
+-->>Function
+--	Destription:	是否收取到了数据
+function PromiseTreeData:isRecvData()
+	return self._isRecvData
+end
+
+
+--数据重置
+function PromiseTreeData:reset()
+	PromiseTreeData.super.reset(self)
+	self:_initData()
+end
+
+function PromiseTreeData:expireReset()
+	PromiseTreeData.super.reset(self)
+	self._taskGetDict			= {} 		
+	self._taskValueDict 		= {}
+end
+
+return PromiseTreeData

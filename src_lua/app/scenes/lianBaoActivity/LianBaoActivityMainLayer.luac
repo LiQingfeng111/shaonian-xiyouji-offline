@@ -1,0 +1,1296 @@
+--[====================[
+    天宫炼宝活动
+    kaka
+]====================]
+
+local LianBaoActivityMainLayer=class("LianBaoActivityMainLayer",function()
+	return cc.Layer:create()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TypeConverter = require("app.common.TypeConverter")
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local LianBaoCommon = require("app.scenes.lianBaoActivity.LianBaoCommon")
+local ItemConst = require("app.const.ItemConst")
+local ResTypeConst = require("app.const.ResTypeConst")
+local ShopUtils = require("app.scenes.shopCommon.ShopUtils")
+
+local FramesInterval = 1/30    	--帧率
+local TotalFrames = 5     		--移动总帧数 
+
+function LianBaoActivityMainLayer:ctor(actType)
+	-- body
+
+	-- self:setNodeEventEnabled(true)
+	self._csbNode = nil
+	self._wheelPage = nil    --圆形挂盘
+	self._checkBox = nil     --使用炼宝石选中框
+
+	self._closeTimer = nil   --活动结束倒计时
+
+	self._wheelItems = nil   --八个挂盘
+
+    self._refreshDelayId = 0    --需要延迟刷新时开卦ID
+    self._firstEnter = true
+
+    --是否使用炼宝石 道具数>0默认使用
+    self._useStone = G_Me.propsData:getPropItemNum(ItemConst.LIANBAO_STONE_ITEM_ID) > 0 
+
+	self._pageState = LianBaoCommon.PAGE_STATE_PREVIEW   --页面状态 是开挂中 还是预览
+
+    self._playAllCostPosX = 0    --一键开启花费信息初始位置
+    self._playOneCostPosX = 0    --单次炼宝花费信息初始位置
+
+	--挂盘动画相关
+    self._frameTimer = nil   		--挂盘收拢计时器
+    self._currentFrame = 1          --当前帧 
+    self._centerX = 0    			--圆心坐标   圆盘中心点  固定的
+    self._centerY = 0   
+    self._startPoints = {}   		--起始位置和角度信息
+    self._effectRefreshNode = nil
+end
+
+
+function LianBaoActivityMainLayer:onEnter( ... )
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LIANBAO_ACTIVITY_GET_INFO,self._refreshAll,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LIANBAO_ACTIVITY_REFRESH_GOODS,self._onRefreshGoods,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_LIANBAO_ACTIVITY_BUY_GOOD,self._onBuyResult,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO,self._updateWheelPage,self)
+    --uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOP_RED_POINT_UPDATE,self._updateRedPoint,self)
+	
+	-- self:_initData()
+
+	self:_initUI()
+
+	-- --数据过期
+    if G_Me.lianBaoActivityData:needRequestData() then
+        -- print("dddddddddddddddddddddddddddddd send get LianBaoActivityData")
+        G_HandlersManager.lianBaoActivityHandler:sendGetActivityInfo()
+    else
+    	self:_refreshAll()
+    end
+
+end
+
+--清除UI动作和定时器
+function LianBaoActivityMainLayer:_clearAll()
+
+    self:_removeCloseTimer()
+
+	if(self._frameTimer ~= nil)then
+		GlobalFunc.removeTimer(self._frameTimer)
+		self._frameTimer = nil
+	end
+
+    for i,v in ipairs(self._wheelItems) do
+        v:destroy()
+    end
+
+    self._wheelPage:stopAllActions()
+
+end
+
+
+function LianBaoActivityMainLayer:onExit( ... )
+	-- body
+	uf_eventManager:removeListenerWithTarget(self)
+	
+	self:_clearAll()
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+end
+
+function LianBaoActivityMainLayer:_initData( ... )
+
+    self._refreshDelayId = 0
+
+	--如果上次打开过任意挂盘
+	if G_Me.lianBaoActivityData:isAniPosOpen() then
+		self._pageState = LianBaoCommon.PAGE_STATE_PLAY
+	end
+
+end
+
+--设置是否能自动使用炼宝石
+function LianBaoActivityMainLayer:_setUseStone( ... )
+    if self._useStone then
+        self._useStone = G_Me.propsData:getPropItemNum(ItemConst.LIANBAO_STONE_ITEM_ID) > 0
+        self._checkBox:setSelected(self._useStone)
+    end
+end
+
+--UI界面初始化
+function LianBaoActivityMainLayer:_initUI( ... )
+	-- body
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("LianBaoActivityMainLayer", "lianBaoActivity"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._wheelPage = self._csbNode:getSubNodeByName("Panel_wheel_page")
+
+	self._checkBox = self._csbNode:getSubNodeByName("CheckBox_check")
+
+    self._playAllCostPosX = self._csbNode:getSubNodeByName("Image_play_all_cost"):getPositionX()
+    self._playOneCostPosX = self._csbNode:getSubNodeByName("Image_play_cost"):getPositionX()
+
+	self:_initBtns()
+
+	self:_initTopInfo()
+
+	self._centerX, self._centerY = self._refreshBtn:getPosition()
+
+	self._wheelItems = {}
+
+	for i=1, LianBaoCommon.ITEM_MAX_NUM do
+		local node = self._wheelPage:getSubNodeByName("ProjectNode_item"..tostring(i))
+		local item = require("app.scenes.lianBaoActivity.LianBaoActivityWheelItem").new(i, node, 
+			handler(self, self._onBuyClick))
+		self._wheelItems[i] = item
+        self._wheelItems[i]:setVisible(false)
+	end
+
+	self:_addMaskLayer()
+
+end
+
+
+----添加透明遮罩，防止开挂盘点的太快
+function LianBaoActivityMainLayer:_addMaskLayer()
+
+    self._layerColor = cc.LayerColor:create(cc.c4b(0, 0, 0, 0))
+    self._layerColor:setContentSize(display.width, display.height)
+    self._layerColor:setAnchorPoint(0.5,0.5)
+    self:addChild(self._layerColor)
+    
+    self._layerColor:setTouchEnabled(false)
+    self._layerColor:setTouchMode(cc.TOUCHES_ONE_BY_ONE)
+    self._layerColor:registerScriptTouchHandler(function(event)
+        return true
+    end)
+end
+
+--添加活动倒计时
+function LianBaoActivityMainLayer:_addCloseTimer()
+
+    self:_removeCloseTimer()
+
+    if self._closeTimer == nil then
+
+    	local _, end_time, reward_time = G_Me.lianBaoActivityData:getTimeInfo()
+    	local isReward = G_Me.lianBaoActivityData:isReward()
+    	
+    	if not isReward then
+
+	        self._closeTimer = GlobalFunc.addTimer(1, function ( ... )
+	        	local leftSeconds = G_ServerTime:getLeftSeconds(end_time)
+	          
+	    		self:_updateTimeInfo()
+
+				if leftSeconds <= 0 then
+	    			self:_removeCloseTimer()
+	            end
+
+	        end)
+	    end
+
+    end
+
+end
+
+function LianBaoActivityMainLayer:_removeCloseTimer()
+
+	if(self._closeTimer ~= nil)then
+		GlobalFunc.removeTimer(self._closeTimer)
+		self._closeTimer = nil
+	end
+
+end
+
+--初始化按钮
+function LianBaoActivityMainLayer:_initBtns()
+   
+   	local nodeBack = self._csbNode:getSubNodeByName("ProjectNode_back")
+	local btnBack = nodeBack:getSubNodeByName("Button_back")
+	btnBack:addClickEventListenerEx(function(sender)
+		G_ModuleDirector:popModule()
+	end)
+
+	--帮助按钮
+	self._csbNode:updateButton("Button_help", {
+        callback = function ( ... )
+            if self:_checkOver() then return end
+
+            G_Popup.newHelpPopup(G_lang.get("common_title_help"), 
+            	G_lang.get("lianbao_activity_txt_help"))
+        end})
+
+    self._csbNode:updateLabel("Text_help_btn",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+        visible = true
+    })
+
+    --排行榜
+    self._csbNode:updateButton("Button_rank", {
+        callback = handler(self, self._onRankClick)})
+    self._csbNode:updateLabel("Text_rank_btn",{
+        color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    --商店
+    self._csbNode:updateButton("Button_shop", {
+        callback = handler(self, self._onShopClick)})
+    self._csbNode:updateLabel("Text_shop_btn",{
+        color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    --奖励预览
+    self._csbNode:updateButton("Button_award", {
+        callback = handler(self, self._onAwardClick)})
+    self._csbNode:updateLabel("Text_award_btn",{
+        color = G_Colors.COLOR_POPUP_SPECIAL_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+    })
+
+    --刷新按钮
+    self._refreshBtn = self._csbNode:getSubNodeByName("Button_refresh")
+    self._csbNode:updateButton("Button_refresh", {
+        callback = handler(self, self._onRefreshClick)})
+
+    UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_playOne"), {
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("lianbao_activity_btn_play_one"),
+        callback = handler(self, self._onPlayOneClick),
+        -- redPoint = G_Me.lianBaoActivityData:hasRedPoint(),
+    })
+
+    UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_playAll"), {
+        state = UpdateButtonHelper.STATE_ATTENTION,
+        desc = G_lang.get("lianbao_activity_btn_play_all"),
+        callback = function ( ... )
+        	-- body
+        	self:_onBuyClick(0)   --一键
+        end
+
+    })
+
+    --使用炼宝石选中框
+    self._checkBox:addEventListener(handler(self, self._onCheckBoxClick))
+    self._checkBox:setSelected(self._useStone)
+
+end 
+
+--活动关闭了 要禁止炼宝 禁止刷新物品
+function LianBaoActivityMainLayer:_checkClose()
+
+    if self:_checkOver() then return true end
+
+	-- body
+	if not G_Me.lianBaoActivityData:isOpen() then
+		G_Popup.tip(G_lang.get("activity_text_is_expired"))
+		return true 
+	end
+
+	return false
+end
+
+--活动结束，领奖都不能
+function LianBaoActivityMainLayer:_checkOver( ... )
+    --过期了
+    if not G_Me.lianBaoActivityData:isShow() then
+        G_Popup.tip(G_lang.get("activity_text_is_close"))
+        G_ModuleDirector:popModule()
+        return true
+    end
+
+    return false
+
+end
+
+
+--点击排行榜按钮
+function LianBaoActivityMainLayer:_onRankClick()
+
+    if self:_checkOver() then return end
+
+    G_Popup.newPopup(function()
+        return require("app.scenes.lianBaoActivity.LianBaoActivityRankPanel").new()
+    end)             
+end 
+
+--点击商店按钮
+function LianBaoActivityMainLayer:_onShopClick()
+
+    --活动结束了不让进商店，否则进入商店里没法阻拦购买，商店走的通用机制
+	if self:_checkOver() then return end
+
+    G_ModuleDirector:pushModule(nil, function()
+  		return require("app.scenes.shopCommon.ShopCommonScene").new(
+  			require("app.const.ShopConst").LIANBAO_SHOP)
+  	end)          
+end 
+
+--点击奖励预览按钮
+function LianBaoActivityMainLayer:_onAwardClick()
+
+    if self:_checkOver() then return end
+
+    G_Popup.newPopup(function() 
+        return require("app.scenes.lianBaoActivity.LianBaoActivityAwardPanel").new()
+    end)             
+end 
+
+--点击刷新按钮
+function LianBaoActivityMainLayer:_onRefreshClick( sender )
+	-- body
+	if self:_checkClose() then return end
+
+	local costSize = G_Me.lianBaoActivityData:getRefreshCost()
+	local openAniPos = G_Me.lianBaoActivityData:isAniPosOpen()
+
+    --炼宝状态并且未打开任意八卦 则免费返回至预览状态
+    if not openAniPos and self._pageState == LianBaoCommon.PAGE_STATE_PLAY then
+        self:_playRefreshAnimation()
+	--默认状态或者打开过至少一个八卦
+	else
+		local costType = TypeConverter.TYPE_GOLD
+		local costValue = 0
+
+		local function sendRefresh()
+			G_HandlersManager.lianBaoActivityHandler:sendRefreshGoods()
+		end
+
+		if costSize == 0 then
+			sendRefresh()
+		else
+			ShopUtils.checkCostEnough(costType,costValue,costSize,function()
+				sendRefresh()
+			end)
+		end
+	end
+	
+end
+
+
+--检查炼宝石道具数量
+function LianBaoActivityMainLayer:_checkStoneEnough(needNum)
+	local needNum = needNum or 1
+	local itemId = ItemConst.LIANBAO_STONE_ITEM_ID
+	local num = G_Me.propsData:getPropItemNum(itemId)
+
+	local item = TypeConverter.convert({type=TypeConverter.TYPE_ITEM, value=itemId})
+	assert(item, "item_info can not find id="..itemId)
+
+	return num>=needNum, num, item
+end
+
+--点击购买按钮
+function LianBaoActivityMainLayer:_onBuyClick(index)
+
+	if self:_checkClose() then return end
+
+	if type(index) ~= "number" then return end
+
+	-- local buyParams = {
+	-- 	type = goodInfo.cfgData.type,
+	-- 	value = goodInfo.cfgData.value,
+	-- 	size = goodInfo.cfgData.size
+	-- }
+
+	-- local isPackFull = G_Responder.isPackFull(buyParams.type,buyParams.value)
+	-- if(isPackFull == true)then
+	-- 	return
+	-- end
+	local playTimes = index == 0 and LianBaoCommon.ITEM_MAX_NUM or 1
+
+	local costType = TypeConverter.TYPE_GOLD
+	local costValue = 0
+	local costSize = G_Me.lianBaoActivityData:getPlayCost(playTimes)
+
+    local goldNum = G_Me.userData.gold   --元宝数量
+
+	local itemEnough = false
+	local itemInfo = nil
+	local itemNum = 0
+
+	--是否使用炼宝石
+	if self._useStone then
+		itemNum = G_Me.propsData:getPropItemNum(ItemConst.LIANBAO_STONE_ITEM_ID)
+	end
+
+	--required uint32 index = 1; //位置 1-8 表示单开的位置  0代表 全开
+	--required uint32 consume_type = 2; //消耗资源类型 1炼宝石、2元宝
+	local function sendBuyGood(comsume_type)
+		--一键全开
+		if index == 0 then
+			self._refreshDelayId = 100 
+		end
+
+		G_HandlersManager.lianBaoActivityHandler:sendBuyGood(index, comsume_type)
+	end
+    
+    --免费购买
+	if costSize == 0 then
+		sendBuyGood(1)
+	elseif self._useStone then
+        if itemNum >= costSize then --仅用炼宝石
+		    sendBuyGood(1)
+        --用炼宝石和元宝一起
+        elseif (itemNum + goldNum >= costSize) then
+            sendBuyGood(1)
+        else
+            --剩下不足的用元宝
+            ShopUtils.checkCostEnough(costType,costValue,costSize-itemNum,function()
+                sendBuyGood(1)
+            end)
+        end
+	else
+		ShopUtils.checkCostEnough(costType,costValue,costSize,function()
+			sendBuyGood(2)
+		end)
+	end
+
+end
+
+
+--点击我要炼宝
+function LianBaoActivityMainLayer:_onPlayOneClick()
+
+    if self:_checkClose() then return end
+
+	self:_playChangeAnimation()
+
+end
+
+--点击使用炼宝石
+function LianBaoActivityMainLayer:_onCheckBoxClick(sender,eventType)
+	local itemEnough, itemNum, itemInfo = self:_checkStoneEnough()
+	if sender and not itemEnough and itemInfo then
+		self._checkBox:setSelected(false)
+		G_Popup.tip(G_lang.get("common_txt_item_no_enough", {name=itemInfo.cfg.name}))
+		return
+	end
+
+    if eventType == ccui.CheckBoxEventType.selected then
+    	self._checkBox:setSelected(true)
+    elseif eventType == ccui.CheckBoxEventType.unselected then
+    	self._checkBox:setSelected(false)
+    end
+
+    self._useStone = self._checkBox:isSelected()
+
+    self:_updatePlayCost()
+
+end
+
+----------------------挂盘打开收拢效果 begin-------------------
+
+--刷新物品
+function LianBaoActivityMainLayer:_playRefreshAnimation()
+
+	--禁止重复多次点击
+    self._layerColor:setTouchEnabled(true)
+
+	--设置物品信息
+    local allGoods = G_Me.lianBaoActivityData:getAllGoods()
+
+    --打开所有挂盘
+    local function openAll( ... )
+    	for j=1, #self._wheelItems do
+    		--取默认的位置物品
+			self._wheelItems[j]:addOpenEffect(allGoods[j], function ( ... )
+				if j== #self._wheelItems then
+					self:_changePageState(LianBaoCommon.PAGE_STATE_PREVIEW)
+				end
+			end) 
+		end
+    end
+
+    --统计有多少个挂盘是打开状态
+	local openItems = {}
+	for i=1, #self._wheelItems do
+    	if not self._wheelItems[i]:isClose() then
+    		openItems[#openItems+1] = i
+    	end
+    end
+
+	if #openItems == 0 then
+    	openAll()
+	else
+	    --先关闭打开着的挂盘
+	    for i=1, #openItems do
+		    self._wheelItems[openItems[i]]:addCloseEffect(function ( ... )
+	        	if i == #openItems then
+	        		openAll()
+	        	end
+	        end)
+		end
+    end
+
+end
+
+--播放状态改变动画
+function LianBaoActivityMainLayer:_playChangeAnimation()
+
+	--禁止重复多次点击
+    self._layerColor:setTouchEnabled(true)
+
+    local actions = {}
+
+    local delayAction =  cc.DelayTime:create(0.1)
+
+    for i=1, #self._wheelItems do 
+        local action = cc.CallFunc:create(function() 
+            --self._wheelItems[i]:addEffectNode("effect_prepare_compose", true)
+            self._wheelItems[i]:playClose(false)
+         end)
+        table.insert(actions, action)
+
+        --table.insert(actions, delayAction)
+    end
+
+    -- table.insert(actions, cc.DelayTime:create(0.5))
+
+    table.insert(actions, cc.CallFunc:create(function() 
+         self:_playRoundAnimation()
+    end))
+
+    local sequence = cc.Sequence:create(actions)
+    self._wheelPage:runAction(sequence)
+
+end
+
+--[[
+    x' = xcosa + y sina
+    y' = ycosa - x sina
+
+    self._centerY = sin(Pi*x/d)
+]]
+--圆心永远在顺时针方向
+function LianBaoActivityMainLayer:_playRoundAnimation()
+
+    --当前帧
+    self._currentFrame = 1
+    
+    --起始点坐标    
+    self._startPoints = {}
+
+    for i,v in ipairs(self._wheelItems) do
+        --k 斜率
+        local _x,_y = v:getPosition()
+       
+       	--相对圆心位置（即刷新按钮位置）
+        local k = (_y-self._centerY)/(_x-self._centerX)
+
+        --坐标系旋转角度
+        local angle = 0
+        if _x < self._centerX then
+            angle = math.atan(k)+math.pi
+        elseif _x > self._centerX then
+            angle = math.atan(k)
+        else
+            if _y > self._centerY then
+                angle = math.pi*0.5
+            else
+                angle = math.pi*1.5
+            end
+        end
+        local _t ={x = _x, y = _y, angle = angle}
+        table.insert(self._startPoints,_t)
+    end
+
+    self._frameTimer = GlobalFunc.addTimer(FramesInterval, 
+    	handler(self, self._updateItemsPosition))
+end
+
+
+--[[
+    x' = xcosa + y sina
+    y' = ycosa - x sina
+
+    self._centerY = sin(Pi*x/d)
+]]
+--更新挂盘位置
+function LianBaoActivityMainLayer:_updateItemsPosition()
+
+    --提前播放合成动画
+    if self._currentFrame == TotalFrames then
+
+        self._currentFrame = 1   --设置为默认
+        
+        if self._frameTimer ~= nil then
+            GlobalFunc.removeTimer(self._frameTimer)
+            self._frameTimer = nil
+        end
+
+        --先把所有的隐藏掉
+        for i=1, #self._wheelItems do
+            self._wheelItems[i]:setVisible(false)
+        end
+
+        self:_playMiddleEffect()
+
+        return
+    end
+    
+    --每帧移动的x像素，未进行坐标转换之前的
+    for i=1, #self._wheelItems do
+        local _t = self._startPoints[i]
+        local distance = math.pow((_t.y-self._centerY)*(_t.y-self._centerY)+(_t.x-self._centerX)*(_t.x-self._centerX),1/2)
+        local _diff = math.abs(distance/TotalFrames)
+
+        local currentX = distance - self._currentFrame*_diff
+        local currentY = 50*math.sin(math.pi/distance*(currentX))
+
+        local _currentX = currentX*math.cos(_t.angle)+currentY*math.sin(_t.angle)+self._centerX
+        local _currentY = -currentY*math.cos(_t.angle)+currentX*math.sin(_t.angle)+self._centerY
+
+        self._wheelItems[i]:setPosition(_currentX,_currentY)
+    end
+
+    self._currentFrame = self._currentFrame + 1
+
+end
+
+--播放中心点动画
+function LianBaoActivityMainLayer:_playMiddleEffect()
+
+    --让刷新按钮显示在最上层
+    -- self._refreshBtn:setZOrder(10)
+	local EffectNode = require("app.effect.EffectNode")
+
+    self._effectRefreshNode = EffectNode.new("effect_db_dx", function(event, frameIndex)
+        if event == "appear" then  
+            -- self._refreshBtn:setZOrder(0)
+            self._effectRefreshNode:setVisible(false)
+            self:_playRoundBackAnimation()
+        end
+    end)   
+
+    --播放音效
+    G_AudioManager:playSoundById(9032)
+    self._effectRefreshNode:setAutoRelease(true)
+    self._effectRefreshNode:play()
+
+    self._effectRefreshNode:setPosition(self._centerX, self._centerY)
+    self._wheelPage:addChild(self._effectRefreshNode,100)
+
+end
+
+--改变页面状态
+function LianBaoActivityMainLayer:_changePageState( state )
+	-- body
+	self._layerColor:setTouchEnabled(false)
+
+	for i,v in ipairs(self._wheelItems) do
+        --增加可打开的发光特效
+        -- self._wheelItems[i]:addEffectNode("effect_bgqm_light_2", false)
+    end
+    
+    self._pageState = state or LianBaoCommon.PAGE_STATE_PLAY
+
+	self._refreshDelayId = 0 --重置
+
+    self:_updateWheelPage()
+
+end
+
+--播放弹开动画
+function LianBaoActivityMainLayer:_playRoundBackAnimation()
+
+	local actions = {}
+
+    local delayAction =  cc.DelayTime:create(0)
+
+    table.insert(actions,delayAction)
+
+    table.insert(actions, cc.CallFunc:create(function() 
+        self:_changePageState(LianBaoCommon.PAGE_STATE_PLAY)
+
+        for i,v in ipairs(self._wheelItems) do
+	 		v:setVisible(true)
+	    	v:playBackAction()
+	    end
+
+    end))
+
+    self._wheelPage:runAction(cc.Sequence:create(actions))
+
+end
+
+--开场动画
+function LianBaoActivityMainLayer:_playBeginAnimation()
+
+    self._layerColor:setTouchEnabled(true)   --禁止其他操作
+
+	for i=1, #self._wheelItems do
+		self._wheelItems[i]:setPosition(self._refreshBtn:getPosition())
+        self._wheelItems[i]:setVisible(true)
+        self._wheelItems[i]:updateGoodInfo()  --设置数据
+	end
+
+	local actions = {}
+
+    for i=1, #self._wheelItems do 
+        local action = cc.CallFunc:create(function() 
+            self._wheelItems[i]:playBackAction()
+         end)
+        table.insert(actions, action)
+
+        table.insert(actions, cc.DelayTime:create(0.03))
+    end
+
+    local action = cc.CallFunc:create(function() 
+    		self._layerColor:setTouchEnabled(false)
+    	end)
+
+    table.insert(actions, action)
+
+    local sequence = cc.Sequence:create(actions)
+    self._wheelPage:runAction(sequence)
+
+end
+
+----------------------挂盘打开收拢效果 end-------------------
+
+--更新时间 
+function LianBaoActivityMainLayer:_updateTimeInfo()
+
+    --结束时间
+
+    local isReward = G_Me.lianBaoActivityData:isReward()
+
+    --活动结束时间
+    self._csbNode:updateLabel("Text_timeLable", {
+        text= isReward and G_lang.get("activity_text_close_time") 
+            or G_lang.get("activity_text_close_count_down"), 
+        color=G_Colors.COLOR_SCENE_TIP,
+        outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize=2
+    })
+
+    local start_time, end_time, reward_time = G_Me.lianBaoActivityData:getTimeInfo()
+    
+    -- if isReward then
+    -- 	print("sssssssstime="..start_time.."  endtime="..end_time.."  reward_time="..reward_time)
+    -- end
+
+    local timeText = isReward and G_ServerTime:getDateMDHFormat(reward_time) or
+        (G_ServerTime:getLeftSecondsString(end_time))
+
+    if G_Me.lianBaoActivityData:isOver() then
+    	timeText = G_lang.get("activity_text_is_over")
+    end
+    
+    self._csbNode:updateLabel("Text_time", {
+        text=timeText,
+        color=G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor=G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize=2
+       })
+
+    local timeLable = self._csbNode:getSubNodeByName("Text_timeLable")
+    self._csbNode:getSubNodeByName("Text_time"):setPositionX(
+    	timeLable:getPositionX() + timeLable:getContentSize().width + 3)
+end
+
+
+--初始化积分排名信息
+function LianBaoActivityMainLayer:_updateTopInfo( withoutAni )
+	-- body
+    local myRank = G_Me.lianBaoActivityData:getMyRank()
+    local score = G_Me.lianBaoActivityData:getScore()
+    local itemNum = G_Me.propsData:getPropItemNum(ItemConst.LIANBAO_STONE_ITEM_ID)
+
+    local rankLabel = self._csbNode:getSubNodeByName("Text_rank")
+    local scoreLabel = self._csbNode:getSubNodeByName("Text_score")
+    local itemNumLable = self._csbNode:getSubNodeByName("Text_stone_num")
+
+    if withoutAni then
+        rankLabel:setString(myRank)
+        scoreLabel:setString(score)
+        itemNumLable:setString(itemNum)
+    else
+    	rankLabel:updateTxtValue(myRank)
+    	scoreLabel:updateTxtValue(score)
+    	itemNumLable:updateTxtValue(itemNum)
+    end
+
+	for i=1, LianBaoCommon.XIANDAN_MAX do
+        local resNumLabel = self._csbNode:getSubNodeByName("Text_res_num_"..i)
+        local resNum = G_Me.userData:getUserRes(ResTypeConst.LAN_XIANDAN_ID+i-1)
+        if withoutAni then
+            resNumLabel:setString(resNum)
+        else
+            resNumLabel:updateTxtValue(resNum)
+        end
+	end
+end
+
+--更新积分排名等信息
+function LianBaoActivityMainLayer:_initTopInfo( ... )
+	-- body
+
+	-- local numResValue = G_Me.lianBaoActivityData:getScore()
+
+	-- UpdateNodeHelper.updateCommonSysResNode(self._commonSysResNode,TypeConverter.TYPE_GOLD,0,numResValue)
+	-- local resTitle = self._commonSysResNode:getSubNodeByName("Text_res_title")
+	-- resTitle:setString(G_lang.get("random_activity_txt_my_score"))
+	-- resTitle:setPositionX(self._resTitlePosX + 50)
+
+	self._csbNode:updateLabel("Text_rank", {
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+	self._csbNode:updateLabel("Text_rankLable", {
+        color = G_Colors.COLOR_SCENE_TIP,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+	self._csbNode:updateLabel("Text_score", {
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+	self._csbNode:updateLabel("Text_scoreLable", {
+        color = G_Colors.COLOR_SCENE_TIP,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+	self._csbNode:updateLabel("Text_stone_num", {
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+	for i=1, LianBaoCommon.XIANDAN_MAX do
+		self._csbNode:updateLabel("Text_res_num_"..i, {
+	        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+	        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	        outlineSize = 2
+	    })
+	end
+
+end
+
+--更新红点机制
+function LianBaoActivityMainLayer:_updateRedPoint()
+    self:updateImageView("Image_red_dot", {visible = G_Me.lianBaoActivityData:hasShopRedPoint()})
+end
+
+--更新轮盘view
+function LianBaoActivityMainLayer:_updateWheelPage()
+
+    --是否是默认预览状态
+    local isPreviewState = self._pageState == LianBaoCommon.PAGE_STATE_PREVIEW
+
+	self._csbNode:updatePanel("Panel_previewCost", {
+		visible = isPreviewState
+	})
+
+	self._csbNode:updatePanel("Panel_playCost", {
+		visible = not isPreviewState
+	})
+
+    --使用炼宝石描述
+    self._csbNode:updateLabel("Text_use_stone",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    self._csbNode:updateLabel("Text_cost_free_tip",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+        visible = G_Me.lianBaoActivityData:hasRedPoint()
+    })
+
+    UpdateButtonHelper.updateBigButton(self._csbNode:getSubNodeByName("Node_playOne"), {
+        redPoint = G_Me.lianBaoActivityData:hasRedPoint(),
+    })
+
+
+    self:_updateRefreshCost(isPreviewState)
+
+    self:_updatePlayCost()
+
+end
+
+function LianBaoActivityMainLayer:_updateRefreshCost( isPreviewState )
+
+    local openAniPos = G_Me.lianBaoActivityData:isAniPosOpen()
+
+    --刷新消耗
+    local refresh_cost = G_Me.lianBaoActivityData:getRefreshCost()
+    -- print("----------------------refresh_cost="..refresh_cost.." state="..self._pageState)
+    local isVisible = (refresh_cost>0 and isPreviewState) 
+        or (refresh_cost > 0 and openAniPos and not isPreviewState)
+    self._csbNode:updateImageView("Image_refresh_cost", {
+        visible = isVisible
+    })
+
+    --刷新按钮显示文字
+    local refreshString = G_lang.get("lianbao_activity_change_goods")
+
+    if not isPreviewState then
+        --打开了任意一个
+        if openAniPos then
+            refreshString = G_lang.get("lianbao_activity_click_reset")
+        else
+            refreshString = G_lang.get("lianbao_activity_click_back")
+        end
+    end
+    
+    self._csbNode:updateLabel("Text_refresh_goods",{
+        text = refreshString,
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    self._csbNode:updateLabel("Text_refresh_cost",{
+        text = tostring(refresh_cost),
+        color = G_Me.userData.gold >= refresh_cost and G_Colors.COLOR_SCENE_DESC_NORMAL or
+            G_Colors.COLOR_POPUP_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    --免费
+    self._csbNode:updateLabel("Text_refresh_free",{
+        text = G_lang.get("lianbao_activity_change_free"),
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+        visible = not isVisible
+    })
+
+end
+
+--更新炼宝花费
+function LianBaoActivityMainLayer:_updatePlayCost()
+    
+    local isPreviewState = self._pageState == LianBaoCommon.PAGE_STATE_PREVIEW
+
+    if isPreviewState then
+        self:_updatePlayAllCost()
+    else
+        self:_updatePlayOneCost()
+    end
+
+end
+
+--一键开启花费信息 
+function LianBaoActivityMainLayer:_updatePlayAllCost( ... )
+    -- body
+    local costAll = G_Me.lianBaoActivityData:getPlayCost(LianBaoCommon.ITEM_MAX_NUM) --一键价格
+    local itemNum = G_Me.propsData:getPropItemNum(ItemConst.LIANBAO_STONE_ITEM_ID) --拥有炼宝石
+    local goldNum = G_Me.userData.gold --拥有元宝
+
+    --需要消耗的元宝
+    local costGold = math.max(costAll-itemNum, 0)
+
+    local costItemImage = self._csbNode:getSubNodeByName("Image_play_all_cost")
+    local costGoldImage = self._csbNode:getSubNodeByName("Image_play_all_cost_gold")
+    local costItemLable = self._csbNode:getSubNodeByName("Text_play_all_cost")
+    local costGoldLable = self._csbNode:getSubNodeByName("Text_play_all_cost_gold")
+
+    self._csbNode:updateLabel("Text_play_all_cost",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+    self._csbNode:updateLabel("Text_play_all_cost_gold",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    costItemImage:setPositionX(self._playAllCostPosX + 40)
+    costGoldImage:setVisible(false)
+    costGoldLable:setVisible(false)
+
+    -- 使用炼宝石
+    if self._useStone then
+        costItemImage:loadTexture(G_Url:getCommonResIcon("200019")) --炼宝石
+        self._csbNode:updateLabel("Text_play_all_cost",{
+            text = tostring(costGold > 0 and itemNum or costAll),
+            color = G_Colors.COLOR_SCENE_DESC_NORMAL
+        })
+
+        --需要消耗元宝  需要调整位置
+        if costGold > 0 then
+            costItemImage:setPositionX(self._playAllCostPosX)
+            costGoldImage:setVisible(true)
+            costGoldLable:setVisible(true)
+            costGoldImage:loadTexture(G_Url:getCommonResIcon("100011")) --元宝
+            costGoldLable:setString(tostring(costGold))
+            self._csbNode:updateLabel("Text_play_all_cost_gold",{
+                text = tostring(costGold),
+                color = goldNum >= costGold and G_Colors.COLOR_SCENE_DESC_NORMAL
+                    or G_Colors.COLOR_POPUP_NOTE
+            })
+        end
+
+    else
+        costItemImage:loadTexture(G_Url:getCommonResIcon("100011")) --元宝
+        self._csbNode:updateLabel("Text_play_all_cost",{
+            text = tostring(costAll),
+            color = goldNum >= costAll and G_Colors.COLOR_SCENE_DESC_NORMAL
+                        or G_Colors.COLOR_POPUP_NOTE
+        })
+    end
+
+end
+
+--单次炼宝花费信息
+function LianBaoActivityMainLayer:_updatePlayOneCost( ... )
+    -- body
+    local costOne = G_Me.lianBaoActivityData:getPlayCost(1)  --抽一次价格
+    local itemNum = G_Me.propsData:getPropItemNum(ItemConst.LIANBAO_STONE_ITEM_ID) --拥有炼宝石
+    local goldNum = G_Me.userData.gold --拥有元宝
+
+    --需要消耗的元宝
+    local costGold = math.max(costOne-itemNum, 0)
+
+    local costItemImage = self._csbNode:getSubNodeByName("Image_play_cost")
+    local costGoldImage = self._csbNode:getSubNodeByName("Image_play_cost_gold")
+    local costItemLable = self._csbNode:getSubNodeByName("Text_play_cost")
+    local costGoldLable = self._csbNode:getSubNodeByName("Text_play_cost_gold")
+
+    self._csbNode:updateLabel("Text_play_cost",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+    self._csbNode:updateLabel("Text_play_cost_gold",{
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    costItemImage:setPositionX(self._playOneCostPosX + 40)
+    costItemImage:setVisible(costOne > 0) 
+
+    --不免费才更新
+    if costItemImage:isVisible() then
+        costGoldImage:setVisible(false)
+        costGoldLable:setVisible(false)
+
+        -- 使用炼宝石
+        if self._useStone then
+            costItemImage:loadTexture(G_Url:getCommonResIcon("200019")) --炼宝石
+            self._csbNode:updateLabel("Text_play_cost",{
+                text = tostring(costGold > 0 and itemNum or costOne),
+                color = G_Colors.COLOR_SCENE_DESC_NORMAL
+            })
+
+            --需要消耗元宝  需要调整位置
+            if costGold > 0 then
+                costItemImage:setPositionX(self._playOneCostPosX)
+                costGoldImage:setVisible(true)
+                costGoldLable:setVisible(true)
+                costGoldImage:loadTexture(G_Url:getCommonResIcon("100011")) --元宝
+                costGoldLable:setString(tostring(costGold))
+                self._csbNode:updateLabel("Text_play_cost_gold",{
+                    text = tostring(costGold),
+                    color = goldNum >= costGold and G_Colors.COLOR_SCENE_DESC_NORMAL
+                        or G_Colors.COLOR_POPUP_NOTE
+                })
+            end
+
+        else
+            costItemImage:loadTexture(G_Url:getCommonResIcon("100011")) --元宝
+            self._csbNode:updateLabel("Text_play_cost",{
+                text = tostring(costOne),
+                color = goldNum >= costOne and G_Colors.COLOR_SCENE_DESC_NORMAL
+                            or G_Colors.COLOR_POPUP_NOTE
+            })
+        end
+    end
+    
+    --点击八卦炼宝
+    self._csbNode:updateLabel("Text_cost_desc",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    self._csbNode:updateLabel("Text_play_desc",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2
+    })
+
+    --本次打开免费
+    self._csbNode:updateLabel("Text_cost_free",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+        outlineSize = 2,
+        visible = costOne == 0
+    })
+
+end
+
+--更新UI面板
+function LianBaoActivityMainLayer:_updateView(withoutAni)
+
+	self:_updateTopInfo(withoutAni)
+
+	self:_updateRedPoint()
+
+	self:_updateWheelPage()
+
+end
+
+
+--收到基本信息
+function LianBaoActivityMainLayer:_refreshAll()
+
+    if self:_checkOver() then return end
+
+    self:_initData()
+    
+	self:_addCloseTimer()
+
+	self:_updateTimeInfo()
+
+	self:_updateView(true)
+
+	--开场动画
+	if self._firstEnter then
+		self:_playBeginAnimation()
+    else
+        for i=1, #self._wheelItems do
+            self._wheelItems[i]:setVisible(true)
+        end
+	end
+
+    --活动结束，直接弹出排行榜
+    if self._firstEnter and G_Me.lianBaoActivityData:isReward() then
+        self:_onRankClick()
+    end
+
+    self._firstEnter = false        
+
+end
+
+
+--收到数据通知
+function LianBaoActivityMainLayer:_onRefreshGoods(decodeBuffer)
+	-- body
+	--一键开启收到刷新消息不立即刷新
+	if self._refreshDelayId <= 0 then 
+		self:_playRefreshAnimation()
+	end
+
+end
+
+--一键开启
+function LianBaoActivityMainLayer:_onBuyAll( decodeBuffer )
+
+	local openIds = rawget(decodeBuffer, "buy_id") or {}
+
+	local LianBaoRewardInfo = require("app.cfg.lianbao_reward_info")
+
+	local goods = {}
+	for i=1, #openIds do
+		local good = LianBaoRewardInfo.get(openIds[i])
+		assert(good, " lianbao_reward_info:can not find id="..openIds[i])
+		if good then
+			goods[#goods+1] = {type=good.type, value=good.value, size=good.size}
+		end
+	end
+
+	G_Popup.awardSummary(goods, 
+		nil, nil, function ( ... )
+            self:_setUseStone()
+			self:_updateView()
+			self:_playRefreshAnimation()
+		end)
+
+end
+
+--单开
+function LianBaoActivityMainLayer:_onBuyOne( decodeBuffer )
+
+	local index = rawget(decodeBuffer, "index") or 0
+	local openId = rawget(decodeBuffer, "buy_id") or {}
+	local awardId = #openId > 0 and openId[1] or 0
+
+	--单个打开
+	if awardId > 0 and index > 0 then
+
+        self._layerColor:setTouchEnabled(true)   --禁止其他操作
+
+        --先收到购买消息，如果此时是最后开的一个，则刷新延迟
+        if G_Me.lianBaoActivityData:isAllPosOpen() then
+        	self._refreshDelayId = index
+        end
+
+		--挂盘打开动画
+		self._wheelItems[index]:addOpenEffect(awardId, function()
+
+			--刷新延迟是不立即取消屏蔽触摸，其他情况可连续点击
+			if self._refreshDelayId <= 0 then
+                -- print("oooooooooooooooooooooopen delayyyyyyy")
+				self._layerColor:setTouchEnabled(false)  --挂盘打开动画结束
+			end
+
+			local LianBaoRewardInfo = require("app.cfg.lianbao_reward_info")
+
+			local award = LianBaoRewardInfo.get(awardId)
+			if award then
+				local good = {type=award.type, value=award.value, size=award.size}
+				local goods = {good}
+
+				G_Popup.awardTips(goods,
+					function ( ... )
+                        self:_setUseStone()
+						self:_updateView()
+						if self._refreshDelayId == index then
+                            -- print("oooooooooooooooooooooopen all")
+							self:_playRefreshAnimation()
+						end					
+					end)
+			end
+		end)
+
+	end
+	
+
+end
+
+--收到购买成功通知
+function LianBaoActivityMainLayer:_onBuyResult( decodeBuffer )
+	-- body
+	if(decodeBuffer ~= nil and decodeBuffer.ret == 1)then
+
+		local index = rawget(decodeBuffer, "index") or 0
+
+		--一键开启
+		if index == 0 then
+			self:_onBuyAll(decodeBuffer)
+		else
+			self:_onBuyOne(decodeBuffer)
+		end
+
+	end
+end
+
+
+return LianBaoActivityMainLayer

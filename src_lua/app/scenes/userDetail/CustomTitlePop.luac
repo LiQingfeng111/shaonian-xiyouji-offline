@@ -1,0 +1,358 @@
+--CustomTitlePop.lua
+
+--[====================[
+
+   	定制称号弹框
+    基于角色改名弹框修改
+    功能：通过活动道具激活定制称号功能
+    
+]====================]
+local CustomTitlePop = class("CustomTitlePop", function()
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local cool_name_info = require("app.cfg.cool_name_info")
+
+local TITLE_MIN_LENGTH = 1   -- 称号最小长度（字符数）
+local TITLE_MAX_LENGTH = 4   -- 称号最大长度（字符数）
+local CUSTOM_TITLE_ID = 999  -- 定制称号在cool_name_info中的ID
+
+function CustomTitlePop:ctor(itemId, titleId)
+	self:setNodeEventEnabled(true)
+	self._itemId = itemId  -- 激活道具ID
+	self._titleId = titleId  -- 称号ID（可选，优先使用）
+	self._csbNode = nil
+	self._editBox = nil
+	self._titleConfig = nil  -- 定制称号配置
+end
+
+function CustomTitlePop:_initUI()
+	self:setPosition(display.cx, display.cy)
+	-- 复用改名弹窗的CSB文件
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("UserDetailRenamePop","userDetail"))
+	self:addChild(self._csbNode)
+
+	-- 修改标题为"定制称号"
+	UpdateNodeHelper.updateCommonSmallPop(self, G_lang.get("custom_title_popup_title"))
+
+	-- 修改提示文字
+	self._csbNode:updateLabel("Text_rename_tip", {text=G_lang.get("custom_title_input_tip")})
+	
+	-- 显示道具激活信息
+	local costFreeLabel = self._csbNode:updateLabel("Text_cost_free", {text=G_lang.get("custom_title_cost_info")})
+	costFreeLabel:setVisible(true)
+	local costPanel = self._csbNode:updatePanel("Panel_cost", {visible=false})
+
+	-- 创建输入框
+	self._editBox = require("app.scenes.activity.ActivityUIHelper").createEditBox({
+		pos = cc.p(-226, 17),
+		size = cc.size(450, 35),
+		placeHolder = G_lang.get("custom_title_input_placeholder")
+	})
+	self._csbNode:addChild(self._editBox)
+
+	-- 确认按钮
+	local btnConfirm = self._csbNode:getSubNodeByName("Button_confirm")
+	UpdateButtonHelper.updateNormalButton(btnConfirm, {
+    	state = UpdateButtonHelper.STATE_ATTENTION, 
+		desc = "确认定制",
+		callback = handler(self, self._onConfirm)
+	})
+
+end
+
+function CustomTitlePop:_onConfirm()
+	local content = tostring(self._editBox:getText())
+	local titleName = string.trim(content)
+
+
+	-- 1. 使用游戏统一的文字合法性检测（参考聊天输入）
+	if GlobalFunc.checkMatchText(titleName, TITLE_MAX_LENGTH, G_lang.get("custom_title_illegal_text")) then
+		return  -- checkMatchText返回true表示有错误
+	end
+
+	-- 2. 长度检查（中文字符）
+	local UTF8 = require("app.common.tools.Utf8")
+	local titleLength = UTF8.utf8len(titleName)
+	
+	if titleLength < TITLE_MIN_LENGTH then
+		G_Popup.tip(G_lang.get("custom_title_min_length_tip", {num = TITLE_MIN_LENGTH}))
+		return
+	end
+	
+	if titleLength > TITLE_MAX_LENGTH then
+		G_Popup.tip(G_lang.get("custom_title_max_length_tip", {num = TITLE_MAX_LENGTH}))
+		return
+	end
+
+	-- 3. 检查当前这个定制称号是否已经设置过（每个称号只能设置一次）
+	if self:_hasCurrentTitleRecord() then
+		G_Popup.tip("您已经设置过此定制称号，每个定制称号只能设置一次")
+		return
+	end
+
+	-- 4. 检查是否已有相同的定制称号
+	if self:_hasSameCustomTitle(titleName) then
+		G_Popup.tip(G_lang.get("custom_title_duplicate"))
+		return
+	end
+
+	-- 5. 显示确认对话框（强调此称号只能设置一次）
+	local confirmText = string.format("确定要将此定制称号设置为【%s】吗？\n\n注意：每个定制称号只能设置一次，设置后无法修改！", titleName)
+	require("app.common.ConfirmAlert").createConfirmText("定制称号确认", confirmText, function()
+		-- 创建定制称号
+		self:_createCustomTitle(titleName)
+		-- 在确认回调中关闭界面
+		self:removeFromParent(true)
+	end, function()
+		-- 取消回调，也关闭界面
+		self:removeFromParent(true)
+	end)
+end
+
+-- 检查当前这个定制称号是否已经设置过（每个称号只能设置一次）
+function CustomTitlePop:_hasCurrentTitleRecord()
+	-- 在登录模式下允许多次测试
+	if self:_isInLoginMode() then
+		return false
+	end
+	
+	-- 获取当前定制称号的ID
+	local currentTitleId = self:_getCustomTitleId()
+	if not currentTitleId then
+		return false
+	end
+	
+	-- 检查这个特定称号是否已经在称号数据中存在（已激活）
+	local coolNameList = G_Me.coolNameData._coolNameList or {}
+	return coolNameList[currentTitleId] ~= nil
+end
+
+-- 检查是否已有定制称号记录（保留原方法用于其他地方）
+function CustomTitlePop:_hasCustomTitleRecord()
+	local userData = self:_getUserData()
+	if not userData then return false end
+	
+	-- 在登录模式下允许多次测试
+	if self:_isInLoginMode() then
+		return false
+	end
+	
+	local customTitles = userData:getCustomTitles()
+	return #customTitles > 0
+end
+
+-- 检查是否已有相同的定制称号
+function CustomTitlePop:_hasSameCustomTitle(titleName)
+	-- 安全检查玩家已有的定制称号
+	local userData = self:_getUserData()
+	if not userData then return false end
+	return userData:hasCustomTitleByName(titleName)
+end
+
+-- 创建定制称号
+function CustomTitlePop:_createCustomTitle(titleName)
+	
+	-- 创建定制称号数据
+	local customTitleData = {
+		id = self:_generateCustomTitleId(),  -- 生成唯一ID
+		name = titleName,
+		describe = "玩家定制的专属称号",
+		color = 4,  -- 紫色品质
+		res_id = 6001,  -- 使用通用定制称号图标
+		create_time = G_ServerTime:getTime(),
+		item_id = self._itemId,  -- 记录激活道具ID
+		is_custom = true  -- 标记为定制称号
+	}
+	
+	-- 安全添加到用户数据
+	local userData = self:_getUserData()
+	if userData and userData.addCustomTitle then
+		userData:addCustomTitle(customTitleData)
+	end
+	
+	-- 保存到本地存储
+	self:_saveCustomTitleLocally(customTitleData)
+	
+	-- 发送给服务器
+	self:_sendCustomTitleToServer(customTitleData)
+end
+
+-- 生成定制称号唯一ID
+function CustomTitlePop:_generateCustomTitleId()
+	-- 使用时间戳+随机数生成唯一ID
+	local timestamp = G_ServerTime:getTime()
+	local random = math.random(1000, 9999)
+	return timestamp * 10000 + random
+end
+
+-- 保存定制称号到本地
+function CustomTitlePop:_saveCustomTitleLocally(titleData)
+	
+	-- 安全获取用户数据
+	local userData = self:_getUserData()
+	if not userData then
+		return
+	end
+	
+	-- 获取当前定制称号列表
+	local customTitles = userData:getCustomTitles()
+	
+	-- 保存到本地存储
+	local saveData = {
+		user_id = userData.id or 0,
+		custom_titles = customTitles
+	}
+	
+	-- 在登录模式下跳过本地存储
+	if self:_isInLoginMode() then
+		return
+	end
+	
+	-- 使用游戏的本地存储系统
+	local LocalDataHelper = require("app.common.LocalDataHelper")
+	LocalDataHelper.saveCustomTitles(saveData)
+end
+
+-- 发送定制称号到服务器
+function CustomTitlePop:_sendCustomTitleToServer(titleData)
+	-- 获取关联的称号ID
+	local titleId = self:_getCustomTitleId()
+	if titleId then
+		-- 发送到服务器，使用称号ID而不是道具ID
+		G_HandlersManager.coolNameHandler:sendCreateCustomTitle(titleData.name, titleId)
+	else
+		G_Popup.tip("定制称号配置错误")
+	end
+end
+
+function CustomTitlePop:onEnter()
+	-- 查找定制称号配置
+	self._titleConfig = self:_getCustomTitleConfig()
+	if not self._titleConfig then
+		G_Popup.tip("定制称号功能暂未开放")
+		self:removeFromParent(true)
+		return
+	end
+
+	-- 在登录界面或从称号界面进入时跳过道具检查
+	local isLoginMode = self:_isInLoginMode()
+	local isFromTitleInterface = (self._titleId ~= nil)  -- 如果传入了称号ID，说明是从称号界面进入的
+
+	if not isLoginMode and not isFromTitleInterface and not self:_hasActivationItem() then
+		G_Popup.tip("您没有定制称号激活道具")
+		self:removeFromParent(true)
+		return
+	end
+
+	self:_initUI()
+end
+
+function CustomTitlePop:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	self._editBox = nil
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+end
+
+-- 获取定制称号配置
+function CustomTitlePop:_getCustomTitleConfig()
+	-- 优先使用传入的称号ID
+	if self._titleId then
+		local config = cool_name_info.get(self._titleId)
+		if config then
+			return config
+		end
+	end
+	
+	-- 通过道具ID查找关联的称号配置
+	if self._itemId then
+		local itemInfo = G_ConfigHelper.get("item_info", self._itemId)
+		if itemInfo and itemInfo.item_value then
+			local titleId = itemInfo.item_value
+			local config = cool_name_info.get(titleId)
+			if config then
+				return config
+			end
+		end
+	end
+	
+	-- 兼容旧的固定ID方式
+	for i = 1, cool_name_info.getLength() do
+		local config = cool_name_info.indexOf(i)
+		if config and config.id == CUSTOM_TITLE_ID then
+			return config
+		end
+	end
+	
+	return nil
+end
+
+-- 获取定制称号ID
+function CustomTitlePop:_getCustomTitleId()
+	-- 优先使用传入的称号ID
+	if self._titleId then
+		return self._titleId
+	end
+	
+	-- 通过道具ID查找关联的称号ID
+	if self._itemId then
+		local itemInfo = G_ConfigHelper.get("item_info", self._itemId)
+		if itemInfo and itemInfo.item_value then
+			return itemInfo.item_value
+		end
+	end
+	
+	-- 兼容旧的固定ID方式
+	return CUSTOM_TITLE_ID
+end
+
+-- 检查是否有激活道具
+function CustomTitlePop:_hasActivationItem()
+	if not self._itemId then return false end
+	
+	-- 检查背包中是否有指定道具
+	local itemCount = G_Me.propsData:getPropItemNum(self._itemId)
+	return itemCount > 0
+end
+
+-- 检查是否在登录模式下（用于跳过某些验证）
+function CustomTitlePop:_isInLoginMode()
+	-- 检查当前场景是否是登录场景
+	local scene = cc.Director:getInstance():getRunningScene()
+	if scene and scene.getName then
+		local sceneName = scene:getName()
+		return sceneName == "LoginScene" or sceneName == "LoginLayer"
+	end
+	
+	-- 检查是否在登录状态
+	if not G_Me or not G_Me.userData or not G_Me.userData.id or G_Me.userData.id == 0 then
+		return true
+	end
+	
+	return false
+end
+
+-- 安全获取用户数据
+function CustomTitlePop:_getUserData()
+	if not G_Me or not G_Me.userData then
+		-- 在登录模式下创建临时用户数据
+		if self:_isInLoginMode() then
+			return {
+				id = 0,
+				getCustomTitles = function() return {} end,
+				setCustomTitles = function() end,
+				addCustomTitle = function() end,
+				hasCustomTitleByName = function() return false end
+			}
+		end
+		return nil
+	end
+	return G_Me.userData
+end
+
+return CustomTitlePop

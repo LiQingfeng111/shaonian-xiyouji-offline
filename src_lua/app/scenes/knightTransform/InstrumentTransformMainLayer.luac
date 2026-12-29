@@ -1,0 +1,540 @@
+--
+-- Author: Mol
+-- Date: 2018-03-05
+--
+--法宝幻化
+local InstrumentTransformMainLayer = class("InstrumentTransformMainLayer",function()
+	return cc.Layer:create()
+end)
+
+local UpdateButtonHelper 			= require("app.common.UpdateButtonHelper")
+local ConfigHelper 					= require("app.common.ConfigHelper")
+local TypeConverter					= require("app.common.TypeConverter")
+
+function InstrumentTransformMainLayer:ctor()
+	self._csbNode 			= nil
+	self._selectInfo 		= {} 	--法宝选择信息
+	self._toId 				= nil 	--要幻化成法宝baseId
+	self._aroundEffect 		= nil 	--幻化按钮流光特效
+	self._bgEffect 			= nil 	--场景特效
+	self._touchLockLayer 	= nil
+
+	self:setNodeEventEnabled(true)
+end
+
+function InstrumentTransformMainLayer:onEnter()
+
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("InstrumentTransformLayer", "knightTransform"))
+	self:addChild(self._csbNode)
+	--适配
+	self._csbNode:setContentSize(display.width, display.height)
+	ccui.Helper:doLayout(self._csbNode)
+	self:_initUI()
+	self:_addBgEffect()
+	self:_updateUI()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_INSTRUMENT_TRANSFORM_CHOICE_FROM, self._onChoiceFrom, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_INSTRUMENT_TRANSFORM_CHOICE_TO, self._onChoiceTo, self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_INSTRUMENT_TRANSFORM_SUCCESS, self._onTransformSuccess, self)
+end
+
+--初始化数据
+function InstrumentTransformMainLayer:_initData()
+	local selectIds = {}
+	local selectData = self._selectInfo.selectData
+	self._selectInfo.selectIds = selectIds
+	self._selectInfo.selectOneId = nil
+
+	for kId,v in pairs(selectData) do
+		if ConfigHelper.get("instrument_transform_info",self._selectInfo.selectType,v) then
+			selectIds[#selectIds + 1] = v
+			
+			if self._selectInfo.selectOneId == nil then
+				self._selectInfo.selectOneId = v
+			end
+		else
+			selectData[kId] = nil
+		end
+	end
+end
+
+function InstrumentTransformMainLayer:_initUI()
+	--选择幻化法宝的按钮
+	local fromChoiceButton = self._csbNode:updateButton("Button_choice_from", function()
+		self:_openChoiceFromLayer()
+	end)
+	self:_addSpark2Button(fromChoiceButton)
+
+	--选择幻化成哪个法宝的按钮
+	local toChoiceButton = self._csbNode:updateButton("Button_choice_to", function()
+		self:_openChoiceToLayer()
+	end)
+	self:_addSpark2Button(toChoiceButton)
+	--幻化
+	local transformButton = self._csbNode:getSubNodeByName("ProjectNode_transform")
+	UpdateButtonHelper.updateBigButton(transformButton,{
+		desc  = G_lang.get("lang_knight_transfrom_btn_text"),
+		state = UpdateButtonHelper.STATE_ATTENTION,
+		callback = handler(self,self._onTransformClick)
+	})
+	
+	self._csbNode:updateButton("Button_pack", function()
+		G_ModuleDirector:pushModule(nil, function()
+			return require("app.scenes.pack.PackInstrumentMaterialScene").new(1)
+		end)
+	end)
+	self._csbNode:updateLabel("Text_pack", {
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+	})
+	--幻化提示
+	self._csbNode:updateLabel("Text_tip",{
+		text = G_lang.get("lang_instrumentTransform_choice_to_tip"),
+		outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+	})
+
+	self._csbNode:getSubNodeByName("Node_item_cost1"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_item_cost2"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self._csbNode:getSubNodeByName("Node_choice"):setChildrenTxtOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+
+	--已选择法宝/碎片数量
+	self._csbNode:updateLabel("Text_choice_title",G_lang.get("lang_instrumentTransform_choose_1"))
+
+	local layer = ccui.Layout:create()
+	self._touchLockLayer = layer
+	layer:setContentSize(display.width,display.height)
+	layer:setTouchEnabled(false)
+	self:addChild(layer,1)
+end
+
+function InstrumentTransformMainLayer:_addBgEffect()
+	if G_GameSetting:isEffectEnabled() then
+		self._bgEffect = require("app.effect.EffectNode").new("effect_BG_lianhuatai")
+		self._bgEffect:play()
+		self._bgEffect:setPosition(display.cx, display.cy)
+		self:addChild(self._bgEffect, 3)
+	end
+end
+
+function InstrumentTransformMainLayer:_updateUI()
+	self:_updateImage()
+	self:_updatePartUI()
+end
+--移除流光特效
+function InstrumentTransformMainLayer:_removeRoudEffect()
+	if self._aroundEffect then
+		self._aroundEffect:removeFromParent()
+		self._aroundEffect = nil
+	end
+end
+--更新UI
+function InstrumentTransformMainLayer:_updatePartUI()
+	local selectIds = self._selectInfo.selectIds
+	self:_removeRoudEffect()
+
+	local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+	local itemCostNode1 = self._csbNode:getSubNodeByName("Node_item_cost1") --限时消耗
+	local itemCostNode2 = self._csbNode:getSubNodeByName("Node_item_cost2") --正常消耗
+	itemCostNode1:setVisible(false)
+	itemCostNode2:setVisible(false)
+	if selectIds and #selectIds > 0 and self._toId then
+		--幻化消耗的道具UI更新,优先限时类道具
+		local itemCost = self:getCost(self._toId,selectIds)
+		local totalSize = itemCost.size
+		local costSize1 = G_Responder.getNumByTypeAndValue(itemCost.type,itemCost.valueBound)
+		costSize1 = math.min(costSize1,totalSize)
+		if costSize1 > 0 then
+			local costParam = {
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				type = itemCost.type,
+				value = itemCost.valueBound,
+				size = costSize1,
+			}
+			local cParams = TypeConverter.convert(costParam)
+			itemCostNode1:updateLabel("Text_item_title",G_lang.get("lang_knight_transfrom_item_cost_title",{itemName = cParams.cfg.name}))
+			UpdateNodeHelper.updateCommonCostMiniNode(itemCostNode1:getSubNodeByName("ProjectNode_cost"),costParam)
+			itemCostNode1:setVisible(true)
+		end
+
+		if costSize1 < totalSize then
+			local costParam = {
+				outlineColor = G_Colors.COLOR_SCENE_OUTLINE,
+				type = itemCost.type,
+				value = itemCost.value,
+				size = totalSize - costSize1,
+			}
+			local cParams = TypeConverter.convert(costParam)
+			itemCostNode2:updateLabel("Text_item_title",G_lang.get("lang_knight_transfrom_item_cost_title",{itemName = cParams.cfg.name}))
+			UpdateNodeHelper.updateCommonCostMiniNode(itemCostNode2:getSubNodeByName("ProjectNode_cost"),costParam)
+			itemCostNode2:setVisible(true)
+		end
+
+		--给幻化按钮添加流光特效
+		local haveItemNum = G_Responder.getNumByTypeAndValue(itemCost.type,itemCost.value) + costSize1
+		if haveItemNum >= itemCost.size then
+			local RoundEffectHelper = require("app.common.RoundEffectHelper")
+			self._aroundEffect = RoundEffectHelper.addBigBtnRoundEffect(self._csbNode:getSubNodeByName("ProjectNode_transform"))
+		end
+	end
+	--更新法宝包裹效果
+	local btnPack = self._csbNode:getSubNodeByName("Button_pack")
+	local packRedPoint = btnPack:getSubNodeByName("Image_red_dot")
+	local isFragShowRed = G_Me.fragmentData:canComposeByType(5)
+	packRedPoint:setVisible(isFragShowRed)
+	--更新左右选择按钮可见性
+	self._csbNode:getSubNodeByName("Button_choice_from"):setVisible(self._selectInfo.selectOneId == nil)
+	self._csbNode:getSubNodeByName("Button_choice_to"):setVisible(self._selectInfo.selectOneId ~= nil and self._toId == nil)
+	--虚影
+	self._csbNode:getSubNodeByName("Image_ba_xuying"):setVisible(self._selectInfo.selectOneId == nil)
+end
+--更新图片
+function InstrumentTransformMainLayer:_updateImage()
+	local selectIds = self._selectInfo.selectIds
+
+	local leftinstrumentNode = self._csbNode:getSubNodeByName("Node_knight_left")
+	local rightinstrumentNode = self._csbNode:getSubNodeByName("Node_knight_right")
+	leftinstrumentNode:removeAllChildren()
+	rightinstrumentNode:removeAllChildren()
+
+	--更新左边法宝
+	local selectType = self._selectInfo.selectType
+	local serverData =nil
+	if self._selectInfo.selectOneId then
+		
+		local firstKId = self._selectInfo.selectOneId
+		local instrumentImg = self:_createInstrumentImage(selectType,firstKId,true,handler(self,self._openChoiceFromLayer))
+		
+		leftinstrumentNode:addChild(instrumentImg)
+		instrumentImg:setName("leftKnight")
+
+		--法宝选择数量大于1才显示，碎片永远显示
+		local choiceNode = self._csbNode:getSubNodeByName("Node_choice")
+		local counts = 0
+		local textNum = nil
+
+		if self._selectInfo.selectType == TypeConverter.TYPE_INSTRUMENT then
+			choiceNode:setVisible(#selectIds > 1)
+			counts = #selectIds
+			textNum = G_lang.get("lang_instrumentTransform_choose_1")
+		else 
+			for i = 1,#selectIds do
+				counts = counts + G_Me.fragmentData:getFragNumByID(selectIds[i])
+			end
+			choiceNode:setVisible(true)
+			textNum= G_lang.get("lang_instrumentTransform_choose_2")
+		end
+		choiceNode:updateLabel("Text_choice_title",textNum)
+		choiceNode:updateLabel("Text_choice_num",counts)
+	else
+		self._csbNode:getSubNodeByName("Node_choice"):setVisible(false)
+	end
+	--更新右边法宝，法宝形象不会变
+	if self._selectInfo.selectOneId and self._toId then
+		local instrumentImg = self:_createInstrumentImage(selectType,self._toId,false,handler(self,self._openChoiceToLayer))
+		rightinstrumentNode:addChild(instrumentImg)
+		instrumentImg:setName("rightKnight")
+	end
+end
+
+function InstrumentTransformMainLayer:_onChoiceFrom(selectInfo)
+
+	--若选择档次不同，需清除要幻化的法宝
+	if self._selectInfo.selectIndex ~= selectInfo.selectIndex then
+		self._selectInfo.selectIndex = selectInfo.selectIndex
+		self._toId = nil
+	end
+
+	self._selectInfo.selectData = selectInfo.selectData
+	self._selectInfo.selectType = selectInfo.selectType
+
+	self:_initData()
+
+	self._toId = nil
+	
+	self:_updateUI()
+end
+
+function InstrumentTransformMainLayer:_onChoiceTo(toId)
+	self._toId = toId
+	self:_updateUI()
+end
+--更新Image
+function InstrumentTransformMainLayer:_createInstrumentImage(kType,kId,isFrom,clickCallBack)
+	local insTranInfo = nil
+
+	if kType == TypeConverter.TYPE_INSTRUMENT then
+		--法宝
+		insTranInfo = ConfigHelper.get("instrument_material_info",kId)
+	elseif kType == TypeConverter.TYPE_FRAGMENT then
+		--碎片
+		insTranInfo = ConfigHelper.get("fragment_info",kId)
+	end
+
+
+	local imageUrl = G_Url:getImage_instrument(insTranInfo.res_id)
+	local instrumentImage = ccui.ImageView:create(imageUrl)
+
+	instrumentImage:loadTexture(imageUrl)
+    instrumentImage:setAnchorPoint(cc.p(0.5,0.5))
+    instrumentImage:setPositionY(100)
+	instrumentImage:setScale(0.8)
+    instrumentImage:runAction(cca.loop(cca.seq({cca.moveBy(1.5,0,8),cca.moveBy(1.5,0,-8)})))
+    self:_addKnightImageTouchListeber(instrumentImage,clickCallBack)
+	instrumentImage:setTouchEnabled(true)
+
+	return instrumentImage
+end
+--Image点击动画
+function InstrumentTransformMainLayer:_addKnightImageTouchListeber(instrumentImage,clickCallBack)
+	instrumentImage:addTouchEventListener(function(sender,state)
+		if state == ccui.TouchEventType.began then
+			G_AudioManager:playSoundById(52)
+			instrumentImage:setScale(0.85)
+		elseif state == ccui.TouchEventType.ended then
+			instrumentImage:setScale(0.8)
+			if type(clickCallBack) == "function" then
+				clickCallBack()
+			end
+		elseif state == ccui.TouchEventType.canceled then
+			instrumentImage:setScale(0.8)
+		end
+	end)
+end
+
+--给按钮加闪烁特效
+function InstrumentTransformMainLayer:_addSpark2Button(node)
+	local fadeout = cc.FadeTo:create(1, 80)
+    local fadein = cc.FadeTo:create(1, 255)
+    local seq = cc.Sequence:create(fadeout, fadein)
+    local repeatAction = cc.RepeatForever:create(seq)
+    node:runAction(repeatAction)
+end
+--计算幻化消耗
+function InstrumentTransformMainLayer:getCost(toId,selectIds)
+
+	local toInfo = ConfigHelper.get("instrument_transform_info",self._selectInfo.selectType,toId)
+	--TYPE_INSTRUMENT
+	local cost = #selectIds * toInfo.transform_size
+
+	if self._selectInfo.selectType == TypeConverter.TYPE_FRAGMENT then
+		cost = 0
+		for i = 1,#selectIds do
+			cost = cost + G_Me.fragmentData:getFragNumByID(selectIds[i]) *	toInfo.transform_size
+		end
+	end
+
+	local itemInfo = {
+		type  = toInfo.transform_type,
+		value = toInfo.transform_value,
+		valueBound = toInfo.transform_bound_value,  --限时道具类型
+		size  = cost
+	}
+
+	return itemInfo
+end
+--幻化成功
+function InstrumentTransformMainLayer:_onTransformSuccess(data)
+	local selectIds = self._selectInfo.selectIds or {}
+	self._selectInfo = {}
+	self._toId = nil
+	self:_playTransformSuccessEffect(data.awards)
+	self._csbNode:getSubNodeByName("Node_choice"):setVisible(false)
+	self._touchLockLayer:setTouchEnabled(true)
+	self:_removeRoudEffect()
+end
+
+--播放幻化成功的特效
+function InstrumentTransformMainLayer:_playTransformSuccessEffect(awards)
+	local leftInstrumentNode = self._csbNode:getSubNodeByName("Node_knight_left")
+	local rightInstrumentNode = self._csbNode:getSubNodeByName("Node_knight_right")
+	local rightImgage = ccui.Helper:seekNodeByName(rightInstrumentNode,"rightKnight")
+	if rightImgage then 
+		rightImgage:setVisible(false)
+	end
+
+	G_AudioManager:playSoundById(9146)
+	local effect1 = self:_createEffectNode("effect_knight_transform_1",function(eventName)
+		if eventName == "finish" then
+			--播放左边的特效之后播右边特效
+			local effect2 = self:_createEffectNode("effect_knight_transform_2",function(eventName)
+				if eventName == "finish" then
+					G_Popup.awardTips(awards)
+					if rightImgage then
+						rightImgage:setVisible(true)
+						rightImgage:setScale(0.8)
+					end
+					self:_onTransformSuccessFinish()
+				end
+			end)
+			rightInstrumentNode:addChild(effect2)
+			
+			local effect5 = self:_createEffectNode("effect_knight_transform_5")
+			rightInstrumentNode:addChild(effect5,1)
+
+			local action = cc.Sequence:create(cc.DelayTime:create(0.15),cc.CallFunc:create(function()
+				local effect3 = self:_createEffectNode("effect_knight_transform_3")
+				rightInstrumentNode:addChild(effect3,1)
+			end))
+			rightInstrumentNode:runAction(action)
+			self:_playTransformSuccessRightEffect()
+		end
+	end)
+	local effect5 = self:_createEffectNode("effect_knight_transform_5")
+	leftInstrumentNode:addChild(effect1)
+	leftInstrumentNode:addChild(effect5)
+	self:_playTransformSuccessLeftEffect()
+end
+
+function InstrumentTransformMainLayer:_onTransformSuccessFinish()
+	self:_updatePartUI()
+	self._touchLockLayer:setTouchEnabled(false)
+end
+
+--幻化成功左边法宝动作特效
+function InstrumentTransformMainLayer:_playTransformSuccessLeftEffect()
+	local leftInstrumentNode = self._csbNode:getSubNodeByName("Node_knight_left")
+	local instrumentImage = ccui.Helper:seekNodeByName(leftInstrumentNode,"leftKnight")
+	if instrumentImage == nil then return end
+
+	local scaleAction = cc.ScaleTo:create(0.08,0.8)
+	local moveAction = cc.EaseSineIn:create(cc.MoveBy:create(0.08,cc.p(0,600)))
+	local removeSelf = cc.RemoveSelf:create()
+
+	local seqAction = cc.Sequence:create(scaleAction,moveAction,removeSelf)
+	instrumentImage:runAction(seqAction)
+end
+
+--幻化成功右边法宝动作特效
+function InstrumentTransformMainLayer:_playTransformSuccessRightEffect()
+	local rightInstrumentNode = self._csbNode:getSubNodeByName("Node_knight_right")
+	local instrumentImage = ccui.Helper:seekNodeByName(rightInstrumentNode,"rightKnight")
+	if instrumentImage == nil then return end
+	instrumentImage:setTouchEnabled(false)
+	instrumentImage:setScale(1)
+	local delayAction = cc.DelayTime:create(0.16)
+	local scaleActionBig = cc.ScaleTo:create(0.08,1.4)
+	local scaleActionSmall = cc.ScaleTo:create(0.08,1.2)
+	local finishFunc = cc.CallFunc:create(function()
+		local upDown = cc.Sequence:create(cc.MoveBy:create(1, cc.p(0, 10)), cc.MoveBy:create(1, cc.p(0, -10)))
+		local repeatAction = cc.RepeatForever:create(upDown)
+		instrumentImage:runAction(repeatAction)
+	end)
+
+	local seqAction = cc.Sequence:create(delayAction,scaleActionBig,scaleActionSmall,finishFunc)
+	instrumentImage:runAction(seqAction)
+end
+
+--创建特效
+function InstrumentTransformMainLayer:_createEffectNode(name,eventFunc)
+	local effect = require("app.effect.EffectNode").new(name,eventFunc)
+	effect:setPosition(0,0)
+	effect:setAutoRelease(true)
+	effect:play()
+
+	return effect
+end
+--选择幻化法宝，打开法宝列表
+function InstrumentTransformMainLayer:_openChoiceFromLayer()
+	local layer = require("app.scenes.knightTransform.InstrumentTransformChoiceLayer").new(self._selectInfo.selectData,self._selectInfo.selectType,self._selectInfo.selectIndex)
+    display.getRunningScene():addToPopupLayer(layer)
+end
+
+function InstrumentTransformMainLayer:_openChoiceToLayer()
+	local layer = require("app.scenes.knightTransform.InstrumentTransformChoiceToLayer").new(self._selectInfo)
+    display.getRunningScene():addToPopupLayer(layer)
+end
+
+function InstrumentTransformMainLayer:_onTransformClick()
+
+	local selectIds = self._selectInfo.selectIds
+
+	--判断是否选择了需要幻化的法宝
+	if selectIds == nil or #selectIds <= 0 then
+		G_Popup.tip(G_lang.get("lang_instrumentTransform_choice_from_tip"))
+		return
+	end
+
+	--判断是否选择幻化后的法宝
+	if self._toId == nil then
+		if self._selectInfo.selectType == TypeConverter.TYPE_INSTRUMENT then
+			G_Popup.tip(G_lang.get("lang_instrumentTransform_choice_to_tip_1"))
+		else
+			G_Popup.tip(G_lang.get("lang_instrumentTransform_choice_to_tip_2"))
+		end
+		return
+	end
+
+	--判断道具是否足够
+	local costParams = {}
+	local isCanTransform = true
+	local itemCost = self:getCost(self._toId,selectIds)
+	--判断限时情况
+	local costSize1 = G_Responder.getNumByTypeAndValue(itemCost.type,itemCost.valueBound)
+	if costSize1 > 0 then
+		costParams[#costParams+1] = {
+			type = itemCost.type,
+			value = itemCost.valueBound,
+			size = costSize1 > itemCost.size and itemCost.size or costSize1
+		}
+	end
+	if costSize1 < itemCost.size then
+		local params = {
+			type = itemCost.type,
+			value = itemCost.value,
+			size = itemCost.size - costSize1
+		}
+		isCanTransform = G_Responder.enoughGood(params)
+		costParams[#costParams+1] = params
+	end
+	if not isCanTransform then return end
+
+	--向服务器发送的数据
+	local sendData = {}
+	if self._selectInfo.selectType == TypeConverter.TYPE_INSTRUMENT then 
+		for i = 1,#selectIds do 
+			table.insert(sendData,{
+				Key = selectIds[i],
+				Value = 1
+			})
+		end
+	elseif self._selectInfo.selectType == TypeConverter.TYPE_FRAGMENT then
+		for i = 1,#selectIds do 
+			table.insert(sendData,{
+				Key = selectIds[i],
+				Value = G_Me.fragmentData:getFragNumByID(selectIds[i])
+			})
+		end		
+	end
+	--条件都满足，发幻化请求
+	G_Popup.newPopup(function()
+		return require("app.scenes.knightTransform.KnightTransformConfirmPop").new(self._selectInfo.selectType,costParams,function()
+			--取得物品
+			if self._toId == nil then
+				G_Popup.tip(G_lang.get("lang_knight_transfrom_tryagain_tip"))
+				return 
+			end
+			G_HandlersManager.knightTransformHandler:sendInstrumentMagic(sendData,self._toId)
+		end)
+	end)
+end
+
+function InstrumentTransformMainLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	if self._bgEffect then
+		self._bgEffect:removeFromParent()
+		self._bgEffect = nil
+	end
+
+	if self._touchLockLayer then
+		self._touchLockLayer:removeFromParent()
+		self._touchLockLayer = nil
+	end
+
+	self._aroundEffect = nil
+end
+
+return InstrumentTransformMainLayer

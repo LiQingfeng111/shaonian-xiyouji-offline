@@ -1,0 +1,283 @@
+--
+-- 推送礼包弹窗
+-- StarX
+--
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local UpdateNodeHelper = require "app.common.UpdateNodeHelper"
+local TimeLimitPushPop = class("TimeLimitPushPop", function()
+    return display.newNode()
+end)
+
+local itemScale = 0.75          --奖励物品缩放
+local downEffectZIndex = -1     --底层特效层级
+
+function TimeLimitPushPop:ctor(id)
+    self:setNodeEventEnabled(true)
+    self._csbNode = nil
+    self._id = id or 0
+    self._chosenIndex = 0
+    self._config = nil
+    self._timer = nil
+    self._dataList = {}
+    self._listView = nil
+end
+
+function TimeLimitPushPop:onEnter()
+    --本次登陆，不管有没有点击本日不再登陆，都不会再弹出
+    G_Me.userBehaviorData:setCommonCheck( "time_limit_push_com_pop" ,true)
+    self:_initUI()
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PUSH_GIFT_UPDATE, self._checkTabView, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_TIMELIMIT_PUSH_EXCHANGE, self._onGetAwards, self)
+end
+
+function TimeLimitPushPop:onExit()
+    uf_eventManager:removeListenerWithTarget(self)
+    self:_removeTimer()
+    if self._listView then
+        self._listView:removeFromParent()
+        self._listView = nil
+    end
+    if self._csbNode ~= nil then
+        self._csbNode:removeFromParent()
+        self._csbNode = nil
+    end
+    require("app.scenes.timeLimitPush.TimeLimitPushHelper").checkNeedPop()
+end
+
+function TimeLimitPushPop:_checkTabView()
+    self._dataList = G_Me.timeLimitPushData:getValidData()
+    if #self._dataList > 0 then
+        self._listView:updateCellNums(#self._dataList, true)
+        self._id = self._dataList[1].id
+        self:_updateView()
+    else
+        self:_removeTimer()
+        self:removeFromParent()
+    end
+end
+
+function TimeLimitPushPop:_onGetAwards(decodeBuffer)
+    self:_removeTimer()
+	G_Popup.awardTips(decodeBuffer.awards)
+	self:_checkTabView()
+end
+
+function TimeLimitPushPop:_addTimer()
+    self:_removeTimer()
+	self._timer = GlobalFunc.addTimer(1, handler(self, self._updateTimeLeft))
+    self:_updateTimeLeft()
+end
+
+--移除计时器
+function TimeLimitPushPop:_removeTimer()
+    if self._timer then
+        GlobalFunc.removeTimer(self._timer)
+        self._timer = nil
+    end
+end
+
+function TimeLimitPushPop:_updateTimeLeft()
+    local data = G_Me.timeLimitPushData:getDataById(self._id)
+    if data ~= nil then
+        local endTime = data.endTime
+        if endTime > 0 then
+            local leftSeconds = G_ServerTime:getLeftSeconds(endTime)
+            if leftSeconds < 1 then
+                self:_removeTimer()
+            else
+                local time = G_ServerTime:getLeftDHMSFormat(endTime)
+                self._csbNode:updateLabel("Text_time", G_lang.get("lang_push_gift_time", {time = time}))
+            end
+        end
+    end
+end
+
+function TimeLimitPushPop:_initUI()
+    self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("TimeLimitPushPop", "timeLimitPush"))
+    self:addChild(self._csbNode)
+    self:setPosition(display.cx,display.cy)
+
+    local npcNode = self._csbNode:getSubNodeByName("Node_npc")
+    local ActivityUIHelper = require("app.scenes.activity.ActivityUIHelper")
+    local knightSpine = ActivityUIHelper.createKnightImage(npcNode, 44002)
+    knightSpine:setPosition(-20,-20)
+
+    local panelBackground = self._csbNode:getSubNodeByName("Panel_background")
+    panelBackground:setSwallowTouches(true)
+    self._csbNode:getSubNodeByName("Button_close"):addClickEventListener(function()
+        self:removeFromParent()
+    end)
+
+    self._dataList = G_Me.timeLimitPushData:getValidData()
+    local listViewPanel = self._csbNode:getSubNodeByName("Panel_list")
+    listViewPanel:setSwallowTouches(true)
+	local viewW = listViewPanel:getContentSize().width
+	local viewH = listViewPanel:getContentSize().height
+	self._listView = require("app.ui.WListView").new(viewW, viewH, 110, 70, true)
+    self._listView:setCreateCell(function(view,idx)
+        local cell = require("app.scenes.timeLimitPush.TimelimitPushTabNode").new(handler(self, self._onClickTabBtn))
+        return cell
+    end)
+    self._listView:setUpdateCell(function(view,cell,idx)
+        cell:updateCell(self._dataList[idx+1],idx, self._chosenIndex,true)
+    end)
+    self._listView:setCellNums(#self._dataList, true)
+    listViewPanel:addChild(self._listView)
+
+    --添加特效
+    local panelSize = panelBackground:getContentSize()
+    local EffectNode = require "app.effect.EffectNode"
+    local effectBg = EffectNode.new("effect_push_gift")
+    local effectDown = EffectNode.new("effect_push_gift_down")
+    effectBg:setPosition(panelSize.width / 2, panelSize.height / 2)
+    effectDown:setPosition(panelSize.width / 2, panelSize.height - 200)
+    panelBackground:addChild(effectBg)
+    panelBackground:addChild(effectDown, downEffectZIndex)
+    effectBg:play()
+    effectDown:play()
+
+    UpdateButtonHelper.updateBigButton(
+        self._csbNode:getSubNodeByName("ProjectNode_pay"),
+        {
+            state = UpdateButtonHelper.STATE_ATTENTION,
+            callback = handler(self, self._onRechargeClicked)
+        }
+    )
+    self._csbNode:updateLabel("Text_checkBox",{text = G_lang.get("common_tip_checkbox_today")})
+    local checkBox = self._csbNode:getSubNodeByName("CheckBox_tip")
+    checkBox:addEventListener(handler(self, self._onClickCheckBox))
+    checkBox:setSelected(not G_Me.userBehaviorData:getDayTipSetting("time_limit_push_day_pop"))
+    self:_updateView()
+end
+
+--点击check--今日是否不再弹出
+function TimeLimitPushPop:_onClickCheckBox(sender, event)
+    if event == ccui.CheckBoxEventType.selected then
+        G_Me.userBehaviorData:setDayTipSetting("time_limit_push_day_pop")
+    else
+        G_Me.userBehaviorData:setDayTipSetting("time_limit_push_day_pop", 0)
+    end
+end
+
+function TimeLimitPushPop:_updateView()
+    local data = G_Me.timeLimitPushData:getDataById(self._id)
+    self._config = G_ConfigHelper.get("timelimit_push_gift", self._id)
+    for i = 1, #self._dataList do
+        local model = self._dataList[i]
+        if model.id == self._id then
+            self._chosenIndex = i - 1
+            break
+        end
+    end
+    local tabBg = self._csbNode:getSubNodeByName("Image_tab_bg")
+    local tabContentSize = tabBg:getContentSize()
+    tabBg:setContentSize(tabContentSize.width, 252 + 70 * #self._dataList)
+    --限时推送礼包只有一次购买机会
+    self._csbNode:updateLabel("Text_progress", "1/1")
+    --加富文本
+    local richText = self._csbNode:getSubNodeByName("Image_dialog"):getChildByName("top_tips")
+    if richText == nil then
+        richText = ccui.RichText:createWithContent(G_lang.get("lang_push_gift_desc", {desc = self._config.info}))
+        richText:ignoreContentAdaptWithSize(false)
+        richText:setContentSize(cc.size(200, 100))
+        richText:setTextHorizontalAlignment(cc.TEXT_ALIGNMENT_LEFT)
+        richText:pos(120,60)
+        richText:setName("top_tips")
+        self._csbNode:getSubNodeByName("Image_dialog"):addChild(richText)
+    else
+        richText:setRichText(G_lang.get("lang_push_gift_desc", {desc = self._config.info}))
+    end
+
+    --加特效
+    local panelBackground = self._csbNode:getSubNodeByName("Panel_background")
+    local numEffect = panelBackground:getChildByName("num_effect")
+    if numEffect then
+        numEffect:removeFromParent()
+    end
+    local panelSize = panelBackground:getContentSize()
+    local EffectNode = require "app.effect.EffectNode"
+    local effectNum = EffectNode.new("effect_push_gift_"..self._config.ratio)
+    effectNum:setName("num_effect")
+    effectNum:setPosition(panelSize.width / 2, panelSize.height / 2 + 110)
+    panelBackground:addChild(effectNum)
+    effectNum:play()
+
+    UpdateButtonHelper.updateBigButton(
+        self._csbNode:getSubNodeByName("ProjectNode_pay"),
+        {
+            desc = G_lang.get("lang_recharge_money", {num = self._config.rmb_cost})
+        }
+    )
+    self._listView:setScrollEnabled(#self._dataList > 3)
+    self:_updateChosenState()
+    self:_updateItemView()
+    self:_addTimer()
+end
+
+function TimeLimitPushPop:_updateChosenState(index)
+    if self._listView then
+        --self._btnListView:setLocation(index)   --会强制滑动按钮定位到顶格
+        local cells = self._listView:getCreatedCells()
+        for i=1, #cells do
+            cells[i]:switchChosenState(self._chosenIndex)
+        end
+    end
+end
+
+function TimeLimitPushPop:_onClickTabBtn(data)
+    self._id = data.id
+    self:_updateView()
+end
+
+function TimeLimitPushPop:_updateItemView()
+    local dropList = {}
+    for i = 1, 3 do
+        local itemType = self._config["type"..i]
+        if itemType > 0 then
+            dropList[#dropList + 1] = {
+                type = itemType,
+                value = self._config["value"..i],
+                size = self._config["size"..i],
+                isSuper = i <= 2 and self._config["is_light"..i] >= 1
+            }
+        end
+    end
+
+    local dropCon = self._csbNode:getSubNodeByName("Panel_content")
+    dropCon:removeAllChildren()
+	for i = 1, #dropList do
+        local item = require("app.common.CreateIconNodeHelper").createCommonIconItemNode()
+		local itemSize = item:getSubNodeByName("Image_icon_bg"):getContentSize()
+		local param = dropList[i]
+		param.nameVisible = false
+        UpdateNodeHelper.updateCommonIconItemNode(item, param)
+        item:setScale(itemScale)
+
+        item:setPositionX(((i - 1) % 3 * itemSize.width + 0.5 * itemSize.width) * itemScale + (i - 1) % 3 * 10)
+        item:setPositionY((itemSize.height - itemSize.height * (math.floor(i / 4)) + 0.5 * itemSize.height) * itemScale - (math.floor(i / 4) * 10))
+        require("app.scenes.activity.ActivityUIHelper").addFlashEffect(item,param.isSuper)
+		dropCon:addChild(item)
+    end
+end
+
+-- 点击充值按钮
+function TimeLimitPushPop:_onRechargeClicked()
+    local data = G_Me.timeLimitPushData:getDataById(self._id)
+    if data == nil then
+        return
+    end
+    if data.count >= 1 then --限时推送礼包只能购买一次
+        G_Popup.langTip("lang_timelimit_push_get_limit")
+        return
+    end
+    local extraParam = {
+        price = self._config.rmb_cost,
+        extraType = require("app.const.RechargeConst").RECHARGE_TIMELIMIT_PUSH,
+        param = self._id,
+        name = self._config.gift_name
+    }
+    require("app.common.CommonSimpleRechargeHelper").create(extraParam)
+end
+
+return TimeLimitPushPop

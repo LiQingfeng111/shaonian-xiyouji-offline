@@ -1,0 +1,402 @@
+--灵界宝箱
+local RealmBoxPop = class("RealmBoxPop",function()
+	return display.newNode()
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local TypeConverter = require("app.common.TypeConverter")
+
+function RealmBoxPop:ctor(onClose,isAuto,isFast,openCount )
+	-- body
+	self:setNodeEventEnabled(true)
+	self._onClose = onClose
+	self._index = G_Me.realmData:getCurIndex()
+	self._csbNode = nil
+	self._btnBack = nil
+	self._btnBack2 = nil
+	self._btnOpen = nil
+	self._leaveCount = 0
+	self._isFirstOpen = true
+	self._hadHidePreview = false
+	
+	--扫荡相关变量
+	self._isFastPk = isFast or false
+	self._isAuto = isAuto or false
+	--自动开启免费次数
+	self._openCount = openCount or 1
+	self._isFreeOpen = false
+	self._awardsList = {}
+end
+
+function RealmBoxPop:_initUI( ... )
+	-- body
+	self:setPosition(display.cx, display.cy)
+	self._csbNode = cc.CSLoader:createNode("csb/realm/RealmBoxPop.csb")
+	self:addChild(self._csbNode)
+
+    local btnBack = self._csbNode:getSubNodeByName("ProjectNode_back")
+    local btnBack2 = self._csbNode:getSubNodeByName("ProjectNode_back2")
+    local btnOpen = self._csbNode:getSubNodeByName("ProjectNode_open")
+
+    btnBack2:setVisible(false)
+	self._btnBack = btnBack
+	self._btnBack2 = btnBack2
+	self._btnOpen = btnOpen
+
+    UpdateButtonHelper.updateBigButton(btnBack,{
+    	desc = G_lang.get("common_btn_back"),
+    	state = UpdateButtonHelper.STATE_NORMAL,
+    	callback = function()
+    		self:_onBackHandler()
+    	end
+    })
+
+    UpdateButtonHelper.updateBigButton(btnBack2,{
+    	desc = G_lang.get("common_btn_back"),
+    	state = UpdateButtonHelper.STATE_NORMAL,
+    	callback = function()
+    		self:_onBackHandler()
+    	end
+    })
+
+    UpdateButtonHelper.updateBigButton(btnOpen,{
+    	desc = G_lang.get("common_btn_open"),
+    	state = UpdateButtonHelper.STATE_ATTENTION,
+    	callback = function()
+    		self:_sendOpenBox()
+    	end
+    })
+
+	--可能掉落
+	local panelAward = self._csbNode:getSubNodeByName("Panel_award")
+	local textTitleCanDrop = self._csbNode:getSubNodeByName("Text_title_can_drop")
+	textTitleCanDrop:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+	textTitleCanDrop:setPositionY(-3)
+	
+	local buildInfo = require("app.cfg.realm_building_info").get(self._index)
+	local dropList = GlobalFunc.getDropItems(buildInfo.drop_info)
+
+	local canDropList = {}
+
+	for i=1, #dropList do
+		local awardType = dropList[i].type
+		local awardValue = dropList[i].value
+		local awardMiniSize = dropList[i].minSize
+		local awardMaxSize = dropList[i].maxSize
+		canDropList[#canDropList+1] = {
+			type = awardType,
+			value = awardValue,
+			minSize = awardMiniSize,
+			maxSize = awardMaxSize,
+			disableTouch = true,
+		}
+	end
+	
+	local awardNum = #canDropList
+	local spaceX = 100
+	local offsetX = 320-(spaceX * awardNum)/2
+	local updateNodeHelper = require("app.common.UpdateNodeHelper")
+	local createIconNodeHelper = require("app.common.CreateIconNodeHelper")
+	local dropRuneStoneBoxs = require("app.const.RealmConst").DROP_RUNE_STONE_BOXS
+	for i=1,awardNum do
+		local icon = createIconNodeHelper.createCommonIconItemNode()
+		local xpos = offsetX+spaceX*(i-1) + spaceX*0.5
+		local ypos = 70
+		local itemData = canDropList[i]
+		icon:setPosition(xpos,ypos)
+		updateNodeHelper.updateCommonIconItemNode(icon,itemData)
+		panelAward:addChild(icon)
+		icon:setScale(0.8)
+		local strSize = "x("..tostring(itemData.minSize).."~"..tostring(itemData.maxSize)..")"
+		local textNum = cc.Label:createWithTTF(strSize,G_Path.getNormalFont(),20)
+		textNum:enableOutline(G_Colors.COLOR_SCENE_OUTLINE, 2)
+		textNum:setPosition(xpos,ypos-52)
+		panelAward:addChild(textNum)
+		if itemData.type == TypeConverter.TYPE_ITEM and dropRuneStoneBoxs[itemData.value] then
+			local img = display.newSprite(G_Url:getText_signet("w_img1_signet39"))
+	        icon:addChild(img)
+	        img:setPosition(-20, 40)
+		end
+	end
+
+	self:_refreshCost()
+
+    --宝箱待机动画
+    local nodeEffect = self._csbNode:getSubNodeByName("Node_effect")
+	local nodeOpen = display.newNode()
+	nodeOpen:setCascadeOpacityEnabled(true)
+	nodeEffect:addChild(nodeOpen)
+	local effectIdle = require("app.effect.EffectNode").new("effect_jct_bxx_1_r")
+	effectIdle:setScale(0.85)
+	effectIdle:play()
+	nodeOpen:addChild(effectIdle)
+
+	if self._isAuto then
+    	self:_setButtonBackCenter()
+    end
+
+    self:_validateAutoOpen()
+end
+
+--刷新消耗
+function RealmBoxPop:_refreshCost( ... )
+	-- body
+	if self._csbNode == nil then return end
+	local buildInfo = require("app.cfg.realm_building_info").get(self._index)
+	local functionId = buildInfo.shop_price
+
+	local openCount = G_Me.realmData:getBoxUseCount()
+	local CommonBuyCount = require("app.common.CommonBuyCount")
+	local maxNum,initNum,priceId = CommonBuyCount.getFuncCostValues(functionId)
+	self._leaveCount = maxNum + initNum - openCount
+
+	--免费
+	if openCount < initNum then
+		self._goldCost = 0
+		self._csbNode:updateLabel("Text_cost", {visible = false})
+		self._csbNode:updateImageView("Image_gold",{visible = false})
+		self._csbNode:updateLabel("Text_leave", {
+			text= G_lang.get("lang_realm_recruiting_free_this_time"),
+		})
+	else
+		local costGold,isReachMax,maxCount = CommonBuyCount.getFuncCostPrice(functionId,openCount - initNum + 1)
+		self._goldCost = costGold
+		self._csbNode:updateLabel("Text_cost", {visible = true,text = tostring(costGold)})
+		self._csbNode:updateImageView("Image_gold",{visible = true})
+		self._csbNode:updateLabel("Text_leave", {
+			text= G_lang.get("lang_tower_text_leave_count",{num = self._leaveCount}),
+		})
+	end
+
+	if self._leaveCount < 1 then
+		self:_setButtonBackCenter()
+	end
+end
+
+--按钮居中
+function RealmBoxPop:_setButtonBackCenter( ... )
+	-- body
+	local textLeave = self._csbNode:getSubNodeByName("Text_leave")
+	textLeave:setPositionX(0)
+	self._btnBack:setVisible(false)
+	self._btnBack2:setVisible(true)
+	self._btnOpen:setVisible(false)
+end
+
+--关闭界面
+function RealmBoxPop:_onBackHandler()
+	-- body
+	local buildInfo = require("app.cfg.realm_building_info").get(self._index)
+	local functionId = buildInfo.shop_price
+
+	local openCount = G_Me.realmData:getBoxUseCount()
+	
+	local CommonBuyCount = require("app.common.CommonBuyCount")
+	local maxNum,initNum,priceId = CommonBuyCount.getFuncCostValues(functionId)
+
+
+	--免费如果没使用，不给提示
+	if openCount < initNum then
+		if self._isFastPk and type(self._onClose) == "function" then
+			self._onClose(self._awardsList,true)
+		end
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_REALM_SHOW_HIDE_UI,nil,false,true)
+		self:setTouchEnabled(false)
+		self:removeFromParent(true)
+	elseif openCount >= maxNum+initNum  then
+		if(self._onClose ~= nil)then
+			self._onClose(self._awardsList)
+		end
+		self:setTouchEnabled(false)
+		self:removeFromParent(true)
+	else
+		--放弃购买，自动开箱不提示
+		if not self._isAuto then
+			require("app.common.ConfirmAlert").createConfirmText(nil,G_lang.get("lang_realm_box_leave_tips"),function()
+
+				if(self._onClose ~= nil)then
+					self._onClose(self._awardsList)
+				end
+				
+				self:setTouchEnabled(false)
+				self:removeFromParent(true)
+			end,nil,false)
+		else
+			--扫荡直接退出
+			if(self._onClose ~= nil)then
+				self._onClose(self._awardsList)
+			end
+			
+			self:setTouchEnabled(false)
+			self:removeFromParent(true)
+		end
+	end
+end
+--发送开宝箱协议
+function RealmBoxPop:_sendOpenBox( ... )
+	-- body
+	G_Responder.enoughGold(self._goldCost,function()
+		if require("app.scenes.realm.RealmUIHelper").isDataExpired() then
+			if(self._onClose ~= nil)then
+				self._onClose(self._awardsList)
+			end
+    		self:setTouchEnabled(false)
+    		self:removeFromParent(true)
+    	else
+			G_HandlersManager.realmHandler:sendRealmAction({1})
+		end
+	end)
+end
+
+--播放宝箱动画
+function RealmBoxPop:_playOpenEffect( isFirst,buffValue )
+	-- body
+	local nodeEffect = self._csbNode:getSubNodeByName("Node_effect")
+	nodeEffect:removeAllChildren(true)
+
+	local nodeAwards = self._csbNode:getSubNodeByName("Node_awards")
+	nodeAwards:removeAllChildren(true)
+
+	local awards = buffValue.award or {}
+
+	if isFirst and not self._isAuto then
+
+		G_AudioManager:playSoundById(9041)
+		local effectOpen = require("app.effect.EffectNode").new("effect_jct_bxx_2_r",function(event,frame,node)
+			if event == "ready_open" then
+				
+			elseif event == "open" then
+				G_AudioManager:playSoundById(9042)
+				self:_showAwards(awards)
+			elseif event == "finish" then
+			end
+		end)
+		effectOpen:play()
+		effectOpen:setScale(0.85)
+		effectOpen:setAutoRelease(true)
+		nodeEffect:addChild(effectOpen)
+
+	else
+
+		local effectOpen = require("app.effect.EffectNode").new("effect_jct_bxx_2_a_r",function(event,frame,node)
+			if event == "open" then
+				G_AudioManager:playSoundById(9042)
+				self:_showAwards(awards)
+			elseif event == "finish" then
+				self:performWithDelay(handler(self,self._validateAutoOpen), 0.1)
+				--self:_validateAutoOpen()
+			end
+		end)
+		effectOpen:setScale(0.85)
+		effectOpen:play()
+		effectOpen:setAutoRelease(true)
+		nodeEffect:addChild(effectOpen)
+
+	end
+
+end
+
+--显示奖励
+function RealmBoxPop:_showAwards( awards )
+	local nodeAwards = self._csbNode:getSubNodeByName("Node_awards")
+	self._csbNode:updateImageView("Image_title", {texture=G_Url:getText_system("txt_com_settl_get01")})
+	
+	if awards == nil or #awards < 1 then return end
+
+	for i=1,#awards do
+		self._awardsList[#self._awardsList + 1] = awards[i]
+	end
+
+	local updateNodeHelper = require("app.common.UpdateNodeHelper")
+	local offset = -#awards * 50 + (#awards - 1) * 10
+	for i=1 ,#awards do
+		local singleAwardData = awards[i]
+		
+		local icon = require("app.common.CreateIconNodeHelper").createCommonIconItemNode()
+	    nodeAwards:addChild(icon)
+		local params = {}
+		params.size = singleAwardData.size
+		params.value = singleAwardData.value
+		params.type = singleAwardData.type
+		params.disableTouch = true
+		params.nameVisible = true
+		params.sizeVisible = true
+		updateNodeHelper.updateCommonIconItemNode(icon,params)
+
+		icon:setPosition(offset,0)
+		icon:setScale(0)
+
+		local actionScale = cc.ScaleTo:create(0.3,1)
+		actionScale = cc.EaseBackOut:create(actionScale)
+		icon:runAction(actionScale)
+		offset = offset + 120 
+	end
+
+end
+
+--收到开启隐藏宝箱通知
+function RealmBoxPop:_onGetOpenBoxData( decodeBuffer )
+	local awards = rawget(decodeBuffer, "award") or {}
+	if decodeBuffer == nil or awards == nil then return end
+
+	local index = rawget(decodeBuffer, "index") 
+
+	if type(index) == "table" and index[1] and  index[1] > 0 then
+		if self._isFirstOpen == true then
+	    	UpdateButtonHelper.updateBigButton(self._btnOpen,{
+	    		desc = G_lang.get("common_btn_open"),
+	    	})
+	    	self:_playOpenEffect(true,decodeBuffer)
+		else
+	    	UpdateButtonHelper.updateBigButton(self._btnOpen,{
+	    		desc = G_lang.get("common_btn_open_again"),
+	    	})
+	    	self:_playOpenEffect(false,decodeBuffer)
+		end
+
+		self._isFirstOpen = false
+		self:_refreshCost()
+	end
+end
+
+function RealmBoxPop:onEnter( ... )
+	-- body
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_REALM_ACTION,self._onGetOpenBoxData,self)
+	self:_initUI()
+end
+
+function RealmBoxPop:onExit( ... )
+	-- body
+	self:stopAllActions()
+	uf_eventManager:removeListenerWithTarget(self)
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent(true)
+		self._csbNode = nil
+	end
+
+end
+
+--自动开宝箱相关-----------------------------
+--验证是否是自动开宝箱
+function RealmBoxPop:_validateAutoOpen()
+	-- body
+	--扫荡时自动开启免费次数宝箱
+	if self._isFastPk then
+		if not self._isFreeOpen then
+			self:_sendOpenBox()
+			self._isFreeOpen = true
+			return
+		end
+	end
+
+	if self._isAuto then
+		self._openCount = self._openCount - 1
+		if self._openCount >= 0 then
+			self:_sendOpenBox()
+		else
+			self:_onBackHandler()
+		end
+	end
+end
+
+return RealmBoxPop

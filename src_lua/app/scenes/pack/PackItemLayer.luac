@@ -1,0 +1,660 @@
+
+--[===========[
+	PackItemLayer
+    包裹消耗品列表
+    1.用于展示包裹消耗品
+    2.更新消耗品
+	3.创建失败时发送失败信息
+]===========]
+
+local PackItemLayer=class("PackItemLayer",function()
+    return display.newLayer()
+end)
+
+local PackItemCell = require "app.scenes.pack.PackItemCell"
+local PackConfigConst = require "app.scenes.pack.PackConfigConst"
+local TypeConverter = require "app.common.TypeConverter"
+local ItemConst = require "app.const.ItemConst"
+local ResTypeConst = require "app.const.ResTypeConst"
+local ItemInfo = require "app.cfg.item_info"
+
+function PackItemLayer:ctor(size, index, uData)
+    self:setNodeEventEnabled(true)
+    self._uData = uData or {}
+    self._size = size
+    self._index = index or 1
+    self._listView = nil --列表控件绑定
+    self._emptyBoard = nil
+    self._isClear = false
+    self._scheduler = nil
+
+    self._dataList = {}   --数据列表
+end
+
+function PackItemLayer:_initDatas()
+	self._dataList = {}
+	if self._index == PackConfigConst.ITEM_LIST_1 then
+		self._dataList = self:_getDataListByExclude()
+	elseif self._index == PackConfigConst.ITEM_LIST_2 then
+		self._dataList = G_Me.propsData:getItemsForEquipUprank()
+	elseif self._index == PackConfigConst.ITEM_LIST_3 then
+		self._dataList = G_Me.propsData:getAwakenItems()
+	end
+end
+
+function PackItemLayer:onEnter()
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVNET_USE_ITEM_SUCCESS, self._useItemSuccess,self) --使用成功的事件监听
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_ITEM_USE_MULTY, self._onMutyUse,self) --一键使用事件
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_SELECT_CONFIRM, self._onSelect,self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PACKAGE_REFRESH, self._updateItemCells, self) --非开箱类型物品使用监听
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_USE_DROP_ITEM_SUCCESS, self._useDropSuccess, self) --背包内drop类道具一键开启
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_USE_DROP_ITEM_NOTSUCCESS, self._useDropNotSuccess, self) --背包内drop类道具一键开启
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GLORY_BONUS_NTF,self._onGloryBonusNtf,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_GLORY_BONUS_SEND, self._onSendGloryBonus, self)
+
+	self:_initDatas()
+
+	self:_createTableView() --创建列表控件
+
+	self:_checkItemNum()
+
+	self._scheduler = GlobalFunc.addTimer(1,function()
+		self:_updateCountdown()
+	end)
+end
+
+function PackItemLayer:_onSelect(data)
+    if data.selectType == 1 then
+        self._uData.excludeTypeIndexs = data
+    elseif data.selectType == 2 then
+       self._uData.excludeColorIndexs = data
+    end
+    self:_updateItemCell(true)
+end
+
+function PackItemLayer:_getDataListByExclude()
+	local includeTypes = {}
+	local excludeColors = {}
+	local ItemSortInfo = require("app.cfg.item_sort_info")
+	local includeNums = 0
+	local itemLength = 0
+
+	for i = 1,ItemSortInfo.getLength() do
+		local cfg = ItemSortInfo.indexOf(i)
+		if cfg.function_type == 1 then
+			if self._isClear then
+				self._uData.excludeTypeIndexs[cfg.id] = true
+			end
+			if self._uData.excludeTypeIndexs[cfg.id] ~= true then
+				includeTypes[cfg.id] = true
+				includeNums = includeNums + 1
+			end
+			itemLength = itemLength + 1
+		end
+	end
+
+	local excludeColorNums = 0
+	if self._isClear then
+		self._uData.excludeColorIndexs = {
+			selectType = 2
+		}
+		excludeColors = nil
+	else
+		for k,v in pairs(self._uData.excludeColorIndexs) do
+			if k ~= "selectType" and v == true then
+				excludeColors[k] = true
+				excludeColorNums = excludeColorNums + 1
+			end
+		end
+	end
+
+	--不选一个品质也显示所有
+	if excludeColorNums == #G_Colors.COLOR_QUALITY then
+		excludeColors = nil
+	end
+
+
+	--全选显示所有,不选也显示所有
+	if includeNums == itemLength or includeNums == 0 then
+		return G_Me.propsData:getItemsDataByExclude(nil,excludeColors,self._uData.searchName)
+	else
+		return G_Me.propsData:getItemsDataByExclude(includeTypes,excludeColors,self._uData.searchName)
+	end
+end
+
+function PackItemLayer:onExit()
+    uf_eventManager:removeListenerWithTarget(self) -- 移除事件监听
+    if self._scheduler ~= nil then
+		GlobalFunc.removeTimer(self._scheduler)
+		self._scheduler = nil
+	end
+
+	self._dataList = {}
+	
+	self:_delNoItemTips()
+
+    if self._listView then
+	    self._listView:removeFromParent(true)
+	    self._listView = nil
+    end
+end
+
+--使用成功时的反馈飘字
+function PackItemLayer:_useItemSuccess(msg)
+	if not self:isVisible() then return end
+
+	if type(msg) ~= "table" then return end
+
+	local itemId = msg.id
+    local itemInfo = ItemInfo.get(itemId)
+    assert(itemInfo,"Could not find item_info with id:"..itemId)
+    local amount = rawget(msg,"amount") or 0
+	if rawget(msg, "awards") then
+		local awards = msg.awards or {}
+		--dump(awards)
+		--充值红包
+		if #awards > 0 then
+			--作假，增加一项充值额度，size为VIP经验/10，
+			--如果掉落个数调整了，这里可能也要调整
+			if itemInfo.item_type == ItemConst.ITEM_TYPE_RED_PACKET or 
+			   itemInfo.item_type == ItemConst.ITEM_TYPE_RED_PACKET2 or 
+			   itemInfo.item_type == ItemConst.ITEM_TYPE_RED_PACKET_IOS then
+				table.insert(awards,{
+					type=TypeConverter.TYPE_NEW_RES,
+					value=ResTypeConst.RECHARGE_LIMIT_ID,
+					size=awards[1].size/10
+				})
+			end
+		end
+		--在一键使用时，表现不一样
+		if itemInfo.item_type == ItemConst.ITEM_TYPE_GIFTBAG or itemInfo.item_type == ItemConst.ITEM_TYPE_GM_RECHARGE_POINT_LIMIT or itemInfo.item_type == ItemConst.ITEM_TYPE_DISOUNT_BOX and amount > 1 then
+
+			G_Popup.newPopup(function()
+				return require("app.scenes.pack.PackMultyUsePop").new(itemId,amount,awards,handler(self,self._useItem))
+			end)
+		else
+			if #awards >= 4 then
+				G_Popup.awardSummary(awards,nil,nil,function()
+					require("app.common.CollectionHelper").showHandBookActivePop()
+				end)
+			else
+				G_Popup.awardTips(awards,function()
+					require("app.common.CollectionHelper").showHandBookActivePop()
+				end)
+			end
+		end
+
+	elseif not self:_canUseBatch(itemId) then
+		if itemInfo.item_type == ItemConst.ITEM_TYPE_INSTRUMENT_FRAGMENT then --法宝碎片特殊判断
+			G_Popup.awardSummary({{
+				type = TypeConverter.TYPE_INSTRUMENT,
+				value = itemInfo.item_value,
+				size = 1
+			}},nil,nil,function()
+				require("app.common.CollectionHelper").showHandBookActivePop()
+			end)
+		else
+			G_Popup.tip(itemInfo.tips:len() == 0 and G_lang.get("lang_pack_item_use_success") or itemInfo.tips)
+		end
+	end
+	if itemId >= 5346 and itemId <= 5369 then
+		--请求获得三种真充卡的限制数据
+		G_HandlersManager.activityHandler:sendRefreshBtInfo()
+	end
+	self:_updateItemCell()
+end
+
+--drop类道具一键开启反馈
+function PackItemLayer:_useDropSuccess(msg)
+	if not self:isVisible() then return end
+	if type(msg) ~= "table" then return end
+    local hasAward = false --是否获得奖励
+	local fullAwardType = rawget(msg,"full_award_type") or 0
+	local fullAwardItem = nil
+	if fullAwardType ~= 0 then
+		fullAwardItem = require("app.cfg.resource_manage").get(fullAwardType)
+	end
+    if rawget(msg, "awards") then
+        local awards = msg.awards or {}
+		if #awards > 0 then
+			--有奖励 且有天书和神通，需要特殊处理
+			awards = self:_isSpecialAwards(awards)
+			hasAward = true
+			if fullAwardItem then --有奖励且消耗物品有包裹满，奖励弹框特殊提示处理
+				G_Popup.awardTips(awards,function()
+					require("app.common.CollectionHelper").showHandBookActivePop()
+				end,{
+					text = G_lang.get("lang_pack_drop_use_have_full",{pack_name = fullAwardItem.name}),
+					color = G_Colors.COLOR_POPUP_SPECIAL_NOTE
+				})
+			else --有奖励没有包裹满，常规奖励弹框处理
+				G_Popup.awardTips(awards,function()
+					require("app.common.CollectionHelper").showHandBookActivePop()
+				end)
+			end
+		end
+    end
+	if not hasAward then  --未获得奖励且消耗物品有包裹满，常规飘动文字提示处理
+		if fullAwardItem then
+			G_Popup.tip(G_lang.get("lang_pack_drop_use_have_full",{pack_name = fullAwardItem.name}))
+		end
+	end
+    self:_updateItemCell()
+end
+
+--背包一键开启，需要特殊处理的奖励（天书和神通）
+function PackItemLayer:_isSpecialAwards(awards)
+	local newAwards = {}
+	local PackMultyUsePop = require("app.scenes.pack.PackMultyUsePop")
+	newAwards = PackMultyUsePop:isHeavenBook(awards)
+	newAwards = PackMultyUsePop:isShenTong(newAwards)
+	return newAwards
+end
+
+--drop类道具一键开启失败反馈
+function PackItemLayer:_useDropNotSuccess(msg)
+	if not self:isVisible() then return end
+	if type(msg) ~= "table" then return end
+    local hasAward = false --是否获得奖励
+	local fullAwardType = rawget(msg,"full_award_type") or 0
+	local fullAwardItem = nil
+	if fullAwardType ~= 0 then
+		fullAwardItem = require("app.cfg.item_info").get(fullAwardType)
+	end
+
+	if not hasAward then  --未获得奖励且消耗物品超上限，常规飘动文字提示处理
+		if fullAwardItem then
+			G_Popup.tip(G_lang.get("lang_pack_drop_use_have_item_full",{pack_name = fullAwardItem.name}))
+		end
+	end
+    self:_updateItemCell()
+end
+
+--是否能批量使用 某些特殊道具
+function PackItemLayer:_canUseBatch(itemId)
+	return itemId == ItemConst.TI_LI_DAN_ID or itemId == ItemConst.JING_LI_DAN_ID
+    	or itemId == ItemConst.JIAO_YAO_LING_ID or itemId == ItemConst.PARADE_LING_ID
+    	or itemId == ItemConst.PARADE_LING_TEST_ID
+end
+
+
+--根据itemId判断使用情况
+function PackItemLayer:_useItem(itemId,openNum,isOneKey)
+	if not G_Me.propsData:checkItemHadCD(itemId) then
+		return
+	end
+	local openNum = openNum or 1
+	--使用道具前判断是否为活动道具，是否已过期
+	if G_Me.propsData:isOutTime(itemId) then
+		G_Popup.tip(G_lang.get("lang_pack_item_out_time"))
+		return
+	end
+	if not self:_isCanUseGoryBonusItem(itemId) then
+		return
+	end
+
+	--体力丹 精力丹 降妖令 批量使用
+    if self:_canUseBatch(itemId) then
+        G_Popup.buySingleConfirm(itemId)
+    else
+    	--其他类型
+		local itemInfo = ItemInfo.get(itemId)
+		--检测使用VIP礼包是否会造成背包溢出
+		if itemInfo.item_type == ItemConst.ITEM_TYPE_GIFTBAG and
+			G_Responder.isPackFull(TypeConverter.TYPE_ITEM, itemId) then
+	        return
+	    elseif G_Me.propsData.isMultiBoxItem(itemId) then
+	    	G_Popup.newSelectRewardTabPopup(function (depthParams, count)
+	    		local boxIdList = {}
+	    		local strArr = string.split(depthParams,"|")
+	    		for i = 1,#strArr do
+	    			local boxStr = string.split(strArr[i],":")
+	    			boxIdList[#boxIdList + 1] = {
+	    				Key = tonumber(boxStr[1]),
+	    				Value = tonumber(boxStr[2]),
+	    			}
+	    		end
+	            G_HandlersManager.PropsHandler:sendUseMultiItem(itemId,count,boxIdList)
+	        end, itemId,isOneKey)
+	    --家园风格道具
+	    elseif itemInfo.item_type == ItemConst.ITEM_TYPE_HOME_STYLE then
+	    	local styleId = itemInfo.item_value
+    		--永久性的要提示 有时效的不让使用
+    		if not G_Me.homelandData:checkStyleIsTimeLimited(styleId) then
+				local styleCfgInfo = require("app.cfg.home_style").get(styleId)
+				local tips = G_lang.get("homeland_text_transform_tips",{styleName=styleCfgInfo.name,num=styleCfgInfo.transfer_num})
+				require("app.common.ConfirmAlert").createConfirmText(nil,tips,function()
+	        		G_HandlersManager.PropsHandler:sendUseItem(itemId)
+	    		end)
+			end
+		elseif itemInfo.item_type == ItemConst.ITEM_TYPE_RECHARGE_MONTHCARD then
+			--月卡
+			local monthCardList = G_Me.monthCardData:getMonthCardList()
+			local monthCardUnit
+			for i = 1,#monthCardList do
+				if not monthCardList[i]:isUnlimited() then
+					monthCardUnit = monthCardList[i]
+				end
+			end
+			if monthCardUnit ~= nil then
+				local leftDay = monthCardUnit:getExpireDays() or 0
+				if leftDay > 0  and monthCardUnit:hasBeenBought() then
+					G_Popup.tip(G_lang.get("lang_monthcard_has_left_day",{num = leftDay}))
+					return
+				else
+					G_HandlersManager.PropsHandler:sendUseItem(itemId,openNum)
+				end
+			else
+				G_HandlersManager.PropsHandler:sendUseItem(itemId,openNum)
+			end
+		else
+   			G_HandlersManager.PropsHandler:sendUseItem(itemId,openNum)
+	    end
+   	end
+
+end
+
+--收到cell点击事件处理发送事件请求
+function PackItemLayer:_sendUseItem(itemCfg,isOneKey)
+	if not itemCfg then return end
+
+
+	local itemId = itemCfg.id
+	local buttonType = itemCfg.button_type
+	local functionId = itemCfg.function_id
+	self._uData.itemId = itemId
+
+	if buttonType == 0 then
+		return
+	end
+
+	if buttonType == 14 and functionId == G_FunctionConst.FUNC_DRESS_ENHANCE then
+		-- 时装强化有开放等级
+		local enhanceIsOpened, enhanceErrMsg = G_Responder.funcIsOpened(G_FunctionConst.FUNC_DRESS_ENHANCE)
+		local hasDress, noDressErrMsg = G_Me.dressData:hasDress(), G_lang.get("lang_dress_no_dress_tab_desc")
+		-- 如果没有时装，则也不开启
+		local noOpen, noOpenTips = false, ""
+		if not enhanceIsOpened then
+			noOpen, noOpenTips = not enhanceIsOpened, enhanceErrMsg
+		else
+			noOpen, noOpenTips = not hasDress, noDressErrMsg
+		end
+
+		if noOpen then
+			G_Popup.tip(noOpenTips)
+			return
+		end
+	end
+
+	if itemCfg.id == 5370 then
+	   local cfgdata = G_ConfigHelper.get("zhenchong_level_info",10)
+	   if G_Me.userData.level < cfgdata.level then
+		   local Popup = require("app.popup.Popup")
+		   Popup.tip("该道具使用等级是"..cfgdata.level.."级")
+		   return
+	   end
+   end
+
+ 	if itemCfg.id >= 5358 and itemCfg.id <= 5366 then
+		local cfgdata = G_ConfigHelper.get("zhenchong_level_info",itemCfg.id - 5357)
+		if G_Me.userData.level < cfgdata.level then
+			local Popup = require("app.popup.Popup")
+			Popup.tip("该道具使用等级是"..cfgdata.level.."级")
+			return
+		end
+	end
+
+	if itemCfg.id == 5359 then
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_TOUCH_AUTH_END, nil, false)
+		uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GUIDE_STEP, nil, false)
+	end
+	--使用或者一键使用 这里需要定义常量
+	local PackHelper = require("app.scenes.pack.PackHelper")
+	if PackHelper.isCanUseItem(itemId) then
+		self:_useItem(itemId,nil,isOneKey)
+	else
+		--三界游商未开启,则不能跳转，并提示
+		if functionId == G_FunctionConst.FUNC_SANJIE_MERCHANT and (not G_Me.sanjieMerchantData:isInOpenTime()) then
+			G_Popup.tip(G_lang.get("lang_sanjieMerchant_no_open"))
+			return
+		end
+
+		--家园风格道具
+		if itemCfg.item_type == ItemConst.ITEM_TYPE_HOME_STYLE then
+			local styleId = itemCfg.item_value
+			local isGet, isUsing, canUse, canActive = G_Me.homelandData:getStyleTypeState(styleId)
+			--拥有过 不再跳转
+			-- dump(itemCfg)
+			if isGet then
+				self:_useItem(itemId,nil,isOneKey)
+				return
+			end
+		end
+
+		G_Responder.funcIsOpened(functionId, function()
+			local param = nil
+			--节日活动特殊处理
+			if functionId == G_FunctionConst.FUNC_HOLIDAY_ACTIVITY or functionId == G_FunctionConst.FUNC_NEW_HOLIDAY_ACTIVITY then
+				local isOutTime, activityId = G_Me.propsData:isHolidayOutTime(itemId)
+				if not isOutTime and activityId > 0 then
+					param = {activityId}  --传入活动id
+				end
+			elseif functionId == G_FunctionConst.FUNC_COOLNAME then
+				param = {itemId}
+			elseif functionId == G_FunctionConst.FUNC_BEANS_ACTIVITY and not G_Me.beansActivityData:isShow() then
+				G_Popup.tip(G_lang.get("lang_beans_activity_txt_not_open"))
+				return
+			elseif functionId == G_FunctionConst.ITEM_COMPOSE then
+				local tabIndex = G_Me.propsData:getComposeTabIndexByItem(itemId)
+				--print("--------------------------------getComposeTabIndexByItem"..itemId.." "..tabIndex)
+				param = {tabIndex}
+			elseif functionId == G_FunctionConst.FUNC_DISCOUNT_ACTIVITY and not G_Me.discountActivtyData:isAtViewTime() then
+				G_Popup.tip(G_lang.get("lang_discount_not_open"))
+				return
+			elseif functionId == G_FunctionConst.FUNC_FORTREASURE and not G_Me.forTreasureData:isAtViewTime() then
+				G_Popup.tip(G_lang.get("common_text_activity_not_open"))
+				return
+			elseif functionId == G_FunctionConst.FUNC_CHAT_FRAME then
+				param = {itemId=itemId}
+			end
+			G_ModuleEntranceHelper.enterEntranceByFuncId(functionId, param)
+	    end)
+	end
+end
+
+function PackItemLayer:_updateItemCell(isReset)
+	self:_initDatas()
+	if self._listView then 
+		if isReset then
+			self._listView:setCellNums(#self._dataList,true)
+		else
+	    	self._listView:updateCellNums(#self._dataList)
+	    end
+	end
+    self:_checkItemNum()
+end
+
+function PackItemLayer:_updateItemCells(isReset)
+	self:_updateItemCell(isReset)
+end
+
+function PackItemLayer:updateItemCell(isReset)
+	self:_updateItemCell(isReset)
+end
+
+function PackItemLayer:updateView()
+	self._isClear = true
+	self:_updateItemCell(true)
+	self._isClear = false
+end
+
+--创建列表控件
+function PackItemLayer:_createTableView()
+	local isFirstPage = self._index == PackConfigConst.ITEM_LIST_1
+	local heightSpace = isFirstPage and 60 or 0
+	local size = self._size
+	local wListPosY = isFirstPage and 0 or -90
+	local curSizeHight = isFirstPage and size.height or (size.height + 90)
+    self._listView = require("app.ui.WListView").new(size.width,curSizeHight - heightSpace,586,155)
+                        :addTo(self)
+	                    :pos(27,wListPosY)
+	self._listView:setFirstCellPaddigTop(isFirstPage and 0 or 8)
+	self._listView:setName("layerlist")
+    self._listView:setCreateCell(function(view,idx)
+        return PackItemCell.new(view,handler(self, self._sendUseItem))
+   	end)
+
+    self._listView:setUpdateCell(function(view,cell,idx)
+	    cell:setInfo(self._dataList[idx+1],idx)
+	end)
+
+	local idx = 0
+	local uItemId = self._uData.itemId
+	if uItemId then
+		for i = 1,#self._dataList do
+			if self._dataList[i].info.id == uItemId then
+				idx = i - 1
+				break
+			end
+		end
+	end
+    self._listView:setCellNums(#self._dataList, self._uData.itemId == nil)
+    self._uData.itemId = nil
+    if idx > 0 then
+    	 self._listView:setLocation(idx,false)
+    end
+
+	return true
+end
+
+--刷新物品倒计时
+function PackItemLayer:_updateCountdown()
+	local needFresh = false
+    if self._listView then
+        local cellList = self._listView:getCreatedCells()
+        if cellList then
+            for _,cell in ipairs(cellList) do
+                if cell and cell:getOutTime() > 0 then
+                	local ret = cell:updateOutTimeInfo()
+                    needFresh = needFresh or ret
+                end
+            end
+        end
+    end
+    if needFresh then
+    	self:_updateItemCell(true)
+    end
+end
+
+---检查道具的数量。
+function PackItemLayer:_checkItemNum()
+
+	if #self._dataList == 0 then
+		self:_addNoItemTips()
+	else
+		self:_delNoItemTips()
+	end
+end
+
+----添加没有道具的提示
+function PackItemLayer:_addNoItemTips()
+	if self._emptyBoard == nil then
+        self._emptyBoard = require("app.scenes.common.CommonEmptyPanel").new()
+        self:addChild(self._emptyBoard)
+        self._emptyBoard:setPosition(0,-160)
+        self._emptyBoard:updateTips(G_lang.get("lang_pack_no_item_tips"))
+    end
+end
+
+----移除没有道具的提示
+function PackItemLayer:_delNoItemTips()
+	if self._emptyBoard ~= nil then
+        self:removeChild(self._emptyBoard)
+        self._emptyBoard = nil
+    end
+end
+
+function PackItemLayer:_onMutyUse(itemId,num,allnum,usednum,maxChoiceNum,type)
+	if not self:isVisible() then return end
+	local itemNum = G_Me.propsData:getPropItemNum(itemId)
+	local params = {
+		good = {
+			type  = TypeConverter.TYPE_ITEM,
+			value = itemId,
+			size  = itemNum
+		},
+		title = G_lang.get("item_type_sy_multy"),
+		maxnumAmount = allnum or 0,
+		usednum = usednum or 0,
+		maxChoiceNum = maxChoiceNum or allnum,
+		type = type or 0,--gm上限卡的使用情况
+		callback = function(openNum)
+			self:_useItem(itemId,openNum)
+		end
+	}
+	G_Popup.newChoiceNumPop(params)
+end
+
+function PackItemLayer:_isCanUseGoryBonusItem(itemId)
+	local cfg = G_ConfigHelper.get("item_info",itemId)
+	if cfg.item_type == ItemConst.ITEM_TYPE_GLORY_BONUS then
+		if G_Me.userData.guild_id == 0 then
+			G_Popup.langTip("lang_guild_not_open")
+			return false
+		end
+	end
+	return true
+end
+
+function PackItemLayer:_onSendGloryBonus()
+	-- G_Popup.langTip("lang_glory_bonus_send_success")
+end
+
+function PackItemLayer:_onGloryBonusNtf(data)
+	local isUseItem = rawget(data,"extend") == 1
+	if isUseItem then
+		local gloryDataList = rawget(data,"data") or {}
+		if #gloryDataList > 0 then
+			local gloryId = rawget(gloryDataList[1],"id")
+			local bonusUnit = G_Me.gloryBonusData:getCanSendBonusUnit(gloryId)
+			if bonusUnit then
+				self:_directSendGloryBonus(bonusUnit)
+				-- G_Popup.newPopup(function()--打开选倍界面
+				-- 		return require("app.scenes.gloryBonus.GloryBonusSendSettingPop").new(bonusUnit,G_lang.get("lang_glory_bonus_send_cancel_tip"))
+				-- 	end)
+			else
+				G_Popup.langTip("lang_glory_bonus_expire_tip")
+			end
+		end
+	end
+end
+
+--直接发送红包，不弹出选倍界面
+function PackItemLayer:_directSendGloryBonus( bonusUnit )
+	local str = G_lang.get("lang_glory_bonus_send_text")
+	local baseValue = bonusUnit.awardSize
+	local rate = 1
+	local TypeConverter = require("app.common.TypeConverter")
+	local cfg = G_ConfigHelper.get("glory_bonus_info",bonusUnit.cfgId)
+	local cParam = TypeConverter.convert({
+		type = cfg.bonus_type,
+		value = cfg.bonus_value
+	})
+	cParam.size = baseValue * (rate - 1)
+	if cParam.size > 0 then
+		G_Responder.enoughGood(cParam,function()
+			local tip = G_lang.get("lang_glory_bonus_send_check_tip",{
+				rate = rate,
+				num = cParam.size,
+				name = TypeConverter.getName(cParam.type, cParam.value)
+			})
+			require("app.common.ConfirmAlert").createConfirmWithCheckBoxToday(nil,tip,function()
+				G_HandlersManager.gloryBonusHandler:sendGloryBonusSend(bonusUnit.id,str,rate)
+			end,nil,"GloryBonusSendCheck")
+		end)
+	else
+		G_HandlersManager.gloryBonusHandler:sendGloryBonusSend(bonusUnit.id,str,rate)
+	end
+end
+
+return PackItemLayer

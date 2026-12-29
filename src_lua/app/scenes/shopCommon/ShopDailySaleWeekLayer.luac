@@ -1,0 +1,483 @@
+--
+-- Author: QYQ
+-- Date: 2017-08-21 11:05:49
+--
+local ShopDailySaleWeekLayer = class("ShopDailySaleWeekLayer", function ( ... )
+	return display.newNode()
+end)
+
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+local TypeConverter = require("app.common.TypeConverter")
+
+local WListView = require("app.ui.WListView")
+
+local ShopConst = require("app.const.ShopConst")
+local ResTypeConst = require("app.const.ResTypeConst")
+
+function ShopDailySaleWeekLayer:ctor( parentSize, gotoCallback )
+	self:setNodeEventEnabled(true)
+
+	self._csbNode = nil
+	self._listView = nil
+
+	self._parentSize = parentSize or cc.size(display.width, display.height)
+	self._gotoCallback = gotoCallback
+
+	self:_initData()	-- 初始化筛选条件
+end
+
+-- 初始化筛选条件
+-- add for 周水晶商店UI优化
+function ShopDailySaleWeekLayer:_initData()
+    --排除显示的道具类型
+    self._excludeTypeIndexs = {
+        selectType = 1
+    }
+    --排除显示的道具品质
+    self._excludeColorIndexs =  {
+        selectType = 2
+    }
+
+    --默认排除所有
+    local ItemSortInfo = require("app.cfg.item_sort_info")
+    local len = ItemSortInfo.getLength()
+    for i = 1,len do
+        local cfg = ItemSortInfo.indexOf(i)
+        if cfg.function_type == 2 then
+        	self._excludeTypeIndexs[cfg.sort] = true
+	    end
+    end
+
+    local qualityColorList = G_Colors.COLOR_QUALITY
+    for i = #qualityColorList,1,-1 do
+       self._excludeColorIndexs[i] = true
+    end
+end
+
+
+function ShopDailySaleWeekLayer:onEnter( ... )
+	self:_initUI()
+
+	self:_checkExpire()
+
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOP_DAILY_WEEK_INFO,	self._onWeekInfo,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SHOP_DAILY_WEEK_BUY,	self._onBuyGood,	self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_SELECT_CONFIRM,	self._onSelect,		self)
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_EXCHANGE_RESULT,self._onExchange ,self)
+end
+
+function ShopDailySaleWeekLayer:onExit( ... )
+	self:_unInitUI()
+
+	uf_eventManager:removeListenerWithTarget(self)
+end
+
+function ShopDailySaleWeekLayer:_initUI( ... )
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("ShopDailySaleWeekLayer","shopCommon"))
+	self:addChild(self._csbNode)
+
+	self._csbNode:setContentSize(self._parentSize)
+	ccui.Helper:doLayout(self._csbNode)
+
+	-- add for 周水晶商店UI优化
+	-- 绑定类型筛选弹窗事件
+    local typeSelectNode = self._csbNode:getSubNodeByName("Node_select_type")
+    self:_initSelectNode(typeSelectNode,G_lang.get("lang_pack_choose_type_name"),handler(self,self._openChooseTypePop))
+
+	-- 绑定品质筛选弹窗事件
+    local colorSelectNode = self._csbNode:getSubNodeByName("Node_select_color")
+    self:_initSelectNode(colorSelectNode,G_lang.get("lang_pack_choose_color_name"),handler(self,self._openChooseColorPop))    
+
+	--self._csbNode:updateButton("Button_go_get", handler(self, self._onGotoClick))
+	local shop_info = require("app.cfg.shop_info")
+	local shopCfg = shop_info.get(ShopConst.WEEK_SHOP)
+
+	if shopCfg ~= nil then
+		self:_updateBubble(shopCfg.npc_dialog_id)
+		self:_updateKnight(shopCfg.npc_pic_id)
+	end
+	self:_updateRes(true)
+	self:_updateShopList()
+end
+
+function ShopDailySaleWeekLayer:_unInitUI( ... )
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+
+	self._listView = nil
+end
+
+function ShopDailySaleWeekLayer:_updateBubble( bubbleId )
+	local bubble_info = require("app.cfg.bubble_info")
+	local bubbleCfg = bubble_info.get(bubbleId)
+	if bubbleCfg ~= nil then
+		self._csbNode:updateLabel("Text_bubble", bubbleCfg.content)
+	end
+end
+
+function ShopDailySaleWeekLayer:_updateKnight( knightId )
+	local nodeKnight = self._csbNode:getSubNodeByName("Node_spine")
+	local knightImg = require("app.common.KnightImg").new(knightId)
+	nodeKnight:addChild(knightImg)
+end
+
+function ShopDailySaleWeekLayer:_updateRes( withOutAni )
+	local resNode = self._csbNode:getSubNodeByName("ProjectNode_sys_res")
+	local numResValue = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_NEW_RES, ResTypeConst.DAILY_SALE_DISCOUNT_ID)
+	UpdateNodeHelper.updateCommonSysResNode(resNode, TypeConverter.TYPE_NEW_RES, ResTypeConst.DAILY_SALE_DISCOUNT_ID, numResValue, withOutAni,nil,function()
+		self:_onGotoClick()
+	end)
+
+	local resNode1 = self._csbNode:getSubNodeByName("ProjectNode_sys_res_0")
+	local numResValue1 = G_Responder.getNumByTypeAndValue(TypeConverter.TYPE_NEW_RES, ResTypeConst.DAILY_SALE_COIN)
+	UpdateNodeHelper.updateCommonSysResNode(resNode1, TypeConverter.TYPE_NEW_RES, ResTypeConst.DAILY_SALE_COIN, numResValue1, withOutAni,nil,function()
+		if G_Responder.isSparFull() then
+			G_Popup.langTip("lang_pack_spar_full")
+		else
+			G_Popup.newExchangePop(G_FunctionConst.FUNC_SHOP_DAILY_SALE)
+		end
+	end)
+end
+
+function ShopDailySaleWeekLayer:_updateShopList( isReset )
+	local isUpdate = true
+
+	if self._listView == nil then
+		isUpdate = false
+
+		local panel = self._csbNode:getSubNodeByName("Panel_weeklist")
+		local panelSize = panel:getContentSize()
+	
+		local heightSpace = 60		-- 筛选栏空档
+		self._listView = WListView.new(panelSize.width, panelSize.height - heightSpace, 584, 155)
+		self._listView:setFirstCellPaddigTop(0)
+		panel:addChild(self._listView)
+
+		self._listView:setCreateCell(function ( view, index )
+			return require("app.scenes.shopCommon.ShopDailySaleWeekCell").new(handler(self, self._onBuyClick))
+		end)
+	end
+
+	local dataList = self:_getShopList()
+
+	self._listView:setUpdateCell(function ( view, cell, index )
+		cell:setInfo(dataList[index + 1])
+	end)
+
+	if isUpdate and isReset ~= true then
+		self._listView:updateCellNums(#dataList)
+	else
+		self._listView:setCellNums(#dataList)
+	end
+end
+
+function ShopDailySaleWeekLayer:_getShopList( ... )
+	local dataList = self:_getDataListByExclude()
+
+	table.sort(dataList, function ( lData, rData )
+		local lLeft = (lData.cfgData.limit_times - lData.buyCount) ~= 0
+		local rLeft = (rData.cfgData.limit_times - rData.buyCount) ~= 0
+
+		if lLeft ~= rLeft then
+			return lLeft
+		end
+
+		return lData.cfgData.order < rData.cfgData.order
+	end)
+
+	return dataList
+end
+
+function ShopDailySaleWeekLayer:_checkExpire( ... )
+	if G_Me.shopDailySaleData:isWeekExpire() then
+		G_Me.shopDailySaleData:resetWeekData()
+		G_HandlersManager.shopDailySaleHandler:sendGetWeekShopInfo()
+		return true
+	end
+
+	return false
+end
+
+-- 更新当前类型名显示
+-- add for 周水晶商店UI优化
+function ShopDailySaleWeekLayer:_updateSelectTypeName()
+    local ItemSortInfo = require("app.cfg.item_sort_info")
+    local len = ItemSortInfo.getLength()
+    local name = G_lang.get("lang_pack_choose_type_name")
+    for i = 1,len do
+        local cfg = ItemSortInfo.indexOf(i)
+        if cfg.function_type == 2 then
+	        if self._excludeTypeIndexs[cfg.sort] ~= true then
+	            name = cfg.name
+	            break
+	        end
+	    end
+    end
+    self._csbNode:getSubNodeByName("Node_select_type"):updateLabel("Text_select_name",name)
+end
+
+-- 更新当前品质名显示
+-- add for 周水晶商店UI优化
+function ShopDailySaleWeekLayer:_updateSelectColorName()
+    local qualityColorList = G_Colors.COLOR_QUALITY
+    local name = G_lang.get("lang_pack_choose_color_name")
+    local color = G_Colors.COLOR_SCENE_DESC_NOTE
+    local outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+
+    for i = #qualityColorList,1,-1 do
+       if self._excludeColorIndexs[i] ~= true then
+            name =  G_lang.get("common_color_desc_param",{color = G_lang.get("common_color_desc_"..i)})
+            color = qualityColorList[i]
+            outlineColor = G_Colors.getColorOutline(i)
+            break
+       end
+    end
+    self._csbNode:getSubNodeByName("Node_select_color"):updateLabel("Text_select_name",{
+        text = name,
+        color = color,
+        outlineColor = outlineColor
+    })
+end
+
+-- 初始化筛选栏
+-- add for 周水晶商店UI优化
+function ShopDailySaleWeekLayer:_initSelectNode(node,title,callBack)
+    node:updateLabel("Text_select_name",{
+        text = title,
+        color = G_Colors.COLOR_SCENE_DESC_NOTE,
+        outlineColor = G_Colors.COLOR_SCENE_OUTLINE
+    })
+    node:updateButton("Button_select", callBack)
+end
+
+-- 获取筛选后数据
+-- add for 周水晶商店UI优化
+-- @selectType 用于获取道具中存在的类别、品质时全部显示当前选中的类别或品质
+function ShopDailySaleWeekLayer:_getDataListByExclude( selectType )
+	local includeTypes = {}
+	local ItemSortInfo = require("app.cfg.item_sort_info")
+	local includeNums = 0
+	local itemLength = 0
+
+	for i = 1,ItemSortInfo.getLength() do
+		local cfg = ItemSortInfo.indexOf(i)
+		if cfg.function_type == 2 then
+			if self._excludeTypeIndexs[cfg.sort] ~= true then
+				includeTypes[cfg.sort] = true
+				includeNums = includeNums + 1
+			end
+			itemLength = itemLength + 1
+		end
+	end
+
+	local excludeColors = {}
+	local excludeColorNums = 0
+	for k,v in pairs(self._excludeColorIndexs) do
+		if k ~= "selectType" and v == true then
+			excludeColors[k] = true
+			excludeColorNums = excludeColorNums + 1
+		end
+	end
+
+	--不选一个品质也显示所有
+	if excludeColorNums == #G_Colors.COLOR_QUALITY then
+		excludeColors = nil
+	end
+
+	if selectType == self._excludeTypeIndexs.selectType then
+		includeNums = 0
+	elseif selectType == self._excludeColorIndexs.selectType then
+		excludeColors = nil
+	end
+
+	--全选显示所有,不选也显示所有
+	if includeNums == itemLength or includeNums == 0 then
+		return G_Me.shopDailySaleData:getWeekShopListByExclude(nil, excludeColors)
+	else
+		return G_Me.shopDailySaleData:getWeekShopListByExclude(includeTypes,excludeColors)
+	end
+end
+
+-- 获取道具中存在的类别、品质
+function ShopDailySaleWeekLayer:_getExistItemTypeOrColor( selectType )
+	local itemList = self:_getDataListByExclude( selectType )
+	local existType = {}
+	local existColor = {}
+	for i = 1, #itemList do
+        local item = itemList[i]
+        local cfgData = item.cfgData
+        local data = require("app.common.TypeConverter").convert({type = cfgData.type, value = cfgData.value, size = cfgData.size})
+        if data ~= nil then
+			local color = data.cfg.color
+			existColor[color] = true
+		end
+		existType[cfgData.choose_type] = true
+	end
+
+	if selectType == self._excludeTypeIndexs.selectType then
+		return existType
+	elseif selectType == self._excludeColorIndexs.selectType then
+		return existColor
+	end
+
+	return {}
+end
+
+
+
+-- Button Callback
+------------------------------------------------------------------------
+
+function ShopDailySaleWeekLayer:_onGotoClick( ... )
+	if type(self._gotoCallback) == "function" then
+		self._gotoCallback()
+	end
+end
+
+function ShopDailySaleWeekLayer:_onBuyClick( data )
+	local cfgData = data.cfgData
+	local buyCount = data.buyCount
+	local maxCount = data.cfgData.limit_times - buyCount
+	if data.cfgData.limit_times == 0 then
+		maxCount = 99
+	end
+
+	local costParam = {}
+	for i=1,2 do
+		local priceType = cfgData["price_type" .. i]
+		if priceType > 0 then
+			local priceValue = cfgData["price_value" .. i]
+			local priceSize = cfgData["price_size" .. i]
+			local ownNum = G_Responder.getNumByTypeAndValue(priceType, priceValue)
+			maxCount = math.min(maxCount, math.floor(ownNum / priceSize))
+			if ownNum < priceSize then
+				if priceType == TypeConverter.TYPE_NEW_RES and priceValue == ResTypeConst.DAILY_SALE_DISCOUNT_ID then
+					require("app.common.ConfirmAlert").createConfirmText(nil,G_lang.get("lang_shop_dailySale_goto_charge"),function()
+						self:_onGotoClick()
+					end)
+				elseif priceType == TypeConverter.TYPE_NEW_RES and priceValue == ResTypeConst.DAILY_SALE_COIN then
+		        	require("app.common.ConfirmAlert").createConfirmWithCheckBoxByKey(nil,G_lang.get("lang_shop_dailySale_not_enoung_tip"),function()
+						G_Popup.newExchangePop(G_FunctionConst.FUNC_SHOP_DAILY_SALE)
+					end,nil,"shop_daily_sale_week_buy_tip")
+				else
+					G_Popup.newPopup(function()
+						return require("app.scenes.common.guiderPop.ItemGuiderPop").new(priceType,priceValue,false)
+					end)
+				end
+				return
+			end
+			table.insert(costParam, {type = priceType, value = priceValue, size = priceSize})
+		end
+	end
+
+	G_Popup.buyConfirm({
+		type = cfgData.type,
+		value = cfgData.value,
+		buySize = cfgData.size,
+		price = cfgData.price_size1,
+		maxBuyNum = maxCount,
+	},
+	function ( count, price )
+		if self:_checkExpire() then
+			G_Popup.tip(G_lang.get("common_data_expired"))
+			return
+		end
+
+		G_HandlersManager.shopDailySaleHandler:sendBuyWeekShop(cfgData.id, count)
+	end,costParam)
+end
+
+-- 类型筛选弹窗事件
+-- add for 周水晶商店UI优化
+function ShopDailySaleWeekLayer:_openChooseTypePop()
+    local title = G_lang.get("lang_pack_choose_type_name")
+    local tipText = G_lang.get("lang_pack_choose_type_tip")
+    local dataList = {}
+
+    local ItemSortInfo = require("app.cfg.item_sort_info")
+    local len = ItemSortInfo.getLength()
+    local existType = self:_getExistItemTypeOrColor(self._excludeTypeIndexs.selectType)		-- 取得道具中存在的类型
+
+    for i = 1,len do
+        local cfg = ItemSortInfo.indexOf(i)
+        if cfg.function_type == 2 and existType[cfg.sort] == true then
+	        dataList[#dataList + 1] = {
+	            index = cfg.sort,
+	            desc = cfg.name,
+	            sort = cfg.sort
+	        }
+	    end
+    end
+    table.sort(dataList,function(data1,data2)
+       if data1.sort ~= data2.sort then
+           return data1.sort < data2.sort
+       end
+       return data1.index < data2.index
+    end )
+
+    G_Popup.newPopup(function()
+        return require("app.common.CommonSelectPop").new(title,tipText,dataList,clone(self._excludeTypeIndexs))
+    end,nil,nil,true)
+end
+
+-- 品质筛选弹窗事件
+-- add for 周水晶商店UI优化
+function ShopDailySaleWeekLayer:_openChooseColorPop()
+    local title = G_lang.get("lang_pack_choose_color_name")
+    local tipText = G_lang.get("lang_pack_choose_color_tip")
+    local dataList = {}
+    local qualityColorList = G_Colors.COLOR_QUALITY_DARK
+    local existColor = self:_getExistItemTypeOrColor(self._excludeColorIndexs.selectType)		-- 取得道具中存在的品质
+
+    for i = #qualityColorList,1,-1 do
+    	if existColor[i] == true then
+	        local colorName = G_lang.get("common_color_desc_"..i)
+	        dataList[#dataList + 1] = {
+	            index = i,
+	            desc =  G_lang.get("common_color_desc_param",{color = colorName}),
+	            color = qualityColorList[i],
+	            --outlineColor = G_Colors.getColorOutline(i)
+	        }
+	    end
+    end
+    G_Popup.newPopup(function()
+        return require("app.common.CommonSelectPop").new(title,tipText,dataList,clone(self._excludeColorIndexs))
+    end,nil,nil,true)
+end
+
+-- Server Callback
+------------------------------------------------------------------------
+
+function ShopDailySaleWeekLayer:_onWeekInfo( ... )
+	self:_updateShopList()
+end
+
+function ShopDailySaleWeekLayer:_onBuyGood( decodeBuffer )
+	local awards = rawget(decodeBuffer, "awards") or {}
+	G_Popup.awardTips(awards)
+
+	self:_updateShopList()
+	self:_updateRes()
+end
+
+-- 选中筛选栏
+-- add for 周水晶商店UI优化
+function ShopDailySaleWeekLayer:_onSelect(data)
+    if data.selectType == 1 then
+        self._excludeTypeIndexs = data
+    elseif data.selectType == 2 then
+        self._excludeColorIndexs = data   
+    end
+    self:_updateSelectColorName()
+    self:_updateSelectTypeName()
+    self:_updateShopList(true)
+end
+
+function ShopDailySaleWeekLayer:_onExchange( ... )
+	self:_updateRes()
+	self:_updateShopList()
+end
+
+return ShopDailySaleWeekLayer

@@ -1,0 +1,513 @@
+--[[
+	4.5.0
+	神兽炼魂主界面
+	liaolx
+]]
+local PetCultivateSmeltLayer = class("PetCultivateSmeltLayer",function()
+	return display.newLayer("PetCultivateSmeltLayer")
+end)
+
+local UpdateButtonHelper = require("app.common.UpdateButtonHelper")
+local PetHelper = require("app.scenes.pet.PetHelper")
+local AttributeConst = require("app.const.AttributeConst")
+
+--属性球特效名字
+PetCultivateSmeltLayer.EFFECT_BACK = {
+	["atk"] = "yellow",
+	["def"] = "blue",
+	["hp"] = "red"
+}
+
+--属性背景图片
+PetCultivateSmeltLayer.COLOR_IMG_URL = {
+	["atk"] = "bg_pet_smelt02",
+	["def"] = "bg_pet_smelt03",
+	["hp"] = "bg_pet_smelt01"
+}
+
+--属性文字图片
+PetCultivateSmeltLayer.TXT_IMG_URL = {
+	["atk"] = "txt_sys_instrument2",
+	["def"] = "txt_sys_instrument3",
+	["hp"] = "txt_sys_instrument1"
+}
+
+
+function PetCultivateSmeltLayer:ctor(petId)
+	self._petId = petId
+	self._petData = nil
+	self._isSmeltIng = false--自动炼魂中
+	self._isPlayEffectIng = false--进阶特效播放中
+	self._ballEffects = {}--球的特效节点
+	self._curAttrs = {}
+	self._ballPos = {}--球的特效节点位置
+	self._smeltLevel = 0
+	self._lastPower = 0
+	self:setNodeEventEnabled(true)
+end
+
+function PetCultivateSmeltLayer:onEnter()
+	self._isSmeltIng = false
+	self._csbNode = cc.CSLoader:createNode(G_Url:getCSB("PetCultivateSmeltLayer", "pet"))
+	self:addChild(self._csbNode)
+	self._csbNode:setContentSize(display.width,display.height)
+	ccui.Helper:doLayout(self._csbNode)
+
+	self._lastPower = G_Me.userData.power
+
+	self:_initData()
+
+	self:_initUI()
+
+	self:_updateView()
+	--炼魂成功事件监听
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_PET_SMELT,self._onPetSuccess,self)
+	--炼魂进阶展示回来事件监听
+	uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_COMMON_RESULT_RETURN_MSG,self._onShowLayerClose,self)
+end
+
+function PetCultivateSmeltLayer:_initData()
+	self._petData = G_Me.petData:getPetUnitById(self._petId)
+	self._curAttrs = self._getAttrs(self._petData)
+	self._smeltLevel = self._petData.smeltLevel or 0
+	if G_Me.petData:isFullSmeltLevel(self._petId) then
+		self._smeltCfg = nil
+	else
+		self._smeltCfg = require("app.cfg.pet_smelt_info").get(self._smeltLevel + 1)
+	end
+end
+
+function PetCultivateSmeltLayer._getAttrs(petData)
+	local attrs = {}
+	local smeltAttrs = petData.smeltAttrs or {}
+	for i = 1,#smeltAttrs do
+		local attr = smeltAttrs[i]
+		if attr.Key == AttributeConst.ATTACK then
+			attrs.atk = attr.Value
+		elseif attr.Key == AttributeConst.DEFENSE then
+			attrs.def = attr.Value
+		elseif attr.Key == AttributeConst.HP then
+			attrs.hp = attr.Value
+		end
+	end
+	return attrs
+end
+
+function PetCultivateSmeltLayer:_initUI()
+	self._csbNode:updateLabel("Text_smelt_preview",{
+        text = G_lang.get("lang_pet_smelt_talent_preview"),
+        outlineColor = true
+    })
+
+    self._csbNode:updateLabel("Text_title_level",{
+        text = G_lang.get("lang_pet_smelt_level_title"),
+        color = G_Colors.COLOR_SCENE_TIP,
+        outlineColor = true
+    })
+
+    self._csbNode:updateLabel("Text_title_smelt",{
+        text = G_lang.get("lang_pet_smelt_material_title"),
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = true
+    })
+
+    self._csbNode:updateLabel("Text_level_limit",{
+        text = "",
+        color = G_Colors.COLOR_POPUP_NOTE,
+        outlineColor = true
+    })
+
+    self._csbNode:updateLabel("Text_num_level",{
+        color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+        outlineColor = true
+    })
+
+    self:_initAttrText()
+
+    local btnSkillPreview = self._csbNode:getSubNodeByName("Button_smelt_preview")
+    btnSkillPreview:addClickEventListenerEx(handler(self,self._onOpenSmeltTalentPop))
+
+    self._fixedListener = self._csbNode:getSubNodeByName("ProjectNode_smelt"):addClickWithFixedPriority(function()
+		self:_onSmeltClick()
+	end)
+
+	local oneKeyButton = self._csbNode:getSubNodeByName("ProjectNode_one_key")
+    UpdateButtonHelper.updateBigButton(oneKeyButton,{
+        state = UpdateButtonHelper.STATE_ATTENTION,
+        desc  = G_lang.get("lang_pet_smelt_one_key_btn"),
+        callback = function()
+        	self:_onSmeltOneKeyClick()
+        end 
+    })
+
+	self:_initSmeltBallNodes()
+end
+
+function PetCultivateSmeltLayer:_updateView()
+	local talentDesc = nil
+	if self._smeltCfg ~= nil then
+		talentDesc = G_lang.get("lang_pet_smelt_talent_title",{num = self._smeltLevel + 1}).."："..self._smeltCfg.gen_description
+	else
+		talentDesc = G_lang.get("common_text_next_not_open")
+	end
+	self._csbNode:updateLabel("Text_talent_desc",{
+        text = talentDesc,
+        color = self._smeltCfg ~= nil and G_Colors.COLOR_SCENE_ADD_PROPERTY or G_Colors.COLOR_SCENE_TIP,
+        outlineColor = true
+    })
+
+	local isFullAttr = G_Me.petData:isFullInCurSmeltLevel(self._petId)
+	local isShowLimit = false
+	local isDungenonOpen,dungeonId = G_Me.petData:isSmeltOpenInDungeon(self._smeltLevel + 1)
+	if self._smeltCfg == nil then
+		isShowLimit = true
+		self._csbNode:updateLabel("Text_level_limit",G_lang.get("common_text_next_not_open"))
+	elseif not isDungenonOpen then
+		isShowLimit = true
+		self._csbNode:updateLabel("Text_level_limit",G_lang.get("lang_pet_smelt_limit_tip",{
+			num = dungeonId,
+			funName = G_ConfigHelper.get("function_level_info",G_FunctionConst.FUNC_PET_DUNGEON).name
+		}))
+	end
+	self._csbNode:getSubNodeByName("Text_level_limit"):setVisible(isShowLimit)
+
+	self:_updateSmeltBtn()
+
+    self._csbNode:getSubNodeByName("Node_no_open"):setVisible(self._smeltCfg == nil)
+    local costNode = self._csbNode:getSubNodeByName("Node_rank_cost")
+    costNode:setVisible(self._smeltCfg ~= nil and not isFullAttr)
+
+    if self._smeltCfg ~= nil and not isFullAttr then
+    	local params = {
+    		type = require("app.common.TypeConverter").TYPE_ITEM,
+    		value = require("app.const.ItemConst").ITEM_PET_SMELT_COST_ID,
+    		size = isFullAttr and 0 or self._smeltCfg.cost_num,
+    		sizeVisible = false
+    	}
+
+    	local cParam = require("app.common.UpdateNodeHelper").updateCommonIconItemNode(costNode,params)
+    	costNode:updateLabel("Text_cost_name",{
+            text  = cParam.cfg.name,
+            color = G_Colors.getColor(cParam.cfg.color),
+            outlineColor = true
+        })
+
+    	local num = G_Responder.getNumByTypeAndValue(params.type,params.value)
+        costNode:updateLabel("Text_cost_num",{
+            text  = G_lang.get("lang_pet_cultivate_cost_num",{num = num,cost = params.size}),
+            color = num >= params.size and G_Colors.COLOR_POPUP_ADD_PROPERTY or G_Colors.COLOR_POPUP_NOTE,
+            outlineColor = true
+        })
+    end
+
+    self._csbNode:updateLabel("Text_num_level",G_lang.get("common_text_rank_desc",{num =self._smeltLevel or 0}))
+
+	self:_updateSmeltBallNodes()
+
+	self:_updateAttrText()
+end
+
+function PetCultivateSmeltLayer:_updateSmeltBtn()
+	local isFullAttr = G_Me.petData:isFullInCurSmeltLevel(self._petId)
+	local state = UpdateButtonHelper.STATE_NORMAL
+	local isDungenonOpen = G_Me.petData:isSmeltOpenInDungeon(self._smeltLevel + 1)
+	if self._smeltCfg == nil then
+		state = UpdateButtonHelper.STATE_GRAY
+	elseif isFullAttr then
+		state = UpdateButtonHelper.STATE_ATTENTION
+	elseif self._isSmeltIng then
+		state = UpdateButtonHelper.STATE_ATTENTION
+	end
+	local desc = G_lang.get("lang_pet_smelt_btn")
+	local isShowOneKey = false
+	if isFullAttr then
+		desc = G_lang.get("common_btn_jinjie")
+	elseif not isDungenonOpen then
+		desc = G_lang.get("common_btn_go_to")
+	elseif self._isSmeltIng then
+		desc = G_lang.get("common_btn_stop")
+	else
+		isShowOneKey = true
+	end
+	local smeltButton = self._csbNode:getSubNodeByName("ProjectNode_smelt")
+    UpdateButtonHelper.updateBigButton(smeltButton,{
+        state = state,
+        desc  = desc 
+    })
+
+    self._csbNode:getSubNodeByName("ProjectNode_one_key"):setVisible(isShowOneKey and self._smeltCfg ~= nil)
+
+    local RoundEffectHelper = require("app.common.RoundEffectHelper")
+    RoundEffectHelper.removeRoundEffect(smeltButton)
+    if isFullAttr then
+    	RoundEffectHelper.addBigBtnRoundEffect(smeltButton)
+    end
+end
+
+function PetCultivateSmeltLayer:_initAttrText()
+	local smeltAttrs = G_Me.petData:getPetSmeltAttrs(self._petId)
+    for attrKey,attrId in pairs(PetHelper.ATT_IDS) do
+    	self._csbNode:updateLabel("Text_title_"..attrKey,{
+	        text = G_ConfigHelper.get("attribute_info",attrId).cn_name.."：",
+	        color = G_Colors.COLOR_SCENE_TIP,
+	        outlineColor = true
+	    })
+	    self._csbNode:updateLabel("Text_num_"..attrKey,{
+	        text = smeltAttrs[attrKey] or "0",
+	        color = G_Colors.COLOR_SCENE_ADD_PROPERTY,
+	        outlineColor = true
+	    })
+    end
+end
+
+function PetCultivateSmeltLayer:_updateAttrText()
+	local smeltAttrs = G_Me.petData:getPetSmeltAttrs(self._petId)
+	for attrKey,attrId in pairs(PetHelper.ATT_IDS) do
+	    self._csbNode:getSubNodeByName("Text_num_"..attrKey):updateTxtValue(smeltAttrs[attrKey] or "0")
+    end
+end
+
+function PetCultivateSmeltLayer:_initSmeltBallNodes()
+	self:_initSmeltBallNode("atk")
+	self:_initSmeltBallNode("hp")
+	self:_initSmeltBallNode("def")
+end
+
+function PetCultivateSmeltLayer:_initSmeltBallNode(attrKey)
+	local ballNode = self._csbNode:getSubNodeByName("ProjectNode_"..attrKey)
+	local backKey = PetCultivateSmeltLayer.EFFECT_BACK[attrKey]
+	local ballEffect = require("app.scenes.team.BallEffectNode").new("effect_bubble_"..backKey,"effect_fbhl_"..backKey)
+	ballEffect:setPercent(0)
+	ballNode:getSubNodeByName("Node_effect"):addChild(ballEffect)
+	ballNode:updateImageView("Image_ball_color",G_Url:getUI_team(PetCultivateSmeltLayer.COLOR_IMG_URL[attrKey]))
+	ballNode:updateImageView("Image_txt_attr",G_Url:getText_system(PetCultivateSmeltLayer.TXT_IMG_URL[attrKey]))
+	self._ballEffects[attrKey] = ballEffect
+	self._ballPos[attrKey] = ballNode:convertToWorldSpace(cc.p(0,50))
+	ballNode:updateLabel("Text_progress",{
+		color = G_Colors.COLOR_SCENE_DESC_NORMAL,
+	    outlineColor = true
+	})
+end
+
+function PetCultivateSmeltLayer:_updateSmeltBallNodes()
+	self:_updateSmeltBallNode("atk")
+	self:_updateSmeltBallNode("hp")
+	self:_updateSmeltBallNode("def")
+end
+
+function PetCultivateSmeltLayer:_updateSmeltBallNode(attrKey)
+	local ballNode = self._csbNode:getSubNodeByName("ProjectNode_"..attrKey)
+	local maxValue = self._smeltCfg ~= nil and self._smeltCfg[attrKey.."_range"] or 0
+	local curValue = self._curAttrs[attrKey] or 0
+	local percent  = maxValue == 0 and 0 or (curValue / maxValue) * 100
+	self._ballEffects[attrKey]:setPercent(percent)
+	ballNode:updateLabel("Text_progress",G_lang.get("common_text_progress_value",{
+		num = curValue,
+		totalNum = maxValue
+	}))
+end
+
+function PetCultivateSmeltLayer:_onOpenSmeltTalentPop()
+	local params = {
+		title = G_lang.get("lang_pet_smelt_talent_preview"),
+		dataList = PetHelper.getSmeltTalentList(self._petId)
+	}
+	G_Popup.newPopup(function()
+        return require("app.common.CommonTianFuPreviewPop").new(params)
+    end)
+end
+
+function PetCultivateSmeltLayer:_onSmeltClick()
+	if self._isPlayEffectIng then return end
+	if self._smeltCfg == nil then 
+		G_Popup.langTip("common_text_next_not_open")
+		return
+	end
+
+	local isDungenonOpen = G_Me.petData:isSmeltOpenInDungeon(self._smeltLevel + 1)
+	if not isDungenonOpen then
+		G_ModuleEntranceHelper.enterEntranceByFuncId(G_FunctionConst.FUNC_PET_DUNGEON)
+		return
+	end
+	
+	if not self._isSmeltIng then
+		self._isSmeltIng = true
+		self:_sendSmelt()
+	else
+		self._isSmeltIng = false
+	end
+	self:_updateSmeltBtn()
+end
+
+function PetCultivateSmeltLayer:_onSmeltOneKeyClick()
+	if self._isPlayEffectIng and  self._smeltCfg == nil then return end
+	local cType = require("app.common.TypeConverter").TYPE_ITEM
+	local cValue = require("app.const.ItemConst").ITEM_PET_SMELT_COST_ID
+	local num = G_Responder.getNumByTypeAndValue(cType,cValue)
+	local count = 1
+	if self._smeltCfg.cost_num > 0 and num > self._smeltCfg.cost_num then
+		count = math.floor(num / self._smeltCfg.cost_num)
+	end
+	count = math.min(count,G_Me.petData:getCurPetSmeltCostCount(self._petId))
+	local strJson = G_lang.get("lang_pet_smelt_one_key_tip",{
+		color1 = G_Colors.colorToNumber(G_Colors.COLOR_POPUP_DESC_NORMAL),
+		color2 = G_Colors.colorToNumber(G_Colors.COLOR_POPUP_NOTE),
+		costNum = count * self._smeltCfg.cost_num,
+		costName = require("app.common.TypeConverter").convert({type = cType,value = cValue}).cfg.name
+	})
+	local costParams = {
+		type = cType,
+		value = cValue,
+		size = self._smeltCfg.cost_num * count
+	}
+	G_Responder.enoughGood(costParams,function()
+		require("app.common.ConfirmAlert").createConfirmRichText(nil,strJson,function()
+			self:_sendSmelt(nil,count)
+		end)
+	end)
+end
+
+function PetCultivateSmeltLayer:_sendSmelt(isNotRank,count)
+	if self._smeltCfg == nil then 
+		G_Popup.langTip("common_text_next_not_open")
+		return
+	end
+	local isDungenonOpen,dungeonId = G_Me.petData:isSmeltOpenInDungeon(self._smeltLevel + 1)
+	if not isDungenonOpen then
+		G_Popup.langTip("lang_pet_smelt_limit_tip",{
+			num = dungeonId,
+			funName = G_ConfigHelper.get("function_level_info",G_FunctionConst.FUNC_PET_DUNGEON).name
+		})
+		return
+	end
+	local isFullAttr = G_Me.petData:isFullInCurSmeltLevel(self._petId)
+	if isFullAttr then
+		self._isSmeltIng = false
+		if isNotRank then
+			return
+		end
+		
+	end
+	local semltType = 1--炼魂进阶
+	count = count or 1
+	if not isFullAttr then
+		local costParams = {
+			type = require("app.common.TypeConverter").TYPE_ITEM,
+			value = require("app.const.ItemConst").ITEM_PET_SMELT_COST_ID,
+			size = self._smeltCfg.cost_num * count
+		}
+		if not G_Responder.enoughGood(costParams) then
+			self._isSmeltIng = false
+			self:_updateSmeltBtn()
+			return
+		end
+		semltType = 0--普通炼魂
+	end
+	G_HandlersManager.petHandler:sendPetSmelt(self._petId,semltType,count)
+end
+
+function PetCultivateSmeltLayer:_onPetSuccess(decodeBuffer)
+	local semltType = rawget(decodeBuffer,"smelt_type") or 0
+	local oldAttrs = self._curAttrs
+	self:_initData()
+	--普通炼魂
+	if semltType == 0 then
+		for attrKey,ballEffect in pairs(self._ballEffects) do
+			local addValue = (self._curAttrs[attrKey] or 0) - (oldAttrs[attrKey] or 0)
+			if addValue > 0 then
+				self:_addMoveImageEffectToBallEffect(ballEffect,function()
+					self:_doTextFlyEffect(self._ballPos[attrKey],addValue)
+					ballEffect:playAddEffect()
+					self:_updateView()
+				end)
+			end
+		end
+		
+		if self._isSmeltIng then
+			local isFullAttr = G_Me.petData:isFullInCurSmeltLevel(self._petId)
+			if isFullAttr then
+				self._isSmeltIng = false
+			else
+				self:performWithDelay(function()
+					if self._isSmeltIng then
+						self:_sendSmelt(true)
+					end
+				end,0.02)
+			end
+		end
+	--炼魂进阶
+	else
+		self._isSmeltIng = false
+		self._isPlayEffectIng = true
+		local resultLayer = require("app.scenes.pet.PetSmeltShowLayer").new(self._petId,function()
+			uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_COMMON_RESULT_RETURN_MSG, nil, false)
+		end)
+		display.getRunningScene():addToPopupLayer(resultLayer)
+	end
+end
+
+function PetCultivateSmeltLayer:_addMoveImageEffectToBallEffect(ballEffect,callBack)
+	local TypeConverter = require("app.common.TypeConverter")
+	local cParam = TypeConverter.convert({
+		type = TypeConverter.TYPE_ITEM,
+		value = require("app.const.ItemConst").ITEM_PET_SMELT_COST_ID
+	})
+    local imageView = ccui.ImageView:create(cParam.icon)
+    local rPos = self._csbNode:getSubNodeByName("ProjectNode_item_cost"):convertToWorldSpace(cc.p(0, 0))
+    local sPos = ballEffect:convertToWorldSpace(cc.p(0, 0))
+   
+    imageView:setPosition(rPos)
+    local scaleAction  = cc.ScaleTo:create(0.1,0.5)
+    local moveAction   = cc.EaseSineIn:create(cc.MoveTo:create(0.1,sPos))
+    local fadeOutAction  = cc.EaseSineIn:create(cc.FadeOut:create(0.2))
+    local removeAction  = cc.RemoveSelf:create()
+    local action = cc.Sequence:create(cc.Spawn:create(scaleAction,fadeOutAction,moveAction),cc.CallFunc:create(callBack),removeAction)
+    self:addChild(imageView,999)
+    imageView:runAction(action)
+end
+
+function PetCultivateSmeltLayer:_onShowLayerClose()
+	local nowPower = G_Me.userData.power
+    local difPower = nowPower - self._lastPower
+    self._lastPower = nowPower
+    if difPower > 0 then
+        G_Popup.newPowerAddEffect(difPower,display.cy + 150)
+    end
+    self._isPlayEffectIng = false
+    self:_updateView()
+end
+
+function PetCultivateSmeltLayer:_doTextFlyEffect(pos,addValue)
+	if addValue == nil or addValue <= 0 then return end
+	local txt = cc.Label:createWithTTF("+ "..tostring(addValue),G_Path.getNormalFont(),24)
+	txt:setColor(G_Colors.COLOR_SCENE_ADD_PROPERTY)
+	txt:enableOutline(G_Colors.COLOR_SCENE_OUTLINE,2)
+	self:addChild(txt)
+	txt:setPosition(pos.x,pos.y + 15)
+	local action1 = cc.MoveTo:create(0.35,cc.p(pos.x,pos.y+ 50))
+	local action2 = cc.FadeOut:create(0.35)
+	local action3 = cc.RemoveSelf:create()
+	local seq = cc.Sequence:create(action1,action2,action3)
+	txt:runAction(seq)
+end
+
+function PetCultivateSmeltLayer:onExit()
+	uf_eventManager:removeListenerWithTarget(self)
+	display:getRunningScene():clearTextSummary()
+
+	if self._fixedListener ~= nil then
+		local dispatcher = cc.Director:getInstance():getEventDispatcher()
+		dispatcher:removeEventListener(self._fixedListener)
+		self._fixedListener = nil
+	end
+
+	self._ballEffects = {}
+
+	if self._csbNode ~= nil then
+		self._csbNode:removeFromParent()
+		self._csbNode = nil
+	end
+	self._petId = nil
+end
+
+return PetCultivateSmeltLayer

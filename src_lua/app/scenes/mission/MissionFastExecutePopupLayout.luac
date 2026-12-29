@@ -1,0 +1,670 @@
+local MissionFastExecutePopupLayout = class("MissionFastExecutePopupLayout", function()
+    return display.newNode()
+end)
+
+local UpdateButtonHelper = require "app.common.UpdateButtonHelper"
+local TypeConverter = require "app.common.TypeConverter"
+local FragmentInfo = require "app.cfg.fragment_info"
+local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+
+
+
+-----==============
+----@stageId 执行关卡扫荡的ID
+----@time 执行多少次关卡扫荡
+----@stageIndex执行扫荡的关卡下标
+-----==============
+function MissionFastExecutePopupLayout:ctor(stageId, time, stageIndex,funcId)
+    assert(type(stageId) == "number", "invalide stageId value".. tostring(stageId))
+    assert(type(time) == "number", "invalide time value".. tostring(time))
+    assert(type(stageIndex) == "number", "invalide stageIndex value".. tostring(stageIndex))
+
+    self._stageId = stageId
+    self._totalTime = time
+    self._stageIndex = stageIndex
+    self._currentTime = 0
+    self._totalExp = 0
+    self._totalMoney = 0
+    self._delayReqSec = 0.1
+    self._isFromTeam = false
+    self._isStop = false
+    self._reportList = nil
+    self._dropFragments = nil
+    self._continueCall = nil
+    self._totalItems = {}
+    self._btnAgain = nil
+
+    self._handlerBtnStop = nil
+    self:setNodeEventEnabled(true)
+
+    self._funcId = funcId
+end
+
+function MissionFastExecutePopupLayout:onEnter()
+    local bool = G_Responder.funcIsOpened(G_FunctionConst.FUNC_MISSION_FAST)
+    self._delayReqSec = bool and 0.05 or 0.1
+
+    self._content = cc.CSLoader:createNode(G_Url:getCSB("MissionBattleReport", "mission"))
+    self:addChild(self._content)
+    self:setPosition(display.cx, display.cy)
+    self:setTouchSwallowEnabled(false)
+
+    local UpdateNodeHelper = require("app.common.UpdateNodeHelper")
+    UpdateNodeHelper.updateCommonNormalPop(self, G_lang.get("mission_fast_excute"), function ( ... )
+        self:_onClose()
+    end)
+
+    local btnStop = self:getSubNodeByName("Button_finish")
+    UpdateButtonHelper.updateNormalButton(self:getSubNodeByName("Button_finish"),{
+        state = UpdateButtonHelper.STATE_NORMAL,
+        desc = G_lang.get("common_btn_stop"),
+    })
+
+    --提升事件的优先级
+    self._handlerBtnStop = btnStop:addClickWithFixedPriority(function()
+        self:_onClose()
+    end)
+
+    local btnBack2Team = self._content:getSubNodeByName("Button_back2team")
+    btnBack2Team:addClickEventListenerEx(function(sender)
+        if self._isFromTeam then
+            G_ModuleDirector:popModule()
+            self._isFromTeam = false
+        end
+    end)
+    btnBack2Team:setVisible(false)
+
+    local btnAgain = self._content:getSubNodeByName("Button_again")
+    UpdateButtonHelper.updateNormalButton(btnAgain,{
+        callback = handler(self,self._onBtnAgainClick)
+    })
+
+    self._dropFragments = {} ---创建要显示掉落进度的数组
+
+    ---先添加跳转要获取的掉落
+    local ItemInfo = require "app.cfg.item_info"
+    local needProp = G_Me.allChapterData:getNeedPropCache()
+    local needDropProp
+    if needProp ~= nil then
+        local tipNode = cc.CSLoader:createNode(G_Url:getCSB("MissionDropTipsNode", "mission"))
+        if needProp.type == TypeConverter.TYPE_ITEM then
+            local itmeInfo = ItemInfo.get(needProp.value)
+            tipNode:updateLabel("Text_tip_value", {color = G_Colors.getColor(itmeInfo.color)})
+            tipNode:updateLabel("Text_tip_title", {color = G_Colors.getColor(itmeInfo.color)})
+        end
+        self._isFromTeam = needProp.isFromTeam or false
+        needDropProp = {
+            type = needProp.type,
+            value = needProp.value,
+            node = tipNode,
+            needNum = needProp.needNum
+        }
+    end
+
+    ----获取配置里面的掉落
+    local isNeedItemInDrop = false ---当前关卡掉落是否包含需求掉落
+    local stageData = G_Me.allChapterData:getStageDataById(self._stageId)
+    local stageInfo = stageData:getCfgInfo()
+    local itemSize = {width = 0, height = 0}
+    for i = 1, 10 do
+        local dropType = stageInfo["item".. tostring(i) .."_type"]
+        local dropValue = tonumber(stageInfo["item".. tostring(i) .."_value"])
+        if dropType == TypeConverter.TYPE_FRAGMENT then
+            local tipNode = cc.CSLoader:createNode(G_Url:getCSB("MissionDropTipsNode", "mission"))
+            itemSize = tipNode:getSubNodeByName("Image_bg"):getContentSize()
+            self._dropFragments[#self._dropFragments + 1] = {
+                type = dropType,
+                value = dropValue,
+                node = tipNode
+            }
+        elseif dropType == TypeConverter.TYPE_ITEM and needDropProp then
+            if needDropProp.value == dropValue then
+                isNeedItemInDrop = true
+            end
+        end
+    end
+
+    if isNeedItemInDrop then
+        table.insert(self._dropFragments, 1, needDropProp)
+    end
+
+    --修行道具
+    local isNeedShowPracticeDrop = G_Me.teamData:isNeedShowDropItemInfo(self._funcId)
+    if isNeedShowPracticeDrop then
+        local tipNode = cc.CSLoader:createNode(G_Url:getCSB("MissionDropTipsNode", "mission"))
+
+        local curTaskId = G_Me.teamData:getCurPracticeTaskId()
+        local ConfigHelper = require("app.common.ConfigHelper")
+        local buddhismInfo = ConfigHelper.get("practice_buddhism_info",curTaskId)
+        local dropItem = {
+            type = TypeConverter.TYPE_ITEM,
+            value = buddhismInfo.drop_id,
+            node = tipNode,
+            needNum = buddhismInfo.condition_num
+        }
+
+        table.insert(self._dropFragments, dropItem)
+    end
+
+    ---排列掉落
+    local tipsNode = self:getSubNodeByName("Node_dropTips")
+    tipsNode:setLocalZOrder(200)
+    local dropCount = #self._dropFragments
+    local biggestWidth = 0
+    for i = 1, dropCount do
+        local fragment = self._dropFragments[i]
+        local node = fragment.node
+        tipsNode:addChild(node)
+        node:setPosition(0, (dropCount - i) * (itemSize.height + 3))
+        --更新单条里的文字顺序
+        local textTitle = node:getSubNodeByName("Text_tip_title")
+        local textValue = node:getSubNodeByName("Text_tip_value")
+        local imageBg = node:getSubNodeByName("Image_bg")
+        local imageBgSize = imageBg:getContentSize()
+        local fragmentInfo
+        local fragmentNum
+        if fragment.type == TypeConverter.TYPE_FRAGMENT then
+            fragmentInfo = FragmentInfo.get(fragment.value)
+            local fragmentData = G_Me.fragmentData:getFragInfoByID(fragment.value)
+            fragmentNum = fragmentData == nil and 0 or fragmentData.serverData.num
+            textValue:setString("  " .. tostring(fragmentNum) .. "/" .. tostring(fragmentInfo.max_num))
+        elseif fragment.type == TypeConverter.TYPE_ITEM then
+            fragmentInfo = ItemInfo.get(fragment.value)
+            fragmentNum = G_Me.propsData:getPropItemNum(fragment.value)
+            textValue:setString("  " .. tostring(fragmentNum) .. "/" .. tostring(fragment.needNum))
+        end
+
+        textTitle:setString(G_lang.get("mission_drop_tip", {item = fragmentInfo.name}))
+
+        local totalWidth = 0
+        local titleSize = textTitle:getContentSize()
+        local valueSize = textValue:getContentSize()
+        totalWidth = titleSize.width + valueSize.width
+        local finalWidth = totalWidth + 32
+        biggestWidth = biggestWidth < finalWidth and finalWidth or biggestWidth
+        imageBg:setContentSize(finalWidth, imageBgSize.height)
+        textTitle:setPositionX(- totalWidth / 2)
+        textValue:setPositionX(- totalWidth / 2 + titleSize.width)
+    end
+
+    --将所有的背景设置为最长的那个
+    for i = 1, dropCount do
+        local fragment = self._dropFragments[i]
+        local node = fragment.node
+        local imageBg = node:getSubNodeByName("Image_bg")
+        local imageBgSize = imageBg:getContentSize()
+        imageBg:setContentSize(biggestWidth, imageBgSize.height)
+    end
+
+    self._reportList = self:getSubNodeByName("ListView_reportList")
+    self._currentTime = 0
+
+    self:_startExecute(true)
+
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_RESET_STAGE, self._onRestCallBack, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_CHAPTER_FAST_EXCUTE_OVER, self._onExecuteCallBack, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_FIND_BOSS, self._excuteStop, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_SPOOKY_IGNORE_BOSS, self._excuteContinue, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_WORLDBOSS_FIND_BOSS, self._excuteStop, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_WORLDBOSS_IGNORE_BOSS, self._excuteContinue, self)
+    uf_eventManager:addEventListener(G_EVENTMSGID.EVENT_RECV_ROLE_INFO,self._onUserDataUpdate,self)
+
+end
+
+--用户资源更新
+function MissionFastExecutePopupLayout:_onUserDataUpdate( ... )
+    -- body
+    if self._isStop then
+        self:_changeBotBtnStatus()
+    end
+end
+
+--获取当前体力最多可以扫荡多少次
+function MissionFastExecutePopupLayout:_getNowVitMaxCanFightCount( ... )
+    -- body
+    local count = 0
+
+    local stageData = G_Me.allChapterData:getStageDataById(self._stageId)
+    if stageData ~= nil then
+        local vit = G_Me.userData.vit
+        local stageInfo = stageData:getCfgInfo()
+        local maxTimes = math.floor(vit / stageInfo.cost)
+        local maxChanllengeTimes = math.min(stageInfo.challenge_num,10)
+        local leaveFightTimes = math.max(stageInfo.challenge_num - stageData:getExcuteCount(),0)
+        maxTimes =  math.min(maxTimes,leaveFightTimes)
+        --这里显示需要
+        if maxTimes > maxChanllengeTimes then
+            maxTimes = maxChanllengeTimes
+        elseif maxTimes <= 0 then
+            maxTimes = math.min(maxChanllengeTimes,leaveFightTimes)
+        end
+        count = maxTimes
+    end
+
+    return count
+end
+
+--获取当前剩余的挑战次数
+function MissionFastExecutePopupLayout:_getNowLeaveFightCount( ... )
+    -- body
+    local count = 0
+    local stageData = G_Me.allChapterData:getStageDataById(self._stageId)
+
+    if stageData ~= nil then
+        local challengeNum = stageData:getCfgInfo().challenge_num
+        local excuteCount = stageData:getExcuteCount()
+        local leaveCount = math.max(challengeNum - excuteCount,0)
+        count = leaveCount
+    end
+
+    return count
+end
+
+--重置
+function MissionFastExecutePopupLayout:_onRestCallBack( ... )
+    -- body
+    G_Popup.tip(G_lang.get("mission_reset_success"))
+    self._currentTime = 0
+    local leaveCount = self:_getNowLeaveFightCount()
+    self._totalTime = math.min(leaveCount,10)
+
+    self:_changeBotBtnStatus()
+end
+
+--更改底部按钮状态
+function MissionFastExecutePopupLayout:_changeBotBtnStatus( )
+    -- body
+    if self._content == nil then return end
+
+    local leaveFightTimes = self:_getNowLeaveFightCount()
+    local btnBack2Team = self._content:getSubNodeByName("Button_back2team")
+    local btnFinished = self._content:getSubNodeByName("Button_finish")
+    local btnAgain = self._content:getSubNodeByName("Button_again")
+
+    if self._isStop then
+
+        btnAgain:setVisible(true)
+        btnFinished:setPositionX(100)
+        btnBack2Team:setVisible(self._isFromTeam and G_Me.userData:isLevelUp() == false)
+
+        if leaveFightTimes > 0 then
+            local maxCanFightCount = self:_getNowVitMaxCanFightCount()
+            UpdateButtonHelper.updateNormalButton(btnAgain,{
+                state = UpdateButtonHelper.STATE_NORMAL,
+                desc = G_lang.get("mission_challenge_some_time",{num = maxCanFightCount}),
+            })
+        else
+            UpdateButtonHelper.updateNormalButton(btnAgain,{
+                state = UpdateButtonHelper.STATE_NORMAL,
+                desc = G_lang.get("common_text_reset_word"),
+            })
+        end
+        UpdateButtonHelper.updateNormalButton(btnFinished,{
+            desc = G_lang.get("common_btn_sure")
+        })
+
+    else
+
+        btnFinished:setPositionX(0)
+        btnBack2Team:setVisible(false)
+        btnAgain:setVisible(false)
+        UpdateButtonHelper.updateNormalButton(btnFinished,{
+            desc = G_lang.get("common_btn_stop")
+        })
+
+    end
+end
+
+--点击再次连续扫荡
+function MissionFastExecutePopupLayout:_onBtnAgainClick( ... )
+    -- body
+    local stageData = G_Me.allChapterData:getStageDataById(self._stageId)
+    if stageData == nil then return end
+
+    local stageInfo = stageData:getCfgInfo()
+    local leaveFightTimes = self:_getNowLeaveFightCount()
+    local canFightCount = self:_getNowVitMaxCanFightCount()
+
+    if leaveFightTimes > 0 then
+
+        if self._isStop == false then return end
+
+        self._currentTime = 0
+        self._totalTime = canFightCount
+        local costAll = stageInfo.cost * canFightCount
+        G_Responder.enoughVit(costAll, function ()
+            ---检查背包的武将是否满了
+            if not G_Responder.isPackFull(TypeConverter.TYPE_KNIGHT) then
+                self:_startExecute(true)
+            end
+        end)
+
+    else
+
+        --修改 2017.9.27 kaka，之前没有区分主线还是精英副本
+        local chapterId = G_Me.allChapterData:getChapterIdByStageId(self._stageId)
+        local missionType = G_Me.allChapterData:getChapterTypeByID(chapterId)
+        local ChapterConfigConst = require("app.const.ChapterConfigConst")
+        local mainFuncId = nil
+        if missionType == ChapterConfigConst.NORMAL_CHAPTER then
+            mainFuncId = G_VipConst.FUNC_TYPE_MAIN_LINE
+        elseif missionType == ChapterConfigConst.ELITE_CHAPTER then
+            mainFuncId = G_VipConst.FUNC_TYPE_ELITE_LINE
+        else
+            --其他副本可重置的话得在vip_function_info中配置
+        end
+
+        assert(mainFuncId ~= nil,  "mission type"..missionType.." can not rest")
+
+        local usedTimes = stageData:getResetCount()
+        local isTimeOut = G_Responder.vipTimeOutCheck(mainFuncId, {
+            usedTimes = usedTimes,
+            tips = G_lang.get("mission_reset_time_out")
+        })
+
+        if not isTimeOut then ---当前还有重置次数
+            local currentValue = G_Me.vipData:getVipTimesByFuncId(mainFuncId)
+            local timeLast = currentValue - usedTimes
+            local costGold = G_Me.vipData:getVipBuyTimeCost(mainFuncId, usedTimes)
+
+            G_Popup.newPopup(function ()
+                local resetPanel = require("app.scenes.mission.MissionResetPopupLayout").new(self._stageId)
+                resetPanel:setData(costGold, timeLast, currentValue)
+                return resetPanel
+            end)
+        end
+
+    end
+end
+
+function MissionFastExecutePopupLayout:_onClose()
+    uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_CHAPTER_REMOVE_FASET_EXCUTE, nil, false, nil)
+    G_Responder.isLevelUp()
+    G_Me.spookyData:checkBossAppeared()
+end
+
+---向服务器请求扫荡
+function MissionFastExecutePopupLayout:_doFastExecute()
+   G_HandlersManager.chapterHandler:sendFastExcuteStage(self._stageId,1)
+end
+
+---开始执行
+function MissionFastExecutePopupLayout:_startExecute(isReStart)
+    if not G_Responder.isPackFull(TypeConverter.TYPE_KNIGHT) then
+        if isReStart then
+            self._totalMoney = 0
+            self._totalExp = 0
+            self._totalItems = {}
+            self._isStop = false
+            self._reportList:removeAllItems()
+            self._reportList:refreshView()
+            self:_changeBotBtnStatus()
+        end
+        self:_doFastExecute()
+    end
+end
+
+function MissionFastExecutePopupLayout:_excuteAutoStop( ... )
+    -- body
+    self:_excuteStop()
+    self:_changeBotBtnStatus()
+end
+
+function MissionFastExecutePopupLayout:_excuteStop()
+    if self._content == nil then return end
+    self._isStop = true
+end
+
+function MissionFastExecutePopupLayout:_excuteContinue()
+
+    --没有自动扫荡完，修复最后一次扫荡完，出现围剿群妖，取消后不能继续扫荡的问题
+    if self._currentTime < self._totalTime then
+        self._isStop = false
+    end
+    self:_checkExecute()
+    print(self._isStop,"KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK")
+end
+
+---执行后回调
+function MissionFastExecutePopupLayout:_onExecuteCallBack(data)
+    self._currentTime = self._currentTime + 1
+
+    self._totalMoney = data.stage_money + self._totalMoney
+    self._totalExp = data.stage_exp + self._totalExp
+
+    local addAwards = rawget(data,"add_awards") or {}     ---将暴击的钱加入总计
+    if addAwards and #addAwards ~= 0 then
+        local addAward = addAwards[1]
+        self._totalMoney = addAward.award.size + self._totalMoney
+    end
+
+    local awards = rawget(data,"awards") or {}
+    for i = 1, #awards do
+        local award = awards[i]
+        self._totalItems[#self._totalItems + 1] = award
+    end
+
+    if self._currentTime <= self._totalTime then
+        self:_addItem(data.stage_exp, data.stage_money, awards, addAwards)
+    end
+
+    --有新的群妖
+    G_Me.spookyData:checkBossAppeared()
+
+    if not self._isStop then
+        self:_checkExecute()
+    end
+end
+
+-----检查是否可以再扫荡
+function MissionFastExecutePopupLayout:_checkExecute()
+    if self._currentTime < self._totalTime then
+       self:_startExecute(false)
+    end
+end
+
+---添加一条扫荡数据
+function MissionFastExecutePopupLayout:_addItem(exp, money ,awards, addAwards)
+    local chapterId = G_Me.allChapterData:getChapterIdByStageId(self._stageId)
+    local missionType = G_Me.allChapterData:getChapterTypeByID(chapterId)
+    local newItem = require("app.scenes.mission.MissionFastExecuteItemLayout").new()
+
+    newItem:setupData(self._currentTime,money,exp,awards, addAwards,missionType)
+    self._reportList:pushBackCustomItem(newItem)
+    self._reportList:refreshView()
+    self._reportList:scrollToBottom(0.1 ,false)
+
+
+    if self._currentTime == self._totalTime then
+        self:_addSummaryItem()
+        self:_excuteAutoStop()
+    end
+
+    for i = 1, #awards do
+        local award = awards[i]
+        if award.type == TypeConverter.TYPE_FRAGMENT or award.type == TypeConverter.TYPE_ITEM then
+            self:_updateDropTips(award.type, award.value, award.size)
+        end
+    end
+
+    G_AudioManager:playSoundById(9097)
+end
+
+--扫荡总结
+function MissionFastExecutePopupLayout:_addSummaryItem()
+    local summaryItem = cc.CSLoader:createNode(G_Url:getCSB("MissionBattleReportSummaryItem", "mission"))
+    local frame = ccui.Layout:create()
+    local panelHolder = summaryItem:getSubNodeByName("Panel_holder")
+    panelHolder:setCascadeTouchEnable(false)
+    frame:setContentSize(panelHolder:getContentSize())
+    frame:addChild(summaryItem)
+    summaryItem:setNodeEventEnabled(true)
+    summaryItem:setTouchSwallowEnabled(false)
+    summaryItem:setAnchorPoint(0, 0)
+    summaryItem:setPosition(0, 0)
+    frame:setAnchorPoint(0, 0)
+    frame:setPosition(0, 0)
+    frame:setName("summaryItem")
+
+    --更新经验
+    local realExp,extraExp = G_Me.userData:getRealExp(self._totalExp)
+    require("app.common.UpdateUIHelper").setAutoInterval(2,
+        summaryItem:updateLabel("Label_expValue",realExp),
+        summaryItem:updateLabel("Label_exp_extra",{
+            text = extraExp > 0 and ("+"..extraExp..G_lang.get("lang_value_extra_speedup")) or "",
+            color = G_Colors.COLOR_POPUP_ADD_PROPERTY
+        })
+    )
+    summaryItem:updateLabel("Label_moneyValue", self._totalMoney)
+
+    ----将所有的奖励合并相同的种类，并且排序
+    local awards = {}
+    for i = 1, #self._totalItems do
+        local dropItem = self._totalItems[i]
+        local find = false
+        for j = 1, #awards do
+            local award = awards[j]
+            if award.type == dropItem.type and award.value == dropItem.value then
+                award.size = award.size + dropItem.size
+                find = true
+                break
+            end
+        end
+        if not find then
+            awards[#awards + 1] = dropItem
+        end
+    end
+
+    --edit by kaka 2017.3.8
+    local MissionUtils = require "app.scenes.mission.MissionUtils"
+    awards = MissionUtils.sortAllDropItems(awards)
+
+    -- local sortPowerList = {}
+    -- sortPowerList[TypeConverter.TYPE_FRAGMENT] = 1
+    -- sortPowerList[TypeConverter.TYPE_ITEM] = 2
+    -- sortPowerList[TypeConverter.TYPE_EQUIPMENT] = 3
+    -- sortPowerList[TypeConverter.TYPE_KNIGHT] = 4
+
+    -- -----对掉落进行排序
+    -- table.sort(awards, function (a, b)
+    --     local aPower = sortPowerList[a.type]
+    --     local bPower = sortPowerList[b.type]
+
+    --     if aPower == nil or aPower == nil then
+    --         return false
+    --     end
+
+    --     if aPower ~= bPower then
+    --         return aPower < bPower
+    --     else
+    --         if a.type == TypeConverter.TYPE_FRAGMENT then ---碎片情况特殊判断
+    --             local aInfo = FragmentInfo.get(a.value)
+    --             local bInfo = FragmentInfo.get(b.value)
+    --             if aInfo.fragment_type ~= bInfo.fragment_type then
+    --                 return aInfo.fragment_type < bInfo.fragment_type
+    --             end
+    --         end
+    --         local propA = TypeConverter.convert(a)
+    --         local propB = TypeConverter.convert(b)
+    --         return propA.cfg.color > propB.cfg.color
+    --     end
+    -- end)
+
+    local CreateIconNodeHelper = require("app.common.CreateIconNodeHelper")
+    local dropList = summaryItem:getSubNodeByName("ListView_dropList")
+    -- dropList:setGravity(ccui.ListViewGravity.bottom)
+    local outframe
+    local count = #awards
+    local dropItem
+    local award = {}
+    -- local MissionUtils = require "app.scenes.mission.MissionUtils"
+    for i = 1, count do
+        table.merge(award, awards[i])
+        -- 名字需要显示
+        award.nameVisible = false
+        -- 名字要换行
+        award.ignoreContentSize = false
+        -- 不需要显示等级
+        award.levelVisible = false
+        award.disableTouch = true
+        award.needVisible = G_Me.equipData:isUpRankMaterialNeed(award.type,award.value)
+        dropItem = CreateIconNodeHelper.createCommonIconItemNode()
+        dropItem:setPosition(60,48)
+        UpdateNodeHelper.updateCommonIconItemNode(dropItem, award)
+        -- dropItem:setScale(0.8)
+        outframe = ccui.Layout:create()
+        outframe:setTouchEnabled(false)
+        outframe:setContentSize(100,100)
+        outframe:addChild(dropItem)
+
+        MissionUtils.updateActivtiyItem(outframe, award.type, award.value)
+        dropList:pushBackCustomItem(outframe)
+    end
+
+    local lastIndex = self._currentTime
+    self._reportList:pushBackCustomItem(frame)
+    self._reportList:scrollToBottom(0.1 ,false)
+
+    self._isStop = true
+    self._reportList:refreshView()
+
+    G_AudioManager:playSoundById(9098)
+end
+
+----更新掉落碎片提示
+function MissionFastExecutePopupLayout:_updateDropTips(fragmentType, fragmentValue, addValue)
+    for i = 1, #self._dropFragments do
+        local fragment = self._dropFragments[i]
+        local node = fragment.node
+        local textValue = node:getSubNodeByName("Text_tip_value")
+        local maxNum
+        local currentNum
+        if fragmentType == TypeConverter.TYPE_FRAGMENT then
+            if fragment.value == fragmentValue then
+                local fragmentInfo = FragmentInfo.get(fragment.value)
+                local fragmentData = G_Me.fragmentData:getFragInfoByID(fragment.value)
+                currentNum = fragmentData == nil and 0 or fragmentData.serverData.num
+                maxNum = fragmentInfo.max_num
+            end
+        elseif fragmentType == TypeConverter.TYPE_ITEM then
+            if fragment.value == fragmentValue then
+                currentNum = G_Me.propsData:getPropItemNum(fragment.value)
+                currentNum = currentNum == nil and 0 or currentNum
+                maxNum = fragment.needNum
+            end
+        end
+
+        if currentNum and maxNum then
+            local node = fragment.node
+            textValue:setString("  " .. tostring(currentNum - addValue) .. "/" .. tostring(maxNum))
+            local bigAct = cc.ScaleTo:create(0.25, 1.5)
+            local updateFunc = cc.CallFunc:create(function ()
+                if textValue ~= nil then
+                    textValue:setString("  " .. tostring(currentNum) .. "/" .. tostring(maxNum))
+                end
+            end)
+            local backAct = cc.ScaleTo:create(0.2, 1)
+            local seq = cc.Sequence:create(bigAct, updateFunc, backAct)
+            textValue:runAction(seq)
+        end
+    end
+end
+
+function MissionFastExecutePopupLayout:onExit()
+    if self._handlerBtnStop ~= nil then
+        local dispatcher = cc.Director:getInstance():getEventDispatcher()
+        dispatcher:removeEventListener(self._handlerBtnStop)
+        self._handlerBtnStop = nil
+    end
+
+    uf_eventManager:removeListenerWithTarget(self)
+    self:stopAllActions()
+    if self._content ~= nil then
+        self:removeChild(self._content)
+        self._content = nil
+    end
+    self._reportList = nil
+    self._isFromTeam = false
+end
+
+return MissionFastExecutePopupLayout

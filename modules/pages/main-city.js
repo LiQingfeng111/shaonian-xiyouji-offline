@@ -155,6 +155,20 @@
     s.classList.add('csb-city-mode');
     root.innerHTML = '';
     root.appendChild(s);
+    // 原版 MainCityLayer.luac:528-554 + CommonMutiBgNode.luac:55-70 _initEffect：
+    // 主城背景按昼夜挂 Effect_main_city（白天 effect_changjing_cjzcbt / 夜晚 effect_changjing_cjzcyw），
+    // anchor (0.5,0.5)、pos (display.width/2, display.height/2 + 2)，由 30FPS EffectPlayer 播放原版帧动画
+    const bgEffect = cityVariant === 'night' ? 'effect_changjing_cjzcyw' : 'effect_changjing_cjzcbt';
+    if (window.EffectPlayer && EffectPlayer.isAvailable(bgEffect)) {
+      const fx = EffectPlayer.create(bgEffect, { zIndex: 1 });
+      fx.el.className = 'csb-maincity-bg-effect';
+      fx.el.dataset.name = 'Effect_main_city';
+      fx.el.dataset.src = 'MainCityLayer.luac:528-554 / CommonMutiBgNode.luac:55-70';
+      fx.el.style.left = '320px';
+      fx.el.style.bottom = '571px';
+      fx.el.style.pointerEvents = 'none';
+      s.appendChild(fx.el);
+    }
     // 真机基准静帧已包含全部原版视觉（顶栏/16格活动菜单/底栏/广场角色/专属福利/聊天浮标）；
     // 原版 CSB 挂载保留为逻辑层（供 E2E 与状态绑定），视觉隐藏，改由精确对齐的透明热区承接点击。
     s.layers.classList.add('csb-city-logical');

@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-29 · 找对原版资源目录、只改该改的位置：全量原版特效入仓
+- **纠错**：上一轮在 `GAPS.md` #12 误报「Lua 引用的 460 种特效仅下发 59 种、交集 16 种」，根因是只看了 `assets/effect/`，没找对原版解包目录 `rea_work/extracted/effect/`。该目录实际有 3192 个特效目录、11458 个文件，Lua 引用的 460 种中 453 种完整存在（仅 7 种原包无对应名）。
+- **最小改动**：不新增运行时，复用按 `app/effect/EffectNode.luac` 直译的 `effect-engine.js` / `effect-player.js`，把 `rea_work/extracted/effect/` 全量同步到 `assets/effect/`，并补齐 `particle/`、`shaders/`、`track/`、`battle/` 小目录；重跑 `node tools/gen_effect_manifest.js` 后 `data/effect-manifest.js` 由 59 → **3192/3192 可用**，Lua 引用可播数由 17 → **453/460**。此前被 `isAvailable()` 挡住的主城顶栏 56 处 `iconEffect`、养成页签特效、红点/宝箱特效自动生效。
+- **主城场景动态接入**：按 `MainCityLayer.luac:528-554` 与 `CommonMutiBgNode.luac:55-70 _initEffect`，在 `modules/pages/main-city.js` 仅补 12 行挂载 `Effect_main_city`（白天 `effect_changjing_cjzcbt`，anchor (0.5,0.5)、pos (320,571)），由 30FPS `EffectPlayer` 播放原版 65 图层帧动画，不再以真机静帧顶替全部动态。
+- **验收**：`tools/e2e_csb.html` 探针改为读真实 manifest 与原版 Lua 引用数；`tools/lua_dynamics_e2e.html` 新增 `Effect_main_city` 挂载与连续帧变化断言，21/21；全量 18 项回归 0 失败。`GAPS.md` #1/#12 已按事实更正。
+
 ## 2026-12-29 · 方向纠偏：从原版明文 Lua 直译动态效果，停止手写近似动画
 - **问题定位**：确认 `rea_work/extracted` / `patch_extracted` 下 7101 个 `.luac` 实为 **7084 份明文 Lua 源码**（非字节码）；3369 个 CSB 中仅 4 个自带时间轴，全游戏动态效果由 Lua `runAction`（1366 处）、`EffectNode`（1047 处）、`PopupAction`、`UpdateAniHelper`、`ActionEx(cca)` 驱动。此前以真机静帧 + 手写 CSS 动画 + 自造 Kernel 近似，违反「不从非零起点自造替代物」，且维护成本不可控。
 - **原版动态清单**：新增 `tools/extract_lua_dynamics.py` → `data/lua-dynamics.js`（约 911 KB，1280 个含动态的文件、50 种 `cc.*` Action、460 种 `EffectNode`，每条带 `src:line` 溯源）与清单 `TODO/1to1-parity/LUA-DYNAMICS-TODO.md`。

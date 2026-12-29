@@ -348,13 +348,39 @@
     floatHost.addEventListener('click', () => ctx.toast && ctx.toast('世界聊天（离线单机无聊天频道）'));
     s.appendChild(floatHost);
 
-    // 原版 Panel_more 展开层（MainCityLayer.luac:_openMore / MainCityConfig.MOREMENU）
+    // 原版 MainCityLayer.luac:1430-1442 _checkMoreBtnEffectStatus：
+    // Button_more 挂 effect_ui01_button_rotate 红点旋转特效，位置 cc.p(40,29)，scale 0.9
+    const btnMore = s.querySelector('[data-csb-name="Button_more"]');
+    if (btnMore && window.EffectPlayer && EffectPlayer.isAvailable('effect_ui01_button_rotate')) {
+      const fx = EffectPlayer.create('effect_ui01_button_rotate', { zIndex: -1 });
+      fx.el.className = 'csb-more-redpoint-effect';
+      fx.el.dataset.effect = 'effect_ui01_button_rotate';
+      fx.el.dataset.src = 'MainCityLayer.luac:1431-1442';
+      fx.el.style.left = '40px';
+      fx.el.style.bottom = '29px';
+      fx.el.style.transform = 'scale(0.9)';
+      fx.el.style.pointerEvents = 'none';
+      btnMore.appendChild(fx.el);
+    }
+
+    // 原版 Panel_more 展开层（MainCityLayer.luac:1090-1126 _flipArrow/_openMore / MainCityConfig.MOREMENU）
+    // 展开：EaseBackOut(ScaleTo(0.3,1))；收起：EaseExponentialOut(ScaleTo(0.2,0)) + CallFunc 隐藏
     let moreEl = null;
-    function toggleMore() {
+    function toggleMore(immediate) {
       if (moreEl) {
-        moreEl.remove(); moreEl = null;
+        const closing = moreEl;
+        moreEl = null;
         s.querySelectorAll('.csb-more-exclusive-mask, .csb-more-bottom-mask').forEach(m => m.remove());
-        s.classList.remove('more-open'); return;
+        s.classList.remove('more-open');
+        const arrow = closing.querySelector('.csb-more-arrow');
+        if (window.CocosPresets && !immediate) {
+          CocosPresets.MainCityAni.flipArrow(arrow, false);
+          CocosPresets.MainCityAni.openMore(closing, false, () => closing.remove());
+        } else {
+          if (arrow) arrow.style.transform = '';
+          closing.remove();
+        }
+        return;
       }
       // 真机 32-more.png：打开更多面板时收起右侧「专属福利」竖条（含静帧中的烘焙像素）
       s.classList.add('more-open');
@@ -377,6 +403,13 @@
           '<span class="csb-more-label">' + it.label + '</span></button>').join('') +
         '</div><button class="csb-more-close">收起</button>';
       s.appendChild(moreEl);
+      if (window.CocosPresets && !immediate) {
+        // MainCityLayer.luac:262 morePanel:setScale(0)
+        window.CocosAction.setBase(moreEl, { sx: 0, sy: 0 });
+        const arrow = moreEl.querySelector('.csb-more-arrow');
+        if (arrow) CocosPresets.MainCityAni.flipArrow(arrow, true);
+        CocosPresets.MainCityAni.openMore(moreEl, true);
+      }
       moreEl.addEventListener('click', (e) => {
         if (e.target.classList.contains('csb-more-close')) { toggleMore(); return; }
         const b = e.target.closest('.csb-more-item');
@@ -395,7 +428,7 @@
     title: '更多（Panel_more）', csb: 'mainCity/MainCityLayer',
     async render(root, ctx) {
       const s = await render(root, ctx);
-      if (s && s.toggleMore) s.toggleMore();
+      if (s && s.toggleMore) s.toggleMore(true);
     }
   });
 })();

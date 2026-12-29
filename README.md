@@ -22,6 +22,7 @@ python -m http.server 8899 --bind 127.0.0.1
 - 108 格 TOPMENU 内容填充与真实交互验收：<http://127.0.0.1:8899/tools/activity_content_audit.html>
 - 原版 Lua 按钮绑定逐点行为验收（226/226）：<http://127.0.0.1:8899/tools/activity_behavior_audit.html>
 - 功能封锁/解锁链与原版经验曲线验收：<http://127.0.0.1:8899/tools/function_gate_e2e.html>
+- 原版 Lua 动态行为与 Cocos Action 直译验收：<http://127.0.0.1:8899/tools/lua_dynamics_e2e.html>
 - 调试直达：<http://127.0.0.1:8899/index.html?scene=city>
 
 ## 目录
@@ -39,6 +40,7 @@ python -m http.server 8899 --bind 127.0.0.1
 | `tools/` | 可复现的提取、解析、生成、验收脚本 |
 | `index.html` / `game.js` / `style.css` | 可玩单机版 |
 | `csb-render.js` / `csb-scene.js` / `csb.html` | 原版 CSB 渲染器、场景合成、布局浏览器 |
+| `cocos-action.js` / `cocos-action-presets.js` / `data/lua-dynamics.js` | 原版 Lua 动态行为清单（7084 份源码逐条溯源）与 Cocos Action / PopupAction / UpdateAniHelper / cca 直译运行时 |
 | `data/` | 全量配置与图鉴数据（JS） |
 | `csb_json/` | 3369 个 CSB 的 FlatBuffers 解析结果 |
 | `assets/` | 原版图片、字体、音频（按原相对路径） |

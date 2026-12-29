@@ -5,7 +5,7 @@
 
 | # | 缺口 | 权威依据 | 当前处置 | 是否冒充原图 |
 |---|---|---|---|---|
-| 1 | Spine 骨骼动画与粒子运行时（主城广场角色、主角立绘、战斗单位、按钮光效） | 原版 Lua `spine/` 与 `effect_ui01_button_rotate`；热更 `patch.was` | Web 无等价 Spine 运行时；以 Android 14 AVD 真机基准静帧作底 + 透明热区承接真实交互 | 否，明确标注真机基准静帧，非自绘近似 |
+| 1 | Spine 骨骼动画与粒子运行时（主城广场角色、主角立绘、战斗单位） | 原版 Lua `spine/` 与 `patch.was` | Web 无等价 Spine 运行时；以 Android 14 AVD 真机基准静帧作底 + 透明热区承接真实交互。**Cocos2d-x Action 动态已按原版 Lua 直译**（`cocos-action.js` / `cocos-action-presets.js`，覆盖 `PopupAction.luac`、`UpdateAniHelper.luac`、`ActionEx.luac(cca)` 与主城全部 `runAction`），不再是手写近似 CSS 动画 | 否，明确标注真机基准静帧，非自绘近似 |
 | 2 | 服务端限时活动排期与实时倒计时 | 真机 `18-maincity-full.png` / `32-more.png` 与新服 `MainCityConfig.TOPMENU` | 16 格入口、更多面板、招募页按真机基准静帧 1:1 呈现；倒计时为静态真机帧时间，未做服务端同步 | 否 |
 | 3 | 世界聊天频道与社交服务器数据 | `chat/ChatFloatingNode.csb` + 真机 `13-mission.png` 右侧浮标 | 浮标按真机像素裁片呈现并可点击提示；离线单机无聊天频道 | 否 |
 | 4 | 魂卡图鉴 9 宫格卡面原图 `newui/parade/bg_parade_04a.png` | 停服热更池检索结果：基础包与 `patch.was` 均无 | 以 42 张原版全身立绘 + 头像适配补齐 | 否，登记为「适配图」 |
@@ -15,7 +15,8 @@
 | 8 | 服务端下发的膨胀红包金额 `one_awards/two_awards` | `ExpandRedPacketMainLayer.luac` 从服务端 decodeBuffer 读取 | 离线用原版 `activity_random_info` 配置等价发放并扣减次数，不冒充服务端红包金额 | 否 |
 | 9 | `shop_random_info.price_type=24` 神将商店专用货币 | `GoodsRandomItem:_updateCost` → `ShopUtils.isCostEnough` | 基础包无该货币账户与图标，离线按银两 1:1 等价结算并如实展示银两图标 | 否 |
 | 10 | 12 个 TOPMENU 纯服务端 / H5 活动页面（问卷、呼叫管家、H5 入口等） | `MainCityConfig.TOPMENU` 108 格；`ModuleEntranceHelper` 无客户端场景类 | 按原版 `activity/ActivityMainLayer` 壳层做离线等价导航、配置奖励领取与问卷提交，不冒充原版 H5 页面 | 否 |
-| 11 | 抽奖结果 / 兑换商店 / 活动任务 / 日志弹窗的原版独立 CSB（部分仅在热更下发） | 各活动 `*.luac` 的 `G_Popup.newPopup(...Layer)` 与 `csb_json` 弹窗清单 | 原版 CSB 主场景与按钮 1:1 挂载，点击后按原版配置表与回调逻辑结算并弹出原版风格结果面板；弹窗背板非逐像素原版 CSB | 否，明确标注 |
+| 11 | 抽奖结果 / 兑换商店 / 活动任务 / 日志弹窗的原版独立 CSB（部分仅在热更下发） | 各活动 `*.luac` 的 `G_Popup.newPopup(...Layer)` 与 `csb_json` 弹窗清单 | 原版 CSB 主场景与按钮 1:1 挂载，点击后按原版配置表与回调逻辑结算并弹出原版风格结果面板；弹窗背板非逐像素原版 CSB；入场动画已按 `PopupBase.luac:109-112` / `PopupAction.luac:19-33` 直译 | 否，明确标注 |
+| 12 | 原版 Lua 引用的 460 种 `EffectNode` 特效中，基础包与热更仅下发 59 种，交集 16 种 | `tools/extract_lua_dynamics.py` 全量扫描 7084 份明文 Lua + `data/effect-manifest.js` | 已入仓的 16 种按 `文件:行号` 溯源挂载（`EffectPlayer` 30FPS 帧引擎）；未下发资源如实登记，不以自绘特效顶替 | 否 |
 
 ## 1:1 验收口径
 

@@ -1182,6 +1182,26 @@
   } else {
     render(qScene && VALID_SCENES.includes(qScene) ? qScene : (state.created ? 'city' : 'login'));
   }
+  // 原版 PopupBase.luac:109-112 / PopupAction.luac:19-33 统一弹窗入场动画：
+  // EaseBackOut(Spawn(ScaleTo(0.3,1), MoveBy(0.3,offset), FadeIn(0.15)))
+  // 一处观察器覆盖全部弹窗，避免每个页面各写一套近似 CSS 动画。
+  if (window.CocosPresets && window.CocosAction) {
+    const seen = new WeakSet();
+    const mo = new MutationObserver(muts => {
+      for (const m of muts) for (const n of m.addedNodes) {
+        if (!n || n.nodeType !== 1) continue;
+        const ov = n.matches('.csb-popup-overlay') ? n : (n.querySelector && n.querySelector('.csb-popup-overlay'));
+        if (!ov || seen.has(ov)) continue;
+        seen.add(ov);
+        const layer = ov.querySelector('.csb-popup-layer') || ov.firstElementChild;
+        if (!layer) continue;
+        window.CocosAction.setBase(layer, { sx: 0, sy: 0, opacity: 0 });
+        window.CocosAction.run(layer, window.CocosPresets.PopupAction.popupAction());
+        layer.dataset.aniSrc = 'PopupBase.luac:109-112 / PopupAction.luac:19-33';
+      }
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+  }
   // 逐屏真机对照复现：?act=<action> 在初始渲染后触发一次真实入口点击
   const qAct = new URLSearchParams(location.search).get('act');
   if (qAct) {

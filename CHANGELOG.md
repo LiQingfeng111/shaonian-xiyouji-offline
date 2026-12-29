@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-29 · 方向纠偏：从原版明文 Lua 直译动态效果，停止手写近似动画
+- **问题定位**：确认 `rea_work/extracted` / `patch_extracted` 下 7101 个 `.luac` 实为 **7084 份明文 Lua 源码**（非字节码）；3369 个 CSB 中仅 4 个自带时间轴，全游戏动态效果由 Lua `runAction`（1366 处）、`EffectNode`（1047 处）、`PopupAction`、`UpdateAniHelper`、`ActionEx(cca)` 驱动。此前以真机静帧 + 手写 CSS 动画 + 自造 Kernel 近似，违反「不从非零起点自造替代物」，且维护成本不可控。
+- **原版动态清单**：新增 `tools/extract_lua_dynamics.py` → `data/lua-dynamics.js`（约 911 KB，1280 个含动态的文件、50 种 `cc.*` Action、460 种 `EffectNode`，每条带 `src:line` 溯源）与清单 `TODO/1to1-parity/LUA-DYNAMICS-TODO.md`。
+- **Cocos Action 直译运行时**：新增 `cocos-action.js`（按 `CCActionEase.cpp` 精确实现 EaseBackOut/EaseExponentialOut/EaseSineOut/EaseBounceOut 等 22 种缓动，Sequence/Spawn/RepeatForever/Repeat/Move/Scale/Rotate/Fade/Bezier/Jump/CallFunc 等，Cocos 左下原点坐标），`cocos-action-presets.js` 逐行直译 `PopupAction.luac`（6 函数）、`UpdateAniHelper.luac`（8 函数）、`ActionEx.luac(cca)` 与 `MainCityLayer.luac` 的 `_flipArrow` / `_openMore` / `_openExclusiveEvent` / `_checkPopModAction` / `_checkPopModsAction` 参数。
+- **接入**：`modules/pages/main-city.js` 的 `Panel_more` 改为 `EaseBackOut(ScaleTo(0.3,1))` 展开、`EaseExponentialOut(ScaleTo(0.2,0))+CallFunc` 收起，并按 `MainCityLayer.luac:1431-1442` 给 `Button_more` 挂 `effect_ui01_button_rotate`（30FPS `EffectPlayer`）；`game.js` 一处观察器把 `PopupBase.luac:109-112` / `PopupAction.popupAction` 统一接入所有弹窗入场，避免逐页手写动画。
+- **验收**：新增 `tools/lua_dynamics_e2e.html` **19/19**（源码清单、精确缓动公式、逐条 PopupAction 参数、连续帧 transform 差异与终态）；连续帧截图 `TODO/1to1-parity/screenshots/dyn_more_{60,160,400}ms.png`（y=693..939 区域逐帧不同，0.4s 展开到位）。全量 17 项回归 0 失败；特效资源缺口如实登记于 `GAPS.md` #12。
+
 ## 2026-12-29 · 逐点实测原版按钮行为 + 1:1 复刻功能封锁/解锁链
 - **逐点实测定位**：新增 `.local/click_audit.js` 对 108 格全部按 Lv.130 完全体进入并点击 2230 个可见元素，实测仅 305 个产生真实变化、1925 个无反应；缺口是原版 CSB 上已画出的单抽/十连、兑换、任务、日志、刷新、帮助等按钮没有接原版 Lua 回调。
 - **原版按钮绑定取证**：新增 `tools/audit_activity_click_points.py` → `data/activity-click-points.js`（93 功能 / 3036 条点击点线索）与 `tools/gen_activity_button_bindings.py` → `data/activity-button-bindings.js`（95 功能 / 530 个行级精确「节点→回调→行为」绑定，含膨胀红包、限时砍价、秘宝唤灵的 Lua 直引补充）。

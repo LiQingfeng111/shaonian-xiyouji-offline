@@ -359,6 +359,7 @@ end
 cc.Sprite = cc.Sprite or setmetatable({}, {__index = cc.Node})
 function cc.Sprite:create(filename)
   local n = cc.Node.create(self)
+  n.ax, n.ay = 0.5, 0.5 -- Cocos cc.Sprite 默认锚点
   if type(filename) == 'string' and filename ~= '' then
     n.texture = string.sub(filename, 1, 1) == '#' and string.sub(filename, 2) or filename
   elseif type(filename) == 'table' and filename.path then
@@ -369,22 +370,33 @@ function cc.Sprite:create(filename)
 end
 function cc.Sprite:createWithSpriteFrameName(name)
   local n = cc.Node.create(self)
+  n.ax, n.ay = 0.5, 0.5
   n.texture = name
   return n
 end
 cc.SpriteLighten = cc.SpriteLighten or setmetatable({}, {__index = cc.Sprite})
 function cc.SpriteLighten:createWithSpriteFrameName(name)
-  local n = cc.Node.create(self); n.frameName = name; return n
+  local n = cc.Node.create(self); n.ax, n.ay = 0.5, 0.5; n.frameName = name; return n
 end
 cc.Label = cc.Label or setmetatable({}, {__index = cc.Node})
+-- Cocos Label 有内容尺寸（DOM 桥接按 x - ax*w 定位锚点，缺尺寸会让锚点 0.5 失效）
+local function __label_metrics(txt, size)
+  local s = tostring(txt or '')
+  local n = utf8.len(s) or #s
+  local f = size or 20
+  return math.max(1, n * f), math.ceil(f * 1.3)
+end
 function cc.Label:createWithTTF(txt, font, size)
-  local n = cc.Node.create(self); n.text = txt; n.font = font; n.fontSize = size; return n
+  local n = cc.Node.create(self); n.text = txt; n.font = font; n.fontSize = size
+  n.width, n.height = __label_metrics(txt, size); return n
 end
 function cc.Label:createWithSystemFont(txt, font, size)
-  local n = cc.Node.create(self); n.text = txt; n.font = font; n.fontSize = size; return n
+  local n = cc.Node.create(self); n.text = txt; n.font = font; n.fontSize = size
+  n.width, n.height = __label_metrics(txt, size); return n
 end
 function cc.Label:createWithBMFont(txt, font)
-  local n = cc.Node.create(self); n.text = txt; n.font = font; return n
+  local n = cc.Node.create(self); n.text = txt; n.font = font
+  n.width, n.height = __label_metrics(txt, 20); return n
 end
 cc.DrawNode = cc.DrawNode or setmetatable({}, {__index = cc.Node})
 function cc.DrawNode:create() return cc.Node.create(self) end
@@ -544,6 +556,7 @@ function ccui.Layout:create()
 end
 function ccui.ImageView:create(p, resType)
   local n = cc.Node.create(self)
+  n.ax, n.ay = 0.5, 0.5
   n.class = 'ImageView'
   if type(p) == 'string' and p ~= '' then
     n.texture = string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p
@@ -553,6 +566,7 @@ function ccui.ImageView:create(p, resType)
 end
 function ccui.Button:create(normal, pressed, disabled, resType)
   local n = cc.Node.create(self)
+  n.ax, n.ay = 0.5, 0.5
   n.class = 'Button'
   if type(normal) == 'string' and normal ~= '' then
     n.texture = string.sub(normal, 1, 1) == '#' and string.sub(normal, 2) or normal
@@ -1236,14 +1250,17 @@ end
         const rm = e[2].match(/<key>rotated<\/key>\s*<(true|false)\s*\/>/);
         const om = e[2].match(/<key>offset<\/key>\s*<string>([^<]+)<\/string>/);
         const sm = e[2].match(/<key>sourceSize<\/key>\s*<string>([^<]+)<\/string>/);
+        const cm = e[2].match(/<key>sourceColorRect<\/key>\s*<string>([^<]+)<\/string>/);
         const on = om ? nums(om[1]) : [0, 0];
         const sn = sm ? nums(sm[1]) : [fn[2], fn[3]];
+        const cn = cm ? nums(cm[1]) : [0, 0, fn[2], fn[3]];
         spriteFrames.set(e[1].trim(), {
           frameName: e[1].trim(), url: assetBaseNorm + img,
           atlasW: sz[0], atlasH: sz[1],
           x: fn[0], y: fn[1], w: fn[2], h: fn[3],
           rotated: !!(rm && rm[1] === 'true'),
           ox: on[0] || 0, oy: on[1] || 0,
+          sx: cn[0] || 0, sy: cn[1] || 0,
           sw: sn[0] || fn[2], sh: sn[1] || fn[3]
         });
       }
@@ -1272,13 +1289,13 @@ end
       '  return f end; ' +
       'function cc.Sprite:createWithSpriteFrame(frame) ' +
       '  local f = type(frame) == "string" and cc.SpriteFrameCache:getInstance():getSpriteFrame(frame) or frame; ' +
-      '  local n = cc.Node.create(self); ' +
+      '  local n = cc.Node.create(self); n.ax, n.ay = 0.5, 0.5; ' +
       '  if f then n.frame = f; n.frameName = f.frameName; n.texture = f.url; n.width = f.sw or f.w; n.height = f.sh or f.h ' +
       '  elseif type(frame) == "table" and frame.path then local s = __orig_image_size(frame.path); n.texture = frame.path; n.width, n.height = s.width or 0, s.height or 0 end; ' +
       '  return n end; ' +
       'function cc.Sprite:createWithSpriteFrameName(name) ' +
       '  local f = cc.SpriteFrameCache:getInstance():getSpriteFrame(name); ' +
-      '  local n = cc.Node.create(self); ' +
+      '  local n = cc.Node.create(self); n.ax, n.ay = 0.5, 0.5; ' +
       '  if f then n.frame = f; n.frameName = f.frameName; n.texture = f.url; n.width = f.sw or f.w; n.height = f.sh or f.h ' +
       '  else n.frameName = name; n.texture = name; local s = __orig_image_size(name); n.width, n.height = s.width or 0, s.height or 0 end; ' +
       '  return n end; ' +

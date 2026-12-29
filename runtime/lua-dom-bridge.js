@@ -70,7 +70,7 @@
       if (el.__frameCanvas) { el.__frameCanvas.remove(); el.__frameCanvas = null; }
       el.__frameKey = '';
     }
-    function paintRotatedFrame(el, f, ew, eh, url) {
+    function paintRotatedFrame(el, f, ew, eh, url, dx, dy, dw, dh) {
       let cv = el.__frameCanvas;
       if (!cv) {
         cv = document.createElement('canvas');
@@ -79,7 +79,7 @@
         el.appendChild(cv);
         el.__frameCanvas = cv;
       }
-      const key = [url, f.x, f.y, f.w, f.h, ew, eh].join('|');
+      const key = [url, f.x, f.y, f.w, f.h, ew, eh, dx, dy, dw, dh].join('|');
       if (el.__frameKey === key) return;
       el.__frameKey = key;
       cv.width = Math.max(1, Math.round(ew)); cv.height = Math.max(1, Math.round(eh));
@@ -89,9 +89,10 @@
         const ctx = cv.getContext('2d');
         ctx.clearRect(0, 0, cv.width, cv.height);
         ctx.save();
-        ctx.translate(0, cv.height);
+        // Cocos 中 canvas y 向下，dy 为从顶部算的 sourceColorRect.y
+        ctx.translate(dx, dy + dh);
         ctx.rotate(-Math.PI / 2);
-        ctx.drawImage(img, f.x, f.y, f.w, f.h, 0, 0, eh, ew);
+        ctx.drawImage(img, f.x, f.y, f.w, f.h, 0, 0, dh, dw);
         ctx.restore();
       });
     }
@@ -143,6 +144,7 @@
         x: Number(field(t, 'x') || 0), y: Number(field(t, 'y') || 0),
         w: Number(field(t, 'w') || 0), h: Number(field(t, 'h') || 0),
         rotated: field(t, 'rotated') === true,
+        sx: Number(field(t, 'sx') || 0), sy: Number(field(t, 'sy') || 0),
         sw: Number(field(t, 'sw') || 0), sh: Number(field(t, 'sh') || 0),
         atlasW: Number(field(t, 'atlasW') || 0), atlasH: Number(field(t, 'atlasH') || 0)
       };
@@ -264,7 +266,7 @@
       const sig = [x, y, w, h, ax, ay, sx, sy, rot, alpha, visible, name, cls,
         texture, text, fontSize, z, field(a, 'spineName'), field(a, 'spineAni'),
         field(a, 'spineLoop'), field(a, 'spineTimeScale'), field(a, 'spineScale'),
-        frame && [frame.frameName, frame.x, frame.y, frame.w, frame.h, frame.rotated].join(','),
+        frame && [frame.frameName, frame.x, frame.y, frame.w, frame.h, frame.sx, frame.sy, frame.sw, frame.sh, frame.rotated].join(','),
         cap && [cap.x, cap.y, cap.w, cap.h].join(','),
         field(a, '__offsetX'), field(a, '__offsetY'),
         el.__luaClickUid].join('|');
@@ -292,22 +294,28 @@
           ? 'scale(' + sx + ',' + sy + ')' + (rot ? ' rotate(' + rot + 'deg)' : '') : '');
       }
       if (frame) {
-        // 原版 plist 精灵帧：按图集子矩形精确渲染（含 TexturePacker rotated）
+        // 原版 plist 精灵帧：严格按 Cocos SpriteFrame 语义渲染
+        // 节点尺寸 = sourceSize（或显式 contentSize），图集子矩形按 1:1 落在 sourceColorRect 处，
+        // 不再把 frame 拉伸到 sourceSize（否则建筑/人物/图标会变形、偏移半块）
         clearScale9(el);
         const url = frame.url || (assetBase + String(texture).replace(/^\/+/, ''));
         el.__texUrl = url;
         const ew = w || frame.sw || frame.w;
         const eh = h || frame.sh || frame.h;
+        const kx = frame.sw ? ew / frame.sw : 1;
+        const ky = frame.sh ? eh / frame.sh : 1;
+        const dx = (frame.sx || 0) * kx;
+        const dy = (frame.sy || 0) * ky;
+        const dw = frame.w * kx;
+        const dh = frame.h * ky;
         setStyle(el, 'width', ew + 'px');
         setStyle(el, 'height', eh + 'px');
         setStyle(el, 'left', (x - ax * ew) + 'px');
         setStyle(el, 'bottom', (y - ay * eh) + 'px');
         if (frame.rotated) {
-          paintRotatedFrame(el, frame, ew, eh, url);
+          paintRotatedFrame(el, frame, ew, eh, url, dx, dy, dw, dh);
         } else {
           clearFrameCanvas(el);
-          const kx = frame.w ? ew / frame.w : 1;
-          const ky = frame.h ? eh / frame.h : 1;
           setStyle(el, 'backgroundImage', 'url("' + url + '")');
           setStyle(el, 'backgroundRepeat', 'no-repeat');
           // 图集原始尺寸从 IMAGE_SIZE_MANIFEST 获取，避免异步自然尺寸延迟导致帧错位
@@ -315,7 +323,7 @@
           const rel = String(url).replace(/^\/+/, '').replace(/^assets\//, '');
           const hit = m[rel] || m['assets/' + rel] || [frame.x + frame.w, frame.y + frame.h];
           setStyle(el, 'backgroundSize', (hit[0] * kx) + 'px ' + (hit[1] * ky) + 'px');
-          setStyle(el, 'backgroundPosition', (-frame.x * kx) + 'px ' + (-frame.y * ky) + 'px');
+          setStyle(el, 'backgroundPosition', (dx - frame.x * kx) + 'px ' + (dy - frame.y * ky) + 'px');
         }
       } else if (texture) {
         clearFrameCanvas(el);
@@ -377,7 +385,8 @@
         const ox = Number(field(a, '__offsetX') || 0);
         const oy = Number(field(a, '__offsetY') || 0);
         setStyle(el, 'overflow', 'hidden');
-        setStyle(el.__scrollContent, 'transform', (ox || oy) ? 'translate(' + ox + 'px,' + oy + 'px)' : '');
+        // Cocos offsetY 为负表示内容顶部对齐；CSS 内容层以 bottom:0 为基准，需取反
+        setStyle(el.__scrollContent, 'transform', (ox || oy) ? 'translate(' + ox + 'px,' + (-oy) + 'px)' : '');
       }
     }
     function syncSpine(uid, el, idx, spineName, w, h) {
@@ -399,6 +408,7 @@
       const loop = field(idx, 'spineLoop') !== false;
       const timeScale = field(idx, 'spineTimeScale');
       const canvasScale = Number(field(idx, 'spineScale') || 1);
+      el.__spineName = spineName;
       const sig = spineName + '|' + cw + 'x' + ch + '|' + canvasScale;
       let rec = spines.get(uid);
       if (!rec || rec.sig !== sig) {

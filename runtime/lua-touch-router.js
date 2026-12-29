@@ -52,7 +52,11 @@
     'function cc.Node:getDirection() return self.__direction or 0 end',
     'function cc.Node:setInnerContainerSize(w, h)',
     '  if type(w) == "table" then self.__innerW, self.__innerH = w.width or 0, w.height or 0',
-    '  else self.__innerW, self.__innerH = w or 0, h or 0 end; return self end',
+    '  else self.__innerW, self.__innerH = w or 0, h or 0 end;',
+    '  -- Cocos ccui.ScrollView 设置内容尺寸后默认顶部/左端对齐（offset 为负）',
+    '  if self.__innerH and self.height and self.__innerH > self.height then self.__offsetY = self.height - self.__innerH end',
+    '  if self.__innerW and self.width and self.__innerW > self.width then self.__offsetX = self.width - self.__innerW end;',
+    '  return self end',
     'function cc.Node:getInnerContainerSize()',
     '  return { width = self.__innerW or self.width or 0, height = self.__innerH or self.height or 0 } end',
     'function cc.Node:setContentOffset(p)',
@@ -68,7 +72,7 @@
     'function cc.Node:isScale9Enabled() return self.__scale9 == true end',
     'function cc.Node:scrollToPercentVertical(p, t)',
     '  local inner = self.__innerH or self.height or 0; local view = self.height or 0',
-    '  self.__offsetY = -math.max(0, inner - view) * (p or 0); return self end',
+    '  self.__offsetY = -math.max(0, inner - view) * (1 - (p or 0)); return self end',
     'function cc.Node:scrollToPercentHorizontal(p, t)',
     '  local inner = self.__innerW or self.width or 0; local view = self.width or 0',
     '  self.__offsetX = -math.max(0, inner - view) * (p or 0); return self end'
@@ -220,7 +224,8 @@
       // 直接更新原版 ScrollView 内容层，避免事件深层触发 Lua 栈操作
       const el = doms.get(scroll.uid);
       if (el && el.__scrollContent) {
-        el.__scrollContent.style.transform = (nx || ny) ? 'translate(' + nx + 'px,' + ny + 'px)' : '';
+        // Cocos offsetY 为负表示内容顶部对齐；CSS 内容层以 bottom:0 为基准，需取反
+        el.__scrollContent.style.transform = (nx || ny) ? 'translate(' + nx + 'px,' + (-ny) + 'px)' : '';
       }
       queueMicrotask(() => { try { bridge.syncByUid(scroll.uid); } catch (e) {} });
       if (lua.lua_gettop(L) !== top) {

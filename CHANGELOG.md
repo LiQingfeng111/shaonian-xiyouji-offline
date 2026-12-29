@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-29 · P7 完成：Cocos 引擎语义纠偏（锚点 / SpriteFrame / Label / ScrollView）
+- **问题定位**：不再在业务 Lua 层打补丁，改为按原版 Cocos 语义逐项核对引擎桥接与真机基准 `18-maincity-full.png`，定位到 4 处桥接根因并一次修复。
+- **默认锚点**：`cc.Sprite:create/createWithSpriteFrame(Name)`、`cc.SpriteLighten:createWithSpriteFrameName`、`ccui.ImageView:create`、`ccui.Button:create` 补 Cocos 默认 `(0.5,0.5)`（此前沿用 `cc.Node` 的 `(0,0)`，导致动态精灵整体偏移半个宽高）。
+- **SpriteFrame 渲染语义**：plist 解析补 `sourceColorRect`，DOM 桥接按 `sourceSize` 建节点、把图集子矩形按 1:1 落在 `sourceColorRect` 处（含 rotated 画布还原），不再将 `frame` 拉伸到 `sourceSize`；消除右上角建筑帧重复叠块，中央宫殿与石台花纹与真机对齐。
+- **Label 内容尺寸**：`cc.Label:createWithTTF/createWithSystemFont/createWithBMFont` 补估算 `width/height`，修复锚点 0.5 在 `x - ax*w` 定位下失效、右侧「专属福利」文字整体右裁的问题。
+- **ScrollView 初始偏移与方向**：`setInnerContainerSize` 默认顶部/左端对齐（`__offsetY = h - innerH`），`scrollToPercentVertical` 与 DOM 内容层 `translate(ox,-oy)` 取反，使右侧「专属福利」5 个入口（毕业阵容/百万真充/无限真充/幻金全免/共享充值）按真机顺序与位置呈现，拖拽仍走原版 `EventListenerTouchOneByOne`。
+- **验收**：`tools/lua_touch_e2e.html` 7/7 PASS（初始 `offsetY=-224` / DOM `translate(0px,224px)`，上滑后 `offsetY=0`）；`lua_app_e2e` / `dynamic_anim_e2e` / `lua_all_scenes_e2e` / `lua_spine_e2e` 全绿；并排截图 `TODO/1to1-parity/screenshots/p7_maincity_api34_sidebyside.png`。剩余差异如实登记于 `GAPS.md` #15。
+
 ## 2026-12-29 · P6 完成：引擎级帧图 / 九宫格 / 触摸滑动 / 组件化装配
 - **真实 SpriteFrameCache 与 plist 帧图**：`runtime/lua-runtime.js` 解析 TexturePacker plist（`frame/rotated/offset/sourceSize/textureFileName`），原版 `EffectNode` 通过 `cc.SpriteFrameCache` / `cc.Sprite:createWithSpriteFrameName` / `setSpriteFrame` 读取真实帧；缺失帧回退普通精灵节点以兼容原版空名特效；`runtime/lua-dom-bridge.js` 按图集子矩形绘制帧图（含 rotated 画布还原）。
 - **九宫格 scale9**：`cc.CSLoader` 透传 CSB `scale9Enabled` / `capInsets`，DOM 桥接以 `border-image` 渲染 54 处九宫格面板，修复整图拉伸导致的边框糊块。

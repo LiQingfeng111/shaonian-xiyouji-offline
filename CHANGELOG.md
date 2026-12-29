@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-29 · 逐点实测原版按钮行为 + 1:1 复刻功能封锁/解锁链
+- **逐点实测定位**：新增 `.local/click_audit.js` 对 108 格全部按 Lv.130 完全体进入并点击 2230 个可见元素，实测仅 305 个产生真实变化、1925 个无反应；缺口是原版 CSB 上已画出的单抽/十连、兑换、任务、日志、刷新、帮助等按钮没有接原版 Lua 回调。
+- **原版按钮绑定取证**：新增 `tools/audit_activity_click_points.py` → `data/activity-click-points.js`（93 功能 / 3036 条点击点线索）与 `tools/gen_activity_button_bindings.py` → `data/activity-button-bindings.js`（95 功能 / 530 个行级精确「节点→回调→行为」绑定，含膨胀红包、限时砍价、秘宝唤灵的 Lua 直引补充）。
+- **行为内核**：新增 `modules/pages/activity-behaviors.js`，按绑定表把单抽/十连（扣费、按权重抽取、入包、积分与日志）、兑换商店、活动任务进度领取、日志、奖励预览、刷新、自动购买、领取、挑战与导航接到原版 CSB 按钮；修复 `ActivityInject` 注入层与主 CSB 并列挂载导致的绑定漏检，统一走 `PackKernel` / `SocialKernel` / `activityRuntime` 账本并持久化。
+- **封锁/解锁链 1:1 复刻**：新增 `tools/gen_function_level_info.py` → `data/function-level-info.js`（727 条原版 `function_level_info`）与 `data/role-level-info.js`（130 级 `role_info` 经验曲线）；新增 `modules/common/function-gate.js` 完整对应 `FunctionCheck.funcIsOpened` / `funcIsVisible` / `getFunctionDesc` 与 `ConditionCheck.match` 飘字；`game.js` 与 `data/mission-kernel.js` 改为按原版经验曲线升级并输出解锁清单，主城点等级文本打开 `modules/common/unlock-panel.js` 功能解锁总览。108 格 fid 与开启等级全部命中，真机 1 级四条门槛文案逐字吻合。
+- **验收**：新增 `tools/activity_behavior_audit.html`（108/108 场景有内容、226/226 原版绑定按钮点击产生真实效果）、`tools/function_gate_e2e.html`（16/16），`tools/activity_content_audit.html` 118/118；分类截图 6 张归档 `TODO/1to1-parity/screenshots/gate-*.png`、`act-behavior-*.png`，清单见 `TODO/1to1-parity/ACTIVITY-BEHAVIOR-TODO.md`，弹窗等价口径登记于 `GAPS.md` #11。
+
 ## 2026-12-29 · 108 格 TOPMENU 内容填充与真实功能补齐（消灭活动页空白壳）
 - **缺口定位**：真机内容巡检发现 37/93 活动场景只有原版 CSB 外壳，商品格、签到格、奖励列表为空；此前审计只验 CSB 挂载与视觉重叠，未验内容填充。
 - **原版配置取证**：新增 `tools/gen_activity_cfg_all.py` → `data/activity-cfg-all.js`（280 表 / 31,701 行 / 4.0 MB），按 93 场景同包 Lua 的 `require("app.cfg.X")` 与 `G_ConfigHelper.get("X")` 抽取原版配置，附 `ACTIVITY_MINIICON_SET` 图标校验防断图；新增 `tools/gen_activity_content_recipes.py` → `data/activity-content-recipes.js`（95 份配方，16 个逐条核对原版 Lua 的精确配方）。

@@ -307,6 +307,17 @@
         '<img class="csb-role-bar" src="assets/newui/mainCity/maincity_bar_new02.png" alt="">';
     }
 
+    // 点击等级文本打开原版功能解锁总览（FunctionCheck 封锁过程可观察）
+    const lvlEl = topEl && topEl.querySelector('[data-csb-path="Node/Text_level"]');
+    if (lvlEl) {
+      lvlEl.style.cursor = 'pointer';
+      lvlEl.title = '点击查看功能解锁进度';
+      lvlEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (window.UnlockPanel) window.UnlockPanel.show(st);
+      });
+    }
+
     // 原版 MainCityLayer:_createTopMenus 顶部动态活动菜单
     renderTopMenu(s.layers, ctx, st.level || 1);
 

@@ -83,25 +83,9 @@
   }
   window.showHelperBanner = showHelperBanner;
 
-  // 真机 1 级实机等级门槛文案（720×1280 实机逐字核对）
-  const LEVEL_GATES = {
-    'adventure': [10, '少年，10级开启冒险，趣味玩法与丰厚奖励等你来！'],
-    '冒险': [10, '少年，10级开启冒险，趣味玩法与丰厚奖励等你来！'],
-    'task': [12, '少年，12级开启日常任务，可得丰厚资源奖励！'],
-    '任务': [12, '少年，12级开启日常任务，可得丰厚资源奖励！'],
-    'scripture': [13, '少年，13级开启西游真经，点亮真经可提升全队战斗力！'],
-    '西游真经': [13, '少年，13级开启西游真经，点亮真经可提升全队战斗力！'],
-    'guild': [38, '少年，38级开启帮派，加油升级哟！'],
-    '帮派': [38, '少年，38级开启帮派，加油升级哟！']
-  };
+  // 原版 FunctionCheck.funcIsOpened + function_level_info 权威门槛（真机 1 级文案逐字吻合）
   function gateAction(act) {
-    const g = LEVEL_GATES[act];
-    if (!g) return false;
-    if ((Number(state.level) || 1) < g[0]) {
-      showHelperBanner(g[1]);
-      return true;
-    }
-    return false;
+    return !!(window.FunctionGate && !window.FunctionGate.gateAction(act, state).ok);
   }
 
   // 真机 22-refine-popup.png：主城点击炼化台弹出「分解 / 重生」悬浮菜单
@@ -373,6 +357,8 @@
         else if (ctx.onLockedButton) ctx.onLockedButton(act);
       },
       onTopMenu: (it) => {
+        // 原版 FunctionCheck.funcIsOpened：按 function_level_info.comment 原句飘字拦截
+        if (window.FunctionGate && !window.FunctionGate.gateTopMenu(it, state).ok) return;
         // 图鉴入口统一到魂卡图鉴（KnightCardHandBookMainLayer）：
         // FUNC_KNIGHT_CARD_HANDBOOK / FUNC_KNIGHT_CARD_STAR 为原版魂卡图鉴；
         // 顶部/更多面板的「神将图鉴」入口同样按客户端实际图鉴界面（魂卡图鉴）打开，避免两套图鉴错配。
@@ -1015,6 +1001,7 @@
         <div style="font-size:26px;margin:10px 0;color:#ffe680">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}${res && res.first ? ' <span style="font-size:14px;color:#ffb2a6">首通</span>' : ''}</div>
         <div style="font-size:17px;line-height:2">银两 +${silver}　主角经验 +${exp}　神将经验池 +${exp}<br>精力 -${st.cost}　今日次数 ${MK.runsOf ? MK.runsOf(state, st.id) : 1}/${MK.stageOf ? MK.stageOf(st.id)[4] : 99}</div>
         <div style="font-size:14px;color:#ffdca0;margin:6px 0;line-height:1.7">${drops.length ? '掉落：' + drops.map(a => esc(a.name || ('资源#' + a.value)) + ' ×' + a.size).join('　') : '无额外道具掉落'}</div>
+        ${res && res.levelUp ? '<div style="font-size:15px;color:#9ff0ff;margin:6px 0">主角升级 Lv.' + res.level + '！' + (res.unlocked && res.unlocked.length ? '解锁：' + res.unlocked.slice(0, 8).map(u => esc(u.name)).join('、') : '') + '</div>' : ''}
         ${res && res.boxes && res.boxes.length ? '<div style="font-size:14px;color:#9ff0ff">章节星级宝箱：' + res.boxes.map(b => b.name).join('、') + '</div>' : ''}
         <div class="row" style="justify-content:center;margin-top:18px">
           <button class="btn" style="width:180px;height:48px" data-act="result-continue">继续征战</button>

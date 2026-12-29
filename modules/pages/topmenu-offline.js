@@ -56,15 +56,18 @@
         scene.dataset.csb = 'activity/ActivityMainLayer';
         M.bindOriginalBack(csbRoot, back);
         if (window.NavBottom) await window.NavBottom.mount(scene, ctx, 'Button_home');
+        if (window.ActivityRuntimeUI) {
+          try { window.ActivityRuntimeUI.bind(scene, csbRoot, fn); } catch (_) {}
+        }
         if (window.ActivityContent) {
-          await window.ActivityContent.apply(scene, csbRoot, 'FUNC_ACTIVITY');
+          await window.ActivityContent.apply(scene, csbRoot, fn);
         }
         const head = document.createElement('div');
         head.className = 'csb-offline-topmenu-head';
-        head.style.cssText = 'position:absolute;left:32px;right:32px;top:180px;z-index:25;' +
-          'padding:10px 14px;border-radius:8px;border:1px solid #c89b4e;' +
-          'background:linear-gradient(90deg,rgba(64,32,14,.92),rgba(112,58,24,.86));' +
-          'color:#ffe9b8;font:14px/1.5 sans-serif;text-shadow:0 1px 2px #2a1406;';
+        head.style.cssText = 'position:absolute;left:40px;right:40px;bottom:96px;z-index:25;' +
+          'padding:6px 10px;border-radius:8px;border:1px solid #c89b4e;' +
+          'background:linear-gradient(90deg,rgba(64,32,14,.88),rgba(112,58,24,.82));' +
+          'color:#ffe9b8;font:12px/1.4 sans-serif;text-shadow:0 1px 2px #2a1406;pointer-events:none;';
         head.innerHTML = '<b style="font-size:18px;color:#ffd97a">' + (it.n || fn) + '</b>' +
           '<div style="margin-top:4px">' + (DESC[fn] || '原版服务端活动，离线单机以原版活动配置等价呈现。') + '</div>';
         scene.appendChild(head);

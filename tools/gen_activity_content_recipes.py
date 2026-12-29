@@ -136,6 +136,26 @@ def main():
         'src': 'BargainShopScene.luac -> BargainShopMainLayer + bargain_shop_item'
     }
 
+    # TOPMENU 中纯服务端/H5 入口：按 function_level_info 的权威名称与原版通用活动配置生成专属配方
+    if os.path.exists(os.path.join(ROOT, 'data', 'function-level-info.js')):
+        s = open(os.path.join(ROOT, 'data', 'function-level-info.js'), encoding='utf-8').read()
+        FLI = json.loads(s[s.find('{'): s.rfind('}') + 1])['byId']
+        s = open(os.path.join(ROOT, 'data', 'entrance-map.js'), encoding='utf-8').read()
+        TOP = json.loads(s[s.find('{'): s.rfind('}') + 1])['topmenu']
+        for it in TOP:
+            fn = it['fn']
+            if fn in out:
+                continue
+            info = FLI.get(str(it['fid'])) or {}
+            table = 'common_activity_login' if 'common_activity_login' in cfg else (cfg and next(iter(cfg)) or '')
+            out[fn] = {
+                'kind': 'generic', 'name': info.get('name') or it['n'],
+                'main': 'activity/ActivityMainLayer', 'container': 'Panel_listView',
+                'table': table, 'count': 6, 'action': 'claim',
+                'desc': info.get('description') or '', 'comment': info.get('comment') or '',
+                'src': 'function_level_info[' + str(it['fid']) + '] + ' + table
+            }
+
     with open(os.path.join(ROOT, 'data', 'activity-content-recipes.js'), 'w', encoding='utf-8') as f:
         f.write('/* 由 tools/gen_activity_content_recipes.py 从原版 Lua/CSB 生成，勿手改 */\n')
         f.write('window.ACTIVITY_CONTENT_RECIPES = ')

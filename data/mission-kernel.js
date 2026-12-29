@@ -130,6 +130,10 @@
     st.stageRuns[String(id)] = chk.runs + 1;
     return Object.assign({ ok: true, stage: s, starBefore: starsOf(st, id) }, chk);
   }
+  // 主角升级走原版 role_info 经验曲线与 FunctionGate 解锁链
+  function gainExp(st, exp) {
+    return window.FunctionGate ? window.FunctionGate.gainExp(st, exp) : { levelUp: false, unlocked: [] };
+  }
   function addAwards(st, awards) {
     const p = PK();
     if (p) p.applyAwards(st, awards);
@@ -175,10 +179,7 @@
       awards.push({ type: 1, value: 0, size: silver, name: '银两' });
       awards.push({ type: 16, value: 0, size: exp, name: '主角经验' });
       dropsOf(st, id).forEach(a => awards.push(a));
-      if (KC()) {
-        st.heroExpPool = num(st.heroExpPool) + exp;
-        st.level = Math.max(1, 1 + Math.floor(num(st.exp) / 300));
-      }
+      if (KC()) st.heroExpPool = num(st.heroExpPool) + exp;
       if (first) (st.cleared = st.cleared || []).push(Number(id));
       // 星级：存活人数与回合数（原版服务端按战斗表现评 1~3 星，离线等价口径）
       let stars = 1;
@@ -186,13 +187,15 @@
       else if (num(survivors, 0) >= 2 && num(rounds, 99) <= 12) stars = 2;
       st.stars['st_' + id] = Math.max(before, stars);
       addAwards(st, awards);
+      const lvRes = gainExp(st, exp);
       const boxes = claimChapterBoxes(st, s.chapter_id);
       const rec = { op: 'win', id: Number(id), stars: st.stars['st_' + id], silver, exp, first,
         drops: awards.filter(a => a.type !== 1 && a.type !== 16).map(a => [a.type, a.value, a.size]), boxes: boxes.length };
       st.missionStats.ledger.push(rec);
       if (st.missionStats.ledger.length > 60) st.missionStats.ledger.shift();
       return { ok: true, win: true, stars: st.stars['st_' + id], starBefore: before, first,
-        silver, exp, awards, boxes, stage: s };
+        silver, exp, awards, boxes, stage: s, levelUp: lvRes.levelUp, level: lvRes.level,
+        unlocked: lvRes.unlocked };
     }
     const rec = { op: 'lose', id: Number(id), silver: 0, exp: 0 };
     st.missionStats.ledger.push(rec);
@@ -221,7 +224,7 @@
         { type: 16, value: 0, size: totalExp, name: '主角经验' }].concat(dropList);
       addAwards(st, awards);
       st.heroExpPool = num(st.heroExpPool) + totalExp;
-      st.level = Math.max(1, 1 + Math.floor(num(st.exp) / 300));
+      gainExp(st, totalExp);
       if (window.TaskShopKernel) window.TaskShopKernel.bump(st, 'win_stage', 1);
       all.push({ op: 'sweep', id: Number(id), silver: totalSilver, exp: totalExp,
         drops: dropList.map(a => [a.type, a.value, a.size]) });

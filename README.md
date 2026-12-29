@@ -20,6 +20,8 @@ python -m http.server 8899 --bind 127.0.0.1
 - 帮派 / 家园 / 仙灵 / 头衔 / 西游真经 / 三界逐鹿功能交互验收：<http://127.0.0.1:8899/tools/social_e2e.html>
 - 93 活动场景运行时数值与领奖/购买/抽奖验收：<http://127.0.0.1:8899/tools/activity_runtime_e2e.html>
 - 108 格 TOPMENU 内容填充与真实交互验收：<http://127.0.0.1:8899/tools/activity_content_audit.html>
+- 原版 Lua 按钮绑定逐点行为验收（226/226）：<http://127.0.0.1:8899/tools/activity_behavior_audit.html>
+- 功能封锁/解锁链与原版经验曲线验收：<http://127.0.0.1:8899/tools/function_gate_e2e.html>
 - 调试直达：<http://127.0.0.1:8899/index.html?scene=city>
 
 ## 目录

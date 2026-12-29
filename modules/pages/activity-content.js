@@ -401,6 +401,8 @@
 
   async function apply(scene, csbRoot, fn) {
     if (!scene || !csbRoot || !fn) return;
+    const s = st();
+    s.activityRuntime = s.activityRuntime || {};
     const rec = (REC() || {})[fn];
     if (!rec) return;
     try {
@@ -411,6 +413,15 @@
       scene.dataset.contentRecipe = rec.kind;
       scene.dataset.contentTable = rec.table || (rec.tables && rec.tables[0]) || '';
       scene.dataset.contentCells = csbRoot.dataset.contentCells || '0';
+      // 按原版 Lua 点击点清单接入每个 CSB 按钮的真实行为
+      if (window.ActivityBehaviors) {
+        try {
+          scene.dataset.behaviorFn = fn;
+          // ActivityInject 的注入层与主 CSB 并列挂在 scene 下，需按整个 scene 绑定原版按钮
+          window.ActivityBehaviors.bind(scene, scene, fn, rec);
+        }
+        catch (e) { scene.dataset.behaviorError = String(e); }
+      }
     } catch (e) {
       scene.dataset.contentError = String(e);
     }

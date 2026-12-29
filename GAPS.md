@@ -15,6 +15,7 @@
 | 8 | 服务端下发的膨胀红包金额 `one_awards/two_awards` | `ExpandRedPacketMainLayer.luac` 从服务端 decodeBuffer 读取 | 离线用原版 `activity_random_info` 配置等价发放并扣减次数，不冒充服务端红包金额 | 否 |
 | 9 | `shop_random_info.price_type=24` 神将商店专用货币 | `GoodsRandomItem:_updateCost` → `ShopUtils.isCostEnough` | 基础包无该货币账户与图标，离线按银两 1:1 等价结算并如实展示银两图标 | 否 |
 | 10 | 12 个 TOPMENU 纯服务端 / H5 活动页面（问卷、呼叫管家、H5 入口等） | `MainCityConfig.TOPMENU` 108 格；`ModuleEntranceHelper` 无客户端场景类 | 按原版 `activity/ActivityMainLayer` 壳层做离线等价导航、配置奖励领取与问卷提交，不冒充原版 H5 页面 | 否 |
+| 11 | 抽奖结果 / 兑换商店 / 活动任务 / 日志弹窗的原版独立 CSB（部分仅在热更下发） | 各活动 `*.luac` 的 `G_Popup.newPopup(...Layer)` 与 `csb_json` 弹窗清单 | 原版 CSB 主场景与按钮 1:1 挂载，点击后按原版配置表与回调逻辑结算并弹出原版风格结果面板；弹窗背板非逐像素原版 CSB | 否，明确标注 |
 
 ## 1:1 验收口径
 

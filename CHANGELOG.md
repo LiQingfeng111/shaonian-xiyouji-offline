@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-12-29 · P9：Spine 内容尺寸适配与锚点居中
+- **定位**：逐项核对主角骨骼 `2.skel`（原包与官方热更包逐字节一致）、`character_performance` 与 `MainCityConfig`（热更包一致）、`2.skel` 仅含 1 条 `idle` 动画、20 个 slot 附件全部齐全；用 DOM 祖先链与像素包围盒定位到 `Spine21Player.attach` 仍按固定 `canvasScale=0.47` 且以 `canvas.width/2` 为绘制原点，忽略原版 `sp.Spine:setContentSize` 的等比适配与骨骼包围盒水平中心。
+- **修复**：`runtime/spine21-player.js` 新增 `fitContent`（按 SkeletonData 设计尺寸等比适配节点内容区，并对 `data.width/height=0` 的占位骨骼如 `ui.skel` 回退 `canvasScale`），`origin:'anchor'` 改为按骨骼包围盒水平中心 + 底边对齐（`canvas.width/2 - cx*scale`、`canvas.height - maxy*scale`）；`runtime/lua-dom-bridge.js` 的 `syncSpine` 开启 `fitContent`。主角水平偏右约 26px 收敛、人物尺寸增大约 12%，不再显得偏小/半块。
+- **验收**：`spine21_e2e` / `lua_spine_e2e` / `lua_touch_e2e` / `lua_app_e2e` / `dynamic_anim_e2e` / `lua_all_scenes_e2e` 全绿；主城 1272 节点、0 异常。并排图 `TODO/1to1-parity/screenshots/p9_maincity_api34_sidebyside.png`。
+
 ## 2026-12-29 · P8 完成：FileUtils 路径解析 / 透明度 / 负 zOrder 层级 / Spine 锚点
 - **FileUtils 裸资源名解析**：原版 `MainCityConfig` 的「福利月」入口返回裸资源名 `icon_activity_enter16`（Cocos `FileUtils` 默认搜索路径语义），桥接层之前直接拼成 `assets/icon_activity_enter16` 且尺寸 0，导致 `Button_11022` 图标空白、文字与「七日活动」重叠。新增 `__orig_resolve_texture`，在 `cc.Node:setTexture`、`cc.Sprite:create`、`ccui.ImageView:create`、`ccui.Button:create`、`ccui.Widget:loadTexture/loadTextureNormal` 统一按 `newui/uiicon/icon/<name>.png` 解析并取真实尺寸，福利月入口按原版配置 `anniversary_version_info` 显示金色钱袋图标与「福利月」文字。
 - **setOpacity 与 DOM 字段对齐**：`cc.Node:setOpacity` 写 `opacity` 而 DOM 桥接只读 `alpha`，导致 `bgImage:setOpacity(178)` 等全站透明度设置失效；统一以 `opacity` 为准（兼容 `alpha` 回退），圆形底框恢复 0.698 半透明。

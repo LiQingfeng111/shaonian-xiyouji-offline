@@ -432,7 +432,7 @@
         spines.set(uid, rec);
         Spine21Player.attach(cv, spineName, {
           width: cw, height: ch, animation: anim || null, loop, once: !loop,
-          canvasScale, origin: 'anchor'
+          canvasScale, fitContent: true, origin: 'anchor'
         }).then(h => {
           if (spines.get(uid) !== rec) { h.stop(); return; }
           rec.ctrl = h;

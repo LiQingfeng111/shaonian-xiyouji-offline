@@ -244,7 +244,14 @@
       : ((opts.animation && asset.data.findAnimation(opts.animation)) || asset.data.animations[0]);
     if (anim) state.setAnimation(0, anim, opts.loop !== false);
     spine.Bone.yDown = true;
-    const scale = opts.canvasScale || 1;
+    // 原版 cocos2d-x sp.Spine:setContentSize 按 SkeletonData 的设计尺寸等比适配节点内容区，
+    // 而不是只套用 SpineCache 传入的缓存缩放；否则主角在 (282,320) 内容区中偏小且左右偏移
+    const baseScale = opts.canvasScale || 1;
+    const dw = asset.data.width || 0, dh = asset.data.height || 0;
+    const fit = (dw > 10 && dh > 10) ? Math.min(canvas.width / dw, canvas.height / dh) : baseScale;
+    const scale = opts.fitContent
+      ? Math.max(baseScale * 0.5, Math.min(baseScale * 2.5, fit))
+      : baseScale;
     let last = performance.now();
     let raf = 0;
     let stopped = false;
@@ -258,10 +265,10 @@
     }
     const cx = isFinite(minx) ? (minx + maxx) / 2 : 0;
     const cy = isFinite(miny) ? (miny + maxy) / 2 : 0;
-    // 原版 KnightImg 设 anchorPoint=(0.5,0) + contentSize=(600*0.47,680*0.47)，
-    // 骨骼设计画面的底边中心对齐节点底边中心；独立 mount 仍保留自动居中
-    const ox = opts.x != null ? opts.x : (opts.origin === 'anchor' ? canvas.width / 2 : canvas.width / 2 - cx * scale);
-    const oy = opts.y != null ? opts.y : (opts.origin === 'anchor' ? canvas.height : canvas.height / 2 - cy * scale);
+    // 原版 KnightImg 设 anchorPoint=(0.5,0) + contentSize=(600*0.47,680*0.47)：
+    // 骨骼包围盒的水平中心与底边分别对齐内容区底边中心，避免不同骨骼原点导致半块/偏右
+    const ox = opts.x != null ? opts.x : canvas.width / 2 - cx * scale;
+    const oy = opts.y != null ? opts.y : (opts.origin === 'anchor' ? canvas.height - maxy * scale : canvas.height / 2 - cy * scale);
     function step(dt) {
       state.update(dt);
       state.apply(skeleton);

@@ -1534,32 +1534,7 @@ end
       return r.value;
     }
 
-    // 原版 Lua setter 统一触发 DOM 同步（由 lua-dom-bridge.js 合并为单次 microtask flush）
-    doString([
-      'do',
-      'local __sync = {',
-      '  "setPosition","setPositionX","setPositionY","setScale","setScaleX","setScaleY",',
-      '  "setAnchorPoint","setVisible","setOpacity","setContentSize","setLocalZOrder","setZOrder",',
-      '  "setName","setRotation","setString","setText","setTitleText","loadTexture",',
-      '  "loadTextureNormal","loadTexturePressed","loadTextureDisabled","setSpriteFrame",',
-      '  "setPercent","setWidth","setHeight","setClippingRegion","setBackGroundImage",',
-      '  "addChild","removeChild","removeChildByName","removeFromParent","removeAllChildren",',
-      '  "setFlippedX","setFlippedY","setFlipX","setFlipY","setNormalizedPosition"',
-      '}',
-      'local function __wrap(T)',
-      '  if not T then return end',
-      '  for _, m in ipairs(__sync) do',
-      '    local orig = rawget(T, m)',
-      '    if orig then',
-      '      T[m] = function(self, ...) local r = orig(self, ...); __orig_dom_sync(self); return r end',
-      '    end',
-      '  end',
-      'end',
-      '__wrap(cc.Node)',
-      'if ccui then for _, c in ipairs({ccui.Widget, ccui.ImageView, ccui.Button, ccui.Text,',
-      '  ccui.TextBMFont, ccui.ScrollView, ccui.ListView, ccui.Layout, ccui.CheckBox}) do __wrap(c) end end',
-      'end'
-    ].join('\n'), 'setter-sync');
+    // setter 触发的 DOM 同步由 CocosAction / 点击 / 场景切换时机驱动，避免与动作插值竞争
 
     function applyOfflineStub() {
       const stubUrl = (opts.stubBase || '../runtime/') + 'offline-stub.lua';

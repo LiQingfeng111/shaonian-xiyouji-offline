@@ -2,7 +2,7 @@
 
 基于已停服且已获许可的《少年西游记》手游 APK，用于测试 REA 静态分析与还原能力。全量资源与配置来自原包 `assets/package.was` + 官方热更包，纯离线运行，无 SDK、无联网请求。
 
-**当前路线（P0–P4 已完成）**：浏览器内 Fengari Lua 5.3 VM 直接运行 6429 份原版明文 Lua，只补 cocos2d-x C++ 引擎桥接与离线原生/服务端桩，业务 Lua 一字不改；26/26 原版 Spine 2.1 骨骼、3192 组原版特效、3369 个 CSB 全量接入。自造 Kernel 已从交付入口清零，历史实现连同其 E2E 归档于 `archive/legacy-kernel/`。
+**当前路线（P0–P5 主体已完成，剩余项见 [Issue #1](https://github.com/LiQingfeng111/shaonian-xiyouji-offline/issues/1)）**：浏览器内 Fengari Lua 5.3 VM 直接运行 6429 份原版明文 Lua，只补 cocos2d-x C++ 引擎桥接与离线原生/服务端桩，业务 Lua 一字不改；1144 套官方热更 UI Spine + 26 套战斗 Spine 2.1 骨骼（本地同步脚本 `tools/sync_hotfix_spine.py`）、3192 组原版特效、3369 个 CSB 全量接入。所有界面均由原版 `cc.Action`/`Spine`/`EffectNode` 逐帧驱动，非静态贴图；自造 Kernel 已从交付入口清零，历史实现连同其 E2E 归档于 `archive/legacy-kernel/`。
 
 ## 快速开始
 ```bash
@@ -10,6 +10,7 @@ python -m http.server 8899 --bind 127.0.0.1
 ```
 - 可玩单机版（原版 Lua 驱动）：<http://127.0.0.1:8899/index.html>
 - P4 全功能闭环验收：<http://127.0.0.1:8899/tools/lua_app_e2e.html>
+- P5 动态表现层验收（原版 Action / Spine / EffectNode 逐帧）：<http://127.0.0.1:8899/tools/dynamic_anim_e2e.html>
 - 原版 CSB 布局浏览器（3369 个）：<http://127.0.0.1:8899/csb.html?f=login/LoginLayer>
 - E2E 验收：<http://127.0.0.1:8899/tools/e2e_csb.html>
 - TOPMENU 原版 CSB 逐项验收：<http://127.0.0.1:8899/tools/topmenu_audit.html>

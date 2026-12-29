@@ -60,6 +60,15 @@
 - 离线数据桩按真机基准对齐：`runtime/offline-stub.lua` 注入 1 级 QA/超级服账号（`_superStatus=1`、真机 8888 万银两 / 88 万元宝 / 战力 3143 / 体力 100 / 精力 30 / 昵称「随心的灵佛」）与 `isLowMachine()=false`；功能开放与封锁全部由原版 `FunctionCheck.funcIsOpened` / `funcIsVisible` 决定（155/727 开放，3 号阵位仍为「2级开启」）。
 - 验收：`tools/lua_app_e2e.html` **8/8**（原版应用启动、662 节点 / 196 贴图 / 62 按钮、原版按钮点击 `_openMore`、原版 Director 切场景到 `TeamMainScene`、零 Lua/JS 异常）；`tools/lua_all_scenes_e2e.html` 13/13；`tools/spine21_e2e.html` 27/27；`tools/lua_spine_e2e.html` 13/13；全量回归 0 失败；截图 `TODO/1to1-parity/screenshots/lua_index_p4.png`。
 
+### P5 · 动态表现层与主城真机逐屏对齐（已完成主体，剩余项见 GitHub Issue #1）
+- **动态不是贴图**：`cocos-action.js` 补齐逐动作/逐循环起点捕获、Sequence 瞬时动作顺序、Spawn 字段合并、TargetedAction/CallFuncN/JumpBy/TintBy/`cc.p`/`cc.c3b`、tag 与 `actions/stopAction*/getActionByTag`；`runtime/lua-runtime.js` 落地 `tolua.getcfunction` 帧事件、`scheduleUpdate/schedule/scheduleOnce` 与 `Director:scheduleScriptFunc` 真实 ticker、`ActionManager:addAction`；`runtime/lua-dom-bridge.js` 以 `actionOwnsVisual` 保证动作插值不被 Lua 侧旧字段覆盖。验收 `tools/dynamic_anim_e2e.html` **20/20 PASS**（t0/800/1600 共 52/53 节点 transform 持续变化、2 个原版 Spine canvas 逐帧像素变化、EffectNode `_frameIndex` 2→15、22 种缓动与 tag 接口全通）。
+- **原版 MainCityScene 装配**：`runtime/lua-app.js` 改为启动原版 `MainCityScene.new()` 而非自造 `cc.Scene + MainCityLayer`，使 `MainCityScene:onEnter()` 的 `regeditWidgets("mainmenu")` 生效，原版 `MainMenuWidget` + `NavigationBotMenuOneYear.csb` 六格底栏导航真实出现。
+- **CSB 垂直自适应**：`cc.CSLoader` 节点解析实现原版 Cocos Studio `layoutComponent` 的 `TopEdge`/`BottomEdge`/`BothEdge` 规则（FIXED_WIDTH 下 CSB 设计 960 → 逻辑视口 1138），三行入口、中央建筑与真机基准精确对齐，消除此前的手工坐标补丁。
+- **绘制序与增量同步**：修复 Fengari `lua_next` 对数组逆序导致的 DOM 子节点绘制序反转（底栏背景曾盖住按钮）； children 改按 `1..rawlen` 读取并按 `z + 索引` 稳定排序；`syncNode` 增加增量签名与 `setStyle` 写缓存；`syncScene()` / `__orig_dom_root` 消除 `boot()` 直接调用时的 C 栈索引误用。
+- **官方热更 UI Spine**：并入 1,144 套热更骨骼（4,067 文件，629 MB），`runtime/spine21-player.js` 按原版 `mask` 封装（`mask + u32 JPEG 长度 + u32 PNG 长度 + JPEG(RGB) + 灰度 PNG(alpha)`）合成真实 RGBA，消除黑块；`sp.SpineCache:isSpineLoaded` 接入 0.47 缓存缩放。按 `project-rules` v2 归入 L1 可重建资源，`.gitignore` 排除，`artifacts-manifest.md` 登记聚合 sha256 与 `tools/sync_hotfix_spine.py` 一键重建。
+- **离线数据桩补齐**：`runtime/offline-stub.lua` 按真机协议注入 `S2C_AllKnight` 全字段、`updateFightResource` 空装备位、`weaponSoulId` 空表与真机服务器时间，修复 `TeamMainScene` 切场景 nil 异常。
+- 验收：`tools/lua_app_e2e.html` **8/8 PASS**（零 Lua/JS 异常）、`tools/lua_all_scenes_e2e.html` **13/13 PASS**、截图 `TODO/1to1-parity/screenshots/p5_maincity_api34_parity.png` 与 `p5_maincity_bottom_nav.png`。剩余右侧竖排顶部按钮重叠、顶栏头像偏移与主角 Spine 姿态差异如实登记于 `GAPS.md` #14 与 GitHub Issue #1。
+
 ## 铁律（这个计划不再偏离）
 
 1. **原版代码是唯一真相**：任何功能先定位原版 `.luac` / `.csb` / 配置表，再改对应桥接点；禁止另写一套业务逻辑近似。

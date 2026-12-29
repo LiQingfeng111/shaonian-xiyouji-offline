@@ -136,6 +136,12 @@
       }
       return true;
     }
+    function setStyle(el, key, val) {
+      if (!el.__style) el.__style = {};
+      if (el.__style[key] === val) return;
+      el.__style[key] = val;
+      el.style[key] = val;
+    }
     function syncNode(uid, el, idx) {
       const a = abs(idx);
       attachToParent(a, el);
@@ -154,50 +160,58 @@
       const text = field(a, 'text') || '';
       const fontSize = Number(field(a, 'fontSize') || 20);
       const z = Number(field(a, 'z') || 0);
+      // 增量签名：Lua 字段未变时跳过重复样式写入，既消除 O(n^2) 构造开销，
+      // 也避免全树重同步覆盖 CocosAction 逐帧写入的 transform。
+      const sig = [x, y, w, h, ax, ay, sx, sy, rot, alpha, visible, name, cls,
+        texture, text, fontSize, z, field(a, 'spineName'), field(a, 'spineAni'),
+        field(a, 'spineLoop'), field(a, 'spineTimeScale'), field(a, 'spineScale'),
+        el.__luaClickUid].join('|');
+      if (el.__nodeSig === sig) return;
+      el.__nodeSig = sig;
 
       el.dataset.csbName = name;
       el.dataset.csbClass = cls;
       el.dataset.z = String(z);
-      el.style.zIndex = String(z);
-      el.style.position = 'absolute';
-      el.style.left = (x - ax * w) + 'px';
-      el.style.bottom = (y - ay * h) + 'px';
-      if (w) el.style.width = w + 'px';
-      if (h) el.style.height = h + 'px';
+      setStyle(el, 'zIndex', String(z));
+      setStyle(el, 'position', 'absolute');
+      setStyle(el, 'left', (x - ax * w) + 'px');
+      setStyle(el, 'bottom', (y - ay * h) + 'px');
+      if (w) setStyle(el, 'width', w + 'px');
+      if (h) setStyle(el, 'height', h + 'px');
       const owned = actionOwnsVisual(a, el);
-      el.style.display = visible === false ? 'none' : '';
-      el.style.transformOrigin = (ax * 100) + '% ' + ((1 - ay) * 100) + '%';
+      setStyle(el, 'display', visible === false ? 'none' : '');
+      setStyle(el, 'transformOrigin', (ax * 100) + '% ' + ((1 - ay) * 100) + '%');
       if (!owned) {
-        el.style.opacity = (alpha / 255).toFixed(3);
+        setStyle(el, 'opacity', (alpha / 255).toFixed(3));
         if (!isFinite(sx) || sx <= 0) sx = 1;
         if (!isFinite(sy) || sy <= 0) sy = 1;
         // 仅在确有缩放/旋转时设置 transform，避免无谓创建 stacking context 破坏 z-order
-        el.style.transform = (sx !== 1 || sy !== 1 || rot)
-          ? 'scale(' + sx + ',' + sy + ')' + (rot ? ' rotate(' + rot + 'deg)' : '') : '';
+        setStyle(el, 'transform', (sx !== 1 || sy !== 1 || rot)
+          ? 'scale(' + sx + ',' + sy + ')' + (rot ? ' rotate(' + rot + 'deg)' : '') : '');
       }
       if (texture) {
         const url = assetBase + String(texture).replace(/^\/+/, '');
         el.__texUrl = url;
-        el.style.backgroundImage = 'url("' + url + '")';
-        el.style.backgroundRepeat = 'no-repeat';
+        setStyle(el, 'backgroundImage', 'url("' + url + '")');
+        setStyle(el, 'backgroundRepeat', 'no-repeat');
         if (w || h) {
-          el.style.backgroundSize = '100% 100%';
+          setStyle(el, 'backgroundSize', '100% 100%');
         } else {
           // cc.Sprite:create(path) 无显式尺寸：按原图自然像素大小渲染，再按锚点定位
-          el.style.backgroundSize = 'auto';
-          el.style.width = '';
-          el.style.height = '';
-          el.style.left = x + 'px';
-          el.style.bottom = y + 'px';
+          setStyle(el, 'backgroundSize', 'auto');
+          setStyle(el, 'width', '');
+          setStyle(el, 'height', '');
+          setStyle(el, 'left', x + 'px');
+          setStyle(el, 'bottom', y + 'px');
           getImageSize(url, (sz) => {
             if (el.__texUrl !== url || !sz.w) return;
             const ew = sz.w, eh = sz.h;
-            el.style.width = ew + 'px';
-            el.style.height = eh + 'px';
-            el.style.left = (x - ax * ew) + 'px';
-            el.style.bottom = (y - ay * eh) + 'px';
-            el.style.backgroundSize = '100% 100%';
-            el.style.transformOrigin = (ax * 100) + '% ' + ((1 - ay) * 100) + '%';
+            setStyle(el, 'width', ew + 'px');
+            setStyle(el, 'height', eh + 'px');
+            setStyle(el, 'left', (x - ax * ew) + 'px');
+            setStyle(el, 'bottom', (y - ay * eh) + 'px');
+            setStyle(el, 'backgroundSize', '100% 100%');
+            setStyle(el, 'transformOrigin', (ax * 100) + '% ' + ((1 - ay) * 100) + '%');
           });
         }
       } else {
@@ -361,18 +375,29 @@
         scheduled = false;
         if (!dirty) return;
         dirty = false;
-        try { sync(1); } catch (e) { console.error('[LuaDomBridge]', e.stack || e); }
+        try { syncScene(); } catch (e) { console.error('[LuaDomBridge]', e.stack || e); }
       });
     }
-    const cb = (L) => { scheduleSync(); return 0; };
+    // 同步语义：setter/runAction 触发时立即同步参数 1 子树，保证 CocosAction 与 DOM 同帧
+    const cb = (L) => { try { sync(1); } catch (e) { console.error('[LuaDomBridge]', e.stack || e); } return 0; };
+    const regCb = (L) => { try { sync(1); } catch (e) { console.error('[LuaDomBridge register]', e.stack || e); } return 0; };
     lua.lua_pushcfunction(L, cb);
     lua.lua_setglobal(L, to_luastring('__orig_dom_sync'));
-    lua.lua_pushcfunction(L, cb);
+    lua.lua_pushcfunction(L, regCb);
     lua.lua_setglobal(L, to_luastring('__orig_dom_register'));
+    function syncScene() {
+      lua.lua_getglobal(L, to_luastring('__orig_dom_root'));
+      if (lua.lua_isnil(L, -1)) { lua.lua_pop(L, 1); return; }
+      const idx = abs(-1);
+      try { sync(idx); } finally { lua.lua_pop(L, 1); }
+    }
     const sceneCb = () => {
       try {
         clear();
-        syncByUid(refNode(1));
+        // 第一参数为原版 Scene：登记为全树同步根，不依赖 C 栈布局
+        lua.lua_pushvalue(L, 1);
+        lua.lua_setglobal(L, to_luastring('__orig_dom_root'));
+        syncScene();
         if (opts.onSceneChange) opts.onSceneChange();
       } catch (e) { console.error('[LuaDomBridge scene]', e.stack || e); }
       return 0;
@@ -388,7 +413,7 @@
       lua.lua_newtable(L);
       lua.lua_setglobal(L, to_luastring('__orig_dom_refs'));
     }
-    return { doms, stage, sync, clear, spines };
+    return { doms, stage, sync, syncScene, clear, spines };
   }
   global.LuaDomBridge = { attach };
 })(window);

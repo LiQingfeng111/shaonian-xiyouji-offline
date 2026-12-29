@@ -41,7 +41,7 @@
       return rt.doString(code, 'navigate ' + moduleName);
     }
     const r = enterMainCity();
-    bridge.sync();
+    bridge.syncScene();
     return { rt, bridge, stage, enterMainCity, navigate, bootResult: r };
   }
   global.OriginalLuaApp = { boot };

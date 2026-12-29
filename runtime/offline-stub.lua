@@ -33,6 +33,8 @@ if G_Me and G_Me.userData then
   u.power = 3143
   -- 首次进入主城不触发 0 -> 3143 的跳字动画，直接呈现真机基准战力
   u:setLastMainCityPower(3143)
+  -- 服务端 ling_wus 下发的兵器灵魂列表；UserData:ctor 默认 0，会影响 WeaponSoulData 遍历
+  u.weaponSoulId = rawget(u, 'ling_wus') or {}
 end
 
 -- 真机服务器时间：18-maincity-full.png 采集于 2026-12-29 夜间（夜间背景 maincity_bg_f02、
@@ -51,11 +53,29 @@ end
 -- 直接调用原版 TeamData 的服务端协议入口 setAll / setFightKnight，
 -- 由原版 _createKnightDataUnit 生成 cfgData / cfgRankData / serverData，业务 Lua 不改。
 if G_Me and G_Me.teamData then
-  G_Me.teamData:setAll({
-    { id = 1, base_id = 1, level = 1, rank_lv = 0, exp = 0, association = {}, },
-    { id = 2, base_id = 3432, level = 1, rank_lv = 0, exp = 0, association = {}, },
-  })
+  -- 服务端 S2C_AllKnight 字段（TeamData:_createKnightDataUnit 直接读取，不补会让阵容页读 nil）
+  local __common = {
+    level = 1, rank_lv = 0, exp = 0, association = {},
+    destiny_lv = 0, destiny_exp = 0, destiny_time = 0, history_materials_num = 0,
+    instrument_lv = 0, instrument_rank = 0, instrument_exp = 0, instrument_star = 0,
+    awaken_lv = 0, items = {}, refine_attr = {}, instrument_refine = 0,
+    instrument_refine_materials = {}, change_level = 0, star_level = 0,
+    swallow_exp = 0, swallow_items = {}, wudao_node_update = {}, forge_lv = 0,
+    update_sliver = 0, seal_sprite_id = 0,
+  }
+  local __k1, __k2 = {}, {}
+  for k, v in pairs(__common) do __k1[k] = v; __k2[k] = v end
+  __k1.id, __k1.base_id = 1, 1
+  __k2.id, __k2.base_id = 2, 3432
+  G_Me.teamData:setAll({ __k1, __k2 })
   G_Me.teamData:setFightKnight({ first_team = { 1, 2 }, first_formation = { 1, 2, 3, 4, 5, 6 } })
+  -- 原版 S2C_FightResource 会为每个阵位建立 flag_1.slot_1..4 空装备位；
+  -- 离线无服务端装备下发时通过原版 updateFightResource 初始化，避免 TeamMainLayer 读 nil
+  for __pos = 1, 6 do
+    for __slot = 1, 4 do
+      G_Me.teamData:updateFightResource(__pos, 1, __slot, 0)
+    end
+  end
 end
 
 -- 离线无服务端活动列表时 WListView 尚未 reloadData，等价于服务端下发空列表

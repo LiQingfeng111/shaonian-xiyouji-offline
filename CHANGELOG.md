@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-29 · 108 格 TOPMENU 内容填充与真实功能补齐（消灭活动页空白壳）
+- **缺口定位**：真机内容巡检发现 37/93 活动场景只有原版 CSB 外壳，商品格、签到格、奖励列表为空；此前审计只验 CSB 挂载与视觉重叠，未验内容填充。
+- **原版配置取证**：新增 `tools/gen_activity_cfg_all.py` → `data/activity-cfg-all.js`（280 表 / 31,701 行 / 4.0 MB），按 93 场景同包 Lua 的 `require("app.cfg.X")` 与 `G_ConfigHelper.get("X")` 抽取原版配置，附 `ACTIVITY_MINIICON_SET` 图标校验防断图；新增 `tools/gen_activity_content_recipes.py` → `data/activity-content-recipes.js`（95 份配方，16 个逐条核对原版 Lua 的精确配方）。
+- **内容填充引擎**：新增 `modules/pages/activity-content.js`，按配方把原版 Cell 注入原版容器并只写命名槽位——30 天 `MonthLoginCell`、6 槽 `ShopRandomItem`、活动中心 `ActivityTopButtonCell` + 翻页 + 领奖行、其余场景专属配置行；签到/购买/领奖/刷新经 `PackKernel` / `SocialKernel` 统一账本结算并持久化，模板角标与「上仙，您还没有任何XXX哦！」裸字同步隐藏。
+- **无 CSB 入口闭环**：`modules/pages/activity-csb.js` 补 `EXTRA_CSB` 2 个 Lua 直引原版场景；新增 `modules/pages/topmenu-offline.js` 为 12 个纯服务端/H5 入口提供原版活动中心离线等价玩法（真实导航、配置奖励、问卷提交），108/108 不再出现「服务端限时活动」空提示。
+- **验收**：新增 `tools/activity_content_audit.html` **118/118**（108/108 挂载与内容非空、0 断图、0 模板裸字、95/95 配方、4 项交互写入存档）；全量回归 `e2e_csb 232/232`、`topmenu_audit 107/107`、`activity_csb_audit 93/93 visual=0`、`activity_runtime_e2e 16/16`、`team 25/25`、`knight_pavilion 38/38`、`pack 32/32`、`mission 32/32`、`task_shop 50/50`、`collect 48/48`、`social 62/62`。分类截图归档 `TODO/1to1-parity/screenshots/act-content-*.png`，清单见 `TODO/1to1-parity/ACTIVITY-CONTENT-TODO.md`，等价口径见 `GAPS.md` #8–#10。
+
 ## 2026-12-28 · 用户视角 1:1 缺陷修复（页签高亮同步、阵容空阵位、图鉴入口、关卡弹窗偏移与模板假文）
 - **全栏目页签一致性审计**：新增 `tools/tabs_audit.html`，遍历 13 个带页签模块（原版 `Button_template` 页签 8 个 + 内容栏页签 5 个），逐个点击校验选中态唯一且内容签名变化，13/13 通过。`modules/registry.js:applyTabs` 改为先触发 `onSelect` 刷新内容再更新高亮；`style.css` 给 `.csb-tab-btn` 增加未选中压暗 / 选中金光高亮，切换一眼可辨；`modules/pages/task-shop.js` 在 `draw()` 中把页签高亮与当前 `tab` 强制同源，并绑定原版 `ShopScene:Button_recharge` 直达充值页签，`tools/task_shop_e2e.html` 48/48（新增 5 页签同步与原版充值按钮断言）。
 - **阵容空阵位可玩化**：`modules/pages/team.js` 为 6 个头像槽补「+」空位占位，空位时隐藏「下将」、保留「更换」可点并给原版按钮加 `csb-clickable`；空阵位提示文案改为「空阵位 · 点击「更换」上阵」，`style.css` 将 `.csb-team-figure-info` 上移并限宽至天书与更换按钮之间，消除提示压按钮与文字错位；`team_e2e.html` 22/22。

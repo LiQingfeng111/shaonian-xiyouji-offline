@@ -45,6 +45,20 @@
 * 其余 9 屏差异来自真机实时昼夜光照 / 动态粒子与静态基准帧的时相差异（如 21 包裹、22/27/28/30/31 主城光照），UI 控件位置、文案与真实交互均已逐屏对齐；
 * `?act=`、`?city=`、`?battle=`、`?created=`、`?hold=` 为真机逐屏复现参数，不影响默认启动流程与既有 E2E。
 
+## 108 格 TOPMENU 功能内容补齐截图（2026-12-29）
+
+真机 32 屏首帧对齐后，进一步补齐活动页内容列表与真实交互（原版 Lua/CSB/CFG 取证），分类截图归档于 `TODO/1to1-parity/screenshots/`：
+
+| 分类 | 场景 | 截图 | 验收 |
+|---|---|---|---|
+| 05-activity | 神将商店（6 槽原版商品 + 真实购买） | [act-content-knight-shop.png](../1to1-parity/screenshots/act-content-knight-shop.png) | 扣 2500 银两、碎片 +10 |
+| 05-activity | 福利月 / 新月签到（30 天原版 Cell） | [act-content-month-login.png](../1to1-parity/screenshots/act-content-month-login.png) | 顺序签到写入存档 |
+| 05-activity | 日常活动中心（入口 + 领奖行） | [act-content-activity-hub.png](../1to1-parity/screenshots/act-content-activity-hub.png) | 108/108 入口可跳转 |
+| 05-activity | 尊享礼包（周基金原版配置） | [act-content-week-fund.png](../1to1-parity/screenshots/act-content-week-fund.png) | 真实领取入包 |
+| 05-activity | 无 CSB 入口离线等价（商店） | [act-content-offline-topmenu.png](../1to1-parity/screenshots/act-content-offline-topmenu.png) | 0 个「服务端活动」提示 |
+
+完整清单见 `TODO/1to1-parity/ACTIVITY-CONTENT-TODO.md`，验收 `tools/activity_content_audit.html` 118/118。
+
 ## 开工顺序与提交记录
 
 1. A 组 `d92c8367`：#22 #27 #28 #30 #31 等级门槛与炼化台弹窗；

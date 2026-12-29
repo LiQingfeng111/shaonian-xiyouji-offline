@@ -1,0 +1,112 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>ACTIVITY CONTENT AUDIT</title>
+<style>html,body{margin:0;background:#000}iframe{width:640px;height:960px;border:0}#out{color:#fff;font:14px monospace;white-space:pre}</style>
+</head><body>
+<div id="out">RUNNING</div><iframe id="f" src="../index.html?scene=city"></iframe>
+<script>
+const log = [];
+function ok(c, m) { log.push((c ? 'PASS ' : 'FAIL ') + m); }
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const waitFor = (doc, sel, ms = 12000) => new Promise((res, rej) => {
+  const t0 = Date.now();
+  (function q() {
+    const e = doc.querySelector(sel);
+    if (e) return res(e);
+    if (Date.now() - t0 > ms) return rej(new Error('waitFor timeout: ' + sel));
+    setTimeout(q, 60);
+  })();
+});
+const BROKEN_TEMPLATE = /^(上仙，您还没有任何XXX哦！|售罄|新品|直通集中|标题四字|活动倒计时)/;
+(async () => {
+  try {
+    const f = document.getElementById('f');
+    await new Promise(r => f.addEventListener('load', r, { once: true }));
+    const w = f.contentWindow, d = f.contentDocument;
+    await wait(1200);
+    const top = w.ENTRANCE_MAP.topmenu;
+    const recipes = w.ACTIVITY_CONTENT_RECIPES;
+    const mods = w.OfflineModules.list();
+    let mounted = 0, filled = 0, noBroken = 0, noTemplate = 0, recipeOk = 0;
+    const fails = [];
+    const seenRecipe = new Set();
+    for (const it of top) {
+      const id = 'top_' + it.fn.toLowerCase();
+      ok(mods.includes(id), 'module registered ' + id);
+      w.__gameCtx.onAction('city');
+      await wait(30);
+      w.__gameCtx.onTopMenu(it);
+      await wait(450);
+      const sc = d.querySelector('.csb-scene[data-function-id="' + it.fn + '"]');
+      if (!sc) { fails.push('no scene ' + it.fn); ok(false, 'scene mounted ' + it.fn); continue; }
+      mounted++;
+      const cells = Number(sc.dataset.contentCells || 0);
+      const nodes = d.querySelectorAll('.csb-generic-row,.csb-hub-reward-row,.csb-hub-tab,.csb-content-cell,.csb-month-row').length;
+      if (cells > 0 || nodes > 0) filled++;
+      else fails.push('empty content ' + it.fn);
+      const broken = [...sc.querySelectorAll('img')].filter(im => {
+        const r = im.getBoundingClientRect();
+        return r.width > 0 && im.getAttribute('src') && im.complete && im.naturalWidth === 0;
+      }).length;
+      if (!broken) noBroken++; else fails.push('broken ' + broken + ' @ ' + it.fn + ' ' +
+        [...sc.querySelectorAll('img')].filter(im => im.getAttribute('src') && im.complete && im.naturalWidth === 0)
+          .slice(0, 3).map(im => im.getAttribute('src')).join(','));
+      const tpl = [...sc.querySelectorAll('.csb-text')].filter(t =>
+        getComputedStyle(t).display !== 'none' && BROKEN_TEMPLATE.test((t.textContent || '').trim())).length;
+      if (!tpl) noTemplate++; else fails.push('template ' + tpl + ' @ ' + it.fn);
+      if (recipes[it.fn] && !seenRecipe.has(it.fn)) {
+        seenRecipe.add(it.fn);
+        if (sc.dataset.contentRecipe) recipeOk++;
+        else fails.push('recipe not applied ' + it.fn);
+      }
+    }
+    ok(mounted === top.length, '108/108 TOPMENU scenes mounted: ' + mounted);
+    ok(filled === top.length, '108/108 TOPMENU scenes have real content: ' + filled);
+    ok(noBroken === top.length, '108/108 zero broken images: ' + noBroken);
+    ok(noTemplate === top.length, '108/108 zero template leftovers: ' + noTemplate);
+    ok(recipeOk === Object.keys(recipes).length, Object.keys(recipes).length + '/' + Object.keys(recipes).length + ' recipes applied: ' + recipeOk);
+
+    // 真实交互：月签到 / 随机商店购买 / 活动中心领奖 / 问卷提交
+    const render = async (fn) => {
+      w.GameDebug.render('top_' + fn.toLowerCase());
+      await wait(600);
+      return d.querySelector('.csb-scene[data-function-id="' + fn + '"]');
+    };
+    const s = w.GameDebug.state();
+    const beforeGold = s.gold, beforeSilver = s.silver;
+    let sc = await render('FUNC_MONTH_LOGIN');
+    const day = sc.querySelector('.csb-month-row [data-csb-name="ProjectNode_1"]');
+    if (day) day.click();
+    await wait(120);
+    ok(!!(s.activityRuntime.monthSign && s.activityRuntime.monthSign.FUNC_MONTH_LOGIN &&
+      s.activityRuntime.monthSign.FUNC_MONTH_LOGIN['1']), 'month sign writes save');
+
+    sc = await render('FUNC_KNIGHT_SHOP');
+    const touch = sc.querySelector('[data-csb-name="ScrollView_mid"] .csb-content-cell [data-csb-name="Panel_touch"]');
+    if (touch) touch.click();
+    await wait(120);
+    ok(s.silver < beforeSilver, 'shop purchase deducts silver');
+    ok(Object.keys(s.activityRuntime.purchased).some(k => k.startsWith('FUNC_KNIGHT_SHOP:')), 'shop purchase writes save');
+
+    sc = await render('FUNC_ACTIVITY');
+    const rw = sc.querySelector('.csb-hub-reward-row');
+    if (rw) rw.click();
+    await wait(120);
+    ok(Object.keys(s.activityRuntime.claimed).some(k => k.startsWith('FUNC_ACTIVITY:')), 'activity hub claim writes save');
+
+    sc = await render('FUNC_QUESTION');
+    const sub = [...sc.querySelectorAll('button')].find(b => b.textContent.includes('提交问卷'));
+    if (sub) sub.click();
+    await wait(120);
+    ok(!!s.activityRuntime.claimed['FUNC_QUESTION:submit'] && s.gold > beforeGold, 'offline topmenu question reward');
+
+    const pass = log.filter(x => x.startsWith('PASS')).length;
+    const fail = log.length - pass;
+    document.getElementById('out').textContent =
+      'RESULT ' + pass + '/' + log.length + ' PASS, ' + fail + ' FAIL\n' +
+      (fails.length ? 'FAIL DETAILS:\n' + fails.slice(0, 40).join('\n') : 'ALL OK') + '\n' + log.slice(-12).join('\n');
+    document.title = 'RESULT ' + pass + '/' + log.length;
+  } catch (e) {
+    document.getElementById('out').textContent = 'ERROR ' + e.stack;
+    document.title = 'ERROR';
+  }
+})();
+</script></body></html>

@@ -12,6 +12,9 @@
 | 5 | Web 字体与原版位图数字字体动效 | `assets/font.ttf` / `Font_MNJDH.TTF` | 使用原版字体文件；动态跳字效果未做逐帧复现 | 否 |
 | 6 | 真实服务器战斗结算与多人玩法（帮派战、三界逐鹿、跨服） | 原版 Lua 与 `app/cfg` 配置表 | 按原版配置表做离线数值、扣费与存档；联网对战不可复现 | 否 |
 | 7 | 真机实时昼夜光照 / 动态粒子与静态首帧的时相差异 | 真机 `12-team.png` / `21-pack.png` / `27-adventure.png` / `30-guild.png` 与 `18-maincity-full.png` 不同光照帧 | 主城提供 `?city=day\|dusk\|night` 三态真机静帧；其余 9 屏像素均差 14–39 来自光照时相，UI 控件与交互已逐屏对齐 | 否 |
+| 8 | 服务端下发的膨胀红包金额 `one_awards/two_awards` | `ExpandRedPacketMainLayer.luac` 从服务端 decodeBuffer 读取 | 离线用原版 `activity_random_info` 配置等价发放并扣减次数，不冒充服务端红包金额 | 否 |
+| 9 | `shop_random_info.price_type=24` 神将商店专用货币 | `GoodsRandomItem:_updateCost` → `ShopUtils.isCostEnough` | 基础包无该货币账户与图标，离线按银两 1:1 等价结算并如实展示银两图标 | 否 |
+| 10 | 12 个 TOPMENU 纯服务端 / H5 活动页面（问卷、呼叫管家、H5 入口等） | `MainCityConfig.TOPMENU` 108 格；`ModuleEntranceHelper` 无客户端场景类 | 按原版 `activity/ActivityMainLayer` 壳层做离线等价导航、配置奖励领取与问卷提交，不冒充原版 H5 页面 | 否 |
 
 ## 1:1 验收口径
 

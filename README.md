@@ -19,6 +19,7 @@ python -m http.server 8899 --bind 127.0.0.1
 - 神兽 / 法术 / 神符 / 宝物功能交互验收：<http://127.0.0.1:8899/tools/collect_e2e.html>
 - 帮派 / 家园 / 仙灵 / 头衔 / 西游真经 / 三界逐鹿功能交互验收：<http://127.0.0.1:8899/tools/social_e2e.html>
 - 93 活动场景运行时数值与领奖/购买/抽奖验收：<http://127.0.0.1:8899/tools/activity_runtime_e2e.html>
+- 108 格 TOPMENU 内容填充与真实交互验收：<http://127.0.0.1:8899/tools/activity_content_audit.html>
 - 调试直达：<http://127.0.0.1:8899/index.html?scene=city>
 
 ## 目录
@@ -48,8 +49,9 @@ python -m http.server 8899 --bind 127.0.0.1
 - 包裹与炼化台按原版 `item_info/drop_info/box_info/item_compose_info` 做实（`data/pack-kernel.js` + `modules/pages/pack-recycle.js`）：5230 道具、1340 掉落库、1817 宝箱、礼包保底与 3 选 1、4 个分解子层与 5/10 槽批量炼化，统一资源账本联动
 - 副本/冒险共用 `data/mission-kernel.js`：5245 关/730 章原版配置、原版挑战弹窗与 10 槽掉落、`role_info` 银两经验、精力/次数/前置校验、评星/首通/章节宝箱/扫荡；冒险 4 页签 43 建筑按 `ENTRANCE_MAP` 权威路由
 - 任务/商城/首充按原版 `daily_reward_info/achievement_info/recharge_info/first_recharge_info/shop_fixed_info/vip_level_info` 做实（`data/task-shop-kernel.js`）；神兽/法术/神符/宝物按原版属性公式、装备槽与全队战力联动做实（`data/collect-kernel.js`）；帮派/家园/仙灵/头衔/西游真经/三界逐鹿按原版六大系统做实并联动全队属性（`data/social-kernel.js`）；93 活动场景按 110 张原版 `app/cfg` 表回填倒计时/奖励/价格/限购并支持真实领奖、购买、权重抽奖（`data/activity-runtime.js`）
+- **108 格 TOPMENU 全部真实可玩**：按原版 Lua/CSB 抽取 280 张 `app/cfg` 表（31,701 行）生成 95 份内容配方，把原版 Cell（30 天 `MonthLoginCell`、6 槽 `ShopRandomItem`、活动中心 `ActivityTopButtonCell` 等）注入原版容器，签到/购买/领奖/刷新/活动跳转全部真实扣费入包并持久化；2 个 Lua 直引场景补挂原版 CSB，12 个纯服务端/H5 入口提供离线等价活动中心，108/108 无「服务端限时活动」空提示。详见 `TODO/1to1-parity/ACTIVITY-CONTENT-TODO.md`。
 - **真机 1:1 基准**：Android 14 API34 AVD 原签原包自动拉取官方热更 `patch.was`（37,920/37,920 零失败解包），已归档 32 张真机基准截图；主城/更多面板/阵容/主线副本/背包/招募/宝物/神将列表逐屏按真机基准裁片对齐并叠加透明热区，所有按钮真实生效。
-- 端到端验收 232/232 通过；功能 E2E：阵容 25/25、神将阁 38/38、包裹/炼化 32/32、副本/冒险 32/32、任务/商城/招募 50/50、神兽/法术/神符/宝物 48/48、帮派/家园/仙灵/头衔/西游真经/三界逐鹿 62/62、93 活动运行时数值 16/16；全栏目页签一致性 14/14；视觉审计 21 屏 0 项；TOPMENU 原版 CSB 挂载 93/93；93 活动场景完整 CSB 注入（55 个嵌入 CSB + 99 处动态/状态子层）与 93 屏视觉 0 项；热更贴图 240 张适配补齐，0 断图（来源见 `data/hotfix-assets.js`）
+- 端到端验收 232/232 通过；108 格 TOPMENU 挂载/内容/断图/交互验收 118/118 通过；功能 E2E：阵容 25/25、神将阁 38/38、包裹/炼化 32/32、副本/冒险 32/32、任务/商城/招募 50/50、神兽/法术/神符/宝物 48/48、帮派/家园/仙灵/头衔/西游真经/三界逐鹿 62/62、93 活动运行时数值 16/16；全栏目页签一致性 14/14；视觉审计 21 屏 0 项；TOPMENU 原版 CSB 挂载 93/93；93 活动场景完整 CSB 注入（55 个嵌入 CSB + 99 处动态/状态子层）与 93 屏视觉 0 项；热更贴图 240 张适配补齐，0 断图（来源见 `data/hotfix-assets.js`）
 
 ## 许可与声明
 仅用于 REA 功能测试与个人离线研究；原游戏版权归原权利人所有，不用于任何商业用途。

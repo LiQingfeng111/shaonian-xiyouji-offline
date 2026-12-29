@@ -12,6 +12,11 @@
   const EM = window.ENTRANCE_MAP || { map: {}, topmenu: [] };
   const CSB_LIST = Array.isArray(window.CSB_LIST) ? window.CSB_LIST : [];
   const DEFAULT_BG = 'assets/newui/background/bg_mission03.jpg';
+  // 原版 Lua 直引但 entrance-map 生成器未闭合的场景类（取证自对应 *Layer.luac）
+  const EXTRA_CSB = {
+    FUNC_SECRET_TREASURE_AROUSE: 'secretTreasure/SecretTreasureArouseSoulLayer',
+    FUNC_BARGAIN_SHOP: 'bargainShop/BargainShopMainLayer'
+  };
 
   function bindExit(scene, back) {
     scene.querySelectorAll('[data-csb-name="Button_back"], [data-csb-name="Button_return"],' +
@@ -30,7 +35,7 @@
   // 原版 Lua 从服务端数据动态填充的标签/数值占位，离线无数据时隐藏以避免模板裸字重叠
   const RUNTIME_PLACEHOLDER = [
     /^(活动倒计时|全服喂养值|今日积分|今日免费次数|拥有财神令|活动时间|领奖时间|热度贡献|全服热度|必出次数|挑战结束倒计时|比赛阶段|上届成绩|阶段状态|参与战场|报名时间|报名截止|已报名|消耗|本期可购买|奖池元宝每周一|今日剩余|幸运值活动结束后清空|再喂养\d+次获得发红包|通行证奖励|累计次数|总星数|开始时间|元宝|八卦令|我这里卖的都是最好的|少年，贡献少年之力)/,
-    /^(有概率获得|较低概率|觉醒石|初级紫宝石|获得|本次免费|我的成绩:|比赛尚未开始|报名中|后发放奖励|恭喜成功晋级下一轮|0\/0|20\/20|20级解锁：竞技场|购买后立即获得)$/,
+    /^(有概率获得|较低概率|觉醒石|初级紫宝石|获得|本次免费|我的成绩:|比赛尚未开始|报名中|后发放奖励|恭喜成功晋级下一轮|0\/0|20\/20|20级解锁：竞技场|购买后立即获得|上仙，您还没有任何XXX哦！)/,
     /^(标题四字|活动开始时间|活动结束时间|剩余时间|111111111|88888888|00000000|2018年|2019年|2020年|201\d年\d+月\d+日)/
   ];
   function hideTemplateText(csbRoot, csb) {
@@ -45,7 +50,8 @@
   }
 
   function registerTop(it) {
-    const m = (EM.map || {})[it.fn];
+    const base = (EM.map || {})[it.fn] || {};
+    const m = EXTRA_CSB[it.fn] ? Object.assign({}, base, { csb: EXTRA_CSB[it.fn] }) : base;
     if (!m || !m.csb || !CSB_LIST.includes(m.csb)) return;
     const id = 'top_' + it.fn.toLowerCase();
     M.register(id, {
@@ -105,6 +111,10 @@
         if (window.ActivityRuntimeUI) {
           try { window.ActivityRuntimeUI.bind(scene, csbRoot, it.fn); }
           catch (e) { scene.dataset.runtimeError = String(e); }
+        }
+        if (window.ActivityContent) {
+          try { await window.ActivityContent.apply(scene, csbRoot, it.fn); }
+          catch (e) { scene.dataset.contentError = String(e); }
         }
         bindExit(scene, back);
         return scene;

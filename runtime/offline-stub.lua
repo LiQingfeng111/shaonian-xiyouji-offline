@@ -10,11 +10,28 @@ if G_PlatformProxy then
   function G_PlatformProxy:getServerId() return 1 end
   function G_PlatformProxy:isGuest() return false end
   function G_PlatformProxy:getPayToken() return '' end
+  -- 真机 Android 14 AVD 为高画质档，离线不识别设备型号时按高配处理，
+  -- 避免原版 MainCityRequestHelper.requestQualitySet 误弹低画质提示
+  function G_PlatformProxy:isLowMachine() return false end
 end
 
--- 离线存档：storage 走内存 VFS，无需真实磁盘
+-- 离线存档：对齐 Android 14 API34 真机基准 18-maincity-full.png / 12-team.png
+-- 真机为 1 级 QA/超级服账号（_superStatus=1），由原版 FunctionCheck.funcIsOpened /
+-- funcIsVisible 按 function_level_info.super_level 自然判定功能开放与封锁，不绕过原版逻辑
 if G_Me and G_Me.userData then
-  G_Me.userData.id = G_Me.userData.id or 1
+  local u = G_Me.userData
+  u.id = 1
+  u.name = '随心的灵佛'
+  u.level = 1
+  u._superStatus = 1
+  u.vit = 100
+  u.spirit = 30
+  u.money = 88880000
+  u.gold = 880000
+  u.power = 3143
+end
+if G_Me and G_Me.vipData then
+  G_Me.vipData._level = 0
 end
 
 -- 离线无服务端活动列表时 WListView 尚未 reloadData，等价于服务端下发空列表

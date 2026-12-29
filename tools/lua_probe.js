@@ -9,6 +9,8 @@ const fs = require('fs');
 const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const LUA_ROOT = path.join(ROOT, 'luac');
+globalThis.IMAGE_SIZE_MANIFEST = JSON.parse(
+  fs.readFileSync(path.join(ROOT, 'data/image-size-manifest.js'), 'utf8').replace(/^window\.IMAGE_SIZE_MANIFEST\s*=\s*/, '').replace(/;\s*$/, ''));
 require(path.join(ROOT, 'runtime/lua-runtime.js'));
 
 function makeRuntime(opts) {

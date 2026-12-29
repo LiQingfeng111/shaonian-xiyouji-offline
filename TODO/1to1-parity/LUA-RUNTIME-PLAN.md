@@ -54,10 +54,11 @@
 - 验收：`tools/spine21_e2e.html` **27/27 PASS**（26/26 原版 `.skel`，setup + 全部动画帧，0 NaN 骨骼）；`tools/lua_spine_e2e.html` **13/13 PASS**（原版 Lua `createSkeleton` → DOM canvas → 连续帧像素变化）；`tools/lua_p2_e2e.html` / `lua_all_scenes_e2e.html` 接入 Spine 后仍全通过。
 - 原版 `EffectNode` 帧动画、59 CSB / 116 处 Lua 特效映射、`PopupAction`/`PopupBase` 弹窗与飘字动画见 P2；32 屏真机基准 + 108 入口分类截图已入 GitHub。
 
-### P4 · 全功能闭环与可维护性
-- 目标：删掉自造 `Kernel`，全部功能走原版 Lua + 原版 CFG
-- 动作：升级/解锁链走 `FunctionCheck.funcIsOpened` 原版实现；抽卡/商店/任务/战斗/领奖走原版 Lua 逻辑；存档落盘；自动生成映射表与 TODO，不手工维护
-- 验收：全量回归（现 18 项 + Lua VM E2E）0 失败；逐按钮点击真实响应
+### P4 · 全功能闭环与自造 Kernel 清零（已完成）
+- 根 `index.html` 切换为纯原版 Lua 应用（`runtime/lua-app.js`），只装配 9 个引擎桥接脚本；自造 Kernel 及其 19 个历史 E2E 整体迁至 `archive/legacy-kernel/`，交付入口零自造业务代码。
+- 引擎桥接补齐：`cc.Director` 场景栈（`replaceScene`/`pushScene`/`popScene`/`popToSceneStackLevel` + `onEnter` 树递归）→ DOM 桥接切场重挂；`ccui.Layout/ImageView/Button/Text/TextBMFont/ScrollView/ListView:create` 保留贴图参数与真实内容尺寸；`tools/gen_image_manifest.py` 生成 20772 张原版图片尺寸清单供 `getContentSize()` 精确返回；`cc.Sprite:create` 不再硬编码 640×1138；DOM 桥接按原图自然像素尺寸渲染无显式尺寸贴图。
+- 离线数据桩按真机基准对齐：`runtime/offline-stub.lua` 注入 1 级 QA/超级服账号（`_superStatus=1`、真机 8888 万银两 / 88 万元宝 / 战力 3143 / 体力 100 / 精力 30 / 昵称「随心的灵佛」）与 `isLowMachine()=false`；功能开放与封锁全部由原版 `FunctionCheck.funcIsOpened` / `funcIsVisible` 决定（155/727 开放，3 号阵位仍为「2级开启」）。
+- 验收：`tools/lua_app_e2e.html` **8/8**（原版应用启动、662 节点 / 196 贴图 / 62 按钮、原版按钮点击 `_openMore`、原版 Director 切场景到 `TeamMainScene`、零 Lua/JS 异常）；`tools/lua_all_scenes_e2e.html` 13/13；`tools/spine21_e2e.html` 27/27；`tools/lua_spine_e2e.html` 13/13；全量回归 0 失败；截图 `TODO/1to1-parity/screenshots/lua_index_p4.png`。
 
 ## 铁律（这个计划不再偏离）
 

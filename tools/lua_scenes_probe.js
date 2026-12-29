@@ -13,6 +13,8 @@ const mapSrc = fs.readFileSync(path.join(ROOT, 'data/entrance-map.js'), 'utf8');
 const ENTRANCE = JSON.parse(mapSrc.slice(mapSrc.indexOf('{')).trim().replace(/;$/, ''));
 const scenes = [...new Set(Object.values(ENTRANCE.map || {}).filter(v => v && v.luaScene).map(v => v.luaScene))].sort();
 
+globalThis.IMAGE_SIZE_MANIFEST = JSON.parse(
+  fs.readFileSync(path.join(ROOT, 'data/image-size-manifest.js'), 'utf8').replace(/^window\.IMAGE_SIZE_MANIFEST\s*=\s*/, '').replace(/;\s*$/, ''));
 function makeRuntime() {
   return globalThis.OriginalLua.create({
     base: '',

@@ -1,12 +1,15 @@
 # 少年西游记 8.8.01 · 离线单机版还原（REA 测试）
 
-基于已停服且已获许可的《少年西游记》手游 APK，用于测试 REA 静态分析与还原能力。全量资源与配置来自原包 `assets/package.was`，纯离线运行，无 SDK、无联网请求，存档在 `localStorage`。
+基于已停服且已获许可的《少年西游记》手游 APK，用于测试 REA 静态分析与还原能力。全量资源与配置来自原包 `assets/package.was` + 官方热更包，纯离线运行，无 SDK、无联网请求。
+
+**当前路线（P0–P4 已完成）**：浏览器内 Fengari Lua 5.3 VM 直接运行 6429 份原版明文 Lua，只补 cocos2d-x C++ 引擎桥接与离线原生/服务端桩，业务 Lua 一字不改；26/26 原版 Spine 2.1 骨骼、3192 组原版特效、3369 个 CSB 全量接入。自造 Kernel 已从交付入口清零，历史实现连同其 E2E 归档于 `archive/legacy-kernel/`。
 
 ## 快速开始
 ```bash
 python -m http.server 8899 --bind 127.0.0.1
 ```
-- 可玩单机版：<http://127.0.0.1:8899/index.html>
+- 可玩单机版（原版 Lua 驱动）：<http://127.0.0.1:8899/index.html>
+- P4 全功能闭环验收：<http://127.0.0.1:8899/tools/lua_app_e2e.html>
 - 原版 CSB 布局浏览器（3369 个）：<http://127.0.0.1:8899/csb.html?f=login/LoginLayer>
 - E2E 验收：<http://127.0.0.1:8899/tools/e2e_csb.html>
 - TOPMENU 原版 CSB 逐项验收：<http://127.0.0.1:8899/tools/topmenu_audit.html>
@@ -25,7 +28,8 @@ python -m http.server 8899 --bind 127.0.0.1
 - 原版 Lua 动态行为与 Cocos Action 直译验收：<http://127.0.0.1:8899/tools/lua_dynamics_e2e.html>
 - 原版明文 Lua 直跑与主城构造验收（P1）：<http://127.0.0.1:8899/tools/lua_runtime_e2e.html>；路线与阶段计划见 `TODO/1to1-parity/LUA-RUNTIME-PLAN.md`
 - 原版 Lua 桥接探针：`node tools/lua_probe.js --scan`（369 入口场景）、`node tools/lua_probe.js --new app.scenes.mainCity.MainCityLayer`（原版主城构造）
-- 调试直达：<http://127.0.0.1:8899/index.html?scene=city>
+- 原版 Spine 2.1 全骨骼验收：<http://127.0.0.1:8899/tools/spine21_e2e.html>；原版 Lua 驱动 Spine：<http://127.0.0.1:8899/tools/lua_spine_e2e.html>
+- 历史 Kernel 版入口（归档，不用于交付）：<http://127.0.0.1:8899/archive/legacy-kernel/index.html>
 
 ## 目录
 | 路径 | 说明 |

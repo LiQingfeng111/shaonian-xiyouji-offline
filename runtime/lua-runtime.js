@@ -195,16 +195,20 @@ end
 function cc.XMLHttpRequest:open() return self end
 function cc.XMLHttpRequest:send() return self end
 function cc.XMLHttpRequest:registerScriptHandler(fn) self.handler = fn return self end
+local function __tex_size(p)
+  if type(p) ~= 'string' or p == '' then return 0, 0 end
+  local s = __orig_image_size(string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p)
+  return s.width or 0, s.height or 0
+end
 cc.Sprite = cc.Sprite or setmetatable({}, {__index = cc.Node})
 function cc.Sprite:create(filename)
   local n = cc.Node.create(self)
   if type(filename) == 'string' and filename ~= '' then
     n.texture = string.sub(filename, 1, 1) == '#' and string.sub(filename, 2) or filename
-    n.width, n.height = 640, 1138
   elseif type(filename) == 'table' and filename.path then
     n.texture = filename.path
-    n.width, n.height = 640, 1138
   end
+  n.width, n.height = __tex_size(n.texture)
   return n
 end
 function cc.Sprite:createWithSpriteFrameName(name)
@@ -347,7 +351,54 @@ function ccui.Widget:addClickEventListener(fn) self.clickListener = fn return se
 function ccui.Widget:setEnabled(v) self.enabled = v return self end
 function ccui.Widget:setTitleText(t) self.title = t return self end
 function ccui.Widget:setString(t) self.text = t return self end
-function ccui.Widget:loadTexture(p) self.texture = p return self end
+function ccui.Widget:loadTexture(p)
+  self.texture = type(p) == 'string' and (string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p) or p
+  self.width, self.height = __tex_size(self.texture)
+  return self
+end
+function ccui.Widget:loadTextureNormal(p)
+  self.texture = type(p) == 'string' and (string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p) or p
+  self.width, self.height = __tex_size(self.texture)
+  return self
+end
+-- 原版 ccui 标准构造器：保留贴图参数与真实内容尺寸，供 getContentSize()/DOM 桥接使用
+function ccui.Layout:create()
+  local n = cc.Node.create(self); n.class = 'Layout'; return n
+end
+function ccui.ImageView:create(p, resType)
+  local n = cc.Node.create(self)
+  n.class = 'ImageView'
+  if type(p) == 'string' and p ~= '' then
+    n.texture = string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p
+    n.width, n.height = __tex_size(n.texture)
+  end
+  return n
+end
+function ccui.Button:create(normal, pressed, disabled, resType)
+  local n = cc.Node.create(self)
+  n.class = 'Button'
+  if type(normal) == 'string' and normal ~= '' then
+    n.texture = string.sub(normal, 1, 1) == '#' and string.sub(normal, 2) or normal
+    n.width, n.height = __tex_size(n.texture)
+  end
+  return n
+end
+function ccui.Text:create(txt, font, size)
+  local n = cc.Node.create(self)
+  n.class = 'Text'; n.text = txt; n.font = font; n.fontSize = size or 20
+  return n
+end
+function ccui.TextBMFont:create(txt, font)
+  local n = cc.Node.create(self)
+  n.class = 'TextBMFont'; n.text = txt; n.font = font; n.fontSize = 20
+  return n
+end
+function ccui.ScrollView:create()
+  local n = cc.Node.create(self); n.class = 'ScrollView'; return n
+end
+function ccui.ListView:create()
+  local n = cc.Node.create(self); n.class = 'ListView'; return n
+end
 -- 原版 RichTextExtend 依赖的 ccui.RichElement* 标准类
 ccui.RichElementText = ccui.RichElementText or {}
 function ccui.RichElementText:create(tag, color, opacity, text, fontName, fontSize, ...)
@@ -406,6 +457,45 @@ function cc.Director:getInstance() return self end
 function cc.Director:getRunningScene()
   if not self.__runningScene then self.__runningScene = cc.Scene:create() end
   return self.__runningScene
+end
+-- 原版 G_ModuleDirector / display.replaceScene 场景栈：切场景时通知 DOM 桥接重挂
+__orig_scene_changed = __orig_scene_changed or function() end
+local function __orig_enter_tree(n)
+  if type(n.onEnter) == 'function' then n:onEnter() end
+  for _, c in ipairs(n.children or {}) do __orig_enter_tree(c) end
+end
+cc.Director.__sceneStack = cc.Director.__sceneStack or {}
+function cc.Director:runWithScene(scene) return self:replaceScene(scene) end
+function cc.Director:replaceScene(scene)
+  if not scene then return self end
+  self.__runningScene = scene
+  self.__sceneStack = {scene}
+  __orig_enter_tree(scene)
+  __orig_scene_changed(scene, 'replace')
+  return self
+end
+function cc.Director:pushScene(scene)
+  if not scene then return self end
+  self.__runningScene = scene
+  self.__sceneStack = self.__sceneStack or {}
+  table.insert(self.__sceneStack, scene)
+  __orig_enter_tree(scene)
+  __orig_scene_changed(scene, 'push')
+  return self
+end
+function cc.Director:popScene()
+  local s = self.__sceneStack or {}
+  if #s > 1 then table.remove(s) end
+  self.__runningScene = s[#s] or cc.Scene:create()
+  __orig_scene_changed(self.__runningScene, 'pop')
+  return self
+end
+function cc.Director:popToSceneStackLevel(level)
+  local s = self.__sceneStack or {}
+  while #s > level and #s > 1 do table.remove(s) end
+  self.__runningScene = s[#s] or cc.Scene:create()
+  __orig_scene_changed(self.__runningScene, 'pop')
+  return self
 end
 function cc.Director:setDisplayStats() end
 cc.TextureCache = cc.TextureCache or {}
@@ -640,6 +730,19 @@ end
     };
     lua.lua_pushcfunction(L, spineResolve);
     lua.lua_setglobal(L, to_luastring('__orig_spine_resolve'));
+    // 原版 cc.Sprite / ccui.ImageView / ccui.Button 的 getContentSize 需要真实贴图尺寸
+    const imageSize = (L) => {
+      const p = lua.lua_isstring(L, 1) ? to_jsstring(lua.lua_tolstring(L, 1)) : '';
+      const m = global.IMAGE_SIZE_MANIFEST || {};
+      const norm = String(p || '').replace(/\\/g, '/').replace(/^#/, '').replace(/^\/+/, '');
+      const hit = m[norm] || m['assets/' + norm] || m[norm.replace(/^assets\//, '')];
+      lua.lua_newtable(L);
+      lua.lua_pushstring(L, to_luastring('width')); lua.lua_pushnumber(L, hit ? hit[0] : 0); lua.lua_settable(L, -3);
+      lua.lua_pushstring(L, to_luastring('height')); lua.lua_pushnumber(L, hit ? hit[1] : 0); lua.lua_settable(L, -3);
+      return 1;
+    };
+    lua.lua_pushcfunction(L, imageSize);
+    lua.lua_setglobal(L, to_luastring('__orig_image_size'));
 
     function doString(src, label) {
       const st = lauxlib.luaL_dostring(L, to_luastring(src));

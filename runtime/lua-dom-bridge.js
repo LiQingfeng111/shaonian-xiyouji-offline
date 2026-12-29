@@ -15,6 +15,22 @@
     const UID_KEY = {};
     const doms = new Map();
     const spines = new Map(); // uid -> { sig, ctrl, canvas }
+    const imgSizes = new Map(); // url -> {w,h} 或等待回调数组
+    function getImageSize(url, cb) {
+      const hit = imgSizes.get(url);
+      if (hit && hit.w) return cb(hit);
+      if (hit) { hit.push(cb); return; }
+      const waiters = [cb];
+      imgSizes.set(url, waiters);
+      const img = new Image();
+      img.onload = () => {
+        const sz = { w: img.naturalWidth, h: img.naturalHeight };
+        imgSizes.set(url, sz);
+        for (const fn of waiters) fn(sz);
+      };
+      img.onerror = () => { imgSizes.set(url, { w: 0, h: 0 }); for (const fn of waiters) fn({ w: 0, h: 0 }); };
+      img.src = url;
+    }
     global.__orig_dom_uid_key = UID_KEY;
     global.__orig_dom_doms = doms;
     let nextUid = 1;
@@ -132,9 +148,32 @@
       el.style.transform = (sx !== 1 || sy !== 1 || rot)
         ? 'scale(' + sx + ',' + sy + ')' + (rot ? ' rotate(' + rot + 'deg)' : '') : '';
       if (texture) {
-        el.style.backgroundImage = 'url("' + assetBase + String(texture).replace(/^\/+/, '') + '")';
-        el.style.backgroundSize = '100% 100%';
+        const url = assetBase + String(texture).replace(/^\/+/, '');
+        el.__texUrl = url;
+        el.style.backgroundImage = 'url("' + url + '")';
         el.style.backgroundRepeat = 'no-repeat';
+        if (w || h) {
+          el.style.backgroundSize = '100% 100%';
+        } else {
+          // cc.Sprite:create(path) 无显式尺寸：按原图自然像素大小渲染，再按锚点定位
+          el.style.backgroundSize = 'auto';
+          el.style.width = '';
+          el.style.height = '';
+          el.style.left = x + 'px';
+          el.style.bottom = y + 'px';
+          getImageSize(url, (sz) => {
+            if (el.__texUrl !== url || !sz.w) return;
+            const ew = sz.w, eh = sz.h;
+            el.style.width = ew + 'px';
+            el.style.height = eh + 'px';
+            el.style.left = (x - ax * ew) + 'px';
+            el.style.bottom = (y - ay * eh) + 'px';
+            el.style.backgroundSize = '100% 100%';
+            el.style.transformOrigin = (ax * 100) + '% ' + ((1 - ay) * 100) + '%';
+          });
+        }
+      } else {
+        el.__texUrl = '';
       }
       if (text) {
         if (!el.__textEl) {
@@ -286,6 +325,16 @@
     lua.lua_setglobal(L, to_luastring('__orig_dom_sync'));
     lua.lua_pushcfunction(L, cb);
     lua.lua_setglobal(L, to_luastring('__orig_dom_register'));
+    const sceneCb = () => {
+      try {
+        clear();
+        syncByUid(refNode(1));
+        if (opts.onSceneChange) opts.onSceneChange();
+      } catch (e) { console.error('[LuaDomBridge scene]', e.stack || e); }
+      return 0;
+    };
+    lua.lua_pushcfunction(L, sceneCb);
+    lua.lua_setglobal(L, to_luastring('__orig_scene_changed'));
     // 切换原版场景时清空旧 DOM 与 Lua 引用表，避免跨场景节点串扰
     function clear() {
       for (const rec of spines.values()) if (rec.ctrl) rec.ctrl.stop();

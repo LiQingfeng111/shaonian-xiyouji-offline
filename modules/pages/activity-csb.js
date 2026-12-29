@@ -18,6 +18,21 @@
     FUNC_BARGAIN_SHOP: 'bargainShop/BargainShopMainLayer'
   };
 
+  // 原版 Lua 在该 CSB 上创建的 EffectNode 特效（由 data/csb-lua-effects.js 逐行溯源生成）
+  function mountLuaEffects(csbRoot, csbPath) {
+    const list = (window.CSB_LUA_EFFECTS || {})[csbPath] || [];
+    if (!window.EffectPlayer) return [];
+    return list.filter(e => window.EffectPlayer.isAvailable(e.name)).map(e => {
+      const fx = window.EffectPlayer.create(e.name, { zIndex: 0 });
+      fx.el.className = 'csb-lua-effect';
+      fx.el.dataset.effect = e.name;
+      fx.el.dataset.src = e.src + ':' + e.line;
+      fx.el.style.pointerEvents = 'none';
+      csbRoot.appendChild(fx.el);
+      return fx;
+    });
+  }
+
   function bindExit(scene, back) {
     scene.querySelectorAll('[data-csb-name="Button_back"], [data-csb-name="Button_return"],' +
       '[data-csb-name="Button_home"], [data-csb-name="Button_close"], [data-csb-name="Button_exit"]')
@@ -104,6 +119,7 @@
         }
         M.bindOriginalBack(csbRoot, back);
         hideTemplateText(csbRoot, m.csb);
+        mountLuaEffects(csbRoot, m.csb);
         const g = ((window.ACTIVITY_CSB_GRAPH || {}).graphs || {})[it.fn];
         if (g && window.ActivityInject) {
           try { await window.ActivityInject.apply(g, csbRoot, scene, back); } catch (_) {}

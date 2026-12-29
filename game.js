@@ -47,6 +47,18 @@
     const t = $('#toast');
     t.textContent = msg; t.classList.add('show');
     clearTimeout(toastTimer);
+    // 原版 CommonPopup.luac:102：Sequence(PopupAction.tipAction(), RemoveSelf, CallFunc)
+    // tipAction() = MoveBy(0.15,0,40)+FadeIn(0.15) → Delay(0.8) → MoveBy(0.4,0,100)+FadeOut(0.4)
+    if (window.CocosAction && window.CocosPresets) {
+      const CA = window.CocosAction;
+      CA.stopAll(t);
+      delete t.__caBase;
+      CA.setBase(t, { sx: 1, sy: 1, opacity: 1 });
+      CA.run(t, CA.Sequence(window.CocosPresets.PopupAction.tipAction(),
+        CA.CallFunc(() => t.classList.remove('show'))));
+      t.dataset.aniSrc = 'CommonPopup.luac:102 / PopupAction.luac:8-15';
+      return;
+    }
     toastTimer = setTimeout(() => t.classList.remove('show'), 1900);
   }
 
@@ -81,6 +93,7 @@
       }, 2400);
     }
   }
+  window.toast = toast;
   window.showHelperBanner = showHelperBanner;
 
   // 原版 FunctionCheck.funcIsOpened + function_level_info 权威门槛（真机 1 级文案逐字吻合）
@@ -1143,7 +1156,15 @@
       if (nm !== 'Button_back' && nm !== 'Button_return' && nm !== 'Button_home' &&
           nm !== 'Button_close' && nm !== 'Button_exit') return;
       const ov = el.closest('.csb-popup-overlay, .csb-cultivate-overlay, .csb-book-detail-overlay, [data-sys-modal]');
-      if (ov) { ov.remove(); return; }
+      if (ov) {
+        // 原版 PopupBase.luac:477：EaseExponentialIn(Spawn(ScaleTo(0.2,0),MoveTo,FadeOut))
+        const layer = ov.querySelector('.csb-popup-layer') || ov.firstElementChild;
+        if (layer && window.CocosAction && window.CocosPresets) {
+          window.CocosAction.run(layer, window.CocosPresets.PopupAction.popupBackAction())
+            .done.then(() => ov.remove());
+        } else ov.remove();
+        return;
+      }
       if (nm === 'Button_close' || nm === 'Button_exit') return;
       render('city');
     });

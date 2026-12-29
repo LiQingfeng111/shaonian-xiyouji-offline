@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-29 · 让原版动态代码真正接管交互，不再只靠贴图
+- **全站提示飘字**：`game.js:toast()` 接入 `CommonPopup.luac:102` 的 `Sequence(PopupAction.tipAction(), RemoveSelf, CallFunc)`（1.35s 原版上飘 + 淡出）；`#toast` 居中改为不占用 transform 的布局，避免与 CocosAction 冲突。
+- **全站弹窗退回**：`game.js` 退出按钮接入 `PopupBase.luac:477` 的 `popupBackAction()`（0.2s `EaseExponentialIn(Spawn(ScaleTo(0.2,0),MoveTo,FadeOut))`），与已有的入场 `popupAction()` 成对。
+- **原版 Lua→CSB 特效自动映射**：新增 `tools/gen_csb_lua_effects.py` → `data/csb-lua-effects.js`，从 7084 份原版明文 Lua 逐行提取 **59 个 CSB / 116 处 `EffectNode` 引用**（每条带 `src:line`），并按 `data/effect-manifest.js` 过滤资源完整性；`modules/pages/activity-csb.js` 只补 12 行挂载钩子，使 10 个 TOPMENU 活动主场景按原版 Lua 播放对应场景特效（如 `NewSlotMachineLayer` 的 `effect_guanmen01_changjing_pxbk` / `effect_kaimen01_changjing_pxbk`）。
+- **E2E**：`tools/lua_dynamics_e2e.html` 扩至 **24/24**（新增 toast 跨帧位移、CSB 映射表溯源、真实 TOPMENU 场景特效挂载）；`tools/activity_runtime_e2e.html` 补图片解码等待与倒计时跨秒对齐，消除 headless 竞态。全量 18 项回归 0 失败。
+
 ## 2026-12-29 · 找对原版资源目录、只改该改的位置：全量原版特效入仓
 - **纠错**：上一轮在 `GAPS.md` #12 误报「Lua 引用的 460 种特效仅下发 59 种、交集 16 种」，根因是只看了 `assets/effect/`，没找对原版解包目录 `rea_work/extracted/effect/`。该目录实际有 3192 个特效目录、11458 个文件，Lua 引用的 460 种中 453 种完整存在（仅 7 种原包无对应名）。
 - **最小改动**：不新增运行时，复用按 `app/effect/EffectNode.luac` 直译的 `effect-engine.js` / `effect-player.js`，把 `rea_work/extracted/effect/` 全量同步到 `assets/effect/`，并补齐 `particle/`、`shaders/`、`track/`、`battle/` 小目录；重跑 `node tools/gen_effect_manifest.js` 后 `data/effect-manifest.js` 由 59 → **3192/3192 可用**，Lua 引用可播数由 17 → **453/460**。此前被 `isAvailable()` 挡住的主城顶栏 56 处 `iconEffect`、养成页签特效、红点/宝箱特效自动生效。

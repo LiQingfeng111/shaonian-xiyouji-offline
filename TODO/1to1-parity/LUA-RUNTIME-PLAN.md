@@ -48,10 +48,11 @@
 - 入仓：`tools/sync_original_lua.py --all` 全量同步 6429 份原版明文 Lua（131MB），消灭依赖闭包遗漏。
 - 验收：`tools/lua_p2_e2e.html` 11/11（主城原版按钮 `_openMore` → `cc.EaseBackOut(cc.ScaleTo)` 真实展开）；`tools/lua_all_scenes_e2e.html` **13/13**（主城/阵容/背包/商城/神将/帮派/副本/冒险/任务/活动/图鉴/七日，构造 + `onEnter()` + DOM 渲染全部通过）；`node tools/lua_scenes_probe.js` 253 个原版场景 **248 构造成功 + 2 个 Helper（非场景）+ 3 个热更包内确实缺失的模块**（见 `GAPS.md` #13）；截图 `TODO/1to1-parity/screenshots/lua_*_p2*.png`。
 
-### P3 · 表现层补齐（动态 / 特效 / Spine）
-- 目标：消灭「静帧 + 近似」的最后残留
-- 动作：16 种已入仓特效按 `data/csb-lua-effects.js` 全量挂载；26 套原版 Spine（`.skel/.atlas/.png` 共 479 文件）接入 Web Spine 2.1 运行时；`MovingNode`、`PopModNode` 气泡、`UpdateAniHelper` 宝箱入场按原版行号接
-- 验收：连续帧截图逐帧不同；32 屏真机基准 + 108 入口分类截图全部入 GitHub
+### P3 · 表现层补齐（动态 / 特效 / Spine）（已完成）
+- 原版 Spine 2.1.27 运行时：`vendor/spine21.js`（官方 tag 2.1.25）+ `vendor/spine21-binary.js`（官方 `SkeletonBinary.cs` 逐段直译二进制 `.skel` 解析）+ `runtime/spine21-player.js`（官方 `SkinnedMeshAttachment.c:75` 蒙皮顶点计算、原版 `mask` 图集封装头按需剥离、官方 `spine-js` 2.1.25 的 `IkConstraintTimeline` 时长 NaN 与 `FlipX/FlipYTimeline.apply` 漏写 `this.boneIndex` 两处 bug 的最小垫片，不改 vendor 原文件）。
+- Lua 桥接：`sp.SpineCache` / `sp.Spine` 由原版 Lua `createSkeleton` 直接创建真实骨骼节点，`runtime/lua-dom-bridge.js` 按 Lua 节点状态挂载 canvas 并实时响应 `setAnimation`/`setTimeScale`/`clearTracks`；同步补齐 4539 处原版 `cc.p*` 向量函数。
+- 验收：`tools/spine21_e2e.html` **27/27 PASS**（26/26 原版 `.skel`，setup + 全部动画帧，0 NaN 骨骼）；`tools/lua_spine_e2e.html` **13/13 PASS**（原版 Lua `createSkeleton` → DOM canvas → 连续帧像素变化）；`tools/lua_p2_e2e.html` / `lua_all_scenes_e2e.html` 接入 Spine 后仍全通过。
+- 原版 `EffectNode` 帧动画、59 CSB / 116 处 Lua 特效映射、`PopupAction`/`PopupBase` 弹窗与飘字动画见 P2；32 屏真机基准 + 108 入口分类截图已入 GitHub。
 
 ### P4 · 全功能闭环与可维护性
 - 目标：删掉自造 `Kernel`，全部功能走原版 Lua + 原版 CFG

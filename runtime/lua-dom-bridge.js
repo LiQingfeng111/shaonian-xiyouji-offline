@@ -14,6 +14,7 @@
     const L = rt.L;
     const UID_KEY = {};
     const doms = new Map();
+    const spines = new Map(); // uid -> { sig, ctrl, canvas }
     global.__orig_dom_uid_key = UID_KEY;
     global.__orig_dom_doms = doms;
     let nextUid = 1;
@@ -145,6 +146,51 @@
         el.__textEl.style.fontSize = fontSize + 'px';
         el.__textEl.style.color = '#fff';
       }
+      const spineName = field(a, 'spineName') || '';
+      if (spineName && global.Spine21Player) syncSpine(uid, el, a, spineName, w, h);
+    }
+    function syncSpine(uid, el, idx, spineName, w, h) {
+      let cv = el.__spineCanvas;
+      if (!cv) {
+        cv = document.createElement('canvas');
+        cv.className = 'lua-spine-canvas';
+        cv.style.position = 'absolute';
+        cv.style.left = '0px';
+        cv.style.bottom = '0px';
+        cv.style.pointerEvents = 'none';
+        el.appendChild(cv);
+        el.__spineCanvas = cv;
+      }
+      const cw = Math.max(1, Math.min(1280, Math.round(w || 640)));
+      const ch = Math.max(1, Math.min(1600, Math.round(h || 1138)));
+      if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+      const anim = field(idx, 'spineAni') || '';
+      const loop = field(idx, 'spineLoop') !== false;
+      const scale = field(idx, 'spineTimeScale');
+      const sig = spineName + '|' + cw + 'x' + ch;
+      let rec = spines.get(uid);
+      if (!rec || rec.sig !== sig) {
+        if (rec && rec.ctrl) rec.ctrl.stop();
+        rec = { sig, canvas: cv, ctrl: null, anim, loop, scale };
+        spines.set(uid, rec);
+        Spine21Player.attach(cv, spineName, {
+          width: cw, height: ch, animation: anim || null, loop, once: !loop
+        }).then(h => {
+          if (spines.get(uid) !== rec) { h.stop(); return; }
+          rec.ctrl = h;
+          // 异步加载期间 Lua 可能已 setAnimation，加载完成后补用最新状态
+          if (rec.anim !== anim || rec.loop !== loop) h.setAnimation(rec.anim || null, rec.loop);
+          if (rec.scale != null) h.setTimeScale(rec.scale);
+        }).catch(() => {});
+      } else if (rec.ctrl) {
+        if (rec.anim !== anim || rec.loop !== loop) {
+          rec.ctrl.setAnimation(anim || null, loop);
+          rec.anim = anim; rec.loop = loop;
+        }
+        if (rec.scale !== scale && scale != null) { rec.ctrl.setTimeScale(scale); rec.scale = scale; }
+      } else {
+        rec.anim = anim; rec.loop = loop;
+      }
     }
     function collectChildren(idx, el) {
       const a = abs(idx);
@@ -242,12 +288,14 @@
     lua.lua_setglobal(L, to_luastring('__orig_dom_register'));
     // 切换原版场景时清空旧 DOM 与 Lua 引用表，避免跨场景节点串扰
     function clear() {
+      for (const rec of spines.values()) if (rec.ctrl) rec.ctrl.stop();
+      spines.clear();
       doms.clear();
       stage.innerHTML = '';
       lua.lua_newtable(L);
       lua.lua_setglobal(L, to_luastring('__orig_dom_refs'));
     }
-    return { doms, stage, sync, clear };
+    return { doms, stage, sync, clear, spines };
   }
   global.LuaDomBridge = { attach };
 })(window);

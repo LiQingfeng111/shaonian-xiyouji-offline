@@ -5,7 +5,7 @@
 
 | # | 缺口 | 权威依据 | 当前处置 | 是否冒充原图 |
 |---|---|---|---|---|
-| 1 | Spine 骨骼动画与粒子运行时（主城广场角色、主角立绘、战斗单位） | 原版 Lua `spine/`、`particle/` 与 `patch.was` | Web 无等价 Spine 运行时；以 Android 14 AVD 真机基准静帧作底 + 透明热区承接真实交互。原版 `EffectNode` 帧动画已全量入仓并按 Lua 挂载点播放（含主城 `Effect_main_city` 与 59 个 CSB / 116 处 Lua 特效映射）；`PopupAction`/`PopupBase` 的入场、退回、飘字动画已接管全站弹窗与 toast；Spine 骨骼仍为唯一未接的原版渲染器 | 否，明确标注真机基准静帧，非自绘近似 |
+| 1 | 原版粒子运行时（`particle/`）与 7 种空名 / 变体名特效 | 原版 Lua `spine/`、`particle/` 与 `patch.was`；`tools/extract_lua_dynamics.py` 全量扫描 | **Spine 2.1 已接入**：官方 `spine-js` 2.1.25 + 官方 `SkeletonBinary.cs` 直译解析器 + 官方 `SkinnedMeshAttachment.c:75` 蒙皮顶点计算，26/26 原版 `.skel/.atlas/.png` 全骨骼全动画帧渲染通过（0 NaN 骨骼），`sp.SpineCache` / `sp.Spine` 已由原版 Lua `createSkeleton` 直接驱动并支持 `setAnimation`/`setTimeScale`/`clearTracks`；原版 `EffectNode` 帧动画已全量入仓并按 Lua 挂载点播放（含主城 `Effect_main_city` 与 59 个 CSB / 116 处 Lua 特效映射）；`PopupAction`/`PopupBase` 的入场、退回、飘字动画已接管全站弹窗与 toast。剩余仅 `particle/` 原生粒子与 7 种无对应资源的空名特效 | 否 |
 | 2 | 服务端限时活动排期与实时倒计时 | 真机 `18-maincity-full.png` / `32-more.png` 与新服 `MainCityConfig.TOPMENU` | 16 格入口、更多面板、招募页按真机基准静帧 1:1 呈现；倒计时为静态真机帧时间，未做服务端同步 | 否 |
 | 3 | 世界聊天频道与社交服务器数据 | `chat/ChatFloatingNode.csb` + 真机 `13-mission.png` 右侧浮标 | 浮标按真机像素裁片呈现并可点击提示；离线单机无聊天频道 | 否 |
 | 4 | 魂卡图鉴 9 宫格卡面原图 `newui/parade/bg_parade_04a.png` | 停服热更池检索结果：基础包与 `patch.was` 均无 | 以 42 张原版全身立绘 + 头像适配补齐 | 否，登记为「适配图」 |

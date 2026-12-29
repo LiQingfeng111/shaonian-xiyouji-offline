@@ -255,11 +255,71 @@ function cc.GLViewImpl:createWithRect() return self end
 function cc.GLViewImpl:getFrameSize() return {width = 640, height = 1138} end
 function cc.GLViewImpl:setDesignResolutionSize() return self end
 function cc.rect(x, y, w, h) return {x = x or 0, y = y or 0, width = w or 0, height = h or 0} end
+-- cocos2d-x 标准 cc.p 向量函数（原版 Lua 有 4539 处 cc.p 调用）
+function cc.p(x, y) if type(x) == 'table' then return {x = x.x or 0, y = x.y or 0} end return {x = x or 0, y = y or 0} end
+function cc.pAdd(a, b) return {x = (a.x or 0) + (b.x or 0), y = (a.y or 0) + (b.y or 0)} end
+function cc.pSub(a, b) return {x = (a.x or 0) - (b.x or 0), y = (a.y or 0) - (b.y or 0)} end
+function cc.pMul(a, s) return {x = (a.x or 0) * s, y = (a.y or 0) * s} end
+function cc.pDot(a, b) return (a.x or 0) * (b.x or 0) + (a.y or 0) * (b.y or 0) end
+function cc.pCross(a, b) return (a.x or 0) * (b.y or 0) - (a.y or 0) * (b.x or 0) end
+function cc.pLengthSQ(a) return cc.pDot(a, a) end
+function cc.pLength(a) return math.sqrt(cc.pLengthSQ(a)) end
+function cc.pGetLength(a) return cc.pLength(a) end
+function cc.pGetDistance(a, b) return cc.pLength(cc.pSub(a, b)) end
+function cc.pDistance(a, b) return cc.pGetDistance(a, b) end
+function cc.pMidpoint(a, b) return {x = ((a.x or 0) + (b.x or 0)) / 2, y = ((a.y or 0) + (b.y or 0)) / 2} end
+function cc.pNormalize(a) local l = cc.pLength(a); if l == 0 then return cc.p(0, 0) end return cc.pMul(a, 1 / l) end
+function cc.pNeg(a) return cc.pMul(a, -1) end
+function cc.pPerp(a) return {x = -(a.y or 0), y = a.x or 0} end
+function cc.pRperp(a) return {x = a.y or 0, y = -(a.x or 0)} end
+function cc.pLerp(a, b, t) return cc.pAdd(a, cc.pMul(cc.pSub(b, a), t)) end
+function cc.pToAngleSelf(a) return math.atan2(a.y or 0, a.x or 0) end
+function cc.pForAngle(a) return {x = math.cos(a), y = math.sin(a)} end
+function cc.pFromSize(s) return {x = (s.width or 0) / 2, y = (s.height or 0) / 2} end
+function cc.pGetAngle(a, b) return math.acos(math.max(-1, math.min(1, cc.pDot(cc.pNormalize(a), cc.pNormalize(b))))) end
+function cc.pRotateByAngle(v, pivot, angle)
+  local r = cc.pSub(v, pivot)
+  local c, s = math.cos(angle), math.sin(angle)
+  return cc.pAdd(pivot, {x = r.x * c - r.y * s, y = r.x * s + r.y * c})
+end
 sp = sp or {}
+-- 原版 sp.Spine 节点：只记录骨骼名与动画状态，渲染由 Spine21Player 按原版 .skel/.atlas 驱动
+sp.Spine = sp.Spine or setmetatable({}, {__index = cc.Node})
+function sp.Spine:create(skelName, atlasName)
+  local n = cc.Node.create(self)
+  n.class = 'Spine'
+  n.spineName = skelName
+  n.spineWidth, n.spineHeight = 640, 1138
+  return n
+end
+function sp.Spine:setToSetupPose() self.spineSetup = true; __orig_dom_sync(self); return self end
+function sp.Spine:setAnimation(track, name, loop)
+  self.spineTrack = track or 0
+  self.spineAni = name
+  self.spineLoop = loop ~= false
+  __orig_dom_sync(self)
+  return self
+end
+function sp.Spine:addAnimation(track, name, loop, delay)
+  self.spineAni = name
+  self.spineLoop = loop ~= false
+  __orig_dom_sync(self)
+  return self
+end
+function sp.Spine:clearTracks() self.spineCleared = true; __orig_dom_sync(self); return self end
+function sp.Spine:setTimeScale(s) self.spineTimeScale = s; __orig_dom_sync(self); return self end
+function sp.Spine:setSkin(name) self.spineSkin = name; __orig_dom_sync(self); return self end
+function sp.Spine:getBone(name) return {x = 0, y = 0, rotation = 0} end
 sp.SpineCache = sp.SpineCache or setmetatable({}, {__index = function() return function() end end})
 function sp.SpineCache:getInstance() return self end
 function sp.SpineCache:isSpineLoaded() return true end
-function sp.SpineCache:addSpineAsync(path, scale, callback) if callback then callback(nil, path) end return true end
+function sp.SpineCache:addSpine(path, scale, callback) return true end
+function sp.SpineCache:addSpineAsync(path, scale, callback) if callback then callback(path) end return true end
+function sp.SpineCache:createSkeleton(path)
+  local name = __orig_spine_resolve(path)
+  if not name or name == '' then return nil end
+  return sp.Spine:create(name)
+end
 ccui = ccui or {}
 for _, __cls in ipairs({
   'Widget','Button','ImageView','Text','TextAtlas','TextField','RichText','Layout',
@@ -571,6 +631,15 @@ end
     };
     lua.lua_pushcfunction(L, missingCb);
     lua.lua_setglobal(L, to_luastring('__orig_missing_node'));
+    // 原版 Spine 路径形如 "spine/138001" / "spine/dress/138001_fore"，映射到 assets/spine/<name>.skel
+    const spineResolve = (L) => {
+      const p = lua.lua_isstring(L, 1) ? to_jsstring(lua.lua_tolstring(L, 1)) : '';
+      const name = String(p || '').replace(/\\/g, '/').replace(/^.*\//, '').replace(/\.skel$/i, '').trim();
+      lua.lua_pushstring(L, to_luastring(name));
+      return 1;
+    };
+    lua.lua_pushcfunction(L, spineResolve);
+    lua.lua_setglobal(L, to_luastring('__orig_spine_resolve'));
 
     function doString(src, label) {
       const st = lauxlib.luaL_dostring(L, to_luastring(src));

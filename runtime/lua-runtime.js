@@ -265,7 +265,7 @@ function cc.LayerColor:create(color, w, h)
   return n
 end
 function cc.Node:setTouchSwallowEnabled(v) self.swallow = v return self end
-function cc.Node:setTexture(p) self.texture = p return self end
+function cc.Node:setTexture(p) self.texture = __orig_resolve_texture(p); return self end
 -- 原版 TopRoleInfo 等头像/遮罩使用 cc.ClippingNode：桥接层仅保留子节点与模板槽位
 cc.ClippingNode = cc.ClippingNode or setmetatable({}, {__index = cc.Node})
 function cc.ClippingNode:create(stencil)
@@ -351,9 +351,19 @@ end
 function cc.XMLHttpRequest:open() return self end
 function cc.XMLHttpRequest:send() return self end
 function cc.XMLHttpRequest:registerScriptHandler(fn) self.handler = fn return self end
+-- 原版 cc.FileUtils 默认搜索路径解析：裸资源名按 uiicon/icon 补齐扩展名与路径
+function __orig_resolve_texture(p)
+  if type(p) ~= 'string' or p == '' then return p end
+  local q = string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p
+  if string.find(q, '/') or string.find(q, '%.') then return q end
+  local full = 'newui/uiicon/icon/' .. q .. '.png'
+  local s = __orig_image_size(full)
+  if (s.width or 0) > 0 then return full end
+  return q
+end
 local function __tex_size(p)
   if type(p) ~= 'string' or p == '' then return 0, 0 end
-  local s = __orig_image_size(string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p)
+  local s = __orig_image_size(__orig_resolve_texture(p))
   return s.width or 0, s.height or 0
 end
 cc.Sprite = cc.Sprite or setmetatable({}, {__index = cc.Node})
@@ -361,7 +371,7 @@ function cc.Sprite:create(filename)
   local n = cc.Node.create(self)
   n.ax, n.ay = 0.5, 0.5 -- Cocos cc.Sprite 默认锚点
   if type(filename) == 'string' and filename ~= '' then
-    n.texture = string.sub(filename, 1, 1) == '#' and string.sub(filename, 2) or filename
+    n.texture = __orig_resolve_texture(filename)
   elseif type(filename) == 'table' and filename.path then
     n.texture = filename.path
   end
@@ -541,12 +551,12 @@ function cc.Node:getCascadeBoundingBox()
   return { x = self.x or 0, y = self.y or 0, width = self.width or 0, height = self.height or 0 }
 end
 function ccui.Widget:loadTexture(p)
-  self.texture = type(p) == 'string' and (string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p) or p
+  self.texture = type(p) == 'string' and __orig_resolve_texture(p) or p
   self.width, self.height = __tex_size(self.texture)
   return self
 end
 function ccui.Widget:loadTextureNormal(p)
-  self.texture = type(p) == 'string' and (string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p) or p
+  self.texture = type(p) == 'string' and __orig_resolve_texture(p) or p
   self.width, self.height = __tex_size(self.texture)
   return self
 end
@@ -559,7 +569,7 @@ function ccui.ImageView:create(p, resType)
   n.ax, n.ay = 0.5, 0.5
   n.class = 'ImageView'
   if type(p) == 'string' and p ~= '' then
-    n.texture = string.sub(p, 1, 1) == '#' and string.sub(p, 2) or p
+    n.texture = __orig_resolve_texture(p)
     n.width, n.height = __tex_size(n.texture)
   end
   return n
@@ -569,7 +579,7 @@ function ccui.Button:create(normal, pressed, disabled, resType)
   n.ax, n.ay = 0.5, 0.5
   n.class = 'Button'
   if type(normal) == 'string' and normal ~= '' then
-    n.texture = string.sub(normal, 1, 1) == '#' and string.sub(normal, 2) or normal
+    n.texture = __orig_resolve_texture(normal)
     n.width, n.height = __tex_size(n.texture)
   end
   return n

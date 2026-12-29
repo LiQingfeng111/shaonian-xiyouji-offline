@@ -223,7 +223,8 @@
       if (!isFinite(sx) || sx <= 0) sx = 1;
       if (!isFinite(sy) || sy <= 0) sy = 1;
       const rot = Number(field(idx, 'rotation') || 0);
-      const alpha = Number(field(idx, 'alpha') == null ? 255 : field(idx, 'alpha'));
+      const al = field(idx, 'opacity') != null ? field(idx, 'opacity') : field(idx, 'alpha');
+      const alpha = Number(al == null ? 255 : al);
       const changed = Math.abs(x - snap.x) > 1e-4 || Math.abs(y - snap.y) > 1e-4 ||
         Math.abs(sx - snap.sx) > 1e-4 || Math.abs(sy - snap.sy) > 1e-4 ||
         Math.abs(rot - snap.rot) > 1e-4 || Math.abs(alpha - snap.alpha) > 1e-4;
@@ -240,6 +241,18 @@
       el.__style[key] = val;
       el.style[key] = val;
     }
+    // 有负 zOrder 子节点时把父纹理转移到 ::before，使 z=-2 的子节点能绘制在纹理下方
+    function setBg(el, key, val) {
+      if (!el.__hasNegZ) { setStyle(el, key, val); return; }
+      const map = { backgroundImage: '--node-bg', backgroundSize: '--node-bg-size',
+        backgroundPosition: '--node-bg-pos' };
+      const prop = map[key];
+      if (!prop) { setStyle(el, key, val); return; }
+      if (el.style.backgroundImage) el.style.backgroundImage = '';
+      if (el.__style[key] === val && el.style.getPropertyValue(prop) === val) return;
+      el.__style[key] = val;
+      el.style.setProperty(prop, val);
+    }
     function syncNode(uid, el, idx) {
       const a = abs(idx);
       attachToParent(a, el);
@@ -250,7 +263,8 @@
       let sx = field(a, 'sx') == null ? 1 : Number(field(a, 'sx'));
       let sy = field(a, 'sy') == null ? 1 : Number(field(a, 'sy'));
       const rot = Number(field(a, 'rotation') || 0);
-      const alpha = Number(field(a, 'alpha') == null ? 255 : field(a, 'alpha'));
+      const al = field(a, 'opacity') != null ? field(a, 'opacity') : field(a, 'alpha');
+      const alpha = Number(al == null ? 255 : al);
       const visible = field(a, 'visible');
       const name = field(a, 'name') || '';
       const cls = field(a, 'class') || 'Node';
@@ -277,6 +291,7 @@
       el.dataset.csbClass = cls;
       el.dataset.z = String(z);
       setStyle(el, 'zIndex', String(z));
+      el.classList.toggle('lua-bg-before', !!el.__hasNegZ);
       setStyle(el, 'position', 'absolute');
       setStyle(el, 'left', (x - ax * w) + 'px');
       setStyle(el, 'bottom', (y - ay * h) + 'px');
@@ -316,14 +331,14 @@
           paintRotatedFrame(el, frame, ew, eh, url, dx, dy, dw, dh);
         } else {
           clearFrameCanvas(el);
-          setStyle(el, 'backgroundImage', 'url("' + url + '")');
+          setBg(el, 'backgroundImage', 'url("' + url + '")');
           setStyle(el, 'backgroundRepeat', 'no-repeat');
           // 图集原始尺寸从 IMAGE_SIZE_MANIFEST 获取，避免异步自然尺寸延迟导致帧错位
           const m = global.IMAGE_SIZE_MANIFEST || {};
           const rel = String(url).replace(/^\/+/, '').replace(/^assets\//, '');
           const hit = m[rel] || m['assets/' + rel] || [frame.x + frame.w, frame.y + frame.h];
-          setStyle(el, 'backgroundSize', (hit[0] * kx) + 'px ' + (hit[1] * ky) + 'px');
-          setStyle(el, 'backgroundPosition', (dx - frame.x * kx) + 'px ' + (dy - frame.y * ky) + 'px');
+          setBg(el, 'backgroundSize', (hit[0] * kx) + 'px ' + (hit[1] * ky) + 'px');
+          setBg(el, 'backgroundPosition', (dx - frame.x * kx) + 'px ' + (dy - frame.y * ky) + 'px');
         }
       } else if (texture) {
         clearFrameCanvas(el);
@@ -333,14 +348,14 @@
           paintScale9(el, url, cap);
         } else {
           clearScale9(el);
-          setStyle(el, 'backgroundImage', 'url("' + url + '")');
+          setBg(el, 'backgroundImage', 'url("' + url + '")');
           setStyle(el, 'backgroundRepeat', 'no-repeat');
         }
         if (w || h) {
-          setStyle(el, 'backgroundSize', '100% 100%');
+          setBg(el, 'backgroundSize', '100% 100%');
         } else {
           // cc.Sprite:create(path) 无显式尺寸：按原图自然像素大小渲染，再按锚点定位
-          setStyle(el, 'backgroundSize', 'auto');
+          setBg(el, 'backgroundSize', 'auto');
           setStyle(el, 'width', '');
           setStyle(el, 'height', '');
           setStyle(el, 'left', x + 'px');
@@ -352,7 +367,7 @@
             setStyle(el, 'height', eh + 'px');
             setStyle(el, 'left', (x - ax * ew) + 'px');
             setStyle(el, 'bottom', (y - ay * eh) + 'px');
-            setStyle(el, 'backgroundSize', '100% 100%');
+            setBg(el, 'backgroundSize', '100% 100%');
             setStyle(el, 'transformOrigin', (ax * 100) + '% ' + ((1 - ay) * 100) + '%');
           });
         }
@@ -417,7 +432,7 @@
         spines.set(uid, rec);
         Spine21Player.attach(cv, spineName, {
           width: cw, height: ch, animation: anim || null, loop, once: !loop,
-          canvasScale
+          canvasScale, origin: 'anchor'
         }).then(h => {
           if (spines.get(uid) !== rec) { h.stop(); return; }
           rec.ctrl = h;
@@ -456,6 +471,8 @@
       lua.lua_pop(L, 1); // children 表
       // Cocos 同 z-order 按加入顺序绘制（后加在上）；z 变化或子树重建时重排 DOM
       items.sort((x, y) => x.z - y.z || x.i - y.i);
+      const negZ = items.some(it => it.z < 0);
+      if (el.__hasNegZ !== negZ) { el.__hasNegZ = negZ; el.__nodeSig = ''; el.__style = {}; }
       const sig = items.map(it => it.uid + ':' + it.z + ':' + it.i).join(',');
       if (el.__childSig !== sig) {
         const target = el.__scrollContent || el;

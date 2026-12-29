@@ -258,8 +258,10 @@
     }
     const cx = isFinite(minx) ? (minx + maxx) / 2 : 0;
     const cy = isFinite(miny) ? (miny + maxy) / 2 : 0;
-    const ox = opts.x != null ? opts.x : canvas.width / 2 - cx * scale;
-    const oy = opts.y != null ? opts.y : canvas.height / 2 - cy * scale;
+    // 原版 KnightImg 设 anchorPoint=(0.5,0) + contentSize=(600*0.47,680*0.47)，
+    // 骨骼设计画面的底边中心对齐节点底边中心；独立 mount 仍保留自动居中
+    const ox = opts.x != null ? opts.x : (opts.origin === 'anchor' ? canvas.width / 2 : canvas.width / 2 - cx * scale);
+    const oy = opts.y != null ? opts.y : (opts.origin === 'anchor' ? canvas.height : canvas.height / 2 - cy * scale);
     function step(dt) {
       state.update(dt);
       state.apply(skeleton);

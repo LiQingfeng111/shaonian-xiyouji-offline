@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-29 · P8 完成：FileUtils 路径解析 / 透明度 / 负 zOrder 层级 / Spine 锚点
+- **FileUtils 裸资源名解析**：原版 `MainCityConfig` 的「福利月」入口返回裸资源名 `icon_activity_enter16`（Cocos `FileUtils` 默认搜索路径语义），桥接层之前直接拼成 `assets/icon_activity_enter16` 且尺寸 0，导致 `Button_11022` 图标空白、文字与「七日活动」重叠。新增 `__orig_resolve_texture`，在 `cc.Node:setTexture`、`cc.Sprite:create`、`ccui.ImageView:create`、`ccui.Button:create`、`ccui.Widget:loadTexture/loadTextureNormal` 统一按 `newui/uiicon/icon/<name>.png` 解析并取真实尺寸，福利月入口按原版配置 `anniversary_version_info` 显示金色钱袋图标与「福利月」文字。
+- **setOpacity 与 DOM 字段对齐**：`cc.Node:setOpacity` 写 `opacity` 而 DOM 桥接只读 `alpha`，导致 `bgImage:setOpacity(178)` 等全站透明度设置失效；统一以 `opacity` 为准（兼容 `alpha` 回退），圆形底框恢复 0.698 半透明。
+- **负 zOrder 子节点层级**：CSS 父元素背景总绘制在所有子元素之上，导致 `bgImage`（`setLocalZOrder(-2)`）盖住父按钮图标、全站图标整体变暗约 30%。桥接层在检测到负 zOrder 子节点时把父纹理移到 `::before` 承载（CSS 变量 `--node-bg*`），使负 zOrder 子节点正确绘制在父纹理之下，图标亮度与真机一致。
+- **Spine 锚点语义**：原版 `KnightImg` 设 `spineAni:setAnchorPoint(0.5,0)` + `setContentSize(600*0.47,680*0.47)`，`Spine21Player.attach` 增加 `origin:'anchor'` 把骨骼设计画面底边中心对齐节点底边中心（独立 E2E 仍保留自动居中）；主城角色按原版锚点完整渲染，不再裁切。
+- **验收**：并排截图 `TODO/1to1-parity/screenshots/p8_maincity_api34_sidebyside.png`；剩余差异（顶部图标金色光晕、顶栏头像圆框偏移、主角 Spine 姿态帧与位置）如实登记于 `GAPS.md` #15。
+
 ## 2026-12-29 · P7 完成：Cocos 引擎语义纠偏（锚点 / SpriteFrame / Label / ScrollView）
 - **问题定位**：不再在业务 Lua 层打补丁，改为按原版 Cocos 语义逐项核对引擎桥接与真机基准 `18-maincity-full.png`，定位到 4 处桥接根因并一次修复。
 - **默认锚点**：`cc.Sprite:create/createWithSpriteFrame(Name)`、`cc.SpriteLighten:createWithSpriteFrameName`、`ccui.ImageView:create`、`ccui.Button:create` 补 Cocos 默认 `(0.5,0.5)`（此前沿用 `cc.Node` 的 `(0,0)`，导致动态精灵整体偏移半个宽高）。

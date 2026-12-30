@@ -224,3 +224,24 @@ if G_Me and G_Me.userBehaviorData then
   G_Me.userBehaviorData:setCommonCheck("activity_day7_match_com_pop", true)
   G_Me.userBehaviorData:setDayTipSetting("sim_pay_pop2", __now)
 end
+
+-- 离线无服务端月卡协议：按原版 MonthCardData:setMonthCardServerData 入口初始化，
+-- 避免 getMonthCardUnitById / resetData 读取尚未创建的 _monthCardList
+if G_Me and G_Me.monthCardData then
+  G_Me.monthCardData:setMonthCardServerData({})
+end
+
+-- 离线无服务端章节协议：按原版 AllChapterData:setAllChapterData 入口初始化空进度，
+-- ChapterBaseData:_initClientData 会按 story_chapter 配置构建全部章节，
+-- NormalChapterData:_afterSetServerData 自动开放第一章，避免 MissionScollerLayout 读取空的 _listData
+if G_Me and G_Me.allChapterData then
+  G_Me.allChapterData:setAllChapterData({chapters = {}, e_chapters = {}})
+end
+
+-- 离线无服务端角色信息推送：按原版 EVENT_RECV_ROLE_INFO -> RecoverManager:reset()
+-- 初始化体力/精力/降妖令/巡游回复单元，避免 UserDetailLayer / ParadeLeftCountNode
+-- 调用 getRecoverUnit 得到 nil
+if G_RecoverManager then
+  G_RecoverManager:reset()
+end
+

@@ -72,9 +72,16 @@
     });
   }
 
-  async function load(name, base) {
+  function load(name, base) {
     const key = (base || '../assets/spine/') + name;
     if (cache.has(key)) return cache.get(key);
+    // 缓存进行中的 Promise：同一骨骼被多个 Spine 节点并发挂载时只拉取一次
+    // .skel/.atlas/.png，避免虚拟时间下重复网络请求持续挂起时间推进
+    const p = loadImpl(name, base).catch(e => { cache.delete(key); throw e; });
+    cache.set(key, p);
+    return p;
+  }
+  async function loadImpl(name, base) {
     const b = base || '../assets/spine/';
     const [skelBuf, atlasBuf] = await Promise.all([fetchText(b + name + '.skel'), fetchText(b + name + '.atlas')]);
     const atlasText = new TextDecoder('utf-8').decode(atlasBuf);
@@ -113,9 +120,7 @@
     await Promise.all(pageImages.map(p => loadImage(p.url).then(img => {
       p.page.rendererObject = img;
     })));
-    const result = { name, data, atlas, ready: true };
-    cache.set(key, result);
-    return result;
+    return { name, data, atlas, ready: true };
   }
 
   /** 绘制单个 RegionAttachment，按官方 spine-canvas.js 变换 + atlas 裁剪区域 */
@@ -253,9 +258,9 @@
     const baseScale = opts.canvasScale || 1;
     const dw = asset.data.width || 0, dh = asset.data.height || 0;
     const fit = (dw > 10 && dh > 10) ? Math.min(canvas.width / dw, canvas.height / dh) : baseScale;
-    const scale = opts.fitContent
-      ? Math.max(baseScale * 0.5, Math.min(baseScale * 2.5, fit))
-      : baseScale;
+    // 原版 SpineCacheManager 的缓存缩放（如 KnightImg 传 0.47）即权威缩放；
+    // fitContent 只负责在骨骼超出内容区时等比收敛，绝不放大超过原版缩放
+    const scale = opts.fitContent ? Math.min(baseScale, fit) : baseScale;
     let last = performance.now();
     let raf = 0;
     let stopped = false;

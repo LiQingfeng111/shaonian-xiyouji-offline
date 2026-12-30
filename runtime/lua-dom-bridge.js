@@ -161,6 +161,7 @@
     }
     function getUid(idx) {
       const a = abs(idx);
+      if (lua.lua_type(L, a) !== lua.LUA_TTABLE) return 0;
       lua.lua_pushlightuserdata(L, UID_KEY);
       lua.lua_rawget(L, a);
       const u = lua.lua_isnumber(L, -1) ? lua.lua_tonumber(L, -1) : 0;
@@ -176,6 +177,7 @@
     // 把 Lua 节点表登记到注册表，返回稳定 uid；后续通过 pushNode(uid) 单槽取回
     function refNode(idx) {
       const a = abs(idx);
+      if (lua.lua_type(L, a) !== lua.LUA_TTABLE) return 0;
       let uid = getUid(a);
       if (!uid) { uid = nextUid++; setUid(a, uid); }
       lua.lua_getglobal(L, to_luastring('__orig_dom_refs'));
@@ -500,7 +502,10 @@
       return items;
     }
     function sync(idx) {
+      lua.lua_checkstack(L, 128);
+      if (lua.lua_type(L, idx) !== lua.LUA_TTABLE) return;
       const rootUid = refNode(idx);
+      if (!rootUid) return;
       const stack = [rootUid];
       while (stack.length) {
         const uid = stack.pop();
@@ -575,8 +580,16 @@
       });
     }
     // 同步语义：setter/runAction 触发时立即同步参数 1 子树，保证 CocosAction 与 DOM 同帧
-    const cb = (L) => { try { sync(1); } catch (e) { console.error('[LuaDomBridge]', e.stack || e); } return 0; };
-    const regCb = (L) => { try { sync(1); } catch (e) { console.error('[LuaDomBridge register]', e.stack || e); } return 0; };
+    const cb = (L) => {
+      lua.lua_checkstack(L, 128);
+      try { sync(1); } catch (e) { console.error('[LuaDomBridge]', e.stack || e); }
+      return 0;
+    };
+    const regCb = (L) => {
+      lua.lua_checkstack(L, 128);
+      try { sync(1); } catch (e) { console.error('[LuaDomBridge register]', e.stack || e); }
+      return 0;
+    };
     lua.lua_pushcfunction(L, cb);
     lua.lua_setglobal(L, to_luastring('__orig_dom_sync'));
     lua.lua_pushcfunction(L, regCb);

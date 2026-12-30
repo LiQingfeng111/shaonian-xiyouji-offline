@@ -1,5 +1,17 @@
 # 更新记录
 
+## 2026-12-30 · P11：全站按钮真实点击取证与引擎生命周期/输入桥接补齐
+- **逐按钮真实点击取证**：对主城 49 个真实可见入口（含顶栏 3 行、右侧专属福利竖栏、左侧帮派、底部六格导航）逐一做 DOM pointer 真实点击与防抖等待，全部触发原版功能链；此前 8 个「点击无响应」入口（底部导航）的根因是场景切换链路而非按钮本身。
+- **场景生命周期与防抖根因修复**：
+  1. `ufhelper:getTickCount()` 注入真实毫秒时钟：原版 `WidgetExtend:addClickEventListenerEx`（全站 949 处按钮）用它做 500ms 防抖，恒返回 0 时 `math.abs(curr-stamp) >= 500` 永假，所有按钮被静默吞掉。
+  2. 场景退出清理 `__orig_exit_tree`：`replaceScene` 清理整个旧场景栈并派发 `onExit/NODE_EVENT('exit')`、停帧监听/动作/触摸监听/孤儿调度项；此前每进主城泄漏约 113 个定时器与 1 个触摸监听，DOM 翻倍直至栈溢出。
+  3. `addChild` 子树 `onEnter` 与 `removeChild` 子树 `onExit`：`Scene:addToNavigationLayer` 延迟挂载已含子树的 `naviRootNode` 时，池化复用的 `mainmenu` 组件此前漏掉 `onEnter` 导致 `_enableClick` 永为 false；移除后清 `__entered` 保证重新挂载可再次进入。
+  4. `replaceScene` 先重建 DOM 再触发 `onEnter`：避免 `onEnter` 中 `performWithDelay` 的 `CallFunc` 绑定到被 `clear()` 清空的 DOM 节点而被动作解释器丢弃。
+  5. `CCLoader` `__byName` 改先序保留（匹配原版 `ccui.Helper:seekNodeByName` 先序语义），修复 `CommonBuySinglePanel` 拿到内层同名 `Node_icon` 丢失 `Panel_item_content`；补 `cc.Node:getChildByTag`。
+- **桥接与离线桩补齐**：`ccui.PageView`/`ListView` 页与 item 容器、`ccui.EditBox` 输入控件、`getTouchBeganPosition/getTouchEndPosition/getTouchLocation`、`getAutoRenderSize`、`cc.SimpleAudioEngine` 方法集、`NODE_EVENT` 监听分发；`offline-stub.lua` 按原版入口初始化月卡、章节与 `G_RecoverManager:reset()`，消除顶栏/副本/用户详情的运行时报错。
+- **Spine 资源与尺寸收敛**：`Spine21Player.load` 缓存进行中的 Promise（同一骨骼并发挂载只拉取一次 `.skel/.atlas/.png`，消除虚拟时间下重复网络请求持续挂起）；`fitContent` 只等比收敛、不放大超过原版 `SpineCacheManager` 缓存缩放（主角恢复 `0.47`，与真机尺寸一致）。
+- **验收**：24 项全量回归 `TOTAL FAILS 0`（含 `lua_app_e2e` 8/8、`dynamic_anim_e2e` 20/20）；主城并排图 `TODO/1to1-parity/screenshots/p11_maincity_api34_sidebyside.png`。持续 rAF 循环的验收改用真实时钟 CDP 运行器 `.local/run_dynamic_e2e.js`，避免 Chrome `--virtual-time-budget` 与游戏帧循环冲突。剩余顶部入口约 10–15px 垂直偏差与「大圣有礼」服务端限时排期如实登记于 `GAPS.md` #2/#15。
+
 ## 2026-12-29 · P10：主角蒙皮附件 / 竖排名字牌 / 法宝底座引擎桥接修复
 - **根因（「主角缺了好多东西」）**：`2.skel` 的 20 个插槽中 12 个为 `SkinnedMeshAttachment`（身体、双腿、下摆、手臂、腰带、头发等），而 `runtime/spine21-player.js:drawSkeleton` 只判断 `instanceof spine.MeshAttachment`；官方 `spine-js 2.1.25` 中 `SkinnedMeshAttachment` **不继承** `MeshAttachment`，导致 12 块蒙皮附件被全部跳过，只剩头、肩甲、刀、发带等 8 个 Region 附件。同时 `drawMesh` 对 spine-js 左上角原点 UV 又翻了一次 V，并把蒙皮输出数组长度按 `bones.length/3*2` 误算（正确为 `weights.length`），且未叠加原版 FFD 顶点偏移。
 - **修复**：`drawSkeleton` 显式分发 `SkinnedMeshAttachment`；`computeSkinnedVertices` 按官方 `SkinnedMeshAttachment.computeWorldVertices` 直译（`weights.length` 输出 + `slot.attachmentVertices` FFD 偏移）；`drawMesh` 去掉多余 V 翻转。主角姿态与真机「竖剑站立」完全一致，身体/腿/蓝袍/手臂全部恢复。

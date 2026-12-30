@@ -45,12 +45,36 @@ function cc.Node:create()
 end
 function cc.Node:setName(n) self.name = tostring(n or '') return self end
 function cc.Node:getName() return self.name end
+-- Cocos 语义：向已运行场景树 addChild 时，新子树立即收到 onEnter / NODE_EVENT('enter')
+local function __orig_in_running_scene(n)
+  local running = cc.Director:getInstance():getRunningScene()
+  local guard = 0
+  while n and guard < 256 do
+    if n == running then return true end
+    n = n.parent
+    guard = guard + 1
+  end
+  return false
+end
 function cc.Node:addChild(c, z, tag)
-  if c then c.parent = self; c.z = z or c.z or 0; c.tag = tag or c.tag or 0; table.insert(self.children, c) end
+  if c then
+    c.parent = self; c.z = z or c.z or 0; c.tag = tag or c.tag or 0; table.insert(self.children, c)
+    -- 向已运行场景树挂载子树时，整棵子树都要收到 enter（Cocos addChild 语义）；
+    -- __orig_enter_tree 按 __entered 去重，避免重复 onEnter / 重入
+    if __orig_in_running_scene(self) then __orig_enter_tree(c) end
+  end
   return c
 end
 function cc.Node:removeChild(c)
   if c then
+    -- Cocos 语义：节点离开运行树时触发 onExit / NODE_EVENT('exit')，并清除 entered 标志；
+    -- 否则 G_widgets 池化复用的组件（如 mainmenu）重新挂到新场景时不会触发 onEnter，
+    -- 导致 MainMenuWidget._enableClick 永远为 false、底部导航点击被吞。
+    if c.__entered then
+      c.__entered = nil
+      __orig_dispatch_node_event(c, 'exit')
+      if type(c.onExit) == 'function' then pcall(c.onExit, c) end
+    end
     c.parent = nil
     for i = #(self.children or {}), 1, -1 do
       if self.children[i] == c then table.remove(self.children, i); break end
@@ -63,6 +87,11 @@ function cc.Node:removeChildByName(n)
   for i = #(self.children or {}), 1, -1 do
     local c = self.children[i]
     if c and c.name == n then
+      if c.__entered then
+        c.__entered = nil
+        __orig_dispatch_node_event(c, 'exit')
+        if type(c.onExit) == 'function' then pcall(c.onExit, c) end
+      end
       c.parent = nil
       table.remove(self.children, i)
       __orig_dom_sync(self)
@@ -87,11 +116,22 @@ function cc.Node:seekNodeByName(n)
 end
 function cc.Node:getSubNodeByName(n) return self:seekNodeByName(n) end
 function cc.Node:getChildByName(n) return self:seekNodeByName(n) end
+function cc.Node:getChildByTag(tag)
+  for _, c in ipairs(self.children or {}) do
+    if c.tag == tag then return c end
+  end
+  return nil
+end
 function cc.Node:setPosition(x, y) if type(x) == 'table' then self.x, self.y = x.x or 0, x.y or 0 else self.x, self.y = x or 0, y or 0 end return self end
 function cc.Node:getPosition() return self.x or 0, self.y or 0 end
 function cc.Node:setPositionX(x) self.x = x or 0 return self end
 function cc.Node:setPositionY(y) self.y = y or 0 return self end
 function cc.Node:setAnchorPoint(a, b) if type(a) == 'table' then self.ax, self.ay = a.x or 0, a.y or 0 else self.ax, self.ay = a or 0, b or 0 end return self end
+function cc.Node:getAnchorPoint() return {x = self.ax or 0, y = self.ay or 0} end
+function cc.Node:setBackGroundImageScale9Enabled(v) self.__bgScale9 = (v == true); return self end
+function cc.Node:setBackGroundImageCapInsets(r) self.__bgCapInsets = r; return self end
+function cc.Node:isBackGroundImageScale9Enabled() return self.__bgScale9 == true end
+function cc.Node:setExtendCellHeight(h) self.__extendCellHeight = h or 0; return self end
 function cc.Node:setScale(s, sy) self.sx = s or 1; self.sy = sy or s or 1 return self end
 function cc.Node:getScale() return self.sx or 1 end
 function cc.Node:getScaleX() return self.sx or 1 end
@@ -134,7 +174,78 @@ function cc.Node:convertToNodeSpace(p)
   return {x = (p and p.x or 0) - (self.x or 0), y = (p and p.y or 0) - (self.y or 0)}
 end
 function cc.Node:getContentOffset() return {x = 0, y = 0} end
-function cc.Node:getPage(i) return nil end
+-- 原版 ccui.PageView 的页面容器语义（ anniversary/周年庆等页面 addPage 后立刻 getPage:initUI ）
+function cc.Node:addPage(page)
+  if page then
+    self.__pages = self.__pages or {}
+    table.insert(self.__pages, page)
+    self:addChild(page)
+  end
+  return self
+end
+function cc.Node:insertPage(page, i)
+  if page then
+    self.__pages = self.__pages or {}
+    table.insert(self.__pages, (i or 0) + 1, page)
+    self:addChild(page)
+  end
+  return self
+end
+function cc.Node:getPage(i)
+  return self.__pages and self.__pages[(i or 0) + 1] or nil
+end
+function cc.Node:getPageCount() return #(self.__pages or {}) end
+function cc.Node:getCurrentPageIndex() return self.__curPage or 0 end
+function cc.Node:goToPage(i) self.__curPage = i or 0; return self end
+function cc.Node:removeAllPages()
+  for _, p in ipairs(self.__pages or {}) do if p.parent then p:removeFromParent() end end
+  self.__pages = {}
+  return self
+end
+-- 原版 ccui.ListView 的 item 容器语义（活动/礼包列表 pushBackCustomItem 等）
+function cc.Node:pushBackCustomItem(item)
+  if item then
+    self.__items = self.__items or {}
+    table.insert(self.__items, item)
+    self:addChild(item)
+  end
+  return self
+end
+function cc.Node:insertCustomItem(item, i)
+  if item then
+    self.__items = self.__items or {}
+    table.insert(self.__items, (i or 0) + 1, item)
+    self:addChild(item)
+  end
+  return self
+end
+function cc.Node:removeLastItem()
+  local items = self.__items or {}
+  local item = table.remove(items)
+  if item and item.parent then item:removeFromParent() end
+  return item
+end
+function cc.Node:removeItem(i)
+  local item = self.__items and table.remove(self.__items, (i or 0) + 1)
+  if item and item.parent then item:removeFromParent() end
+  return item
+end
+function cc.Node:getItem(i) return self.__items and self.__items[(i or 0) + 1] or nil end
+function cc.Node:getItems() return self.__items or {} end
+function cc.Node:getIndex(item)
+  for i, v in ipairs(self.__items or {}) do if v == item then return i - 1 end end
+  return -1
+end
+function cc.Node:removeAllItems()
+  for _, v in ipairs(self.__items or {}) do if v.parent then v:removeFromParent() end end
+  self.__items = {}
+  return self
+end
+function cc.Node:setItemsMargin(m) self.__itemsMargin = m or 0; return self end
+function cc.Node:getItemsMargin() return self.__itemsMargin or 0 end
+function cc.Node:scrollToItem(i) return self end
+function cc.Node:jumpToItem(i) return self end
+function cc.Node:ignoreAnchorPointForPosition(v) self.__ignoreAnchor = (v == true); return self end
 function cc.Node:getCreatedCells() return {} end
 cc.TEXT_ALIGNMENT_LEFT = 0
 cc.TEXT_ALIGNMENT_CENTER = 1
@@ -145,6 +256,16 @@ function cc.Node:setLocalZOrder(z) self.z = z or 0 return self end
 function cc.Node:getLocalZOrder() return self.z or 0 end
 function cc.Node:setTouchMode(m) self.touchMode = m return self end
 function cc.Node:registerScriptTouchHandler(fn) self.touchHandler = fn return self end
+-- 原版 WidgetExtend:addTouchEventListenerEx 的滑动距离判定读取这两个 Cocos 触摸位置
+function cc.Node:getTouchBeganPosition()
+  return rawget(_G, '__orig_touch_start') or {x = 0, y = 0}
+end
+function cc.Node:getTouchEndPosition()
+  return rawget(_G, '__orig_touch_point') or {x = 0, y = 0}
+end
+function cc.Node:getTouchLocation()
+  return rawget(_G, '__orig_touch_point') or {x = 0, y = 0}
+end
 cc.TOUCHES_ONE_BY_ONE = cc.TOUCHES_ONE_BY_ONE or 0
 cc.TOUCH_ALL_AT_ONCE = cc.TOUCH_ALL_AT_ONCE or 1
 function cc.Node:setNodeEventEnabled() return self end
@@ -187,6 +308,9 @@ function cc.Node:__c_frame_start()
       if lis.enable_ ~= false and type(lis.listener_) == 'function' then lis.listener_(dt) end
     end
   end, 0, false)
+  if self.__cFrameHandle and d.__schedEntries then
+    d.__schedEntries[self.__cFrameHandle].ownerNode = self
+  end
 end
 function cc.Node:__c_frame_stop()
   if self.__cFrameHandle then
@@ -206,7 +330,9 @@ cc.Node.__c_addNodeEventListener = function(self, evt, hdl, tag, priority)
     self:__c_frame_start()
   else
     self.__cEventListeners = self.__cEventListeners or {}
-    table.insert(self.__cEventListeners, lis)
+    self.__cEventListeners[evt] = self.__cEventListeners[evt] or {}
+    lis.evt = evt
+    table.insert(self.__cEventListeners[evt], lis)
   end
   return self.__cIndex
 end
@@ -414,6 +540,12 @@ local function __label_metrics(txt, size)
   local f = size or 20
   return math.max(1, n * f), math.ceil(f * 1.3)
 end
+-- 全站 Label / ccui.Text 排版依赖 getAutoRenderSize() 计算图标与文字间距
+function cc.Node:getAutoRenderSize()
+  local txt = (type(self.getString) == 'function' and self:getString()) or self.text or ''
+  local w, h = __label_metrics(txt, self.fontSize or 20)
+  return {width = w, height = h}
+end
 function cc.Label:createWithTTF(txt, font, size)
   local n = cc.Node.create(self); n.text = txt; n.font = font; n.fontSize = size
   n.width, n.height = __label_metrics(txt, size); return n
@@ -433,14 +565,28 @@ cc.Layer = cc.Layer or {}
 cc.SimpleAudioEngine = cc.SimpleAudioEngine or {}
 function cc.SimpleAudioEngine:getInstance() return self end
 function cc.SimpleAudioEngine:preloadEffect() end
+function cc.SimpleAudioEngine:preloadMusic() end
 function cc.SimpleAudioEngine:playEffect() return 0 end
 function cc.SimpleAudioEngine:stopEffect() end
+function cc.SimpleAudioEngine:stopAllEffects() end
+function cc.SimpleAudioEngine:pauseEffect() end
+function cc.SimpleAudioEngine:pauseAllEffects() end
+function cc.SimpleAudioEngine:resumeEffect() end
+function cc.SimpleAudioEngine:resumeAllEffects() end
+function cc.SimpleAudioEngine:unloadEffect() end
 function cc.SimpleAudioEngine:playBackgroundMusic() end
 function cc.SimpleAudioEngine:stopBackgroundMusic() end
 function cc.SimpleAudioEngine:playMusic() end
 function cc.SimpleAudioEngine:stopMusic() end
+function cc.SimpleAudioEngine:pauseMusic() end
+function cc.SimpleAudioEngine:resumeMusic() end
+function cc.SimpleAudioEngine:rewindMusic() end
+function cc.SimpleAudioEngine:willPlayMusic() return false end
 function cc.SimpleAudioEngine:isMusicPlaying() return false end
+function cc.SimpleAudioEngine:getMusicVolume() return self.musicVolume or 1 end
 function cc.SimpleAudioEngine:setMusicVolume(v) self.musicVolume = v end
+function cc.SimpleAudioEngine:getEffectsVolume() return self.effectsVolume or 1 end
+function cc.SimpleAudioEngine:setEffectsVolume(v) self.effectsVolume = v end
 cc.Sprite = cc.Sprite or {}
 cc.SpriteFrameCache = cc.SpriteFrameCache or {}
 function cc.SpriteFrameCache:getInstance() return self end
@@ -612,6 +758,32 @@ function ccui.TextBMFont:create(txt, font)
   n.class = 'TextBMFont'; n.text = txt; n.font = font; n.fontSize = 20
   return n
 end
+-- 原版 CommonInputBox 等依赖 ccui.EditBox 输入控件
+ccui.EditBox = ccui.EditBox or setmetatable({}, {__index = ccui.Widget})
+function ccui.EditBox:create(size, bgUrl, ...)
+  local n = cc.Node.create(self)
+  n.class = 'EditBox'
+  n.width = (type(size) == 'table' and size.width) or 200
+  n.height = (type(size) == 'table' and size.height) or 40
+  n.text = ''
+  if type(bgUrl) == 'string' and bgUrl ~= '' then n.texture = __orig_resolve_texture(bgUrl) end
+  return n
+end
+for _, __m in ipairs({'setFont','setPlaceholderFont','setFontColor','setPlaceHolder',
+  'setPlaceholderFontColor','setInputMode','setReturnType','setMaxLength','setInputFlag',
+  'setEditBoxDelegate','setPlaceholderText','registerScriptEditBoxHandler',
+  'setEditBoxSize','setControlSize'}) do
+  ccui.EditBox[__m] = function(self, a, b)
+    if (__m == 'setEditBoxSize' or __m == 'setControlSize') and type(a) == 'number' then
+      self.width, self.height = a, b
+    end
+    return self
+  end
+end
+function ccui.EditBox:setText(v) self.text = tostring(v or ''); return self end
+function ccui.EditBox:setString(v) self.text = tostring(v or ''); return self end
+function ccui.EditBox:getText() return self.text or '' end
+function ccui.EditBox:getString() return self.text or '' end
 function ccui.ScrollView:create()
   local n = cc.Node.create(self); n.class = 'ScrollView'; return n
 end
@@ -679,18 +851,94 @@ function cc.Director:getRunningScene()
 end
 -- 原版 G_ModuleDirector / display.replaceScene 场景栈：切场景时通知 DOM 桥接重挂
 __orig_scene_changed = __orig_scene_changed or function() end
-local function __orig_enter_tree(n)
+local function __orig_collect_tree(root, set, list)
+  if not root or set[root] then return end
+  set[root] = true
+  list[#list + 1] = root
+  for _, c in ipairs(root.children or {}) do __orig_collect_tree(c, set, list) end
+end
+function __orig_dispatch_node_event(n, name)
+  local list = (n.__cEventListeners or {})[cc.NODE_EVENT]
+  for _, lis in ipairs(list or {}) do
+    if lis.enable_ ~= false and type(lis.listener_) == 'function' then
+      pcall(lis.listener_, {name = name, target = n})
+    end
+  end
+end
+function __orig_enter_tree(n)
+  if n.__entered then return end
+  n.__entered = true
+  __orig_dispatch_node_event(n, 'enter')
   if type(n.onEnter) == 'function' then n:onEnter() end
   for _, c in ipairs(n.children or {}) do __orig_enter_tree(c) end
+end
+-- Cocos2d-x 场景退出语义：旧场景的 onExit、帧监听、动作、触摸监听与调度器一并释放。
+-- 缺了这一步会让旧场景的 scheduleUpdate 与事件监听持续向新场景追加节点，导致按钮重复触发甚至栈溢出。
+function __orig_exit_tree(root, deep)
+  if not root then return end
+  local set, list = {}, {}
+  __orig_collect_tree(root, set, list)
+  for _, n in ipairs(list) do
+    n.__entered = nil  -- 先清标志，避免 onExit 内 removeFromParent 触发递归 exit
+    __orig_dispatch_node_event(n, 'exit')
+    if type(n.onExit) == 'function' then pcall(n.onExit, n) end
+  end
+  for _, n in ipairs(list) do
+    if n.__cFrameHandle then
+      cc.Director:unscheduleScriptEntry(n.__cFrameHandle)
+      n.__cFrameHandle = nil
+    end
+    n.__cFrameListeners = nil
+    if __orig_stop_actions then __orig_stop_actions(n) end
+  end
+  local listeners = rawget(_G, '__orig_touch_listeners')
+  if listeners then
+    for i = #listeners, 1, -1 do
+      local l = listeners[i]
+      if type(l) == 'table' and l._node and set[l._node] then table.remove(listeners, i) end
+    end
+  end
+  -- 原版 scheduleScriptFunc 回调闭包通常捕获 self/node；按 upvalue 识别属于旧场景树的调度项
+  -- 仅在场景级退出时做全局扫描，普通节点移除不扫，避免虚拟时间回归下 O(N*M) 开销
+  local debugLib = rawget(_G, 'debug')
+  if deep and debugLib and debugLib.getupvalue then
+    for k, e in pairs(cc.Director.__schedEntries or {}) do
+      if type(e.fn) == 'function' then
+        local kill = false
+        for j = 1, 16 do
+          local name, v = debugLib.getupvalue(e.fn, j)
+          if name == nil then break end
+          if type(v) == 'table' and set[v] then kill = true; break end
+        end
+        if kill then cc.Director.__schedEntries[k] = nil end
+      end
+    end
+  end
 end
 cc.Director.__sceneStack = cc.Director.__sceneStack or {}
 function cc.Director:runWithScene(scene) return self:replaceScene(scene) end
 function cc.Director:replaceScene(scene)
   if not scene then return self end
+  -- 原版 replaceScene 会销毁整个旧场景栈，不止当前 runningScene
+  local olds = {}
+  for _, old in ipairs(self.__sceneStack or {}) do
+    if old ~= scene then olds[old] = true end
+  end
+  if self.__runningScene and self.__runningScene ~= scene then olds[self.__runningScene] = true end
+  for old in pairs(olds) do __orig_exit_tree(old, true) end
   self.__runningScene = scene
   self.__sceneStack = {scene}
-  __orig_enter_tree(scene)
+  -- 必须先重建 DOM 再触发 onEnter：onEnter 中 runAction 的 CallFunc 会绑定到当前 DOM 元素，
+  -- 若先 enter 后 clear()，stage.innerHTML='' 会让动作目标脱离文档而被动作解释器丢弃
+  -- （例如 MainMenuWidget:onEnter 的 0.15s performWithDelay 不执行，_enableClick 永为 false）。
   __orig_scene_changed(scene, 'replace')
+  __orig_enter_tree(scene)
+  -- 清理不属于新场景树的孤儿帧监听（原版 G_widgets 复用池/通知层节点的残留调度）
+  local active, list = {}, {}
+  __orig_collect_tree(scene, active, list)
+  for k, e in pairs(self.__schedEntries or {}) do
+    if e.ownerNode and not active[e.ownerNode] then self.__schedEntries[k] = nil end
+  end
   return self
 end
 function cc.Director:pushScene(scene)
@@ -698,20 +946,27 @@ function cc.Director:pushScene(scene)
   self.__runningScene = scene
   self.__sceneStack = self.__sceneStack or {}
   table.insert(self.__sceneStack, scene)
-  __orig_enter_tree(scene)
   __orig_scene_changed(scene, 'push')
+  __orig_enter_tree(scene)
   return self
 end
 function cc.Director:popScene()
   local s = self.__sceneStack or {}
-  if #s > 1 then table.remove(s) end
+  local old = s[#s]
+  if #s > 1 then
+    table.remove(s)
+    if old then __orig_exit_tree(old) end
+  end
   self.__runningScene = s[#s] or cc.Scene:create()
   __orig_scene_changed(self.__runningScene, 'pop')
   return self
 end
 function cc.Director:popToSceneStackLevel(level)
   local s = self.__sceneStack or {}
-  while #s > level and #s > 1 do table.remove(s) end
+  while #s > level and #s > 1 do
+    local old = table.remove(s)
+    if old then __orig_exit_tree(old) end
+  end
   self.__runningScene = s[#s] or cc.Scene:create()
   __orig_scene_changed(self.__runningScene, 'pop')
   return self
@@ -1103,6 +1358,14 @@ end
     doString('print = function(...) __orig_lua_log(...) end');
     doString(SHIM_LUA, 'shim');
     doString(BRIDGE_LUA, 'bridge');
+    // 原版 WidgetExtend:addClickEventListenerEx（全站 949 处按钮）/ NetRequest /
+    // HeartBeatService 依赖 ufhelper:getTickCount() 的毫秒时钟做 500ms 防抖；
+    // 恒返回 0 会让 math.abs(curr - stamp) >= 500 永远为假，所有按钮点击被静默吞掉。
+    const tickCountCb = () => { lua.lua_pushnumber(L, Date.now()); return 1; };
+    lua.lua_getglobal(L, to_luastring('ufhelper'));
+    lua.lua_pushcfunction(L, tickCountCb);
+    lua.lua_setfield(L, -2, to_luastring('getTickCount'));
+    lua.lua_pop(L, 1);
 
     const readFile = opts.readFile || ((url) => {
       const xhr = new XMLHttpRequest();
@@ -1422,7 +1685,7 @@ end
         code = 'local __n = ' + nodeToLua(doc.n, 0, 1138) + '\n' +
           'setmetatable(__n, {__index = ccui.Widget})\n' +
           'local __byName = {}\n' +
-          'local function __walk(n) if n.name ~= "" then __byName[n.name] = n end for _, c in ipairs(n.children or {}) do setmetatable(c, {__index = ccui.Widget}); c.parent = n; __walk(c) end end\n' +
+          'local function __walk(n) if n.name ~= "" and __byName[n.name] == nil then __byName[n.name] = n end for _, c in ipairs(n.children or {}) do setmetatable(c, {__index = ccui.Widget}); c.parent = n; __walk(c) end end\n' +
           '__walk(__n)\n' +
           'local __missing = {}\n' +
           'function __n:getSubNodeByName(k) ' +

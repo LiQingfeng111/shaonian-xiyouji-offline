@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-31 · P12：主城 1:1 精修（动作/Spine 锚点/斜切字体/专属福利红点/头像裁剪）
+- **卡牌上浮动作丢失根因**：`KnightImg:playUpDownMoving` 在节点尚未入树时 `runAction(RepeatForever(...))`，`cocos-action.js` 旧逻辑因 `!el.isConnected` 直接丢弃动作；且 `syncScene`/`clear()` 后 `ensureEl` 重建新 div，`CocosAction` 句柄绑在旧元素上。`cocos-action.js` 改为仅当元素「曾经连接过且已脱离」才回收，`lua-dom-bridge.js` 增加退役元素复用表 `retired` 并收口孤儿节点重挂（`detached`），卡牌 `translate` 逐帧常驻运行。
+- **Spine 定位语义**：`sp.Spine` 骨架根 `(0,0)` 绘于节点锚点而非骨骼包围盒中心；`Spine21Player.attach` 支持 `origin:'anchor'` 按 `ax/ay` 定位（`ox=canvas.width*ax`、`oy=canvas.height*(1-ay)`），`syncSpine` 签名并入锚点（修正先以 `(0,0)` 挂载后 `setAnchorPoint(0.5,0)` 不重挂导致首帧画死）。主角/女将/左右名牌与真机基准收敛到 1–4px 内。
+- **rotationSkewX/Y 斜切**：`nodeToLua` 输出 `rotY`，DOM 桥接在 X≠Y 时输出 `matrix(a11,a21,a12,a22,0,0)`（首行前倾、次行斜切），修正 `TextBMFont:BitmapFontLabel_power`（`rotationSkewX=12,skewY=0`）此前整行旋转变倾斜的问题，战力数字基线水平对齐真机。
+- **专属福利红点**：`RedPointData:setAll{mask}` 经 `bit.tobits` 生成位表（`t[n]` 对应 bit(n-1)），但本 VM 的 Lua 位运算按 32 位截断导致 `1<<33 == 0`；改用 `2^n` 浮点幂掩码点亮 `毕业阵容(9020)/幻金全免(9017)/共享充值(9019)`（`无限真充(9016)` 按真机基准不亮），并按原版协议入口 `MillionRechargeData:updateUserAwards` 点亮 `百万真充(20007)`；右栏 6 个红点质心与基准误差 ≤1px。
+- **ClippingNode 头像裁剪变换原点**：`ClippingNode:setScale(0.92)` 的变换原点应为节点局部原点而非 stencil 包围盒左下角，修正圆头像内立绘整体偏移约 6px；`Image_text_power/Image_bg_power` 等顶栏元素与真机对位。
+- **验收**：原版 Lua 三套 E2E 修复回归（`lua_p2_e2e` 12/12、`lua_all_scenes_e2e` 13/13、`lua_spine_e2e` 13/13），核心回归 `e2e_csb 232/232`、`lua_runtime_e2e`、`lua_app_e2e`、`spine21_e2e`、`dynamic_anim_e2e` 全部 `fails=0`。主城并排图 `TODO/1to1-parity/screenshots/p12_maincity_api34_sidebyside.png`，局部对比 `p12_detail_rightbar.png` / `p12_detail_topbar.png`。真机基准右侧边缘的深色幽灵悬浮球经全量 PNG 检索与 Lua 交叉核对无对应资源/逻辑，判定为模拟器/系统悬浮窗 overlay，不作为游戏内容复刻并登记 `GAPS.md` #16。
+
 ## 2026-12-30 · P11：全站按钮真实点击取证与引擎生命周期/输入桥接补齐
 - **逐按钮真实点击取证**：对主城 49 个真实可见入口（含顶栏 3 行、右侧专属福利竖栏、左侧帮派、底部六格导航）逐一做 DOM pointer 真实点击与防抖等待，全部触发原版功能链；此前 8 个「点击无响应」入口（底部导航）的根因是场景切换链路而非按钮本身。
 - **场景生命周期与防抖根因修复**：

@@ -45,7 +45,8 @@ if G_ServerTime and G_ServerTime.setTime then
   G_ServerTime:setTime(1798552800, 8) -- 2026-12-29 22:00:00 UTC+8
 end
 if G_Me and G_Me.vipData then
-  G_Me.vipData._level = 0
+  -- 真机 18-maincity-full.png 顶栏徽标为「SVIP5」：原版 TopRoleInfo 对 vipLevel>20 显示 SVIP(vipLevel-20)
+  G_Me.vipData._level = 25
 end
 
 -- Android 14 真机基准上阵阵容（12-team.png / 18-maincity-full.png）：
@@ -245,3 +246,21 @@ if G_RecoverManager then
   G_RecoverManager:reset()
 end
 
+
+-- 主城右侧「专属福利」滚动按钮红点（对齐 18-maincity-full.png）：
+-- 毕业阵容(9020)/幻金全免(9017)/共享充值(9019) 在真机账号上有红点，无限真充(9016) 无
+-- RedPointHelper.isValueReach -> RedPointData:isTeamGraduate/isGodFreeGeneral/isShareRechage/isUnlimitedRecharge
+-- 均读取服务端 S2C_RedPoint 下发的位表 _redPointTable（RedPointData.luac:13-47，indices 33/34/36/38）
+if G_Me and G_Me.redPointData then
+  -- 注意：本 VM 的 Lua 5.3 位运算符按 32 位截断（1<<33 == 0），而原版引擎为 LuaJIT/double，
+  -- bit.tobits(0)=空表；这里用浮点幂表达高位掩码，t[n] 对应 bit(n-1)
+  -- 专享福利(34=2^33)/共享充值(36=2^35)/毕业阵容(38=2^37)；无限真充(33) 按真机基准不亮
+  G_Me.redPointData:setAll({ mask = 2 ^ 33 + 2 ^ 35 + 2 ^ 37 })
+end
+-- 百万真充(20007) 红点：MillionRechargeHandler:hasAnyAvailableRewards ->
+-- MillionRechargeData:updateUserAwards 服务端协议（quest.Value==1 表示有未领取奖励）
+if G_Me and G_Me.millionRechargeData then
+  G_Me.millionRechargeData:updateUserAwards({
+    { act_type = 3, is_recharge = false, quests = { { Key = 1, Value = 1 } } },
+  })
+end

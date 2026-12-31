@@ -75,10 +75,11 @@ function cc.Node:removeChild(c)
       __orig_dispatch_node_event(c, 'exit')
       if type(c.onExit) == 'function' then pcall(c.onExit, c) end
     end
-    c.parent = nil
     for i = #(self.children or {}), 1, -1 do
       if self.children[i] == c then table.remove(self.children, i); break end
     end
+    if __orig_dom_drop then __orig_dom_drop(c) end
+    c.parent = nil
     __orig_dom_sync(self)
   end
   return self
@@ -92,8 +93,9 @@ function cc.Node:removeChildByName(n)
         __orig_dispatch_node_event(c, 'exit')
         if type(c.onExit) == 'function' then pcall(c.onExit, c) end
       end
-      c.parent = nil
       table.remove(self.children, i)
+      if __orig_dom_drop then __orig_dom_drop(c) end
+      c.parent = nil
       __orig_dom_sync(self)
       return c
     end
@@ -101,7 +103,14 @@ function cc.Node:removeChildByName(n)
   return nil
 end
 function cc.Node:removeFromParent() if self.parent then self.parent:removeChild(self) end return self end
-function cc.Node:removeAllChildren() for _, c in ipairs(self.children or {}) do c.parent = nil end self.children = {} end
+function cc.Node:removeAllChildren()
+  for _, c in ipairs(self.children or {}) do
+    if __orig_dom_drop then __orig_dom_drop(c) end
+    c.parent = nil
+  end
+  self.children = {}
+  if __orig_dom_sync then __orig_dom_sync(self) end
+end
 function cc.Node:getChildren() return self.children or {} end
 function cc.Node:getParent() return self.parent end
 function cc.Node:isRunning() return self.__running ~= false end
@@ -156,8 +165,13 @@ function cc.Node:setTextColor(c) self.textColor = c return self end
 function cc.Node:setFontColor(c) self.textColor = c return self end
 function cc.Node:enableOutline(c, size) self.outlineColor, self.outlineSize = c, size or 2 return self end
 function cc.Node:enableShadow(...) self.shadowEnabled = true return self end
-function cc.Node:setLineHeight(h) self.lineHeight = h return self end
-function cc.Node:setContentSize(w, h) if type(w) == 'table' then self.width, self.height = w.width or 0, w.height or 0 else self.width, self.height = w or 0, h or 0 end return self end
+function cc.Node:setLineHeight(h) self.lineHeight = h; return self end
+-- cc.Label / ccui.Text 动态改文案与字号（商店刷新、倒计时、飘字等大量使用）
+function cc.Node:setString(t) self.text = tostring(t == nil and '' or t); return self end
+function cc.Node:setText(t) self.text = tostring(t == nil and '' or t); return self end
+function cc.Node:setFontSize(s) self.fontSize = s or 20; return self end
+function cc.Node:setFontName(f) self.font = f; return self end
+function cc.Node:setContentSize(w, h) if type(w) == 'table' then self.width, self.height = w.width or 0, w.height or 0 else self.width, self.height = w or 0, h or 0 end; if self.__syncScrollOffset then self:__syncScrollOffset() end; return self end
 function cc.Node:getContentSize() return {width = self.width or 0, height = self.height or 0} end
 function cc.Node:getVirtualRendererSize() return {width = self.width or 0, height = self.height or 0} end
 function cc.Node:convertToWorldSpace(p)
@@ -410,9 +424,21 @@ function cc.ClippingNode:create(stencil)
   if stencil then n.stencil = stencil end
   return n
 end
-function cc.ClippingNode:setStencil(s) self.stencil = s return self end
-function cc.ClippingNode:setInverted(v) self.inverted = v return self end
-function cc.ClippingNode:setAlphaThreshold(v) self.alphaThreshold = v return self end
+function cc.ClippingNode:setStencil(s)
+  self.stencil = s
+  if type(s) == 'table' then
+    self.stencilTex = s.texture or ''
+    self.stencilFrame = s.frameName or ''
+    self.stencilX, self.stencilY = s.x or 0, s.y or 0
+    self.stencilW, self.stencilH = s.width or 0, s.height or 0
+    self.stencilAx, self.stencilAy = s.ax or 0, s.ay or 0
+    self.inverted = self.inverted == true
+  end
+  if __orig_dom_sync then __orig_dom_sync(self) end
+  return self
+end
+function cc.ClippingNode:setInverted(v) self.inverted = v == true; if __orig_dom_sync then __orig_dom_sync(self) end; return self end
+function cc.ClippingNode:setAlphaThreshold(v) self.alphaThreshold = v; return self end
 -- 原版环形进度条：桥接为承载进度贴图的节点，保留百分比状态
 cc.PROGRESS_TIMER_TYPE_RADIAL = cc.PROGRESS_TIMER_TYPE_RADIAL or 1
 cc.PROGRESS_TIMER_TYPE_BAR = cc.PROGRESS_TIMER_TYPE_BAR or 0
@@ -420,6 +446,7 @@ cc.ProgressTimer = cc.ProgressTimer or setmetatable({}, {__index = cc.Node})
 function cc.ProgressTimer:create(sprite)
   local n = cc.Node.create(self)
   n.class = 'ProgressTimer'
+  n.ax, n.ay = 0.5, 0.5 -- Cocos ProgressTimer 默认锚点 (0.5,0.5)
   if type(sprite) == 'table' then
     n.texture = sprite.texture
     n.width, n.height = sprite.width, sprite.height
@@ -428,9 +455,12 @@ function cc.ProgressTimer:create(sprite)
   n.percentage = 0
   return n
 end
-function cc.ProgressTimer:setType(t) self.progressType = t return self end
-function cc.ProgressTimer:setPercentage(p) self.percentage = p return self end
+function cc.ProgressTimer:setType(t) self.progressType = t; if __orig_dom_sync then __orig_dom_sync(self) end return self end
+function cc.ProgressTimer:setPercentage(p) self.percentage = p; if __orig_dom_sync then __orig_dom_sync(self) end return self end
 function cc.ProgressTimer:getPercentage() return self.percentage or 0 end
+function cc.ProgressTimer:setMidpoint(x, y) self.midpoint = x; return self end
+function cc.ProgressTimer:setBarChangeRate(x, y) self.barChangeRate = x; return self end
+function cc.ProgressTimer:setReverseDirection(v) self.reverseDir = v; if __orig_dom_sync then __orig_dom_sync(self) end return self end
 function cc.ProgressTimer:setSprite(s)
   self.sprite = s
   self.texture = s and s.texture or nil
@@ -1616,56 +1646,134 @@ end
       docCache.set(key, doc);
       return doc;
     }
-    // 原版 Cocos Studio Widget layoutComponent 垂直自适应：
-    // FIXED_WIDTH 下实际逻辑视口 640x1138，而 CSB 设计高度 960。
-    // TopEdge 保持距顶边 topMargin，BottomEdge/BothEdge 保持底边 bottomMargin 并拉伸高度。
-    function layoutVertical(w, pos, sz, anc, ph) {
-      const lc = w.layoutComponent;
-      let x = pos.x || 0, y = pos.y || 0, h = sz.height || 0;
-      if (!lc || !lc.verticalEdge || !ph) return { x, y, h };
-      const ay = anc.scaleY || 0;
-      const tm = lc.topMargin || 0, bm = lc.bottomMargin || 0;
-      if (lc.verticalEdge === 'TopEdge') {
-        y = (ph - tm) - (1 - ay) * h;
-      } else if (lc.verticalEdge === 'BottomEdge') {
-        y = bm + ay * h;
-      } else if (lc.verticalEdge === 'BothEdge') {
-        h = Math.max(0, ph - tm - bm);
-        y = bm + ay * h;
+    // 原版 Cocos Studio Widget layoutComponent 布局：
+    // 严格复刻 cocos2d-x v3 UILayoutComponent::refreshLayout + CSLoader(WidgetReader)
+    // 按字段顺序调用 setPositionPercentXEnabled / setPositionPercentX / setPercentWidthEnabled /
+    // setPercentWidth / setStretchWidthEnabled / setHorizontalEdge / setLeftMargin... 的最终状态，
+    // 再按 horizontalEdge/verticalEdge 的 None/Left/Right/Center(Top/Bottom/BothEdge) 分支计算。
+    // 关键点：stretch 只认 stretch*Enabled 标志（verticalEdge=BothEdge 但未开 stretch 时走 else 分支：
+    // 高度保持 CSB 设计值、位置 = parentSize * positionPercent）。主城 Panel_mid 即属此例：
+    // 原版实测 y=1138*0.3854≈438.6、高 250（KnightScroll 位置由此决定），而非拉伸到 428。
+    function resolveLayout(w, pw, ph) {
+      const lc = w.layoutComponent || {};
+      const pos = w.position || {}, sz = w.size || {}, anc = w.anchorPoint || {};
+      const ax = anc.scaleX || 0, ay = anc.scaleY || 0;
+      let x = pos.x || 0, y = pos.y || 0;
+      let width = sz.width || 0, height = sz.height || 0;
+      let usingPosX = !!lc.positionXPercentEnabled;
+      let usingPosY = !!lc.positionYPercentEnabled;
+      const ppx = lc.positionXPercent || 0, ppy = lc.positionYPercent || 0;
+      let usingPctW = !!lc.sizeXPercentEnable;
+      let usingPctH = !!lc.sizeYPercentEnable;
+      const pctW = lc.sizeXPercent || 0, pctH = lc.sizeYPercent || 0;
+      let usingStretchW = !!lc.stretchHorizontalEnabled;
+      let usingStretchH = !!lc.stretchVerticalEnabled;
+      let hEdge = String(lc.horizontalEdge || '');
+      let vEdge = String(lc.verticalEdge || '');
+      // setPositionPercentXEnabled / setPositionPercentYEnabled：为 true 时把对应 edge 复位为 None
+      if (usingPosX) hEdge = '';
+      if (usingPosY) vEdge = '';
+      // setPositionPercentX / setPositionPercentY（同步刷新 margin）
+      if (usingPosX) x = pw * ppx;
+      if (usingPosY) y = ph * ppy;
+      // setPercentWidthEnabled / setPercentHeightEnabled 与 setStretch*Enabled 互斥
+      if (usingPctW) { usingStretchW = false; width = pw * pctW; }
+      if (usingPctH) { usingStretchH = false; height = ph * pctH; }
+      if (usingStretchW) usingPctW = false;
+      if (usingStretchH) usingPctH = false;
+      // setHorizontalEdge / setVerticalEdge：非 None 时关闭 positionPercent
+      if (hEdge) usingPosX = false;
+      if (vEdge) usingPosY = false;
+      // setTop/Bottom/Left/RightMargin：以 CSB 存值为准
+      const left = lc.leftMargin || 0, right = lc.rightMargin || 0;
+      const top = lc.topMargin || 0, bottom = lc.bottomMargin || 0;
+      // refreshLayout：水平
+      if (!hEdge) {
+        if (usingStretchW) { width = pw * pctW; x = left + ax * width; }
+        else {
+          if (usingPosX) x = pw * ppx;
+          if (usingPctW) width = pw * pctW;
+        }
+      } else if (hEdge === 'LeftEdge') {
+        if (usingPctW || usingStretchW) width = pw * pctW;
+        x = left + ax * width;
+      } else if (hEdge === 'RightEdge') {
+        if (usingPctW || usingStretchW) width = pw * pctW;
+        x = pw - (right + (1 - ax) * width);
+      } else if (hEdge === 'BothEdge') {
+        if (usingStretchW) { width = Math.max(0, pw - left - right); x = left + ax * width; }
+        else {
+          if (usingPctW) width = pw * pctW;
+          x = pw * ppx;
+        }
       }
-      return { x, y, h };
+      // refreshLayout：垂直
+      if (!vEdge) {
+        if (usingStretchH) { height = ph * pctH; y = bottom + ay * height; }
+        else {
+          if (usingPosY) y = ph * ppy;
+          if (usingPctH) height = ph * pctH;
+        }
+      } else if (vEdge === 'TopEdge') {
+        if (usingPctH || usingStretchH) height = ph * pctH;
+        y = ph - (top + (1 - ay) * height);
+      } else if (vEdge === 'BottomEdge') {
+        if (usingPctH || usingStretchH) height = ph * pctH;
+        y = bottom + ay * height;
+      } else if (vEdge === 'BothEdge') {
+        if (usingStretchH) { height = Math.max(0, ph - top - bottom); y = bottom + ay * height; }
+        else {
+          if (usingPctH) height = ph * pctH;
+          y = ph * ppy;
+        }
+      }
+      return { x, y, w: width, h: height };
     }
-    function nodeToLua(n, depth, ph) {
+    function nodeToLua(n, depth, pw, ph) {
       depth = depth || 0;
       const o = n.options || {};
       const w = o.widgetOptions || o.nodeOptions || o;
       const pos = w.position || {}, sz = w.size || {}, sc = w.scale || {};
       const anc = w.anchorPoint || {}, rot = w.rotationSkew || {};
-      const lay = layoutVertical(w, pos, sz, anc, ph);
+      const lay = resolveLayout(w, pw, ph);
+      const lk = depth === 0 ? ph : lay.h;
       const fd = o.fileNameData || o.normalData || o.textureData || o.backGroundImageData || {};
       const lo = w.labelOptions || {};
       const ci = o.capInsets || w.capInsets || {};
+      // 原版 CSB 文本字体：Text 用 fontResource.path（TTF），TextBMFont 用 fileNameData.path（.fnt）
+      const fnt = (o.fontResource && o.fontResource.path) || (n.class === 'TextBMFont' ? (fd.path || '') : '') || '';
       const hasCap = ci && (ci.x || ci.y || ci.width || ci.height);
       const name = w.name || '';
-      const kids = (n.children || []).map(c => nodeToLua(c, depth + 1, ph));
+      // 子节点布局的父尺寸 = 本节点布局后的实际尺寸（与 doLayout 递归一致）；
+      // 根节点在 CSB 创建后被 Lua setContentSize(display.width, display.height)，故子节点按视口高度 ph 计算。
+      const kids = (n.children || []).map(c => nodeToLua(c, depth + 1, lay.w, lk));
       // Cocos Studio ProjectNode：递归展开外链 CSB（原版 MainCity/TopRoleInfo 等均依赖）
       if (o.fileName && depth < 8) {
         const ref = loadCsbDoc(o.fileName);
         if (ref && ref.n) {
-          const refH = (ref.n.options && ref.n.options.size && ref.n.options.size.height) || 0;
-          for (const c of (ref.n.children || [])) kids.push(nodeToLua(c, depth + 1, refH));
+          const rs = (ref.n.options && ref.n.options.size) || {};
+          const refW = rs.width || 0, refH = rs.height || 0;
+          for (const c of (ref.n.children || [])) kids.push(nodeToLua(c, depth + 1, refW, refH));
         }
       }
+      const isTextCls = (n.class === 'Text');
+      // 原版 TextReader：isCustomSize=false 时 ignoreContentAdaptWithSize(true)，
+      // Label 自动按文字排版尺寸撑开控件，并在控件中心绘制（DOM 侧据此居中排版文字）。
+      const textAuto = isTextCls && !o.isCustomSize;
       return '{name=' + JSON.stringify(name) + ',class=' + JSON.stringify(n.class || 'Node') +
         ',x=' + lay.x + ',y=' + lay.y +
-        ',width=' + (sz.width || 0) + ',height=' + lay.h +
+        ',width=' + lay.w + ',height=' + lay.h +
         ',sx=' + (sc.scaleX == null ? 1 : sc.scaleX) + ',sy=' + (sc.scaleY == null ? 1 : sc.scaleY) +
         ',ax=' + (anc.scaleX || 0) + ',ay=' + (anc.scaleY || 0) +
         ',rotation=' + (rot.rotationSkewX || 0) +
+        ',rotY=' + (rot.rotationSkewY || 0) +
         ',alpha=' + (w.alpha == null ? 255 : w.alpha) +
         ',texture=' + JSON.stringify(fd.path || '') +
-        ',text=' + JSON.stringify(lo.text || w.text || '') +
-        ',fontSize=' + (lo.fontSize || 20) +
+        ',text=' + JSON.stringify(lo.text || w.text || o.text || '') +
+        ',font=' + JSON.stringify(fnt) +
+        ',fontSize=' + (lo.fontSize || o.fontSize || 20) +
+        ',hAlign=' + (lo.hAlignment == null ? (o.hAlignment || 0) : lo.hAlignment) +
+        ',textAuto=' + (textAuto ? 'true' : 'false') +
         ',visible=' + (w.visible !== false) +
         ',scale9=' + ((o.scale9Enabled || w.scale9Enabled) ? 'true' : 'false') +
         ',capInsets=' + (hasCap ? '{x=' + (ci.x || 0) + ',y=' + (ci.y || 0) + ',w=' + (ci.width || 0) + ',h=' + (ci.height || 0) + '}' : 'nil') +
@@ -1682,7 +1790,7 @@ end
           lua.lua_pushnil(L);
           return 1;
         }
-        code = 'local __n = ' + nodeToLua(doc.n, 0, 1138) + '\n' +
+        code = 'local __n = ' + nodeToLua(doc.n, 0, 640, 1138) + '\n' +
           'setmetatable(__n, {__index = ccui.Widget})\n' +
           'local __byName = {}\n' +
           'local function __walk(n) if n.name ~= "" and __byName[n.name] == nil then __byName[n.name] = n end for _, c in ipairs(n.children or {}) do setmetatable(c, {__index = ccui.Widget}); c.parent = n; __walk(c) end end\n' +
@@ -1837,6 +1945,7 @@ end
         const info = luaActionInfo(2);
         const tree = luaToAction(2, 0, uid);
         if (!tree) console.error('[runActionCb] no tree for', lua.lua_type(L, 2));
+        if (!el) console.warn('[runActionCb] no el uid=', uid, 'type=', lua.lua_type(L, 2));
         if (el && tree) {
           snapshotLuaNode(1, el);
           global.CocosAction.run(el, tree, { tag: info.tag, luaId: info.luaId });

@@ -274,10 +274,12 @@
     }
     const cx = isFinite(minx) ? (minx + maxx) / 2 : 0;
     const cy = isFinite(miny) ? (miny + maxy) / 2 : 0;
-    // 原版 KnightImg 设 anchorPoint=(0.5,0) + contentSize=(600*0.47,680*0.47)：
-    // 骨骼包围盒的水平中心与底边分别对齐内容区底边中心，避免不同骨骼原点导致半块/偏右
-    const ox = opts.x != null ? opts.x : canvas.width / 2 - cx * scale;
-    const oy = opts.y != null ? opts.y : (opts.origin === 'anchor' ? canvas.height - maxy * scale : canvas.height / 2 - cy * scale);
+    // 原版 sp.Spine 语义：骨骼根节点 (0,0) 绘制在节点锚点处（anchorPoint 相对内容区），
+    // 而不是骨骼包围盒中心；KnightImg 的 spineAni 设 anchor(0.5,0) → 根节点落在内容区底边中心
+    const ax = opts.ax == null ? 0.5 : Number(opts.ax);
+    const ay = opts.ay == null ? 0 : Number(opts.ay);
+    const ox = opts.x != null ? opts.x : (opts.origin === 'anchor' ? canvas.width * ax : canvas.width / 2 - cx * scale);
+    const oy = opts.y != null ? opts.y : (opts.origin === 'anchor' ? canvas.height * (1 - ay) : canvas.height / 2 - cy * scale);
     function step(dt) {
       state.update(dt);
       state.apply(skeleton);
@@ -300,6 +302,7 @@
     if (!opts.once) raf = requestAnimationFrame(frame);
     return {
       canvas, skeleton, state, asset, step,
+      dbg: { ox, oy, scale, cx, cy, maxy, ax, ay, opts: { width: opts.width, height: opts.height, origin: opts.origin, canvasScale: opts.canvasScale } },
       setAnimation(animName, loop) {
         if (animName && asset.data.findAnimation(animName)) {
           state.setAnimationByName(0, animName, loop !== false);

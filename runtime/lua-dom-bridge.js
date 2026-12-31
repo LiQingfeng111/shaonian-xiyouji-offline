@@ -14,8 +14,84 @@
     const L = rt.L;
     const UID_KEY = {};
     const doms = new Map();
+    // 已从 Lua 树显式移除（removeChild/dropSubtree）的 uid：不再因后续 setter/动作重同步重新挂回 stage，
+    // 但独立构造尚无父节点的根层（如测试里 MainCityLayer.new()）仍可挂到 stage
+    const detached = new Set();
+    // uid -> el 的退役表：Lua 节点表在 clear()/drop 后仍持有原 uid，重新同步时必须复用同一个
+    // DOM 元素，否则 CocosAction 句柄（以及 __caState/__caLuaSnapshot）绑在旧元素上，节点重挂后动作丢失
+    const retired = new Map();
+    function forgetEl(uid, el) {
+      if (el) retired.set(uid, el);
+      doms.delete(uid);
+    }
     const spines = new Map(); // uid -> { sig, ctrl, canvas }
     const imgSizes = new Map(); // url -> {w,h} 或等待回调数组
+    // 原版 BMFont（newui/text/glyph/*.fnt + .png 页图）解析与渲染：TextBMFont 与 Label:createWithBMFont 使用
+    const bmFonts = new Map();
+    function parseBmFont(txt, baseDir) {
+      const f = { lineHeight: 0, base: 0, scaleW: 0, scaleH: 0, pages: [], chars: new Map(), space: 0 };
+      for (const line of String(txt).split(/\r?\n/)) {
+        const t = line.trim();
+        if (t.startsWith('common ')) {
+          const m = /lineHeight=(-?\d+)/.exec(t); if (m) f.lineHeight = +m[1];
+          const b = /base=(-?\d+)/.exec(t); if (b) f.base = +b[1];
+          const sw = /scaleW=(\d+)/.exec(t); if (sw) f.scaleW = +sw[1];
+          const sh = /scaleH=(\d+)/.exec(t); if (sh) f.scaleH = +sh[1];
+        } else if (t.startsWith('page ')) {
+          const id = /id=(\d+)/.exec(t), file = /file="([^"]+)"/.exec(t);
+          if (file) f.pages[id ? +id[1] : 0] = baseDir + file[1];
+        } else if (t.startsWith('char ')) {
+          const g = {};
+          for (const k of ['id', 'x', 'y', 'width', 'height', 'xoffset', 'yoffset', 'xadvance', 'page']) {
+            const m = new RegExp('(?:^|\\s)' + k + '=(-?\\d+)').exec(t);
+            if (m) g[k] = +m[1];
+          }
+          if (g.id != null) f.chars.set(g.id, g);
+        }
+      }
+      return f;
+    }
+    function loadBmFont(fontRes) {
+      const key = String(fontRes || '').replace(/^\/+/, '');
+      if (bmFonts.has(key)) return bmFonts.get(key);
+      let f = null;
+      try {
+        const xhr = new XMLHttpRequest();
+        xhr.open('GET', assetBase + key, false);
+        xhr.send(null);
+        if (xhr.responseText) f = parseBmFont(xhr.responseText, assetBase + key.replace(/[^/]+$/, ''));
+      } catch (_) { f = null; }
+      bmFonts.set(key, f);
+      return f;
+    }
+    function paintBmFont(el, text, fontRes, elH) {
+      const f = loadBmFont(fontRes);
+      if (!f || !f.chars.size) return false;
+      let box = el.__bmEl;
+      if (!box) {
+        box = document.createElement('div');
+        box.className = 'lua-bmfont';
+        box.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:visible;';
+        el.appendChild(box);
+        el.__bmEl = box;
+      }
+      const lineTop = Math.max(0, (Number(elH) || f.lineHeight) - f.lineHeight);
+      let penX = 0;
+      const parts = [];
+      for (const ch of Array.from(String(text))) {
+        const cp = ch.codePointAt(0);
+        const g = f.chars.get(cp);
+        if (!g) { if (cp <= 32) penX += Math.round((f.lineHeight || 20) * 0.4); continue; }
+        const page = f.pages[g.page || 0] || f.pages[0] || '';
+        parts.push('<div style="position:absolute;left:' + (penX + (g.xoffset || 0)) + 'px;top:' + (lineTop + (g.yoffset || 0)) +
+          'px;width:' + g.width + 'px;height:' + g.height + 'px;background:url(&quot;' + page + '&quot;) -' + g.x + 'px -' + g.y +
+          'px no-repeat;background-size:' + f.scaleW + 'px ' + f.scaleH + 'px;"></div>');
+        penX += g.xadvance || g.width;
+      }
+      box.innerHTML = parts.join('');
+      box.__sig = text + '|' + fontRes + '|' + elH;
+      return true;
+    }
     function getImageSize(url, cb) {
       const hit = imgSizes.get(url);
       if (Array.isArray(hit)) { hit.push(cb); return; }
@@ -195,9 +271,13 @@
     function ensureEl(uid) {
       let el = doms.get(uid);
       if (!el) {
-        el = document.createElement('div');
-        el.className = 'lua-csb-node';
-        el.dataset.uid = String(uid);
+        el = retired.get(uid);
+        if (el) retired.delete(uid);
+        else {
+          el = document.createElement('div');
+          el.className = 'lua-csb-node';
+          el.dataset.uid = String(uid);
+        }
         doms.set(uid, el);
       }
       return el;
@@ -214,9 +294,21 @@
         attachToParent(pIdx, pel);
         parentEl = pel;
       }
+      const uidHere = getUid(a);
+      if (!hasParent) {
+        // 仅当前场景根挂到 stage；脱离 Lua 树的孤儿节点（已 removeChild / 未 addChild）不渲染，
+        // 否则被 drop 后又因 setter/动作重同步的旧节点（如 Effect_main_city 夜景宫殿）会重新挂到
+        // stage 顶层，盖住主城入口与「大圣有礼」横幅。
+        if (field(a, '__orig_dom_scene_root') !== true && (!uidHere || detached.has(uidHere))) {
+          if (el.parentNode) el.parentNode.removeChild(el);
+          lua.lua_pop(L, 1);
+          return;
+        }
+      }
+      else if (uidHere) detached.delete(uidHere);
       lua.lua_pop(L, 1);
       if (!parentEl) parentEl = stage;
-      parentEl = parentEl.__scrollContent || parentEl;
+      parentEl = parentEl.__scrollContent || parentEl.__clipInner || parentEl;
       if (el.parentNode !== parentEl) parentEl.appendChild(el);
     }
     // 动作/动画同步：原版 Lua 的 runAction 会在 el.__caLuaSnapshot 记录启动瞬间的节点字段。
@@ -273,6 +365,7 @@
       let sx = field(a, 'sx') == null ? 1 : Number(field(a, 'sx'));
       let sy = field(a, 'sy') == null ? 1 : Number(field(a, 'sy'));
       const rot = Number(field(a, 'rotation') || 0);
+      const rotY = field(a, 'rotY') == null ? rot : Number(field(a, 'rotY'));
       const al = field(a, 'opacity') != null ? field(a, 'opacity') : field(a, 'alpha');
       const alpha = Number(al == null ? 255 : al);
       const visible = field(a, 'visible');
@@ -280,16 +373,29 @@
       const cls = field(a, 'class') || 'Node';
       const texture = field(a, 'texture') || '';
       const text = field(a, 'text') || '';
+      const fontRes = field(a, 'font') || '';
       const fontSize = Number(field(a, 'fontSize') || 20);
+      // 原版 cc.ClippingNode（TopRoleInfo 等圆形头像）：按 stencil 贴图 alpha 做 CSS mask 裁剪
+      const isClip = cls === 'ClippingNode';
+      const stTex = isClip ? String(field(a, 'stencilTex') || '') : '';
+      const stX = isClip ? Number(field(a, 'stencilX') || 0) : 0, stY = isClip ? Number(field(a, 'stencilY') || 0) : 0;
+      const stW = isClip ? Number(field(a, 'stencilW') || 0) : 0, stH = isClip ? Number(field(a, 'stencilH') || 0) : 0;
+      const stAx = isClip ? Number(field(a, 'stencilAx') || 0) : 0, stAy = isClip ? Number(field(a, 'stencilAy') || 0) : 0;
+      // 原版 cc.ProgressTimer（CommonCircleLoadingBar 环形进度等）：按 percentage 做径向/条形裁剪
+      const isPT = cls === 'ProgressTimer';
+      const ptPct = isPT ? Number(field(a, 'percentage') || 0) : 0;
+      const ptType = isPT ? Number(field(a, 'progressType') == null ? 1 : field(a, 'progressType')) : 1;
+      const ptRev = isPT && field(a, 'reverseDir') === true;
       const z = Number(field(a, 'z') || 0);
       // 增量签名：Lua 字段未变时跳过重复样式写入，既消除 O(n^2) 构造开销，
       // 也避免全树重同步覆盖 CocosAction 逐帧写入的 transform。
       const frame = frameInfo(a);
       const scale9 = field(a, 'scale9') === true;
       const cap = scale9 ? capInfo(a) : null;
-      const sig = [x, y, w, h, ax, ay, sx, sy, rot, alpha, visible, name, cls,
-        texture, text, fontSize, z, colorField(a, 'textColor'), colorField(a, 'outlineColor'),
-        field(a, 'outlineSize'), field(a, 'lineHeight'),
+      const sig = [x, y, w, h, ax, ay, sx, sy, rot, rotY, alpha, visible, name, cls,
+        texture, text, fontRes, fontSize, z, colorField(a, 'textColor'), colorField(a, 'outlineColor'),
+        field(a, 'outlineSize'), field(a, 'lineHeight'), field(a, 'textAuto'), field(a, 'hAlign'), stTex, stX, stY, stW, stH, stAx, stAy,
+        ptPct, ptType, ptRev,
         field(a, 'spineName'), field(a, 'spineAni'),
         field(a, 'spineLoop'), field(a, 'spineTimeScale'), field(a, 'spineScale'),
         frame && [frame.frameName, frame.x, frame.y, frame.w, frame.h, frame.sx, frame.sy, frame.sw, frame.sh, frame.rotated].join(','),
@@ -309,16 +415,52 @@
       setStyle(el, 'bottom', (y - ay * h) + 'px');
       if (w) setStyle(el, 'width', w + 'px');
       if (h) setStyle(el, 'height', h + 'px');
+      if (isClip) {
+        if (!el.__clipInner) {
+          el.__clipInner = document.createElement('div');
+          el.__clipInner.style.cssText = 'position:absolute;left:0;bottom:0;width:0;height:0;';
+          el.appendChild(el.__clipInner);
+        }
+        const L = stX - stAx * stW, B = stY - stAy * stH;
+        setStyle(el, 'left', (x + L) + 'px');
+        setStyle(el, 'bottom', (y + B) + 'px');
+        setStyle(el, 'width', stW + 'px');
+        setStyle(el, 'height', stH + 'px');
+        el.__clipInner.style.left = (-L) + 'px';
+        el.__clipInner.style.bottom = (-B) + 'px';
+        // 裁剪节点自身旋转/缩放应绕其局部原点（节点 position）而非 stencil 包围盒左下角：
+        // 否则 setScale(0.92) 会把 stencil 原点与子节点一起挪偏（主城头像偏移约 6px）
+        if (stW > 0 && stH > 0) {
+          el.__clipOrigin = ((-L) / stW * 100).toFixed(4) + '% ' + ((stH + B) / stH * 100).toFixed(4) + '%';
+        }
+        const stUrl = stTex ? assetBase + String(stTex).replace(/^\/+/, '') : '';
+        const maskCss = stUrl ? 'url("' + stUrl + '")' : 'none';
+        setStyle(el, 'webkitMaskImage', maskCss); setStyle(el, 'maskImage', maskCss);
+        setStyle(el, 'webkitMaskRepeat', 'no-repeat'); setStyle(el, 'maskRepeat', 'no-repeat');
+        setStyle(el, 'webkitMaskSize', '100% 100%'); setStyle(el, 'maskSize', '100% 100%');
+        setStyle(el, 'webkitMaskPosition', '0 0'); setStyle(el, 'maskPosition', '0 0');
+      }
       const owned = actionOwnsVisual(a, el);
       setStyle(el, 'display', visible === false ? 'none' : '');
-      setStyle(el, 'transformOrigin', (ax * 100) + '% ' + ((1 - ay) * 100) + '%');
+      setStyle(el, 'transformOrigin', (isClip && el.__clipOrigin) ? el.__clipOrigin : ((ax * 100) + '% ' + ((1 - ay) * 100) + '%'));
       if (!owned) {
         setStyle(el, 'opacity', (alpha / 255).toFixed(3));
         if (!isFinite(sx) || sx <= 0) sx = 1;
         if (!isFinite(sy) || sy <= 0) sy = 1;
         // 仅在确有缩放/旋转时设置 transform，避免无谓创建 stacking context 破坏 z-order
-        setStyle(el, 'transform', (sx !== 1 || sy !== 1 || rot)
-          ? 'scale(' + sx + ',' + sy + ')' + (rot ? ' rotate(' + rot + 'deg)' : '') : '');
+        // 原版 Node 用 rotationSkewX/Y 两个角度构成斜切矩阵（X==Y 即纯旋转，X!=Y 为剪切），
+        // 例如 CSB 里 BitmapFontLabel_power 仅 rotationSkewX=12° → 字形保持水平基线的前倾，而非整行旋转
+        let tf = '';
+        if (Math.abs(rot - rotY) < 1e-4) {
+          tf = (sx !== 1 || sy !== 1 || rot)
+            ? 'scale(' + sx + ',' + sy + ')' + (rot ? ' rotate(' + rot + 'deg)' : '') : '';
+        } else {
+          const rx = rot * Math.PI / 180, ry = rotY * Math.PI / 180;
+          const a11 = sx * Math.cos(ry), a21 = sx * Math.sin(ry);
+          const a12 = -sy * Math.sin(rx), a22 = sy * Math.cos(rx);
+          tf = 'matrix(' + a11.toFixed(6) + ',' + a21.toFixed(6) + ',' + a12.toFixed(6) + ',' + a22.toFixed(6) + ',0,0)';
+        }
+        setStyle(el, 'transform', tf);
       }
       if (frame) {
         // 原版 plist 精灵帧：严格按 Cocos SpriteFrame 语义渲染
@@ -388,26 +530,85 @@
         clearFrameCanvas(el);
         clearScale9(el);
       }
+      if (isPT) {
+        el.__ptType = ptType; el.__ptRev = ptRev;
+        el.__applyProgress = function (pct) {
+          pct = Math.max(0, Math.min(100, Number(pct) || 0));
+          el.__progress = pct;
+          if (el.__ptType === 0) {
+            const cut = el.__ptRev ? (100 - pct) : pct;
+            const right = el.__ptRev ? (100 - cut) : (100 - pct);
+            setStyle(el, 'clipPath', 'inset(0 ' + right + '% 0 0)');
+            setStyle(el, 'webkitMaskImage', 'none'); setStyle(el, 'maskImage', 'none');
+          } else {
+            const deg = (pct * 3.6);
+            const from = el.__ptRev ? (360 - deg) : 0;
+            const to = el.__ptRev ? 360 : deg;
+            const g = 'conic-gradient(from ' + from + 'deg, #000 0deg ' + (to - from) + 'deg, transparent ' + (to - from) + 'deg 360deg)';
+            setStyle(el, 'webkitMaskImage', g); setStyle(el, 'maskImage', g);
+            setStyle(el, 'webkitMaskRepeat', 'no-repeat'); setStyle(el, 'maskRepeat', 'no-repeat');
+            setStyle(el, 'clipPath', '');
+          }
+        };
+        el.__applyProgress(ptPct);
+      }
       if (text) {
+        const fr = String(fontRes || '');
+        // TextBMFont / Label:createWithBMFont：font 为 .fnt 位图字体路径，按原版 BMFont 逐字排版
+        const bmOk = /\.fnt$/i.test(fr) ? paintBmFont(el, text, fr, h) : false;
+        if (el.__bmEl) el.__bmEl.style.display = bmOk ? '' : 'none';
+        if (bmOk) {
+          if (el.__textEl) el.__textEl.style.display = 'none';
+        } else {
         if (!el.__textEl) {
           el.__textEl = document.createElement('span');
           el.__textEl.className = 'lua-csb-text';
           el.appendChild(el.__textEl);
         }
+        el.__textEl.style.display = '';
         const colorCss = (c) => c
           ? 'rgb(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ')'
           : '#fff';
         el.__textEl.textContent = text;
         el.__textEl.style.fontSize = fontSize + 'px';
+        // 原版字体（G_Path.getNormalFont() = fonts/Font_MNJDH.TTF）映射到 @font-face "SYNormal"
+        const fam = /Font_MNJDH/i.test(fr) ? 'SYNormal' : '';
+        el.__textEl.style.fontFamily = fam ? ('"SYNormal"' + (Array.from(text).some(ch => ch.codePointAt(0) > 0x2e80) ? '' : ',Arial,sans-serif')) : '';
         el.__textEl.style.color = colorCss(colorField(a, 'textColor') || colorField(a, 'color'));
         const oc = colorField(a, 'outlineColor'), os = Number(field(a, 'outlineSize') || 0);
-        // CSS -webkit-text-stroke 居中描边，比 Cocos 外描边视觉更粗，按半宽匹配
-        el.__textEl.style.webkitTextStroke = (oc && os > 0) ? ((os * 0.5) + 'px ' + colorCss(oc)) : '';
+        // Cocos enableOutline(c, size) 为字形外描边；CSS stroke 居中，按 2*size 并让 fill 压在上层（等同外描边）
+        el.__textEl.style.webkitTextStroke = (oc && os > 0) ? ((os * 2) + 'px ' + colorCss(oc)) : '';
+        el.__textEl.style.paintOrder = (oc && os > 0) ? 'stroke fill' : '';
         const lh = Number(field(a, 'lineHeight') || 0);
         el.__textEl.style.lineHeight = lh > 0 ? (lh + 'px') : '';
+        // 原版 CSB Text（isCustomSize=false）：Label 按文字实际排版尺寸自动撑开控件并居中绘制。
+        // 用自身尺寸的百分比平移把文字块中心对齐到控件内容框中心（锚点 (0.5,0.5) 即控件位置），
+        // 等价于 ignoreContentAdaptWithSize(true) + labelRenderer.setPosition(contentSize/2)。
+        if (field(a, 'textAuto') === true) {
+          const al = Number(field(a, 'hAlign') || 0);
+          el.__textEl.style.position = 'absolute';
+          el.__textEl.style.whiteSpace = 'pre';
+          el.__textEl.style.left = (ax * w) + 'px';
+          el.__textEl.style.bottom = (ay * h) + 'px';
+          el.__textEl.style.top = 'auto';
+          el.__textEl.style.margin = '0';
+          el.__textEl.style.transform = 'translate(' + (-ax * 100) + '%,' + (ay * 100) + '%)';
+          el.__textEl.style.textAlign = al === 1 ? 'center' : (al === 2 ? 'right' : 'left');
+        } else {
+          el.__textEl.style.position = '';
+          el.__textEl.style.left = '';
+          el.__textEl.style.bottom = '';
+          el.__textEl.style.top = '';
+          el.__textEl.style.transform = '';
+          el.__textEl.style.textAlign = '';
+        }
+        }
+      } else {
+        if (el.__bmEl) el.__bmEl.style.display = 'none';
+        if (el.__textEl) el.__textEl.style.display = 'none';
       }
       const spineName = field(a, 'spineName') || '';
-      if (spineName && global.Spine21Player) syncSpine(uid, el, a, spineName, w, h);
+      if (spineName && global.Spine21Player) syncSpine(uid, el, a, spineName, w, h, ax, ay);
       // 原版 ccui.ScrollView 内容偏移 -> 独立内容层 transform + 视口裁剪
       if (cls === 'ScrollView' || cls === 'ListView' || cls === 'TableView' || cls === 'PageView') {
         if (!el.__scrollContent) {
@@ -424,7 +625,7 @@
         setStyle(el.__scrollContent, 'transform', (ox || oy) ? 'translate(' + ox + 'px,' + (-oy) + 'px)' : '');
       }
     }
-    function syncSpine(uid, el, idx, spineName, w, h) {
+    function syncSpine(uid, el, idx, spineName, w, h, spineAx, spineAy) {
       let cv = el.__spineCanvas;
       if (!cv) {
         cv = document.createElement('canvas');
@@ -444,7 +645,9 @@
       const timeScale = field(idx, 'spineTimeScale');
       const canvasScale = Number(field(idx, 'spineScale') || 1);
       el.__spineName = spineName;
-      const sig = spineName + '|' + cw + 'x' + ch + '|' + canvasScale;
+      // 锚点参与签名：spine 节点常先 setContentSize/runAction 再 setAnchorPoint，
+      // 锚点变化必须重新按新锚点定位骨架根节点（否则首帧按默认 (0,0) 绘制后不再更新）
+      const sig = spineName + '|' + cw + 'x' + ch + '|' + canvasScale + '|' + spineAx + ',' + spineAy;
       let rec = spines.get(uid);
       if (!rec || rec.sig !== sig) {
         if (rec && rec.ctrl) rec.ctrl.stop();
@@ -452,7 +655,7 @@
         spines.set(uid, rec);
         Spine21Player.attach(cv, spineName, {
           width: cw, height: ch, animation: anim || null, loop, once: !loop,
-          canvasScale, fitContent: true, origin: 'anchor'
+          canvasScale, fitContent: true, origin: 'anchor', ax: spineAx, ay: spineAy
         }).then(h => {
           if (spines.get(uid) !== rec) { h.stop(); return; }
           rec.ctrl = h;
@@ -469,6 +672,32 @@
       } else {
         rec.anim = anim; rec.loop = loop;
       }
+    }
+    // Lua 侧节点被 removeChild/removeAllChildren 后，同步销毁其 DOM 子树与骨骼播放器，
+    // 否则已移除的 Spine 画布仍会叠在场景上（主城主角出现 3 层重复画布）
+    function dropSubtree(idx) {
+      if (lua.lua_type(L, abs(idx)) !== lua.LUA_TTABLE) return;
+      const uid = getUid(idx);
+      if (uid) {
+        const rec = spines.get(uid);
+        if (rec && rec.ctrl) rec.ctrl.stop();
+        spines.delete(uid);
+        detached.add(uid);
+        const el = doms.get(uid);
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+        forgetEl(uid, el);
+      }
+      lua.lua_getfield(L, abs(idx), to_luastring('children'));
+      if (lua.lua_istable(L, -1)) {
+        const t = abs(-1);
+        const len = lua.lua_rawlen(L, t);
+        for (let i = 1; i <= len; i++) {
+          lua.lua_rawgeti(L, t, i);
+          if (lua.lua_istable(L, -1)) dropSubtree(-1);
+          lua.lua_pop(L, 1);
+        }
+      }
+      lua.lua_pop(L, 1);
     }
     function collectChildren(idx, el) {
       const a = abs(idx);
@@ -498,6 +727,20 @@
         const target = el.__scrollContent || el;
         items.forEach(it => target.appendChild(ensureEl(it.uid)));
         el.__childSig = sig;
+      }
+      // 清理已不在 Lua children 里的残留 DOM 子节点（含旧骨骼画布）
+      const keep = new Set(items.map(it => String(it.uid)));
+      for (const holder of [el, el.__scrollContent, el.__clipInner]) {
+        if (!holder) continue;
+        for (const ch of Array.from(holder.children)) {
+          const cuid = ch.dataset && ch.dataset.uid;
+          if (!cuid || keep.has(cuid)) continue;
+          const crec = spines.get(Number(cuid));
+          if (crec && crec.ctrl) crec.ctrl.stop();
+          spines.delete(Number(cuid));
+          forgetEl(Number(cuid), ch);
+          holder.removeChild(ch);
+        }
       }
       return items;
     }
@@ -594,6 +837,9 @@
     lua.lua_setglobal(L, to_luastring('__orig_dom_sync'));
     lua.lua_pushcfunction(L, regCb);
     lua.lua_setglobal(L, to_luastring('__orig_dom_register'));
+    const dropCb = (L2) => { try { dropSubtree(1); } catch (e) {} return 0; };
+    lua.lua_pushcfunction(L, dropCb);
+    lua.lua_setglobal(L, to_luastring('__orig_dom_drop'));
     function syncScene() {
       lua.lua_getglobal(L, to_luastring('__orig_dom_root'));
       if (lua.lua_isnil(L, -1)) { lua.lua_pop(L, 1); return; }
@@ -606,6 +852,9 @@
         // 第一参数为原版 Scene：登记为全树同步根，不依赖 C 栈布局
         lua.lua_pushvalue(L, 1);
         lua.lua_setglobal(L, to_luastring('__orig_dom_root'));
+        lua.lua_pushstring(L, to_luastring('__orig_dom_scene_root'));
+        lua.lua_pushboolean(L, true);
+        lua.lua_settable(L, 1);
         syncScene();
         if (opts.onSceneChange) opts.onSceneChange();
       } catch (e) { console.error('[LuaDomBridge scene]', e.stack || e); }
@@ -617,6 +866,7 @@
     function clear() {
       for (const rec of spines.values()) if (rec.ctrl) rec.ctrl.stop();
       spines.clear();
+      for (const [u, e] of doms) retired.set(u, e);
       doms.clear();
       stage.innerHTML = '';
       lua.lua_newtable(L);

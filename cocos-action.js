@@ -165,6 +165,7 @@
     return {
       x, y, sx, sy, rot, skew,
       opacity: parseFloat(el.style.opacity != null && el.style.opacity !== '' ? el.style.opacity : cs.opacity) || 1,
+      progress: el.__progress,
       display: el.style.display, visibility: el.style.visibility,
       filter: el.style.filter || cs.filter || '',
       origin: el.style.transformOrigin || cs.transformOrigin || '50% 50%',
@@ -186,6 +187,7 @@
     if (!el.style.transformOrigin) el.style.transformOrigin = st.origin || '50% 50%';
     el.style.opacity = clamp(st.opacity, 0, 1).toFixed(4);
     if (st.filter !== undefined) el.style.filter = st.filter;
+    if (st.progress !== undefined && typeof el.__applyProgress === 'function') el.__applyProgress(st.progress);
     el.__caState = Object.assign({}, st);
     el.__caApplied = el.__caState;
   }
@@ -288,10 +290,7 @@
         break;
       }
       case 'ProgressFromTo':
-        ctx.progress = lerp(num(d.from, 0), num(d.to, 100), t);
-        if (el && el.style.width != null && el.dataset.caProgress) {
-          el.style.width = ctx.progress + '%';
-        }
+        st.progress = lerp(num(d.from, 0), num(d.to, 100), t);
         break;
       default: break;
     }
@@ -337,6 +336,7 @@
       case 'SkewTo': case 'SkewBy': out.add('skew'); break;
       case 'FadeIn': case 'FadeOut': case 'FadeTo': case 'Blink': out.add('opacity'); break;
       case 'TintTo': out.add('filter'); break;
+      case 'ProgressFromTo': out.add('progress'); break;
       default: break;
     }
     return out;
@@ -445,7 +445,10 @@
 
   function tick(now) {
     for (const h of Array.from(running)) {
-      if (h.stopped || h.ctx.removed || !h.el.isConnected) {
+      // 节点在 runAction 时可能尚未挂入文档（构造期先 runAction 再 addChild/同步），
+      // 此时不能因为未连接就丢弃动作；仅当曾经上屏、之后被移除（离开树）才停止。
+      if (h.el.isConnected) h.everConnected = true;
+      if (h.stopped || h.ctx.removed || (!h.el.isConnected && h.everConnected)) {
         running.delete(h);
         const set = registry.get(h.el);
         if (set) set.delete(h);

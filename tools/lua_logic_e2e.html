@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>P13 主城逻辑链验收（协议入口 -> 数据类 -> 事件 -> 界面）</title>
+<style>
+html,body{margin:0;background:#000;overflow:hidden;}
+#stage{position:relative;width:640px;height:1138px;overflow:hidden;background:#000;}
+.lua-csb-node{position:absolute;box-sizing:border-box;}
+.lua-csb-text{display:block;white-space:nowrap;font-family:Arial,"Microsoft YaHei",sans-serif;line-height:1.2;}
+</style></head><body><div id="stage"></div><pre id="out" style="position:fixed;left:660px;top:0;color:#fff;font:12px monospace;z-index:99">RUNNING...</pre>
+<script src="../vendor/fengari.js"></script>
+<script src="../data/image-size-manifest.js"></script>
+<script src="../cocos-action.js"></script>
+<script src="../vendor/spine21.js"></script>
+<script src="../vendor/spine21-binary.js"></script>
+<script src="../runtime/spine21-player.js"></script>
+<script src="../runtime/lua-runtime.js"></script>
+<script src="../runtime/lua-dom-bridge.js"></script>
+<script src="../runtime/lua-app.js"></script>
+<script>
+/* 主城逻辑链验收：所有断言只比对「原版数据类方法 / 原版事件」算出的期望值与真实 DOM，
+   不使用离线桩的内部字段；同一份桩数据经原版协议入口写入后界面必然一致。 */
+const out = document.getElementById('out');
+let pass = 0, fail = 0;
+const ok = (c, m) => { c ? pass++ : fail++; out.textContent += '\n' + (c ? 'PASS ' : 'FAIL ') + m; };
+const errs = [];
+window.addEventListener('error', e => errs.push(String(e.message)));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function waitFor(fn, ms = 12000, step = 60) {
+  const t0 = Date.now();
+  for (;;) {
+    let v = null;
+    try { v = fn(); } catch (e) { v = null; }
+    if (v) return v;
+    if (Date.now() - t0 > ms) return null;
+    await sleep(step);
+  }
+}
+(async () => {
+  try {
+    const app = OriginalLuaApp.boot({ stage: document.getElementById('stage') });
+    const stage = document.getElementById('stage');
+    const rt = app.rt;
+    const lua = code => rt.doString(code);
+    const q = n => stage.querySelector('[data-csb-name="' + n + '"]');
+    const qa = n => Array.from(stage.querySelectorAll('[data-csb-name="' + n + '"]'));
+    const txt = n => { const e = q(n); return e ? e.textContent.trim() : ''; };
+    // TextBMFont 在 DOM 中以 .lua-bmfont 子元素按字形绘制，渲染串记录在 __sig = "<text>|<font>|<h>"
+    const bm = n => {
+      const e = q(n); const b = e && e.querySelector('.lua-bmfont');
+      return b && b.__sig ? String(b.__sig).split('|')[0] : '';
+    };
+    const shown = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+    };
+    const btnName = fid => 'Button_' + (fid === 10412 ? 'gm_brush_punching' : fid);
+    const btn = fid => q(btnName(fid));
+    const dotVisible = fid => {
+      const b = btn(fid); if (!b || !shown(b)) return false;
+      return shown(b.querySelector('[data-csb-name="Image_red_dot"]'));
+    };
+    const btnLabel = fid => { const b = btn(fid); return b ? b.textContent.trim() : ''; };
+
+    ok(app.bootResult.ok, '原版 Lua 应用启动：' + app.bootResult.value);
+    const ready = await waitFor(() =>
+      qa('Label_res_amount').length >= 4 && q('BitmapFontLabel_vip') && q('BitmapFontLabel_power') &&
+      q('Text_name') && q('Text_level') && btn(11022) && btn(10450));
+    ok(!!ready, '主城顶栏与 TOPMENU 入口节点就绪');
+    await sleep(400); // 待首帧 0.05s 的无限抽当日签到回包刷新完成
+
+    // ---- 1) 顶栏每个数字/文字 == 原版数据类方法算出的期望值 ----
+    const expRaw = lua(
+      'local TH = require("app.common.TextHelper") ' +
+      'local BF = require("app.cfg.basic_figure_info") ' +
+      'local u = G_Me.userData ' +
+      'local lv = G_Me.vipData:getVipLevel() ' +
+      'local vip = G_lang.get("lang_vip_value_short", { num = tostring(lv) }) ' +
+      'if lv > 20 then vip = G_lang.get("lang_vip_value_short1", { num = tostring(lv - 20) }) end ' +
+      'local lines = { ' +
+      '  "name\\t" .. tostring(u.name), ' +
+      '  "level\\t" .. G_lang.get("common_title_x_level", { level = tostring(u.level) }), ' +
+      '  "vip\\t" .. vip, ' +
+      '  "power\\t" .. TH.getAmountText(u.power), ' +
+      '  "vit\\t" .. G_lang.get("lang_common_top_amount", { cur = u.vit, total = BF.get(1).time_limit }), ' +
+      '  "spirit\\t" .. G_lang.get("lang_common_top_amount", { cur = u.spirit, total = BF.get(2).time_limit }), ' +
+      '  "gold\\t" .. TH.getAmountText(u.gold), ' +
+      '  "money\\t" .. TH.getAmountText(u.money), ' +
+      '  "anniv\\t" .. G_Me.anniversaryActivityData:getActivityName(), ' +
+      '} return table.concat(lines, "\\n")');
+    const exp = {};
+    (expRaw.value || '').split('\n').forEach(l => { const i = l.indexOf('\t'); if (i > 0) exp[l.slice(0, i)] = l.slice(i + 1); });
+    ok(txt('Text_name') === exp.name, '角色名「' + txt('Text_name') + '」<- UserData.name');
+    ok(txt('Text_level') === exp.level, '等级「' + txt('Text_level') + '」<- G_lang.common_title_x_level(UserData.level)');
+    ok(bm('BitmapFontLabel_vip') === exp.vip, 'VIP 徽标「' + bm('BitmapFontLabel_vip') + '」<- VipData:getVipLevel() -> lang_vip_value_short1(level-20)');
+    ok(bm('BitmapFontLabel_power') === exp.power, '战力「' + bm('BitmapFontLabel_power') + '」<- TextHelper.getAmountText(UserData.power)');
+    const res = qa('Label_res_amount').map(e => e.textContent.trim());
+    ok(res.includes(exp.vit) && res.includes(exp.spirit) && res.includes(exp.gold) && res.includes(exp.money),
+      '体力/精力/元宝/银两「' + [exp.vit, exp.spirit, exp.gold, exp.money].join(' / ') + '」<- UserData 字段 + BasicFigureInfo.time_limit + TextHelper.getAmountText');
+    ok(btnLabel(11022).includes(exp.anniv), '入口名「' + exp.anniv + '」<- AnniversaryActivityData:getActivityName() -> anniversary_version_info.version');
+
+    // ---- 2) 顶栏每个红点 == RedPointHelper.isValueReach(fid) ----
+    const fids = [1015, 10001, 1002, 5003, 20009, 11022, 5230, 10291, 5004, 10450, 10451, 10410, 10412, 10460, 20006, 20005];
+    const reach = fid => {
+      const r = lua('local RP = require("app.common.RedPointHelper") return tostring(RP.isValueReach(' + fid + '))');
+      return r.value === 'true';
+    };
+    const visibleFids = fids.filter(fid => shown(btn(fid)));
+    ok(visibleFids.length === 16, 'TOPMENU 可见入口 16 格（7+7+2）：' + visibleFids.length);
+    let dotMismatch = [];
+    fids.forEach(fid => { if (fid !== 10450 && reach(fid) !== dotVisible(fid)) dotMismatch.push(fid); });
+    ok(dotMismatch.length === 0,
+      '顶栏红点全部 == RedPointHelper.isValueReach（' + fids.filter(f => dotVisible(f)).length + ' 亮 / ' + fids.filter(f => !dotVisible(f)).length + ' 灭）' + (dotMismatch.length ? ' 不一致:' + dotMismatch : ''));
+    ok(shown(btn(10450)) && !dotVisible(10450),
+      '无限抽：入口可见且无红点（isRedPoint=false 的当日已签到态，原版只刷新 Image_red_dot）');
+    const uml = lua('local d = G_Me.unlimitedAwardsData return tostring(d:isActiveTime()) .. "/" .. tostring(d:isRedPoint())');
+    ok(uml.value === 'true/false', '无限抽数据态 isActiveTime/isRedPoint = ' + uml.value);
+
+    // ---- 3) 事件驱动刷新：改原版数据入口 + 派发原版事件 -> 界面跟随 ----
+    // 3.1 充值按钮红点 <- MonthCardData:hasRedPoint() <- RechargeHandler:_recvRecharge(mc)
+    const m0 = lua('return tostring(G_Me.monthCardData:hasRedPoint())').value;
+    ok(m0 === 'true' && dotVisible(1002), '充值红点亮：monthCardData:hasRedPoint()=' + m0 + ' 且 DOM 红点可见');
+    lua('G_Me.monthCardData:setMonthCardServerData({}) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RECHARGE_GET_INFO, nil, false, nil)');
+    ok(await waitFor(() => !dotVisible(1002)), 'S2C_GetRecharge(mc={}) + EVENT_RECHARGE_GET_INFO -> 充值红点熄灭');
+    lua('G_Me.monthCardData:setMonthCardServerData({{ id = 10021, expire_days = 30, using_state = true }}) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RECHARGE_GET_INFO, nil, false, nil)');
+    ok(await waitFor(() => dotVisible(1002)), '恢复月卡(10021, using_state=true) -> 充值红点复亮');
+
+    // 3.2 首充红点 <- NewFirstRechargeData:hasRedPoint() <- S2C_NewFirstChargeGetInfo
+    lua('G_Me.newFirstRechargeData:setFirstRechargeInfo({ ret = 1, login_day = 2, award_days = { 1 } }) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RED_POINT_UPDATE, nil, false)');
+    ok(await waitFor(() => dotVisible(5003)), 'S2C_NewFirstChargeGetInfo(login_day=2>#award_days) + EVENT_RED_POINT_UPDATE -> 首充红点亮');
+    lua('G_Me.newFirstRechargeData:setFirstRechargeInfo({ ret = 1, login_day = 1, award_days = { 1 } }) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RED_POINT_UPDATE, nil, false)');
+    ok(await waitFor(() => !dotVisible(5003)), '恢复 login_day=1 -> 首充红点熄灭');
+
+    // 3.3 VIP 徽标 <- VipData:getVipLevel() <- S2C_GetVip + EVENT_VIP_STATE_CHANGE
+    const exp3 = lua('G_Me.vipData:setVipData({ level = 3, exp = 0 }) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_VIP_STATE_CHANGE, nil, false) return G_lang.get("lang_vip_value_short", { num = "3" })').value;
+    ok(await waitFor(() => bm('BitmapFontLabel_vip') === exp3), 'S2C_GetVip(level=3) + EVENT_VIP_STATE_CHANGE -> 徽标「' + bm('BitmapFontLabel_vip') + '」');
+    lua('G_Me.vipData:setVipData({ level = 25, exp = 0 }) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_VIP_STATE_CHANGE, nil, false)');
+    ok(await waitFor(() => bm('BitmapFontLabel_vip') === exp.vip), '恢复 level=25 -> 徽标「' + bm('BitmapFontLabel_vip') + '」');
+
+    // 3.4 体力 <- UserData.vit <- EVENT_RECV_ROLE_INFO（NumberChanger 差值动画后落定）
+    const vit80 = lua('local BF = require("app.cfg.basic_figure_info") return G_lang.get("lang_common_top_amount", { cur = 80, total = BF.get(1).time_limit })').value;
+    lua('G_Me.userData:setCurrCostValue(80, G_Me.userData.spirit, 0) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RECV_ROLE_INFO, nil, false, nil)');
+    ok(await waitFor(() => qa('Label_res_amount').some(e => e.textContent.trim() === vit80)),
+      'EVENT_RECV_ROLE_INFO(vit=80) -> 体力标签「' + vit80 + '」');
+    lua('G_Me.userData:setCurrCostValue(100, G_Me.userData.spirit, 0) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RECV_ROLE_INFO, nil, false, nil)');
+    ok(await waitFor(() => qa('Label_res_amount').some(e => e.textContent.trim() === exp.vit)),
+      '恢复 vit=100 -> 体力标签「' + exp.vit + '」');
+
+    // 3.5 膨胀红包入口显隐/红点 <- ExpandRedPacketData:setBuyState(is_buy) + EVENT_EXPAND_RED_PACKET_GET_INFO
+    lua('G_Me.expandRedPacketData:setBuyState(2) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EXPAND_RED_PACKET_GET_INFO, nil, false, { ret = 1, is_buy = 2 })');
+    ok(await waitFor(() => !shown(btn(20005))), 'is_buy=2（已领取）-> 膨胀红包入口隐藏');
+    lua('G_Me.expandRedPacketData:setBuyState(1) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EXPAND_RED_PACKET_GET_INFO, nil, false, { ret = 1, is_buy = 1 })');
+    ok(await waitFor(() => shown(btn(20005)) && dotVisible(20005)), 'is_buy=1（已购买）-> 入口可见且有红点');
+    lua('G_Me.expandRedPacketData:setBuyState(0) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_EXPAND_RED_PACKET_GET_INFO, nil, false, { ret = 1, is_buy = 0 })');
+    ok(await waitFor(() => shown(btn(20005)) && !dotVisible(20005)), 'is_buy=0（未购买）-> 入口可见且无红点');
+
+    // 3.6 垫付资源链：RecoverManager 由 EVENT_RECV_ROLE_INFO 重建
+    const rec = lua('local t = {} for i = 1, 5 do t[#t + 1] = tostring(G_RecoverManager:getRecoverUnit(i) ~= nil) end return table.concat(t, ",")').value;
+    ok(rec === 'true,true,true,true,true', 'RecoverManager 5 个回复单元（体力/精力/降妖令/巡游/高级巡游）=' + rec);
+    const units = lua('return tostring(#G_Me.teamData:getKnightDataByPos(1).cfgData ~= nil)').value;
+    ok(units === 'true', '1 号阵位神将 cfgData 就绪（TopRoleInfo 依赖 teamData:getKnightDataByPos(1)）');
+
+    ok(rt.stats.errors.length === 0 && errs.length === 0,
+      '零 Lua / JS 异常：lua=' + rt.stats.errors.length + ' js=' + errs.length + (rt.stats.errors.length ? ' ' + rt.stats.errors[0] : ''));
+    out.textContent += '\nRESULT ' + pass + '/' + (pass + fail) + (fail ? ' FAIL' : ' PASS');
+  } catch (e) { out.textContent += '\nJS THROW ' + (e.stack || e) + '\nRESULT FAIL'; }
+})();
+</script></body></html>

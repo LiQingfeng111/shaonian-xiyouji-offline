@@ -525,6 +525,10 @@ function __orig_resolve_texture(p)
   -- 实际法宝底座原图以 icon/instrument/<id>.png 入包（如主角脚下宝箱 99.png）
   local baseId = string.match(q, '^battle/base/(%d+)%.png$')
   if baseId then
+    -- 原版包内确有 battle/base/<id>.png（人物脚下的祥云飞剑等法宝底座原画，200x150），
+    -- 优先用原图；仅当缺失时才退回 icon/instrument/<id>.png（小图标占位）
+    local s0 = __orig_image_size(q)
+    if (s0.width or 0) > 0 then return q end
     local inst = 'icon/instrument/' .. baseId .. '.png'
     local s = __orig_image_size(inst)
     if (s.width or 0) > 0 then return inst end
@@ -1559,7 +1563,12 @@ end
       img = normAssetPath(img);
       const m = global.IMAGE_SIZE_MANIFEST || {};
       const sz = m['assets/' + img] || m[img] || [0, 0];
-      const body = raw.split('<key>metadata</key>')[0];
+      let body = raw.split('<key>metadata</key>')[0];
+      // TexturePacker plist 顶层为 <key>frames</key><dict> ... </dict> 包裹，
+      // 必须先跳过该包裹键，否则非贪婪正则会先把「frames」当成帧名吞掉每张 plist 的首帧
+      // （单帧图集如 effect_knight_bless_condition_a 会整帧丢失 → 子特效全为空元素 0x0）
+      const fw = body.indexOf('<key>frames</key>');
+      if (fw >= 0) body = body.slice(fw + '<key>frames</key>'.length);
       const entryRe = /<key>([^<]+)<\/key>\s*<dict>([\s\S]*?)<\/dict>/g;
       const nums = (s) => { const o = []; const r = /-?\d+(?:\.\d+)?/g; let x; while ((x = r.exec(String(s || ''))) !== null) o.push(Number(x[0])); return o; };
       let e;

@@ -1,5 +1,19 @@
 # 更新记录
 
+## 2027-01-01 · P13：主城逻辑级 1:1（协议入口 → 数据类 → 事件 → 界面）
+- **离线桩由「贴图式直写字段」改为「原版协议入口」**：`runtime/offline-stub.lua` 不再改数据类内部字段（原先直写 `userData.vit/gold/power`、`vipData._level`、`anniversaryActivityData._startTime`、`ThreeSaintsData._PlayInfo`、`gMBrushPunchingData._infinitePrivilegeInfo` 等），改为逐个调用原版协议处理函数写数据时用的同一个入口方法并按原版协议字段传参：
+  - `VipData:setVipData{level=25,exp=0}`（`VipHandler:_recvVipDataHandler`，S2C_GetVip）→ 顶栏 `BitmapFontLabel_vip` 走 `TopRoleInfo._onUserDataUpdate` 的 `lang_vip_value_short1(level-20)` 得「SVIP5」，>20 时 scale 0.5；
+  - `UserData:setBaseData(user)` + `rechargeData:setTinyRechargeCount` + 派发 `EVENT_RECV_ROLE_INFO`（`CoreHandler:_recvRoleInfo`，S2C_GetUser）→ 顶栏名字/等级/体力/精力/元宝/银两/战力/压制战力/经验条全部由 `TopRoleInfo` 从 `UserData` 字段 + `BasicFigureInfo.time_limit` + `TextHelper.getAmountText` 计算；`EVENT_RECV_ROLE_INFO` 同时驱动 `RecoverManager:reset()` 重建 5 个回复单元（移除原先手调 `G_RecoverManager:reset()`）；
+  - `UserData:setServerSuperStatus(1)`（`CoreHandler:_recvGetServerSuperStatus`）→ 原版 `FunctionCheck` 按 `function_level_info.super_level` 判定功能开放；
+  - `AnniversaryActivityData:initData{...}`（S2C_GetAnniversaryInfo）、`ThreeSaintsData:initData{play_info,num,box_info}`（S2C_ThreeSaintsPlayInfo）、`ExpandRedPacketData:setBuyState/setAwardType` + `EVENT_EXPAND_RED_PACKET_GET_INFO`（S2C_InflatableRedBag）、`ActivityCustomHandler` 等价流程（`setActivityList` + `exclusivePackageData:refreshData()` + `EVENT_CUSTOM_ACTIVITY_INFO`）、`RechargeHandler:_recvRecharge` 等价流程（`rechargeData:setServerData/setHasRecharged/setHasGotRechargeAwards` + `monthCardData:setMonthCardServerData` + `EVENT_RECHARGE_GET_INFO`）、`ActivityHandler:_recvThousandFreeShippingInfo` 等价结构（`accumulate_time/is_awards/ret` + 3 个事件）、`UnlimitedAwardsData:setData` 走 S2C_InfinitePumpingInfo/Award 两次回包（不再直接改 `_dateInfo[i].Value`）。
+- **逻辑链跑出来的真实修复**：福利月入口名由 `AnniversaryActivityData:getActivityName()` 取 `anniversary_version_info[version].anniversary_name`，此前直写 `_startTime` 时名称为「五月狂欢」；改为原版协议下发 `version=101` 后与真机基准「福利月」一致（`lua_logic_e2e` 断言 DOM 文案 == `getActivityName()`）。
+- **逻辑级验收**：新增 `tools/lua_logic_e2e.html` **27/27 PASS**：
+  - 顶栏每个值 == 原版方法算出的期望值（名字/等级/SVIP5/战力 3143/体力 100/100/精力 30/30/元宝 888万/银两 8888万/福利月）；
+  - TOPMENU 16 格可见（7+7+2）且红点逐项 == `RedPointHelper.isValueReach(fid)`（10 亮 6 灭，含无限抽「可见无红点」）；
+  - 改原版数据入口 + 派发原版事件后界面跟随：`setMonthCardServerData({})`→充值红点灭→恢复亮；`setFirstRechargeInfo(login_day=2)`+`EVENT_RED_POINT_UPDATE`→首充红点亮；`setVipData(level=3)`+`EVENT_VIP_STATE_CHANGE`→徽标「贵3」→恢复「SVIP5」；`setCurrCostValue(80,..)`+`EVENT_RECV_ROLE_INFO`→体力标签经 `NumberChanger` 落定「80/100」；`setBuyState(2/1/0)`+`EVENT_EXPAND_RED_PACKET_GET_INFO`→膨胀红包入口隐藏/有红点/无红点。
+- **文档**：新增 `TODO/03-main-city/LOGIC-MAP.md`——主城每个界面元素对应的原版数据类方法、协议入口、刷新事件、离线桩回包与已查实的特殊态（无限抽可见无红点、福利月 version、月卡与充值红点），并附其他场景逻辑归位进度。
+- **验收**：`lua_p2_e2e` fails=0、`lua_all_scenes_e2e` 13/13、`lua_spine_e2e` fails=0、`lua_logic_e2e` 27/27、核心回归 `e2e_csb 232/232` / `lua_runtime_e2e` / `lua_app_e2e` / `spine21_e2e` / `dynamic_anim_e2e` 全部 `fails=0`；主城并排图 `TODO/1to1-parity/screenshots/p13_maincity_api34_sidebyside.png`。
+
 ## 2026-12-31 · P12：主城 1:1 精修（动作/Spine 锚点/斜切字体/专属福利红点/头像裁剪）
 - **卡牌上浮动作丢失根因**：`KnightImg:playUpDownMoving` 在节点尚未入树时 `runAction(RepeatForever(...))`，`cocos-action.js` 旧逻辑因 `!el.isConnected` 直接丢弃动作；且 `syncScene`/`clear()` 后 `ensureEl` 重建新 div，`CocosAction` 句柄绑在旧元素上。`cocos-action.js` 改为仅当元素「曾经连接过且已脱离」才回收，`lua-dom-bridge.js` 增加退役元素复用表 `retired` 并收口孤儿节点重挂（`detached`），卡牌 `translate` 逐帧常驻运行。
 - **Spine 定位语义**：`sp.Spine` 骨架根 `(0,0)` 绘于节点锚点而非骨骼包围盒中心；`Spine21Player.attach` 支持 `origin:'anchor'` 按 `ax/ay` 定位（`ox=canvas.width*ax`、`oy=canvas.height*(1-ay)`），`syncSpine` 签名并入锚点（修正先以 `(0,0)` 挂载后 `setAnchorPoint(0.5,0)` 不重挂导致首帧画死）。主角/女将/左右名牌与真机基准收敛到 1–4px 内。

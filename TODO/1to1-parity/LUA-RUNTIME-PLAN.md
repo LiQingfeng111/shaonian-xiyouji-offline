@@ -69,6 +69,13 @@
 - **离线数据桩补齐**：`runtime/offline-stub.lua` 按真机协议注入 `S2C_AllKnight` 全字段、`updateFightResource` 空装备位、`weaponSoulId` 空表与真机服务器时间，修复 `TeamMainScene` 切场景 nil 异常。
 - 验收：`tools/lua_app_e2e.html` **8/8 PASS**（零 Lua/JS 异常）、`tools/lua_all_scenes_e2e.html` **13/13 PASS**、截图 `TODO/1to1-parity/screenshots/p5_maincity_api34_parity.png` 与 `p5_maincity_bottom_nav.png`。剩余右侧竖排顶部按钮重叠、顶栏头像偏移与主角 Spine 姿态差异如实登记于 `GAPS.md` #14 与 GitHub Issue #1。
 
+### P13 · 主城逻辑级 1:1：协议入口 -> 数据类 -> 事件 -> 界面（已完成）
+- **原则**：离线桩只模拟「服务端回包」——调用原版协议处理函数写数据时用的同一个数据入口方法并按协议字段传参，需要驱动全局单例时按原版顺序派发事件；不再直写数据类内部字段。所有界面数字/文字/红点/显隐由原版代码算出（业务 Lua 一字未改）。
+- **改动**：`runtime/offline-stub.lua` 重写 —— `G_ServerTime:setTime`（S2C_GetServerTime）、`userData:setServerSuperStatus(1)`（S2C_GetServerSuperStatus）、`vipData:setVipData{level=25,exp=0}`（S2C_GetVip -> 顶栏 SVIP5）、`userData:setBaseData(user)` + `rechargeData:setTinyRechargeCount` + `EVENT_RECV_ROLE_INFO`（S2C_GetUser -> 顶栏名字/等级/体力/精力/元宝/银两/战力/经验条 + `RecoverManager:reset()`）、`anniversaryActivityData:initData{...version=101}`（S2C_GetAnniversaryInfo -> 「福利月」）、`threeSaintsData:initData`、`expandRedPacketData:setBuyState/setAwardType` + `EVENT_EXPAND_RED_PACKET_GET_INFO`、`activityData.custom:setActivityList` + `exclusivePackageData:refreshData()` + `EVENT_CUSTOM_ACTIVITY_INFO`、`rechargeData:setServerData/setHasRecharged/setHasGotRechargeAwards` + `monthCardData:setMonthCardServerData` + `EVENT_RECHARGE_GET_INFO`、`ThousandFreeShippingData` 按 `_recvThousandFreeShippingInfo` 结构 + 3 个事件、`unlimitedAwardsData:setData` 两次回包（先当日可领=2 建入口、0.05s 后当日已领=3 并只调 `_checkBtnsRedPoint({FUNC_ACTIVITY_UNLIMITED_REWARD})`）。
+- **逻辑链跑出的真实修复**：福利月入口文案由 `AnniversaryActivityData:getActivityName()` 取 `anniversary_version_info[version]`，`version=1` 会显示「五月狂欢」；按协议下发 `version=101` 后与真机基准「福利月」一致。
+- **验收**：新增 `tools/lua_logic_e2e.html` **27/27 PASS**（顶栏每个值 == 原版方法期望值；16 格 TOPMENU 可见且红点逐项 == `RedPointHelper.isValueReach`；VIP/体力/首充红点/充值红点/膨胀红包显隐改原版入口 + 派发原版事件后 DOM 跟随）；`lua_p2_e2e` fails=0、`lua_all_scenes_e2e` 13/13、`lua_spine_e2e` fails=0；核心回归 `e2e_csb 232/232`、`lua_runtime_e2e`、`lua_app_e2e`、`spine21_e2e`、`dynamic_anim_e2e` 全部 `fails=0`。
+- **文档**：`TODO/03-main-city/LOGIC-MAP.md`（界面元素 -> 数据类方法 -> 协议入口 -> 刷新事件 -> 桩回包，含无限抽「可见无红点」、福利月 version、月卡与充值红点等原版特殊态说明与其他场景归位进度）；并排图 `TODO/1to1-parity/screenshots/p13_maincity_api34_sidebyside.png`。
+
 ## 铁律（这个计划不再偏离）
 
 1. **原版代码是唯一真相**：任何功能先定位原版 `.luac` / `.csb` / 配置表，再改对应桥接点；禁止另写一套业务逻辑近似。

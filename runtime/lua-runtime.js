@@ -24,6 +24,21 @@ function tolua.isnull() return false end
 -- DOM 桥接钩子：未挂载舞台时为 noop，LuaDomBridge.attach 时接管
 __orig_dom_sync = __orig_dom_sync or function() end
 __orig_dom_register = __orig_dom_register or function() end
+-- 原版 cc.Label / ccui.Text 排版度量（Cocos 标签内容尺寸随文本自动撑开）：
+-- 全角 CJK 步进 = 字号，半角字母数字约 0.56 字号，行高 1.3 倍；用于锚点定位与居中
+function __orig_label_metrics(txt, size)
+  local s = tostring(txt or '')
+  local f = tonumber(size) or 20
+  local w = 0
+  for _, cp in utf8.codes(s) do
+    if cp == 10 or cp == 13 then
+    elseif cp >= 0x2E80 then w = w + f
+    elseif cp == 32 then w = w + f * 0.3
+    else w = w + f * 0.56 end
+  end
+  if w < 1 then w = 1 end
+  return math.floor(w + 0.5), math.ceil(f * 1.3)
+end
 -- 帧事件与调度器引擎桥接：framework/cocos2dx/NodeEx.luac 通过 tolua.getcfunction 取 C 侧实现
 cc.NODE_EVENT = cc.NODE_EVENT or 0
 cc.NODE_ENTER_FRAME_EVENT = cc.NODE_ENTER_FRAME_EVENT or 1
@@ -115,6 +130,11 @@ function cc.Node:getChildren() return self.children or {} end
 function cc.Node:getParent() return self.parent end
 function cc.Node:isRunning() return self.__running ~= false end
 function cc.Node:sortAllChildren() return self end
+-- 原版 MissionIslandBaseScroller:_setSelectedIndex 用 reorderChild 调整岛屿层级（按 z 值渲染）
+function cc.Node:reorderChild(c, z)
+  if c then c.z = z or c.z or 0; if __orig_dom_sync then __orig_dom_sync(c) end end
+  return self
+end
 function cc.Node:seekNodeByName(n)
   if self.name == n then return self end
   for _, c in ipairs(self.children or {}) do
@@ -141,19 +161,34 @@ function cc.Node:setBackGroundImageScale9Enabled(v) self.__bgScale9 = (v == true
 function cc.Node:setBackGroundImageCapInsets(r) self.__bgCapInsets = r; return self end
 function cc.Node:isBackGroundImageScale9Enabled() return self.__bgScale9 == true end
 function cc.Node:setExtendCellHeight(h) self.__extendCellHeight = h or 0; return self end
-function cc.Node:setScale(s, sy) self.sx = s or 1; self.sy = sy or s or 1 return self end
+function cc.Node:setScale(s, sy) self.sx = tonumber(s) or 1; self.sy = (sy == nil) and self.sx or (tonumber(sy) or 1) return self end
 function cc.Node:getScale() return self.sx or 1 end
 function cc.Node:getScaleX() return self.sx or 1 end
 function cc.Node:getScaleY() return self.sy or 1 end
 function cc.Node:getPositionX() return self.x or 0 end
 function cc.Node:getPositionY() return self.y or 0 end
-function cc.Node:getRotation() return self.rotation or 0 end
-function cc.Node:setScaleX(s) self.sx = s or 1 return self end
-function cc.Node:setScaleY(s) self.sy = s or 1 return self end
+function cc.Node:getRotation() return tonumber(self.rotation) or 0 end
+-- 原版 Cocos 旋转/倾斜/翻转：EffectNode 特效（刀剑、光圈）、转盘、箭头等大量依赖真实旋转
+function cc.Node:setRotation(r) self.rotation = tonumber(r) or 0; return self end
+function cc.Node:setRotationSkewX(r) self.rotation = tonumber(r) or 0; return self end
+function cc.Node:setRotationSkewY(r) self.rotY = tonumber(r) or 0; return self end
+function cc.Node:getRotationSkewX() return tonumber(self.rotation) or 0 end
+function cc.Node:getRotationSkewY() return tonumber(self.rotY or self.rotation) or 0 end
+function cc.Node:setFlippedX(v) self.flipX = (v == true); return self end
+function cc.Node:setFlippedY(v) self.flipY = (v == true); return self end
+function cc.Node:isFlippedX() return self.flipX == true end
+function cc.Node:isFlippedY() return self.flipY == true end
+function cc.Node:setScaleX(s) self.sx = tonumber(s) or 1 return self end
+function cc.Node:setScaleY(s) self.sy = tonumber(s) or 1 return self end
 function cc.Node:setVisible(v) self.visible = v ~= false return self end
 function cc.Node:isVisible() return self.visible ~= false end
-function cc.Node:setOpacity(o) self.opacity = o or 255 return self end
+function cc.Node:setOpacity(o) self.opacity = tonumber(o) or 255 return self end
 function cc.Node:getOpacity() return self.opacity or 255 end
+-- 原版不透明度/颜色级联开关：默认关闭（子节点不继承父透明度），显式开启才向下传导
+function cc.Node:setCascadeOpacityEnabled(v) self.cascadeOpacity = (v == true); return self end
+function cc.Node:isCascadeOpacityEnabled() return self.cascadeOpacity == true end
+function cc.Node:setCascadeColorEnabled(v) self.cascadeColor = (v == true); return self end
+function cc.Node:isCascadeColorEnabled() return self.cascadeColor == true end
 function cc.Node:getColorOffset() return self._colorOffset or cc.c4f(0, 0, 0, 0) end
 function cc.Node:setColorOffset(c) self._colorOffset = c return self end
 -- 原版 Label/Widget 颜色与描边：NodeExtend.updateLabel & KnightItem 竖排名字牌按此设置
@@ -167,11 +202,26 @@ function cc.Node:enableOutline(c, size) self.outlineColor, self.outlineSize = c,
 function cc.Node:enableShadow(...) self.shadowEnabled = true return self end
 function cc.Node:setLineHeight(h) self.lineHeight = h; return self end
 -- cc.Label / ccui.Text 动态改文案与字号（商店刷新、倒计时、飘字等大量使用）
-function cc.Node:setString(t) self.text = tostring(t == nil and '' or t); return self end
-function cc.Node:setText(t) self.text = tostring(t == nil and '' or t); return self end
-function cc.Node:setFontSize(s) self.fontSize = s or 20; return self end
+-- 原版 Label 文案变化后内容尺寸随之重算（锚点 (0.5,0.5) 居中依赖真实宽高）
+function __orig_set_text(node, t, fontSize)
+  if fontSize ~= nil then node.fontSize = tonumber(fontSize) or 20 end
+  if t ~= nil then node.text = tostring(t) end
+  local cls = node.class
+  if node.text ~= nil and not node.__fixedSize and (cls == nil or cls == 'Label' or cls == 'Text' or cls == 'TextBMFont') then
+    node.width, node.height = __orig_label_metrics(node.text, node.fontSize)
+  end
+  return node
+end
+function cc.Node:setString(t) return __orig_set_text(self, t, nil) end
+function cc.Node:setText(t) return __orig_set_text(self, t, nil) end
+function cc.Node:setFontSize(s) return __orig_set_text(self, nil, s) end
 function cc.Node:setFontName(f) self.font = f; return self end
-function cc.Node:setContentSize(w, h) if type(w) == 'table' then self.width, self.height = w.width or 0, w.height or 0 else self.width, self.height = w or 0, h or 0 end; if self.__syncScrollOffset then self:__syncScrollOffset() end; return self end
+function cc.Node:setContentSize(w, h)
+  if type(w) == 'table' then self.width, self.height = w.width or 0, w.height or 0 else self.width, self.height = w or 0, h or 0 end
+  if (self.width or 0) ~= 0 or (self.height or 0) ~= 0 then self.__fixedSize = true end
+  if self.__syncScrollOffset then self:__syncScrollOffset() end
+  return self
+end
 function cc.Node:getContentSize() return {width = self.width or 0, height = self.height or 0} end
 function cc.Node:getVirtualRendererSize() return {width = self.width or 0, height = self.height or 0} end
 function cc.Node:convertToWorldSpace(p)
@@ -291,7 +341,7 @@ for _, __m in ipairs({
   'setTextVerticalAlignment','setString','setText','setTitleText','setTitleColor',
   'setTitleFontName','setTitleFontSize','setScale9Enabled','setCapInsets',
   'setBackGroundImage','setPressedState','setDisabledState','loadTexture','setSpriteFrame',
-  'setPercent','setTouchEnabled','setSwallowTouches','addTouchEventListener',
+  'setTouchEnabled','setSwallowTouches','addTouchEventListener',
   'loadTextureNormal','loadTexturePressed','loadTextureDisabled','setBrightStyle',
   'setContentSize',
   'addClickEventListener','addEventListener','setChecked','setSelected','setBright',
@@ -574,30 +624,36 @@ function cc.SpriteLighten:createWithSpriteFrameName(name)
   local n = cc.Node.create(self); n.ax, n.ay = 0.5, 0.5; n.frameName = name; return n
 end
 cc.Label = cc.Label or setmetatable({}, {__index = cc.Node})
--- Cocos Label 有内容尺寸（DOM 桥接按 x - ax*w 定位锚点，缺尺寸会让锚点 0.5 失效）
-local function __label_metrics(txt, size)
-  local s = tostring(txt or '')
-  local n = utf8.len(s) or #s
-  local f = size or 20
-  return math.max(1, n * f), math.ceil(f * 1.3)
-end
 -- 全站 Label / ccui.Text 排版依赖 getAutoRenderSize() 计算图标与文字间距
 function cc.Node:getAutoRenderSize()
   local txt = (type(self.getString) == 'function' and self:getString()) or self.text or ''
-  local w, h = __label_metrics(txt, self.fontSize or 20)
+  local w, h = __orig_label_metrics(txt, self.fontSize or 20)
   return {width = w, height = h}
 end
-function cc.Label:createWithTTF(txt, font, size)
-  local n = cc.Node.create(self); n.text = txt; n.font = font; n.fontSize = size
-  n.width, n.height = __label_metrics(txt, size); return n
+-- Cocos cc.Label 继承自 cc.Sprite：默认锚点 (0.5,0.5)，内容尺寸随文案自动撑开
+local function __orig_make_label(cls, txt, font, size, dimensions, textAlign)
+  local n = cc.Node.create(cls)
+  n.text = txt; n.font = font; n.fontSize = tonumber(size) or 20
+  n.ax, n.ay = 0.5, 0.5
+  n.width, n.height = __orig_label_metrics(txt, n.fontSize)
+  if type(dimensions) == 'table' and ((dimensions.width or 0) ~= 0 or (dimensions.height or 0) ~= 0) then
+    if (dimensions.width or 0) ~= 0 then n.width = dimensions.width end
+    if (dimensions.height or 0) ~= 0 then n.height = dimensions.height end
+    n.__fixedSize = true
+  end
+  if textAlign ~= nil then n.hAlign = textAlign end
+  return n
 end
-function cc.Label:createWithSystemFont(txt, font, size)
-  local n = cc.Node.create(self); n.text = txt; n.font = font; n.fontSize = size
-  n.width, n.height = __label_metrics(txt, size); return n
+function cc.Label:createWithTTF(txt, font, size, dimensions, textAlign)
+  return __orig_make_label(self, txt, font, size, dimensions, textAlign)
+end
+function cc.Label:createWithSystemFont(txt, font, size, dimensions, textAlign)
+  return __orig_make_label(self, txt, font, size, dimensions, textAlign)
 end
 function cc.Label:createWithBMFont(txt, font)
-  local n = cc.Node.create(self); n.text = txt; n.font = font
-  n.width, n.height = __label_metrics(txt, 20); return n
+  local n = cc.Node.create(self); n.text = txt; n.font = font; n.fontSize = 20
+  n.ax, n.ay = 0.5, 0.5
+  n.width, n.height = __orig_label_metrics(txt, 20); return n
 end
 cc.DrawNode = cc.DrawNode or setmetatable({}, {__index = cc.Node})
 function cc.DrawNode:create() return cc.Node.create(self) end
@@ -791,7 +847,7 @@ function ccui.Widget:setBrightStyle(style)
   return self
 end
 function ccui.Widget:setTitleText(t) self.title = t return self end
-function ccui.Widget:setString(t) self.text = tostring(t == nil and '' or t) return self end
+function ccui.Widget:setString(t) return __orig_set_text(self, t, nil) end
 -- 原版大量通过 getVirtualRenderer() 操作底层 Label/Scale9Sprite 渲染器；
 -- 在引擎桥接层直接返回控件自身并补齐这些渲染器方法，不改业务 Lua
 function ccui.Widget:getVirtualRenderer() return self end
@@ -839,7 +895,9 @@ function ccui.Button:create(normal, pressed, disabled, resType)
 end
 function ccui.Text:create(txt, font, size)
   local n = cc.Node.create(self)
-  n.class = 'Text'; n.text = txt; n.font = font; n.fontSize = size or 20
+  n.class = 'Text'; n.ax, n.ay = 0.5, 0.5
+  n.text = tostring(txt == nil and '' or txt); n.font = font; n.fontSize = tonumber(size) or 20
+  n.width, n.height = __orig_label_metrics(n.text, n.fontSize)
   return n
 end
 function ccui.TextBMFont:create(txt, font)
@@ -881,9 +939,10 @@ function ccui.ListView:create()
 end
 -- 原版 RichTextExtend 依赖的 ccui.RichElement* 标准类
 ccui.RichElementText = ccui.RichElementText or {}
-function ccui.RichElementText:create(tag, color, opacity, text, fontName, fontSize, ...)
+function ccui.RichElementText:create(tag, color, opacity, text, fontName, fontSize, outlineColor, outlineSize)
   return setmetatable({tag = tag, color = color, opacity = opacity, text = text,
-    fontName = fontName, fontSize = fontSize}, {__index = ccui.RichElementText})
+    fontName = fontName, fontSize = fontSize,
+    outlineColor = outlineColor, outlineSize = outlineSize}, {__index = ccui.RichElementText})
 end
 ccui.RichElementImage = ccui.RichElementImage or {}
 function ccui.RichElementImage:create(tag, color, opacity, path, ...)
@@ -895,6 +954,70 @@ function ccui.RichElementCustomNode:create(tag, color, opacity, node, ...)
   return setmetatable({tag = tag, color = color, opacity = opacity, node = node},
     {__index = ccui.RichElementCustomNode})
 end
+-- ccui.LoadingBar 百分比：原版 TopBarWidget:_updateLevelView 等调用 setPercent(exp/needExp*100)
+function cc.Node:setPercent(p)
+  self.percent = tonumber(p) or 0
+  if __orig_dom_sync then __orig_dom_sync(self) end
+  return self
+end
+function cc.Node:getPercent() return self.percent or 100 end
+-- 原版 ccui.RichText：按元素累加排版尺寸与纯文本，并把分段样式（颜色/字号/描边）输出给 DOM 桥接，
+-- 供 CommonMovingHint 弹幕、聊天、公告等富文本使用（RichTextExtend.luac 负责按 JSON 创建 RichElement）
+local function __rt_json_esc(s)
+  s = tostring(s or '')
+  s = s:gsub('\\\\', '\\\\\\\\'):gsub('"', '\\\\"'):gsub('\\r', ''):gsub('\\n', '\\\\n')
+  return s
+end
+function ccui.RichText:create()
+  local n = cc.Node.create(self)
+  n.class = 'RichText'
+  n.__rtEls = {}
+  n.width, n.height = 0, 0
+  return n
+end
+function ccui.RichText:clearRichElement()
+  self.__rtEls = {}
+  self.text = ''
+  self.width, self.height = 0, 0
+  self.rtJson = ''
+  return self
+end
+function ccui.RichText:pushBackElement(el)
+  local els = self.__rtEls or {}
+  self.__rtEls = els
+  table.insert(els, el)
+  local w, h = 0, 0
+  local txt, parts = {}, {}
+  for i = 1, #els do
+    local e = els[i]
+    local fs = tonumber(e.fontSize) or 20
+    if e.text and e.text ~= '' then
+      local n = utf8.len(e.text) or #e.text
+      w = w + n * fs
+      if fs * 1.3 > h then h = math.ceil(fs * 1.3) end
+      table.insert(txt, e.text)
+      local c = e.color or {}
+      local s = '{"t":"' .. __rt_json_esc(e.text) .. '","c":[' ..
+        math.floor(tonumber(c.r) or 255) .. ',' .. math.floor(tonumber(c.g) or 255) .. ',' .. math.floor(tonumber(c.b) or 255) ..
+        '],"fs":' .. fs
+      local oc = e.outlineColor
+      if oc then
+        s = s .. ',"oc":[' .. math.floor(tonumber(oc.r) or 0) .. ',' .. math.floor(tonumber(oc.g) or 0) .. ',' .. math.floor(tonumber(oc.b) or 0) .. '],"os":' .. (tonumber(e.outlineSize) or 1)
+      end
+      parts[#parts + 1] = s .. '}'
+    elseif e.texture then
+      w = w + 20
+      if 20 > h then h = 20 end
+    end
+  end
+  self.text = table.concat(txt)
+  self.width, self.height = w, h
+  self.rtJson = '[' .. table.concat(parts, ',') .. ']'
+  if __orig_dom_sync then __orig_dom_sync(self) end
+  return self
+end
+function ccui.RichText:formatText() return self end
+function ccui.RichText:getVirtualRendererSize() return {width = self.width or 0, height = self.height or 0} end
 ufhelper = ufhelper or setmetatable({}, {
   __index = function() return function() return 0 end end
 })
@@ -1090,7 +1213,16 @@ cc.TextureCache = cc.TextureCache or {}
 function cc.TextureCache:addImage(path)
   return setmetatable({path = path}, {__index = cc.TextureCache})
 end
-function cc.TextureCache:getContentSize() return {width = 640, height = 1138} end
+function cc.TextureCache:getContentSize()
+  local p = type(self) == 'table' and self.path or nil
+  if p and __orig_image_size then
+    local s = __orig_image_size(p)
+    if s and (s.width or 0) > 0 then return {width = s.width, height = s.height} end
+  end
+  return {width = 640, height = 1138}
+end
+function cc.TextureCache:unbindImageAsync() end
+function cc.TextureCache:removeTextureForKey() end
 function cc.TextureCache:addImageAsync(path, cb)
   local tex = cc.TextureCache:addImage(path)
   if cb then cb(tex) end
@@ -1397,6 +1529,16 @@ end
 string.gfind = string.gmatch
 math.mod = math.fmod
 math.pow = function(x, y) return x ^ y end
+-- Lua 5.1/5.3 的 math.random 允许小数边界（按 int 截断取整）；5.4 对小数报错。
+-- 原版 CommonMovingHint 等使用 math.random(display.top/3, display.top*2/3) 做弹幕纵坐标随机。
+local __orig_math_random = math.random
+function math.random(m, n)
+  if m ~= nil then m = math.floor(m) end
+  if n ~= nil then n = math.floor(n) end
+  if m == nil then return __orig_math_random() end
+  if n == nil then return __orig_math_random(m) end
+  return __orig_math_random(m, n)
+end
 module = function(name, ...)
   local m = package.loaded[name] or {}
   package.loaded[name] = m
@@ -1856,7 +1998,13 @@ end
         ',ax=' + (anc.scaleX || 0) + ',ay=' + (anc.scaleY || 0) +
         ',rotation=' + (rot.rotationSkewX || 0) +
         ',rotY=' + (rot.rotationSkewY || 0) +
+        // CSB 节点自带颜色（widgetOptions.color）：原版静态文本颜色（如顶栏等级 #ffde00）由此生效
+        ',color=' + (w.color && typeof w.color === 'object'
+          ? '{r=' + Math.round(w.color.r || 0) + ',g=' + Math.round(w.color.g || 0) + ',b=' + Math.round(w.color.b || 0) + '}'
+          : 'nil') +
         ',alpha=' + (w.alpha == null ? 255 : w.alpha) +
+        // ccui.LoadingBar 初始百分比（未调用 setPercent 时按 CSB 值显示）
+        ',percent=' + (w.percent == null ? 100 : w.percent) +
         ',texture=' + JSON.stringify(fd.path || '') +
         ',texNormal=' + JSON.stringify((o.normalData && o.normalData.path) || '') +
         ',texPressed=' + JSON.stringify((o.pressedData && o.pressedData.path) || '') +
@@ -1889,7 +2037,12 @@ end
           '__walk(__n)\n' +
           'local __missing = {}\n' +
           'function __n:getSubNodeByName(k) ' +
-          'local n = __byName[k]; if n then return n end ' +
+          /* 静态快照缓存的子节点若已被 removeAllChildren/removeChild 摘除（如 TopBarWidget:_addLevelNode
+             每次 _updateView 重建 NavigationLevelNode），必须失效后回退当前子树递归查找并重新缓存 */
+          'local c = __byName[k]; if c then ' +
+          'local p = c; local ok = false; for i = 1, 64 do if p == self then ok = true; break end; p = p.parent; if not p then break end end; ' +
+          'if ok then return c end; __byName[k] = nil end ' +
+          'local s = ccui.Helper:seekNodeByName(self, k); if s then __byName[k] = s; return s end ' +
           'if not __missing[k] then ' +
           '  local s = cc.Node:create(); s.name = k; s.width, s.height = 0, 0; __missing[k] = s ' +
           '  if __orig_missing_node then __orig_missing_node(__n.name or "", k) end ' +

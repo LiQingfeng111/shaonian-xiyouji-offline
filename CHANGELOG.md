@@ -1,5 +1,20 @@
 # 更新记录
 
+## 2027-01-01 · P15（进行中）：副本页 MissionScene 主线副本页签渲染归位（引擎桥接修复）
+- **根因与修复（业务 Lua 零改动，仅补引擎桥接）**：
+  1. `runtime/lua-runtime.js` `nodeToLua` 未导出 CSB `widgetOptions.color`（与 `percent`）→ 静态文字颜色丢失（顶栏等级/章节文字）；补齐输出并同步 `alpha/percent`。
+  2. `ccui.LoadingBar:setPercent` 被 `cc.Node` 空方法兜底表覆盖成返回 self 的空函数 → 移除兜底项并实现 `cc.Node:setPercent/getPercent`；`runtime/lua-dom-bridge.js` 对 `LoadingBar` 输出 `clip-path: inset(0 X% 0 0)`（TopBarWidget `_updateLevelView` 的经验条）。
+  3. `getSubNodeByName` 静态缓存过期：`TopBarWidget:_addLevelNode` 先 `removeAllChildren()` 再挂新 `NavigationLevelNode`，旧 `__byName` 指向被摘除的旧节点，`_updateLevelView` 的「1级」与描边写在孤儿节点上 → 加父链有效性校验，失配时回退 `seekNodeByName`。
+  4. `cc.Node:reorderChild` 缺失：`MissionIslandBaseScroller:_setSelectedIndex` 抛错中断后续 `setMoveData/setRate`，浮岛停在 (320,650)/scale 0 → 补齐 `reorderChild`。
+  5. `cc.TextureCache:addImageAsync` 返回 `{path=...}`，原版 `display.newSprite(texture)` 不识别 table → 浮岛贴图整层缺失；`runtime/offline-stub.lua` §0 做对象类型适配，`TextureCache:getContentSize` 改用真实图片尺寸，并补 `unbindImageAsync/removeTextureForKey`。
+  6. `math.random(m,n)` 在 Lua 5.4 对小数边界（弹幕 `display.top/3`）报错 → SHIM 中 floor 后转调原函数。
+  7. `ccui.RichText / RichElementText` 未桥接（`cc.Node` 空方法兜底覆盖 `RichText:create`）→ 实现 `create/clearRichElement/pushBackElement/formatText/getVirtualRendererSize`，按段输出 `rtJson`（文本/颜色/字号/描边），DOM 桥接逐段 span 渲染；`CommonMovingHint` 弹幕富文本链路可创建渲染。
+  8. 原版不透明度语义：Cocos 默认 `cascadeOpacity=false`（父节点 opacity 不压暗未开启级联的子节点，如浮岛 `_holder:setOpacity(138)` 只压暗锁与提示文字）→ 新增 `buildOpacityPass` 按原版 disp/need 计算；节点自身视觉（`::before` 纹理 `--node-bg-op` / 文字 / 画布）单独补偿，普通节点仍写内联 `background-*`（保留既有验收读 `style.backgroundImage` 的约定），仅负 zOrder 或需自身补偿的节点启用 `--node-bg*` + `::before`。
+  9. 补齐 `cc.Node:setRotation/setRotationSkewX/Y/getRotation`、`setFlippedX/Y`（EffectNode 刀剑特效旋转/镜像）、`setCascadeOpacityEnabled/setCascadeColorEnabled`、Label/Text 默认锚点 (0.5,0.5) 与按文本内容度量（`__orig_label_metrics`）并在 `setString/setFontSize` 后重算尺寸。
+- **结果**：副本主线副本页由原版 `MissionScene → MissionSelectDifficulty CSB → MissionTopNode → MissionNormalLayer → MissionScollerLayout/MissionIslandBaseScroller → MissionIslandLayout/MissionIslandMapNode + MissionBackgroundNode` 链路渲染：顶栏「1级」+空经验槽、四页签（主线副本选中橙底 pressed 贴图）、两层浮岛（上锁岛锁图标+「通关南天门试炼后开启」、当前岛火刀特效+「第1回 / 南天门试炼 / 0/15 ★」）与底部导航。
+- **验收**：`run_key.py` 全绿（`e2e_csb` 232/232、`lua_runtime_e2e`、`lua_app_e2e`、`spine21_e2e`、`dynamic_anim_e2e` 全部 fails=0）；并排图 `TODO/1to1-parity/screenshots/p15_mission_wip_api34_sidebyside.png`（左：当前实现，右：真机 `13-mission.png`）。
+- **未完（顺延）**：副本数据桩（章节/解锁态/6 个红点源经原版协议入口与事件）与 `tools/lua_mission_logic_e2e.html` 逻辑断言；浮岛与章节文字纵向微调、弹幕当前帧可见性核对；副本其余 5 页签（仙界/日常/精英/噩梦/阴阳）逻辑归位。
+
 ## 2027-01-01 · P14：CSB 导出字段保真 + 商城/招募逻辑归位（协议入口 → 数据类 → 事件 → 界面）
 - **CSB 导出丢字段（全站隐藏节点被显示）根因**：`tools/export_csb.py` 的 `prune()` 把 `False / 0 / 0.0` 当空值裁掉，而 CSB flatbuffer 里 `visible=false`、`alpha=0`、`scale=0` 都是**相对默认值的非默认值**（缺失时运行时按 true/255/1 处理）。重新导出全部 3387 个 CSB JSON 并保留布尔与数值零，同时让官方热更解包的 43 个 CSB（`rea_work/patch_extracted/csb`，如 `TeamMainLayer` 新增 `ProjectNode_uibutton_flamegod/moongod`）覆盖基础包同名文件。`NavigationTopBarItemNode` 内嵌的 `ProjectNode_desc`（desc 占位浮层）、`ShopScene` 的 `Button_recharge`、`MainCityLayer` 的 `Panel_more` 等恢复原版 `visible=false` 隐藏。
 - **切场景/页签/横幅的 5 处引擎桥接根因修复**：

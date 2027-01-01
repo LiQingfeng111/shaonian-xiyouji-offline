@@ -13,6 +13,22 @@ local __day = 86400
 local __now = 0
 
 -- ============================================================================
+-- 0) 引擎桥接：Cocos TextureCache:addImageAsync 返回的纹理对象 -> display.newSprite
+--    cc.TextureCache:addImageAsync 在本运行时返回 { path = ... }（原版返回 cc.Texture2D 对象），
+--    原版 MissionIslandMapNode / ImageLoader / MainCityScene 会把该对象直接传给 display.newSprite(texture)；
+--    display.newSprite 只识别 string / cc.SpriteFrame / cc.Texture2D，table 会走 invalid 分支得到无贴图空精灵
+--    （仙山浮岛等异步贴图整层缺失的根因）。此处仅做引擎对象类型适配，业务 Lua 一字不改。
+-- ============================================================================
+if display and display.newSprite and not display.__tex_sprite_patched then
+  local __orig_newSprite = display.newSprite
+  function display.newSprite(filename, x, y, params)
+    if type(filename) == 'table' and filename.path then filename = filename.path end
+    return __orig_newSprite(filename, x, y, params)
+  end
+  display.__tex_sprite_patched = true
+end
+
+-- ============================================================================
 -- 1) 平台代理桩：原版依赖本地 SDK 才有的能力
 -- ============================================================================
 if G_PlatformProxy then

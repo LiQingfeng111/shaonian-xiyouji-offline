@@ -168,7 +168,7 @@
       if (el.__frameKey === key) return;
       el.__frameKey = key;
       cv.width = Math.max(1, Math.round(ew)); cv.height = Math.max(1, Math.round(eh));
-      setStyle(el, 'backgroundImage', 'none');
+      setBg(el, 'backgroundImage', 'none');
       getFrameImage(url, (img) => {
         if (!img || el.__frameKey !== key) return;
         const ctx = cv.getContext('2d');
@@ -205,7 +205,7 @@
       const bw = top + 'px ' + right + 'px ' + bottom + 'px ' + left + 'px';
       el.__scale9 = true;
       el.classList.add('lua-scale9');
-      setStyle(el, 'backgroundImage', 'none');
+      setBg(el, 'backgroundImage', 'none');
       el.style.setProperty('--s9-border', bw);
       el.style.setProperty('--s9-src', 'url("' + url + '")');
       el.style.setProperty('--s9-slice', top + ' ' + right + ' ' + bottom + ' ' + left + ' fill');
@@ -214,9 +214,10 @@
       if (!el.__scale9) return;
       el.__scale9 = false;
       el.classList.remove('lua-scale9');
-      el.style.removeProperty('--s9-border');
-      el.style.removeProperty('--s9-src');
-      el.style.removeProperty('--s9-slice');
+      // 自定义属性会沿 DOM 继承：必须显式复位，否则子节点的 ::before 会继承父节点的九宫格贴图
+      el.style.setProperty('--s9-border', '0');
+      el.style.setProperty('--s9-src', 'none');
+      el.style.setProperty('--s9-slice', '0');
     }
     function frameInfo(idx) {
       const a = abs(idx);
@@ -343,13 +344,23 @@
       el.__style[key] = val;
       el.style[key] = val;
     }
-    // 有负 zOrder 子节点时把父纹理转移到 ::before，使 z=-2 的子节点能绘制在纹理下方
+    // 节点自身纹理两种承载方式：
+    //  - 普通节点（el.__bgVar 为 false）：内联 background-* 直接渲染（既有验收/探针按该约定读贴图）；
+    //  - 需要 ::before 的节点（有负 zOrder 子节点，或自身视觉不透明度与 CSS 级联值不同）：
+    //    纹理写入 --node-bg* 由 ::before 承载，配合 --node-bg-op 单独补偿自身视觉透明度，
+    //    避免 CSS opacity 整组压暗未开启 cascadeOpacity 的子节点。
+    // CSS 自定义属性沿 DOM 继承，两种模式下都要在节点上显式写回本节点的值，防止继承父节点纹理。
     function setBg(el, key, val) {
-      if (!el.__hasNegZ) { setStyle(el, key, val); return; }
       const map = { backgroundImage: '--node-bg', backgroundSize: '--node-bg-size',
         backgroundPosition: '--node-bg-pos' };
       const prop = map[key];
       if (!prop) { setStyle(el, key, val); return; }
+      if (!el.__bgVar) {
+        // 从 __bgVar 模式切回内联时 __style 缓存可能与已清空的内联样式不一致，必须比对真实内联值
+        if (el.style[key] !== val) { el.__style[key] = val; el.style[key] = val; }
+        el.style.setProperty(prop, val);
+        return;
+      }
       if (el.style.backgroundImage) el.style.backgroundImage = '';
       if (el.__style[key] === val && el.style.getPropertyValue(prop) === val) return;
       el.__style[key] = val;
@@ -364,6 +375,8 @@
       const ax = Number(field(a, 'ax') || 0), ay = Number(field(a, 'ay') || 0);
       let sx = field(a, 'sx') == null ? 1 : Number(field(a, 'sx'));
       let sy = field(a, 'sy') == null ? 1 : Number(field(a, 'sy'));
+      // 原版 setFlippedX/Y（EffectNode 镜像刀剑、MissionIslandMapNode flipX 等）：镜像等价于取反缩放
+      const flipX = field(a, 'flipX') === true, flipY = field(a, 'flipY') === true;
       const rot = Number(field(a, 'rotation') || 0);
       const rotY = field(a, 'rotY') == null ? rot : Number(field(a, 'rotY'));
       const al = field(a, 'opacity') != null ? field(a, 'opacity') : field(a, 'alpha');
@@ -386,16 +399,21 @@
       const ptPct = isPT ? Number(field(a, 'percentage') || 0) : 0;
       const ptType = isPT ? Number(field(a, 'progressType') == null ? 1 : field(a, 'progressType')) : 1;
       const ptRev = isPT && field(a, 'reverseDir') === true;
+      // 原版 ccui.LoadingBar：percent 0..100 由 setPercent 写入（顶栏经验条等）
+      const isLB = cls === 'LoadingBar';
+      const lbPct = isLB ? Math.max(0, Math.min(100, Number(field(a, 'percent') == null ? 100 : field(a, 'percent')))) : 100;
+      // 原版 ccui.RichText：分段富文本（文字颜色/字号/描边由 pushBackElement 写入 rtJson）
+      const rtJson = cls === 'RichText' ? String(field(a, 'rtJson') || '') : '';
       const z = Number(field(a, 'z') || 0);
       // 增量签名：Lua 字段未变时跳过重复样式写入，既消除 O(n^2) 构造开销，
       // 也避免全树重同步覆盖 CocosAction 逐帧写入的 transform。
       const frame = frameInfo(a);
       const scale9 = field(a, 'scale9') === true;
       const cap = scale9 ? capInfo(a) : null;
-      const sig = [x, y, w, h, ax, ay, sx, sy, rot, rotY, alpha, visible, name, cls,
+      const sig = [x, y, w, h, ax, ay, sx, sy, flipX, flipY, rot, rotY, alpha, visible, name, cls,
         texture, text, fontRes, fontSize, z, colorField(a, 'textColor'), colorField(a, 'outlineColor'),
         field(a, 'outlineSize'), field(a, 'lineHeight'), field(a, 'textAuto'), field(a, 'hAlign'), stTex, stX, stY, stW, stH, stAx, stAy,
-        ptPct, ptType, ptRev,
+        ptPct, ptType, ptRev, lbPct, rtJson,
         field(a, 'spineName'), field(a, 'spineAni'),
         field(a, 'spineLoop'), field(a, 'spineTimeScale'), field(a, 'spineScale'),
         frame && [frame.frameName, frame.x, frame.y, frame.w, frame.h, frame.sx, frame.sy, frame.sw, frame.sh, frame.rotated].join(','),
@@ -409,7 +427,7 @@
       el.dataset.csbClass = cls;
       el.dataset.z = String(z);
       setStyle(el, 'zIndex', String(z));
-      el.classList.toggle('lua-bg-before', !!el.__hasNegZ);
+      el.__bgVar = (el.__hasNegZ === true);
       setStyle(el, 'position', 'absolute');
       setStyle(el, 'left', (x - ax * w) + 'px');
       setStyle(el, 'bottom', (y - ay * h) + 'px');
@@ -444,9 +462,29 @@
       setStyle(el, 'display', visible === false ? 'none' : '');
       setStyle(el, 'transformOrigin', (isClip && el.__clipOrigin) ? el.__clipOrigin : ((ax * 100) + '% ' + ((1 - ay) * 100) + '%'));
       if (!owned) {
-        setStyle(el, 'opacity', (alpha / 255).toFixed(3));
-        if (!isFinite(sx) || sx <= 0) sx = 1;
-        if (!isFinite(sy) || sy <= 0) sy = 1;
+        // 原版 Cocos 不透明度级联：disp(n) = real(n) * (cascade(parent) ? disp(parent) : 255) / 255；
+        // 未开启 cascadeOpacity 的父节点不会压暗子节点（如浮岛 _holder 138 只压暗锁与提示文字，
+        // 岛体贴图保持原色）。CSS opacity 会整组压暗后代，故把“后代需要的最大不透明度”留在元素
+        // 累积值里，节点自身视觉（::before 纹理 / 文字 / 画布）再按 --node-bg-op 等单独补偿。
+        const opi = opPassMap ? opPassMap.get(uid) : null;
+        const ownV = Math.max(0, Math.min(1, (opi ? opi.disp : alpha) / 255));
+        const needV = Math.max(ownV, Math.min(1, (opi ? opi.need : alpha) / 255));
+        let cParent = 1;
+        for (let pe = el.parentElement; pe && pe !== stage; pe = pe.parentElement) {
+          if (pe.__cssCum != null) { cParent = pe.__cssCum; break; }
+        }
+        const cHere = Math.max(ownV, Math.min(cParent, needV));
+        const cssOp = cParent > 1e-6 ? Math.max(0, Math.min(1, cHere / cParent)) : 1;
+        const fSelf = cHere > 1e-6 ? Math.max(0, Math.min(1, ownV / cHere)) : 1;
+        el.__cssCum = cHere; el.__fSelf = fSelf;
+        if (fSelf < 0.9995) el.__bgVar = true;
+        setStyle(el, 'opacity', cssOp >= 0.9995 ? '1' : cssOp.toFixed(4));
+        // 注意：setProperty(name, '') 等价于删除属性并继承父节点值，必须显式写 '1'
+        el.style.setProperty('--node-bg-op', fSelf >= 0.9995 ? '1' : fSelf.toFixed(4));
+        if (!isFinite(sx)) sx = 1;
+        if (!isFinite(sy)) sy = 1;
+        if (flipX) sx = -sx;
+        if (flipY) sy = -sy;
         // 仅在确有缩放/旋转时设置 transform，避免无谓创建 stacking context 破坏 z-order
         // 原版 Node 用 rotationSkewX/Y 两个角度构成斜切矩阵（X==Y 即纯旋转，X!=Y 为剪切），
         // 例如 CSB 里 BitmapFontLabel_power 仅 rotationSkewX=12° → 字形保持水平基线的前倾，而非整行旋转
@@ -461,6 +499,16 @@
           tf = 'matrix(' + a11.toFixed(6) + ',' + a21.toFixed(6) + ',' + a12.toFixed(6) + ',' + a22.toFixed(6) + ',0,0)';
         }
         setStyle(el, 'transform', tf);
+      }
+      el.classList.toggle('lua-bg-before', !!el.__bgVar);
+      // --node-bg* 与 --s9-* 是 CSS 自定义属性会沿 DOM 继承：每个节点先重置自身纹理变量，防止继承父节点贴图/九宫格
+      setBg(el, 'backgroundImage', 'none');
+      setBg(el, 'backgroundSize', '100% 100%');
+      setBg(el, 'backgroundPosition', '0 0');
+      if (!el.__scale9) {
+        el.style.setProperty('--s9-border', '0');
+        el.style.setProperty('--s9-src', 'none');
+        el.style.setProperty('--s9-slice', '0');
       }
       if (frame) {
         // 原版 plist 精灵帧：严格按 Cocos SpriteFrame 语义渲染
@@ -552,6 +600,10 @@
         };
         el.__applyProgress(ptPct);
       }
+      if (isLB) {
+        // 顶栏经验条等 LoadingBar：按 percent 从左到右裁出可见宽度
+        setStyle(el, 'clipPath', lbPct >= 100 ? '' : ('inset(0 ' + (100 - lbPct) + '% 0 0)'));
+      }
       if (text) {
         const fr = String(fontRes || '');
         // TextBMFont / Label:createWithBMFont：font 为 .fnt 位图字体路径，按原版 BMFont 逐字排版
@@ -559,6 +611,44 @@
         if (el.__bmEl) el.__bmEl.style.display = bmOk ? '' : 'none';
         if (bmOk) {
           if (el.__textEl) el.__textEl.style.display = 'none';
+        } else if (rtJson) {
+          // 原版 ccui.RichText：每个 RichElementText 渲染为独立 span（各自颜色/字号/描边）
+          let spans = null;
+          try { spans = JSON.parse(rtJson); } catch (e) { spans = null; }
+          if (spans && spans.length) {
+            if (!el.__textEl) {
+              el.__textEl = document.createElement('span');
+              el.__textEl.className = 'lua-csb-text';
+              el.appendChild(el.__textEl);
+            }
+            el.__textEl.style.display = '';
+            el.__textEl.style.position = '';
+            el.__textEl.style.left = '';
+            el.__textEl.style.bottom = '';
+            el.__textEl.style.top = '';
+            el.__textEl.style.transform = '';
+            el.__textEl.style.textAlign = '';
+            el.__textEl.style.whiteSpace = 'pre';
+            el.__textEl.style.fontFamily = '"SYNormal",Arial,sans-serif';
+            el.__textEl.style.color = '';
+            el.__textEl.style.webkitTextStroke = '';
+            if (el.__rtApplied !== rtJson) {
+              el.__rtApplied = rtJson;
+              el.__textEl.textContent = '';
+              for (const s of spans) {
+                const sp = document.createElement('span');
+                sp.textContent = s.t;
+                sp.style.fontSize = (s.fs || 20) + 'px';
+                const c = s.c || [255, 255, 255];
+                sp.style.color = 'rgb(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' + Math.round(c[2]) + ')';
+                if (s.oc && s.os > 0) {
+                  sp.style.webkitTextStroke = (s.os * 2) + 'px rgb(' + Math.round(s.oc[0]) + ',' + Math.round(s.oc[1]) + ',' + Math.round(s.oc[2]) + ')';
+                  sp.style.paintOrder = 'stroke fill';
+                }
+                el.__textEl.appendChild(sp);
+              }
+            }
+          }
         } else {
         if (!el.__textEl) {
           el.__textEl = document.createElement('span');
@@ -609,6 +699,12 @@
       }
       const spineName = field(a, 'spineName') || '';
       if (spineName && global.Spine21Player) syncSpine(uid, el, a, spineName, w, h, ax, ay);
+      // 自身视觉透明度补偿：未 cascade 时父节点压暗不得传导到子节点，但节点自身纹理/文字/画布仍按 disp 渲染
+      const selfOp = (el.__fSelf != null && el.__fSelf < 0.9995) ? el.__fSelf.toFixed(4) : '';
+      if (el.__textEl) el.__textEl.style.opacity = selfOp;
+      if (el.__bmEl) el.__bmEl.style.opacity = selfOp;
+      if (el.__frameCanvas) el.__frameCanvas.style.opacity = selfOp;
+      if (el.__spineCanvas) el.__spineCanvas.style.opacity = selfOp;
       // 原版 ccui.ScrollView 内容偏移 -> 独立内容层 transform + 视口裁剪
       if (cls === 'ScrollView' || cls === 'ListView' || cls === 'TableView' || cls === 'PageView') {
         if (!el.__scrollContent) {
@@ -764,12 +860,49 @@
       lua.lua_pop(L, 1);
       return ok;
     }
+    // 每次同步前遍历一次节点树，按原版语义算出每个节点的 displayedOpacity 与子树需求最大值
+    let opPassMap = null;
+    function buildOpacityPass(rootIdx) {
+      const map = new Map();
+      const walk = (idx, parentDisp, parentCascade, depth) => {
+        if (depth > 96) return 0;
+        const al = field(idx, 'opacity') != null ? field(idx, 'opacity') : field(idx, 'alpha');
+        let real = Number(al == null ? 255 : al);
+        if (!isFinite(real)) real = 255;
+        const cascade = field(idx, 'cascadeOpacity') === true;
+        let disp = real * (parentCascade ? parentDisp : 255) / 255;
+        if (!isFinite(disp)) disp = 255;
+        disp = Math.max(0, Math.min(255, disp));
+        const uid = refNode(idx) || 0;
+        let need = disp;
+        lua.lua_getfield(L, idx, to_luastring('children'));
+        if (lua.lua_istable(L, -1)) {
+          const t = abs(-1);
+          const len = lua.lua_rawlen(L, t);
+          for (let i = 1; i <= len; i++) {
+            lua.lua_rawgeti(L, t, i);
+            if (lua.lua_istable(L, -1)) {
+              const cn = walk(abs(-1), disp, cascade, depth + 1);
+              if (cn > need) need = cn;
+            }
+            lua.lua_pop(L, 1);
+          }
+        }
+        lua.lua_pop(L, 1);
+        if (uid) map.set(uid, { disp, need });
+        return need;
+      };
+      lua.lua_checkstack(L, 400);
+      walk(rootIdx, 255, false, 0);
+      return map;
+    }
     function sync(idx) {
       lua.lua_checkstack(L, 128);
       if (lua.lua_type(L, idx) !== lua.LUA_TTABLE) return;
       if (!isInCurrentScene(idx)) return;
       const rootUid = refNode(idx);
       if (!rootUid) return;
+      opPassMap = buildOpacityPass(idx);
       const stack = [rootUid];
       while (stack.length) {
         const uid = stack.pop();

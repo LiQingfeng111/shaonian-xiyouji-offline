@@ -744,9 +744,30 @@
       }
       return items;
     }
+    // 节点是否仍在当前登记的场景树内（沿 parent 链比对 __orig_dom_root）。
+    // 切场景后旧场景的节点仍会被 onExit / 全局单例（如 SpeedHelperManager.setVisible）回调触发 setter，
+    // 若照旧 ensureEl + attachToParent，会沿 parent 链把整棵旧场景树重新挂回 stage 并盖住新场景。
+    function isInCurrentScene(idx) {
+      const a = abs(idx);
+      lua.lua_getglobal(L, to_luastring('__orig_dom_root'));
+      if (lua.lua_type(L, -1) !== lua.LUA_TTABLE) { lua.lua_pop(L, 1); return true; }
+      const rootIdx = abs(-1);
+      lua.lua_pushvalue(L, a);
+      let ok = false;
+      for (let d = 0; d < 64; d++) {
+        if (lua.lua_type(L, -1) !== lua.LUA_TTABLE) break;
+        if (lua.lua_rawequal(L, -1, rootIdx)) { ok = true; break; }
+        lua.lua_getfield(L, -1, to_luastring('parent'));
+        lua.lua_remove(L, -2);
+      }
+      lua.lua_pop(L, 1);
+      lua.lua_pop(L, 1);
+      return ok;
+    }
     function sync(idx) {
       lua.lua_checkstack(L, 128);
       if (lua.lua_type(L, idx) !== lua.LUA_TTABLE) return;
+      if (!isInCurrentScene(idx)) return;
       const rootUid = refNode(idx);
       if (!rootUid) return;
       const stack = [rootUid];

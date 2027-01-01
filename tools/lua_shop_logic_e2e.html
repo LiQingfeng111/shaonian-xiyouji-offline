@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>P14 商城/招募逻辑链验收（协议入口 -> 数据类 -> 事件 -> 界面）</title>
+<style>
+html,body{margin:0;background:#000;overflow:hidden;}
+#stage{position:relative;width:640px;height:1138px;overflow:hidden;background:#000;}
+.lua-csb-node{position:absolute;box-sizing:border-box;}
+.lua-csb-text{display:block;white-space:nowrap;font-family:Arial,"Microsoft YaHei",sans-serif;line-height:1.2;}
+</style></head><body><div id="stage"></div><pre id="out" style="position:fixed;left:660px;top:0;color:#fff;font:12px monospace;z-index:99">RUNNING...</pre>
+<script src="../vendor/fengari.js"></script>
+<script src="../data/image-size-manifest.js"></script>
+<script src="../cocos-action.js"></script>
+<script src="../vendor/spine21.js"></script>
+<script src="../vendor/spine21-binary.js"></script>
+<script src="../runtime/spine21-player.js"></script>
+<script src="../runtime/lua-runtime.js"></script>
+<script src="../runtime/lua-dom-bridge.js"></script>
+<script src="../runtime/lua-app.js"></script>
+<script>
+/* 商城（招募页签）逻辑链验收：所有期望值都由原版数据类方法 / 原版语言表现算，
+   只比对真实 DOM；不引用离线桩内部字段。 */
+const out = document.getElementById('out');
+let pass = 0, fail = 0;
+const ok = (c, m) => { c ? pass++ : fail++; out.textContent += '\n' + (c ? 'PASS ' : 'FAIL ') + m; };
+const errs = [];
+window.addEventListener('error', e => errs.push(String(e.message)));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function waitFor(fn, ms = 15000, step = 60) {
+  const t0 = Date.now();
+  for (;;) {
+    let v = null;
+    try { v = fn(); } catch (e) { v = null; }
+    if (v) return v;
+    if (Date.now() - t0 > ms) return null;
+    await sleep(step);
+  }
+}
+(async () => {
+  try {
+    const app = OriginalLuaApp.boot({ stage: document.getElementById('stage') });
+    const stage = document.getElementById('stage');
+    const rt = app.rt;
+    const lua = code => rt.doString(code);
+    const q = n => stage.querySelector('[data-csb-name="' + n + '"]');
+    const qa = n => Array.from(stage.querySelectorAll('[data-csb-name="' + n + '"]'));
+    const txt = n => { const e = q(n); return e ? e.textContent.trim() : ''; };
+    const shown = el => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+    };
+    const spanStyle = n => {
+      const e = q(n); const s = e && e.querySelector('.lua-csb-text');
+      if (!s) return { color: '', fs: '' };
+      const cs = getComputedStyle(s);
+      return { color: cs.color, fs: parseFloat(cs.fontSize) };
+    };
+    const tabDot = i => {
+      const b = q('Button_tab_' + i);
+      return b ? shown(b.querySelector('[data-csb-name="Image_red_dot"]')) : false;
+    };
+    const tabBg = i => { const b = q('Button_tab_' + i); return b ? (b.style.backgroundImage || '') : ''; };
+
+    ok(app.bootResult.ok, '原版 Lua 应用启动：' + app.bootResult.value);
+    app.navigate('app.scenes.shop.ShopScene');
+    const ready = await waitFor(() =>
+      q('Button_tab_5') && q('Text_disc') && txt('Text_disc') !== '' && q('Text_prop_title') && q('Text_name'));
+    ok(!!ready, '商城场景节点就绪（5 页签 / 招募层 / 顶栏）');
+    await sleep(900); // 等待横幅滑入动作与红点刷新
+
+    // ---- 1) 页签：文字/选中态/红点 ----
+    const tabTexts = lua(
+      'return table.concat({ G_lang.get("shop_tab_recruiting"), G_lang.get("shop_tab_prop"), ' +
+      'G_lang.get("maincity_button_text_recharge"), G_lang.get("shop_tab_unlimited_resources"), G_lang.get("shop_tab_gift") }, "\\n")').value;
+    const tabArr = String(tabTexts).split('\n');
+    ok(tabArr.length === 5 && tabArr.every((t, i) => txt('Button_tab_' + (i + 1)) === t),
+      '5 个页签文字「' + tabArr.join('/') + '」<- G_lang shop_tab_* / maincity_button_text_recharge');
+    ok(/img_com_tab_big01\.png/.test(tabBg(1)) && [2, 3, 4, 5].every(i => /img_com_tab_big02\.png/.test(tabBg(i))),
+      '选中页签(1)显示 pressed 贴图 big01，其余显示 normal 贴图 big02（TabButtonsHelper.setSelected -> setBrightStyle(highlight)）');
+    const selStyle = lua('local c = G_Colors.COLOR_TAB_BIG_SELECTED return c.r .. "," .. c.g .. "," .. c.b').value;
+    const selCss = 'rgb(' + selStyle + ')';
+    const normColor = c => String(c).replace(/\s+/g, '');
+    ok(spanStyle('Button_tab_1').fs === 30 && spanStyle('Button_tab_2').fs === 28 && normColor(spanStyle('Button_tab_1').color) === normColor(selCss),
+      '选中页签字号 30 / 普通 28、颜色 ' + selCss + ' <- TabButtonsHelper.setSelected(G_Colors.COLOR_TAB_BIG_*)');
+    const redExp = lua(
+      'return table.concat({ ' +
+      'tostring(G_Me.recruitingData:hasRedPoint()), ' +
+      '"false", ' +
+      'tostring(G_Me.monthCardData:hasRedPoint() or G_Me.vipData:showRedInMainCity() or G_Me.vipRewardData:hasRedPoint()), ' +
+      '"false", ' +
+      'tostring(G_Me.redPointData:isShopShowRed()) }, "\\n")').value.split('\n');
+    ok(redExp.length === 5 && redExp.every((v, i) => tabDot(i + 1) === (v === 'true')),
+      '页签红点 [' + [1, 2, 3, 4, 5].map(i => tabDot(i) ? '亮' : '灭').join(',') + '] == 招募 hasRedPoint / 道具 无更新源 / 充值 月卡·VIP 红点 / 无限资源 无更新源 / 礼包 isShopShowRed');
+
+    // ---- 2) 招募两张卡：文字/红点/道具数 ----
+    const expBan = lua(
+      'local RC = require("app.const.RecruitingConfigConst") ' +
+      'local cfg = G_ConfigHelper ' +
+      'local t = { ' +
+      '  G_lang.get("recruiting_normal_title_text", { num = cfg.getParameterValue("recruiting_normal_earn_sliver_num") }), ' +
+      '  G_lang.get("recruiting_normal_title_text", { num = cfg.getParameterValue("recruiting_high_earn_sliver_num") }), ' +
+      '  G_lang.get("recruiting_free_times_remain", { num = G_Me.recruitingData:getNormalFreeCount(), total = RC.NORMAL_FREE_TIMES_PER_DAY }), ' +
+      '  G_lang.get("recruiting_jp_reset_time", { time = RC.JP_RESET_TIME }), ' +
+      '  tostring(G_Me.recruitingData:getNormalPropNum()), ' +
+      '  tostring(G_Me.recruitingData:getJPPropNum()), ' +
+      '  tostring(G_Me.recruitingData:hasNormalRedPoint()), ' +
+      '  tostring(G_Me.recruitingData:hasJpRedPoint()), ' +
+      '} return table.concat(t, "\\n")').value.split('\n');
+    const titles = qa('Text_title_1').map(e => e.textContent.trim());
+    ok(titles.length === 2 && titles[0] === expBan[0] && titles[1] === expBan[1],
+      '两张卡标题「' + titles.join(' / ') + '」<- recruiting_normal_title_text + 配置参数（1000/2000 银两）');
+    const discs = qa('Text_disc').map(e => e.textContent.trim());
+    ok(discs.length === 2 && discs[0] === expBan[2] && discs[1] === expBan[3],
+      '底部说明「' + discs.join(' / ') + '」<- recruiting_free_times_remain(num=getNormalFreeCount,total=3) / recruiting_jp_reset_time(0)');
+    ok(txt('Text_normal_prop_num') === expBan[4] && txt('Text_jp_prop_num') === expBan[5],
+      '道具数量「拥有：' + txt('Text_normal_prop_num') + ' / ' + txt('Text_jp_prop_num') + '」<- getNormalPropNum/getJPPropNum -> propsData:getPropItemNum(1/2)');
+    const rps = qa('Image_red_point');
+    ok(rps.length === 2 && shown(rps[0]) === (expBan[6] === 'true') && shown(rps[1]) === (expBan[7] === 'true'),
+      '卡面红点（红将/金将）与 hasNormalRedPoint/hasJpRedPoint 一致：' + expBan[6] + '/' + expBan[7]);
+    ok(!shown(q('Button_recharge')), 'CSB 中 visible=false 的 Button_recharge 不显示（CSB visible 字段修复）');
+    ok(qa('ProjectNode_desc').length === 2 && qa('ProjectNode_desc').every(e => !shown(e)),
+      '顶栏资源位内嵌 ProjectNode_desc 默认隐藏（NavigationTopBarItemNode.csb visible=false）');
+
+    // ---- 3) 顶栏数值 == 原版数据类 ----
+    const expTop = lua(
+      'local TH = require("app.common.TextHelper") ' +
+      'return table.concat({ G_Me.userData.name, TH.getAmountText(G_Me.userData.money), TH.getAmountText(G_Me.userData.gold) }, "\\n")').value.split('\n');
+    const amts = qa('Label_res_amount').map(e => e.textContent.trim());
+    ok(txt('Text_name') === expTop[0], '顶栏角色名「' + txt('Text_name') + '」<- UserData.name');
+    ok(amts.includes(expTop[1]) && amts.includes(expTop[2]), '顶栏银两/元宝「' + amts.join(' / ') + '」<- TextHelper.getAmountText(UserData.money/gold)');
+
+    // ---- 4) 事件驱动：招募数据入口 -> EVENT_RECRUITING_GOT_INFO -> 两张卡刷新 ----
+    lua(
+      'local d = { jp_free_count = 0, lp_free_count = 0, jp_recruited_times = 1, ' +
+      '  lp_common_count = { left_count = 0 }, jp_common_count = { left_count = 0 } } ' +
+      'G_Me.recruitingData:setServerData(d) ' +
+      'uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RECRUITING_GOT_INFO, nil, false, d)');
+    const outTxt = lua('return G_lang.get("recruiting_free_time_out")').value;
+    ok(await waitFor(() => qa('Text_disc')[0].textContent.trim() === outTxt),
+      'lp_free_count=0 + EVENT_RECRUITING_GOT_INFO -> 红将卡说明「' + (qa('Text_disc')[0] || {}).textContent.trim() + '」');
+    ok(await waitFor(() => !shown(qa('Image_red_point')[0]) && !shown(qa('Image_red_point')[1])),
+      '免费次数与剩余次数均为 0 -> 两张卡红点熄灭');
+    lua('local s = cc.Director:getInstance():getRunningScene(); local shop = s.children[1]; shop:_updateRedPoint(1)');
+    ok(await waitFor(() => !tabDot(1)), '数据为 0 后页签「招募」红点随 _updateRedPoint 熄灭');
+    lua(
+      'local d = { jp_free_count = 1, lp_free_count = 3, jp_recruited_times = 0, ' +
+      '  lp_common_count = { left_count = 100 }, jp_common_count = { left_count = 100 } } ' +
+      'G_Me.recruitingData:setServerData(d) ' +
+      'uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RECRUITING_GOT_INFO, nil, false, d) ' +
+      'local s = cc.Director:getInstance():getRunningScene(); local shop = s.children[1]; shop:_updateRedPoint(1)');
+    ok(await waitFor(() => qa('Text_disc')[0].textContent.trim() === expBan[2] && shown(qa('Image_red_point')[0]) && shown(qa('Image_red_point')[1]) && tabDot(1)),
+      '恢复 S2C_RecruitInfo(3/1 次免费) -> 说明文字、两张卡红点、页签红点全部恢复');
+
+    // ---- 5) 事件驱动：商店红点 / 月卡红点 ----
+    lua('G_Me.redPointData:setAll({ mask = 1 }) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SHOP_RED_POINT_UPDATE, nil, false)');
+    ok(await waitFor(() => tabDot(5)), 'redPointData[1]>0 + EVENT_SHOP_RED_POINT_UPDATE -> 页签「礼包」(GIFT_TAG=5) 红点亮');
+    lua('G_Me.redPointData:setAll({ mask = 2 ^ 33 + 2 ^ 35 + 2 ^ 37 }) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SHOP_RED_POINT_UPDATE, nil, false)');
+    ok(await waitFor(() => !tabDot(5)), '恢复 redPointData -> 页签「礼包」红点熄灭');
+    lua('G_Me.monthCardData:setMonthCardServerData({}) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GET_MONTH_CARD_REWARD, nil, false)');
+    ok(await waitFor(() => !tabDot(3)), '月卡清空 + EVENT_GET_MONTH_CARD_REWARD -> 页签「充值」红点熄灭');
+    lua('G_Me.monthCardData:setMonthCardServerData({{ id = 10021, expire_days = 30, using_state = true }}) uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_GET_MONTH_CARD_REWARD, nil, false)');
+    ok(await waitFor(() => tabDot(3)), '恢复月卡(10021, using_state=true) -> 页签「充值」红点复亮');
+
+    ok(rt.stats.errors.length === 0 && errs.length === 0,
+      '零 Lua / JS 异常：lua=' + rt.stats.errors.length + ' js=' + errs.length + (rt.stats.errors.length ? ' ' + rt.stats.errors.slice(0, 3).join(' | ') : ''));
+    out.textContent += '\nRESULT ' + pass + '/' + (pass + fail) + (fail ? ' FAIL' : ' PASS');
+  } catch (e) { out.textContent += '\nJS THROW ' + (e.stack || e) + '\nRESULT FAIL'; }
+})();
+</script></body></html>

@@ -74,13 +74,28 @@
     a.getTag = function () { return a.__caTag; };
     return a;
   }
+  // 原版 cca.seq({a, b}) / cca.spawn({a, b}) 走 cc.Sequence:create(acts) 单参数数组表，
+  // 与 cc.Sequence:create(a, b, c) 变参两种写法并存：统一摊平为动作数组（保持原顺序）。
+  const flattenActs = (acts) => {
+    const out = [];
+    for (const a of acts) {
+      if (!a) continue;
+      if (typeof a === 'object' && !a.type) {
+        const list = Array.isArray(a) ? a
+          : Object.keys(a).filter(k => /^\d+$/.test(k)).sort((x, y) => x - y).map(k => a[k]);
+        if (list.length) { out.push(...flattenActs(list)); continue; }
+      }
+      out.push(a);
+    }
+    return out;
+  };
   const A = {
     Sequence: (...acts) => {
-      const valid = acts.filter(Boolean);
+      const valid = flattenActs(acts);
       return action('Sequence', valid.reduce((s, a) => s + (a.duration || 0), 0), { acts: valid });
     },
     Spawn: (...acts) => {
-      const valid = acts.filter(Boolean);
+      const valid = flattenActs(acts);
       return action('Spawn', Math.max(0, ...valid.map(a => a.duration || 0)), { acts: valid });
     },
     Repeat: (act, times) => action('Repeat', act.duration * times, { act, times: num(times, 1) }),

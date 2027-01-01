@@ -468,11 +468,18 @@ function cc.ProgressTimer:setSprite(s)
   return self
 end
 -- 原版 TabButtonsHelper:updateTabButtons 用 btnTemplate:clone() 复制页签模板
+-- 复制时不能带上桥接层的 uid（lightuserdata 键）：否则所有克隆节点共用同一个 uid，
+-- 多个页签在 DOM 里坍缩成一个（TabButtonsHelper 只创建出最后一个 Button_tab_5）。
+local __orig_clone_skip = {
+  parent = true, children = true, __byName = true,
+  __entered = true, __cFrameHandle = true, __cFrameListeners = true,
+  __orig_dom_scene_root = true, __node_event_handle__ = true,
+}
 function cc.Node:clone()
   local function copy(n)
     local c = setmetatable({}, getmetatable(n) or {__index = cc.Node})
     for k, v in pairs(n) do
-      if k ~= 'parent' and k ~= 'children' and k ~= '__byName' then c[k] = v end
+      if type(k) ~= 'userdata' and not __orig_clone_skip[k] then c[k] = v end
     end
     c.children = {}
     for _, ch in ipairs(n.children or {}) do
@@ -734,9 +741,57 @@ function ccui.Widget:setSwallowTouches(v) self.swallow = v return self end
 function ccui.Widget:setTouchEnabled(v) self.touchEnabled = v return self end
 function ccui.Widget:addTouchEventListener(fn) self.touchListener = fn return self end
 function ccui.Widget:addClickEventListener(fn) self.clickListener = fn return self end
-function ccui.Widget:setEnabled(v) self.enabled = v return self end
+-- 原版 ccui.Button 三态贴图（normalData/pressedData/disabledData）：
+-- TabButtonsHelper.setSelected 对选中页签依次 setEnabled(false) -> setBright(true) -> setBrightStyle(highlight)，
+-- cocos2d-x Button 语义下最终显示 pressedData 贴图（img_com_tab_big01），取消选中 setBrightStyle(none) 不改变当前态
+local function __orig_btn_apply(self)
+  local st = rawget(self, '__btnState')
+  if not st then return end
+  local tex
+  if st == 'pressed' then tex = self.texPressed
+  elseif st == 'disabled' then tex = self.texDisabled
+  else tex = self.texNormal end
+  if type(tex) == 'string' and tex ~= '' then self.texture = tex end
+  if __orig_dom_sync then __orig_dom_sync(self) end
+end
+function ccui.Widget:setEnabled(v)
+  self.enabled = v ~= false
+  if self.class == 'Button' then
+    if self.enabled then
+      self.__btnState = (self.brightStyle == 1 and self.bright ~= false) and 'pressed' or 'normal'
+    else
+      self.__btnState = 'disabled'
+    end
+    __orig_btn_apply(self)
+  end
+  return self
+end
+function ccui.Widget:setBright(v)
+  self.bright = v ~= false
+  if self.class == 'Button' then
+    if self.bright then
+      self.brightStyle = 0
+      self.__btnState = 'normal'
+    else
+      self.__btnState = 'disabled'
+    end
+    __orig_btn_apply(self)
+  end
+  return self
+end
+function ccui.Widget:setBrightStyle(style)
+  self.brightStyle = style
+  if self.class == 'Button' then
+    if self.bright ~= false then
+      if style == 1 then self.__btnState = 'pressed'
+      elseif style == 0 then self.__btnState = 'normal' end
+      __orig_btn_apply(self)
+    end
+  end
+  return self
+end
 function ccui.Widget:setTitleText(t) self.title = t return self end
-function ccui.Widget:setString(t) self.text = t return self end
+function ccui.Widget:setString(t) self.text = tostring(t == nil and '' or t) return self end
 -- 原版大量通过 getVirtualRenderer() 操作底层 Label/Scale9Sprite 渲染器；
 -- 在引擎桥接层直接返回控件自身并补齐这些渲染器方法，不改业务 Lua
 function ccui.Widget:getVirtualRenderer() return self end
@@ -899,11 +954,37 @@ function __orig_dispatch_node_event(n, name)
     end
   end
 end
+-- 原版 setNodeEventEnabled 在 NODE_EVENT 监听里回调 self:onEnter()/onExit()。
+-- 本运行时未提供 Cocos 3.x 的 removeTouchEvent，框架走 flagNodeTouchInCocos=false 分支，
+-- addNodeEventListener 的返回值被丢弃（__node_event_handle__ 恒为 nil），重复调用 setNodeEventEnabled
+-- 会叠加多个监听（实测 ShopScene 4 个），每个都会再次调用 onEnter → 同一 CSB 被 addChild 多次，
+-- 场景里出现多份重叠的 Layer（商城横幅/列表被上层副本盖住）。
+-- Cocos 语义下 onEnter/onExit 每次进入/离开只回调一次：此处对同一节点的一次 enter/exit 去重，
+-- 无论回调来自 NODE_EVENT 监听还是引擎直接调用，都只执行一次。
+local function __orig_dispatch_node_lifecycle(n, evtName, methodName)
+  local orig = rawget(n, methodName)
+  local called = false
+  if type(orig) == 'function' then
+    rawset(n, methodName, function(self, ...)
+      if called then return end
+      called = true
+      return orig(self, ...)
+    end)
+  end
+  pcall(__orig_dispatch_node_event, n, evtName)
+  if type(orig) == 'function' then
+    if not called then
+      called = true
+      local ok, err = pcall(orig, n)
+      if not ok then print('[node ' .. evtName .. '] ' .. tostring(err)) end
+    end
+    rawset(n, methodName, orig)
+  end
+end
 function __orig_enter_tree(n)
   if n.__entered then return end
   n.__entered = true
-  __orig_dispatch_node_event(n, 'enter')
-  if type(n.onEnter) == 'function' then n:onEnter() end
+  __orig_dispatch_node_lifecycle(n, 'enter', 'onEnter')
   for _, c in ipairs(n.children or {}) do __orig_enter_tree(c) end
 end
 -- Cocos2d-x 场景退出语义：旧场景的 onExit、帧监听、动作、触摸监听与调度器一并释放。
@@ -914,8 +995,7 @@ function __orig_exit_tree(root, deep)
   __orig_collect_tree(root, set, list)
   for _, n in ipairs(list) do
     n.__entered = nil  -- 先清标志，避免 onExit 内 removeFromParent 触发递归 exit
-    __orig_dispatch_node_event(n, 'exit')
-    if type(n.onExit) == 'function' then pcall(n.onExit, n) end
+    __orig_dispatch_node_lifecycle(n, 'exit', 'onExit')
   end
   for _, n in ipairs(list) do
     if n.__cFrameHandle then
@@ -1778,6 +1858,9 @@ end
         ',rotY=' + (rot.rotationSkewY || 0) +
         ',alpha=' + (w.alpha == null ? 255 : w.alpha) +
         ',texture=' + JSON.stringify(fd.path || '') +
+        ',texNormal=' + JSON.stringify((o.normalData && o.normalData.path) || '') +
+        ',texPressed=' + JSON.stringify((o.pressedData && o.pressedData.path) || '') +
+        ',texDisabled=' + JSON.stringify((o.disabledData && o.disabledData.path) || '') +
         ',text=' + JSON.stringify(lo.text || w.text || o.text || '') +
         ',font=' + JSON.stringify(fnt) +
         ',fontSize=' + (lo.fontSize || o.fontSize || 20) +

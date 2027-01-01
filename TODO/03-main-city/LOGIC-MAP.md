@@ -154,3 +154,31 @@ for btn, menuData in pairs(self._btnMap) do
   其中阵容依赖的 `S2C_AllKnight/S2C_FightKnight/S2C_FightResource` 已按协议注入。
 - 其余场景（任务/商城/副本/帮派/活动详情等）当前仍以原版默认数据类状态渲染；按同一原则逐屏补「S2C_* → 数据入口」
   的服务端回包即可，不得再出现直写数据类字段。新增场景时同步在本文件追加映射表与该屏的逻辑 E2E 断言。
+
+- 本轮（P14）完成：**商城（招募页签）**。`tools/lua_shop_logic_e2e.html` 23/23 断言（见 §8）。
+- 进行中：商城其余 4 个页签（道具 `ShopPropLayer` / 充值 `ShopVipLayer` / 无限资源 `ShopItemLayer` / 礼包 `ShopGiftLayer`）；
+  其余场景（任务/副本/帮派/神将/包裹/冒险/活动详情等）仍以原版默认数据类状态渲染，按同一原则逐屏补「S2C_* → 数据入口」的服务端回包即可。
+
+## 8. 商城 `ShopScene`（`src_lua/app/scenes/shop/ShopScene.luac`，招募页签）
+
+| 界面元素 | 逻辑链 | 桩数据（`offline-stub.lua` §16/§17） |
+|---|---|---|
+| 5 个页签文字（招募/道具/充值/无限资源/礼包） | `ShopScene:_initTabBtns` → `TabButtonsHelper.updateTabButtons{tabParams}` → `G_lang.get("shop_tab_recruiting")` 等 4 个 + `maincity_button_text_recharge` | 无（语言表） |
+| 页签选中态 | `t.setSelected(1)` → 选中 `Text_Button_text:setColor(G_Colors.COLOR_TAB_BIG_SELECTED)` + `setFontSize(30)`，`btn:setEnabled(false)`→`setBright(true)`→`setBrightStyle(highlight)` 显示 pressed 贴图 `img_com_tab_big01`；未选中 28 号 + normal `img_com_tab_big02` | 无（引擎桥接 Button 三态贴图） |
+| 页签红点（招募 1 / 道具 2 / 充值 3 / 无限资源 4 / 礼包 5） | `ShopScene:_updateRedPoint`（需 `_hasShopInfo=true` ← `EVENT_SHOP_INFO_NTF`）：1=`recruitingData:hasRedPoint()`；`_onShopStateChange`(EVENT_SHOP_RED_POINT_UPDATE) 写 5=`redPointData:isShopShowRed()`；`_onRecveMonthCardAward`(EVENT_GET_MONTH_CARD_REWARD) 写 3=`monthCardData:hasRedPoint() or vipData:showRedInMainCity() or vipRewardData:hasRedPoint()`；2/4 原版无更新源 | §17 `sendGetShopInfo` 应答 `setShopData{shop_id, ret=RET_OK, fixed_shop={goods={}}}` + `EVENT_SHOP_INFO_NTF`（`ShopCommonHandler:_recvShopInfoNtf`，S2C_ShopInfoNtf）；月卡见 §9 |
+| 红将卡标题 / 金将卡标题 | `RecruitingNormalLayer:_getTipsString` → `G_lang.get("recruiting_normal_title_text",{num=G_ConfigHelper.getParameterValue("recruiting_normal_earn_sliver_num"/"recruiting_high_earn_sliver_num")})` | 无（配置参数 1000/2000） |
+| 红将卡说明「剩余免费次数 3/3」 | `RecruitingNormalLayer:updateShow` ← `EVENT_RECRUITING_GOT_INFO`：`getNormalFreeCount()>0` → `G_lang.get("recruiting_free_times_remain",{num, total=RecruitingConfigConst.NORMAL_FREE_TIMES_PER_DAY=3})`；否则 `recruiting_free_time_out`；初始化先 `_hideInitUI` 清空 `Text_disc` | §16 `recruitingData:setServerData{jp_free_count=1, lp_free_count=3, jp_recruited_times=0, lp_common_count={left_count=100}, jp_common_count={left_count=100}}` + `EVENT_RECRUITING_GOT_INFO`（`RecruitingHandler:_onRecruitInfo`，S2C_RecruitInfo） |
+| 金将卡说明「凌晨0点重置免费次数」 | `RecruitingJPLayer:updateShow` → `G_lang.get("recruiting_jp_reset_time",{time=RecruitingConfigConst.JP_RESET_TIME=0})` | 同上 |
+| 两张卡右上角红点 | `hasNormalRedPoint()=(normalPropNum>0 or lpFreeCount>0) and isNormalRecruitNumEnough(1)`；`hasJpRedPoint()=(jpPropNum>0 or isJpFree()) and isJPRecruitNumEnough(1)`（`_lpleftCount/_jpleftCount = *_common_count.left_count`） | 同上（3/1 次免费 + 剩余次数 100） |
+| 底部「拥有：招募令 0 / 高级招募令 0」 | `RecruitingLayer:_updatePropNums` → `recruitingData:getNormalPropNum()/getJPPropNum()` → `propsData:getPropItemNum(NORMAL_PROP_ID=1 / JP_PROP_ID=2)`（无道具返回 0） | props 为空即 0（`RecruitingProps` CSB） |
+| 页签条位置与可滑动 | `TabButtonsHelper.updateTabButtons`：`ccui.ScrollView` 525×80、`setInnerContainerSize(5*180, 80)`、`btn:setPosition(90+(180-5)*(i-1),3)`、选中后 `scrollToPercentHorizontal((index-1)/(n-1)*100, 0.2, true)` | 无（引擎 ScrollView 默认 offset=0 语义修复） |
+| 返回按钮 / 充值按钮 | `ProjectNode_back` 内嵌 `CommonBackNode` → `updateButton("Button_back", G_ModuleDirector:popModule)`；`Button_recharge` 在 CSB 中 `visible=false`（3.2.6 遗留） | CSB 字段保真 |
+| 顶栏（名字/SVIP5/银两/元宝）与资源位提示 | 同 §1：`TopBarWidget STYLE_NAME`；`ProjectNode_desc` 内嵌 `NavigationTipNode`（未点资源位时不显示，`visible=false`） | 同 §1/§4 |
+
+**引擎桥接修复（P14）**：
+1. `tools/export_csb.py`：裁剪保留 `False` 与数值零，重导出全部 CSB JSON，并让官方热更 43 个 CSB 覆盖基础包同名文件；
+2. `lua-dom-bridge.js:isInCurrentScene`：非当前场景树节点不再被旧场景 `onExit` 的 setter 重新挂到舞台；
+3. `lua-runtime.js:__orig_dispatch_node_lifecycle`：单节点 `onEnter/onExit` 去重（修复 `ShopScene.onEnter` 被 3 次调用产生 3 份场景树）；`cc.Node:clone` 跳过桥接键（修复 5 个页签共享 uid）；
+4. `cocos-action.js:flattenActs`：展开 Lua 数组表（`cca.seq({...})`）；
+5. `lua-touch-router.js`：ScrollView 默认滚动量改为 0（Cocos 语义）；
+6. `lua-runtime.js`：Button 三态贴图（`texNormal/texPressed/texDisabled` + `setEnabled/setBright/setBrightStyle`）与 `ccui.Widget:setString` 数字转字符串。

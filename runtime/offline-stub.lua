@@ -515,3 +515,48 @@ if G_Me and G_Me.fairyLandData then
   end
   G_Me.fairyLandData:setServerData({ use_count = total, extra_count = 0, fairylands = {} })
 end
+
+-- ============================================================================
+-- 16) 招募（商城默认页签）：RecruitingHandler:_onRecruitInfo (S2C_RecruitInfo)
+--     -> RecruitingData:setServerData(data) + EVENT_RECRUITING_GOT_INFO
+--     真机 23-shop.png：
+--       - 红将卡「剩余免费次数 3/3」= lp_free_count 3 / NORMAL_FREE_TIMES_PER_DAY 3
+--       - 金将卡「凌晨0点重置免费次数」= JP_RESET_TIME 0
+--       - 底部「拥有：招募令 0 / 高级招募令 0」= propsData 为空时 getPropItemNum 返回 0
+--       - 两张卡右上角均有红点：hasNormalRedPoint() 需 lp_free_count>0 且 lpleftCount>=1；
+--         hasJpRedPoint() 需 jp_free_count>0 且 jpleftCount>=1
+--       - 商城页签「招募」红点 = recruitingData:hasRedPoint()
+-- ============================================================================
+if G_Me and G_Me.recruitingData then
+  local __recruit = {
+    jp_free_count = 1,
+    lp_free_count = 3,
+    jp_recruited_times = 0,
+    lp_common_count = { left_count = 100 },
+    jp_common_count = { left_count = 100 },
+  }
+  G_Me.recruitingData:setServerData(__recruit)
+  uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_RECRUITING_GOT_INFO, nil, false, __recruit)
+end
+
+-- ============================================================================
+-- 17) 商城固定商店：ShopScene:onEnter -> ShopCommonData:requestShopData(FIXED_SHOP_ID)
+--     -> ShopCommonHandler:sendGetShopInfo -> (服务端 S2C_ShopInfoNtf)
+--     -> ShopCommonData:setShopData + EVENT_SHOP_INFO_NTF -> ShopScene:_onGetShopInfo
+--     离线无服务端回包：对请求生成 ret=RET_OK、goods 未购买的商店回包；
+--     _hasShopInfo 置真后 ShopScene:_updateRedPoint 才会刷新页签红点
+--     （招募=hasRedPoint()、道具=isShopShowRed()、充值=月卡/VIP红点）。
+-- ============================================================================
+if G_HandlersManager and G_HandlersManager.shopCommonHandler then
+  function G_HandlersManager.shopCommonHandler:sendGetShopInfo(shop_id)
+    local __reply = {
+      shop_id = shop_id,
+      ret = G_NetMsgError.RET_OK,
+      fixed_shop = { goods = {} },
+    }
+    if __reply.ret == G_NetMsgError.RET_OK then
+      G_Me.shopCommonData:setShopData(__reply)
+      uf_eventManager:dispatchEvent(G_EVENTMSGID.EVENT_SHOP_INFO_NTF, nil, false, __reply)
+    end
+  end
+end
